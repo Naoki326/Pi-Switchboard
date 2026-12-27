@@ -4,7 +4,11 @@ Pi Switchboard 管理本机项目里的 Agent 工作。关掉浏览器后，调�
 
 [工作台截图](docs/evidence/workbench/desk.png) · [操作与验证记录](docs/evidence/workbench/README.md) · [P1 产品规格](docs/workbench.md) · [领域词表](GLOSSARY.md) · [架构](docs/architecture.md) · [路线图](docs/roadmap.md)
 
-## 启动
+## 使用统一入口
+
+日常使用 [Pi Switchboard](https://bs.pc/switchboard/)。如果首次登录后回到门户，选择 **Pi Switchboard**。统一入口代理到本机 `127.0.0.1:4317`。服务运行时无需另启进程。更新步骤见 [统一入口部署](docs/agents/deployment.md)。
+
+## 本机单独启动
 
 使用 Node.js 25.9.0 或更高版本。在仓库根目录的 Git Bash 中执行：
 

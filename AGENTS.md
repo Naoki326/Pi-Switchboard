@@ -1,3 +1,7 @@
+## 固定交付入口
+
+本项目每次交付产品改动时，按 [统一入口部署](docs/agents/deployment.md) 更新并验证正式服务 `https://bs.pc/switchboard/`。用户已授权此常规部署，无需重复询问。随机端口和模拟环境只用于验证，不作为交付地址。部署不授权调用付费模型、打断进行中的工作或更改其他服务。
+
 ## Agent skills
 
 ### Issue tracker

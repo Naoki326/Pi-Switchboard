@@ -24,7 +24,13 @@ test('多项目工作台：筛选、查看负载、定向中止、转给其他�
   const { active, orders, scout, QA } = await populate(app)
   const live = await active.run()
   await waitRun(app, live.id, r => !!r.output)
-  await page.goto(app.url)
+  const entry = app.url + '/switchboard/'
+  await page.route(entry + '**', route => route.continue({ url: app.url + '/' + route.request().url().slice(entry.length) }))
+  const outside: string[] = []
+  page.on('request', request => {
+    if (request.url().startsWith(app.url + '/') && !request.url().startsWith(entry)) outside.push(request.url())
+  })
+  await page.goto(entry)
   await queue.getByRole('heading', { name: /待我处理/ }).waitFor()
   await detail.getByRole('heading', { name: '核对库存初始化时的加载次数' }).waitFor()
   await detail.locator('.report').getByText(/第 2 行/).waitFor()
@@ -121,6 +127,7 @@ test('多项目工作台：筛选、查看负载、定向中止、转给其他�
   assert.equal(calls(app.dir).length, 5)
   assert.ok(calls(app.dir).at(-1)?.input.includes(question))
   assert.equal(await page.locator('a[href*="session="]').count(), 0)
+  assert.deepEqual(outside, [])
   assert.deepEqual(errors, [])
 })
 
