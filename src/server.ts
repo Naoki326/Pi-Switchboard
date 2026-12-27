@@ -75,6 +75,14 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 2) {
     COMMIT;`)
 }
 
+if (db.prepare('PRAGMA user_version').get()?.user_version === 3) {
+  db.exec(`BEGIN;
+    ALTER TABLE tasks ADD COLUMN acceptedRunId TEXT REFERENCES runs;
+    ALTER TABLE runs ADD COLUMN sourceRunId TEXT REFERENCES runs;
+    PRAGMA user_version = 4;
+    COMMIT;`)
+}
+
 db.prepare("UPDATE runs SET status = 'interrupted', endedAt = ? WHERE status = 'running'")
   .run(new Date().toISOString())
 
@@ -174,10 +182,26 @@ app.post('/api/tasks/:id/archive', (req, res) => {
   if (!changes) return res.sendStatus(404)
   res.json({ archived })
 })
+app.post('/api/tasks/:id/project', (req, res) => {
+  const id = req.body?.projectId
+  if (!db.prepare('SELECT id FROM projects WHERE id=?').get(id ?? null)) return res.status(400).send('请选择项目')
+  const { changes } = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS NULL')
+    .run(id, req.params.id)
+  if (!changes) return res.status(409).send('任务已关联目录，请刷新')
+  res.json({ projectId: id })
+})
 app.post('/api/tasks/:id/accept', (req, res) => {
-  const record = db.prepare(`UPDATE tasks SET acceptedAt = coalesce(acceptedAt, ?)
-    WHERE id = ? RETURNING acceptedAt`).get(new Date().toISOString(), req.params.id)
-  if (!record) return res.sendStatus(404)
+  const runId = req.body?.runId
+  const task = db.prepare('SELECT acceptedAt, acceptedRunId FROM tasks WHERE id=?').get(req.params.id)
+  if (!task) return res.sendStatus(404)
+  if (task.acceptedAt) {
+    if (task.acceptedRunId === runId) return res.json(task)
+    return res.status(409).send('该任务已验收，不能更换成果')
+  }
+  const record = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
+    WHERE id=? AND EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND id=? AND status='succeeded')
+    RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, req.params.id, runId ?? null)
+  if (!record) return res.status(400).send('请选择本任务成功交付的成果')
   res.json(record)
 })
 app.post('/api/tasks/:id/runs', (req, res) => {
@@ -200,18 +224,19 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   const cwd = projectRoot(task.path)
   if (cwd !== task.path) return res.status(409).send('项目目录指向已变化，请核对路径')
   let prompt = ['工作目标：' + task.goal, '背景：' + task.context, '验收要求：' + task.criteria].join('\n')
+  const source = question ? req.body.sourceRunId ?? null : null
   if (question) {
-    const prior = db.prepare(`SELECT output FROM runs WHERE taskId = ? AND status = 'succeeded'
-      ORDER BY rowid DESC LIMIT 1`).get(task.id)
-    if (prior) prompt += '\n已有成果：' + prior.output
-    prompt += '\n补充要求：' + question
+    const prior = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND status='succeeded'`)
+      .get(task.id, source)
+    if (!prior) return res.status(400).send('请选择本任务的原成果')
+    prompt += '\n已有成果：' + prior.output + '\n补充要求：' + question
   }
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
-      agentId, role, provider, model, cwd)
-    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`)
+      agentId, role, provider, model, cwd, sourceRunId)
+    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, task.id, requestId, agent.name, new Date().toISOString(), question,
-      agent.id, agent.role, agent.provider, agent.model, cwd)
+      agent.id, agent.role, agent.provider, agent.model, cwd, source)
   void execute(id, prompt, agent as unknown as Agent, cwd)
   res.status(201).json({ id })
 })

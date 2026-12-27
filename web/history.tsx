@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity as Pulse, BookOpen, Clock3, FileText, FolderOpen, LoaderCircle, MessageSquareText, Search, Send, Square, UserPlus } from 'lucide-react'
-import type { Activity, Agent, Run, Task } from '../src/model.ts'
-import { api } from './forms.tsx'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { Check, CircleCheck, MessageSquarePlus, Activity as Pulse, BookOpen, Clock3, FileText, FolderOpen, LoaderCircle, MessageSquareText, Search, Send, Square, UserPlus } from 'lucide-react'
+import type { Activity, Agent, Run, Task, Project } from '../src/model.ts'
+import { api, Modal } from './forms.tsx'
 import './history.css'
 
 export const time = (date: string) => new Date(date).toLocaleString('zh-CN', { hour12: false })
@@ -16,14 +18,21 @@ export function elapsed(run: Run) {
 type Props = {
   task: Task
   agents: Agent[]
+  projects: Project[]
   newAgent: () => void
   refresh: () => Promise<void>
 }
 
-export function History({ task, agents, newAgent, refresh }: Props) {
+export function History({ task, agents, projects, newAgent, refresh }: Props) {
   const { runs } = task
   const [selected, select] = useState('')
-  const run = runs.find(r => r.id === selected) ?? runs.find(r => r.status === 'running') ?? runs[0]
+  const run = runs.find(r => r.id === (selected || task.acceptedRunId)) ?? runs.find(r => r.status === 'running') ?? runs[0]
+  const [dialog, show] = useState<'more' | 'accept'>()
+  const [question, ask] = useState('')
+  const success = run?.status === 'succeeded'
+  const attempt = runs.length - runs.indexOf(run)
+  const source = runs.findIndex(r => r.id === run?.sourceRunId)
+  const canDelegate = !task.acceptedAt && task.projectId && !runs.some(r => r.status === 'running')
   const [executor, choose] = useState(run?.agentId ?? task.agentId)
   const agent = agents.find(a => a.id === executor)
   const [busy, setBusy] = useState(false)
@@ -41,30 +50,49 @@ export function History({ task, agents, newAgent, refresh }: Props) {
   }
   function dispatch() {
     request.current ||= crypto.randomUUID()
-    void submit(`/tasks/${task.id}/runs`, { requestId: request.current, agentId: executor }, id => {
-      request.current = ''; select(id)
+    const followUp = dialog === 'more' ? { question, sourceRunId: run.id } : {}
+    void submit(`/tasks/${task.id}/runs`, { requestId: request.current, agentId: executor, ...followUp }, id => {
+      request.current = ''; select(id); show(undefined); ask('')
     })
   }
+  const picker = <label className="flex">执行者<select value={executor ?? ''} onChange={e => { choose(Number(e.target.value)); request.current = '' }}>
+    <option disabled value="">选择一位 Agent</option>
+    {agents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.provider} / {a.model}</option>)}
+  </select></label>
+  const scope = <>{agent && <p>{agent.role}</p>}
+    <small>只读调查。任务内容与工具结果将发送给所选模型，可能产生费用。</small></>
+  const close = () => { show(undefined); setError('') }
   return <>
-    {!task.acceptedAt && task.projectId && !runs.some(r => r.status === 'running') && <div className="dispatch">
+    {!task.projectId && !task.acceptedAt && <div className="notice">
+      <p>旧版任务没有工作目录。原调查仅为模拟样本，关联项目后可重新委派。</p>
+      <select aria-label="关联项目" value="" onChange={e => void submit(`/tasks/${task.id}/project`,
+        { projectId: Number(e.target.value) }, () => {})}>
+        <option disabled value="">选择已添加的本地项目</option>
+        {projects.map(p => <option key={p.id} value={p.id}>{p.path}</option>)}
+      </select>
+    </div>}
+    {task.acceptedAt && <div className="line verdict"><CircleCheck/>已验收
+      <strong>{task.acceptedRunId && '第 ' + (runs.length - runs.findIndex(r => r.id === task.acceptedRunId)) + ' 次成果'}</strong>
+      <small className="end">我 · {time(task.acceptedAt)}</small></div>}
+    {canDelegate && (!success || !run.agentId) && <div className="dispatch">
       {agents.length ? <>
-        <div className="line"><label className="flex">执行者<select value={executor ?? ''} onChange={e => { choose(Number(e.target.value)); request.current = '' }}>
-          <option disabled value="">选择一位 Agent</option>
-          {agents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.provider} / {a.model}</option>)}
-        </select></label>
-        <button className="primary" disabled={!agent || busy} onClick={dispatch}><Send/>{run ? '再次委派' : '委派调查'}</button></div>
-        {agent && <p>{agent.role}</p>}
-        <small>只读调查。任务内容与工具结果将发送给所选模型，可能产生费用。</small>
+        <div className="line">{picker}
+          <button className="primary" disabled={!agent || busy} onClick={dispatch}><Send/>{run ? '再次委派' : '委派调查'}</button></div>
+        {scope}
       </> : <><h3>还没有执行者</h3><p>先为调查指定一位有职责和模型的 Agent。</p>
         <button onClick={newAgent} className="outline"><UserPlus/>添加 Agent</button></>}
     </div>}
-    {error && <div role="alert">{error}</div>}
+    {!dialog && error && <div role="alert">{error}</div>}
     {run && <section className="history">
       <div className="line runhead">
         <h2>执行记录</h2>
         <select aria-label="切换执行记录" value={run.id} onChange={e => select(e.target.value)}>
           {runs.map((r, i) => <option key={r.id} value={r.id}>第 {runs.length - i} 次{r.question ? '补充' : '调查'} · {r.executor} · {states[r.status]}</option>)}
         </select>
+        {canDelegate && success && run.agentId && <div className="line end">
+          <button className="outline" onClick={() => { choose(run.agentId); show('more') }}><MessageSquarePlus/>要求补充</button>
+          <button className="primary" onClick={() => show('accept')}><Check/>验收任务</button>
+        </div>}
         {run.status === 'running' && <button className="danger outline end" disabled={busy || stopping === run.id} onClick={() => {
           void submit(`/runs/${run.id}/stop`, {}, () => stop(run.id))
         }}><Square/>{stopping === run.id ? '正在中止…' : '中止本次执行'}</button>}
@@ -77,9 +105,32 @@ export function History({ task, agents, newAgent, refresh }: Props) {
       </div>
       {run.error && <div role="alert">{run.error}</div>}
       {run.status === 'interrupted' && <p className="notice">服务退出，调查已中断。已有记录保留，未自动重试。</p>}
-      {run.question && <p className="notice">补充要求　{run.question}</p>}
+      {run.question && <p className="notice">{source >= 0 && `基于第 ${runs.length - source} 次成果 · `}补充要求　{run.question}</p>}
       <Report key={run.id} run={run}/>
     </section>}
+    {dialog && <Modal title={dialog === 'more' ? '要求补充' : '验收任务'} close={close}>
+      <form onSubmit={e => {
+        e.preventDefault()
+        if (dialog === 'more') dispatch()
+        else void submit(`/tasks/${task.id}/accept`, { runId: run.id }, close)
+      }}>
+        <h3>{task.goal}</h3>
+        <div className="notice">第 {attempt} 次成果 · {run.executor} · {time(run.startedAt)}</div>
+        {dialog === 'more' ? <>
+          <label>补充要求<textarea required autoFocus value={question} onChange={e => { ask(e.target.value); request.current = '' }}
+            placeholder="还要查什么？将附上任务说明和本次成果。"/></label>
+          {picker}{scope}
+        </> : <>
+          <p>验收要求　{task.criteria || '未填写'}</p>
+          <p>以这次成果结束任务？验收后保留全部记录，不再委派。</p>
+        </>}
+        {error && <div role="alert">{error}</div>}
+        <footer><button type="button" onClick={close}>取消</button>
+          <button className="primary" disabled={busy || (dialog === 'more' && (!agent || !question.trim()))}>
+            {dialog === 'more' ? '提交补充调查' : '确认验收'}
+          </button></footer>
+      </form>
+    </Modal>}
   </>
 }
 
@@ -100,8 +151,19 @@ function Report({ run }: { run: Run }) {
     void load()
     return () => { active = false; clearTimeout(timer) }
   }, [run.id, live])
+  const report = <>
+    <div className="section-title line"><FileText/>{run.status === 'succeeded' ? '调查成果' : '阶段输出'}</div>
+    <div className="report">{run.output ? <Markdown remarkPlugins={[remarkGfm]} skipHtml
+      components={{ img: ({ alt }) => <span>{alt}</span>, a: ({ children }) => <span>{children}</span> }}>
+      {run.output}
+    </Markdown> : live ? '等待输出…' : '没有返回文本'}</div>
+  </>
+  const reads = new Set(events?.filter(e => e.tool === 'read' && !e.failed && e.endedAt).map(e => e.path))
   return <>
-    <div className="section-title line"><Pulse/>执行活动 <small>{events?.length}</small></div>
+    {!live && report}
+    <div className="section-title line"><Pulse/>执行活动 <small>{events?.length}</small>
+      {!!reads.size && <small className="end">已读取 {reads.size} 个文件 · 展开核对原文</small>}
+    </div>
     {error ? <div role="alert">无法读取本次执行活动</div> : !events ? <small>载入中…</small> : !events.length ?
       <p className="quiet">{live ? run.sessionId ? '已启动 Pi 会话，等待模型响应…' : '正在准备私有会话…' : '没有工具调用记录'}</p> :
       <div className="timeline">{events.map(event => {
@@ -115,8 +177,7 @@ function Report({ run }: { run: Run }) {
           {event.result && <pre>{event.result}</pre>}
         </details>
       })}</div>}
-    <div className="section-title line"><FileText/>{run.status === 'succeeded' ? '调查成果' : '阶段输出'}</div>
-    <div className="report">{run.output || (live ? '等待输出…' : '没有返回文本')}</div>
+    {live && report}
     {run.evidence && <details><summary>旧版模拟证据</summary><pre>{run.evidence}</pre></details>}
     <details className="session"><summary>执行环境与私有会话</summary><dl>
       <dt>执行职责</dt><dd>{run.role || '旧版模拟调查'}</dd>

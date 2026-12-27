@@ -100,7 +100,7 @@ function App() {
             <div className="line meta">负责人 <strong>{current.owner}</strong><span>优先级　{current.priority}</span>
               {current.acceptedAt && <span><CheckCheck/>已验收</span>}</div>
             <Brief task={current} project={projects.find(p => p.id === current.projectId)}/>
-            <History task={current} agents={agents} newAgent={newAgent} refresh={refresh}/>
+            <History task={current} projects={projects} agents={agents} newAgent={newAgent} refresh={refresh}/>
           </article>
         </div>}
     </main>

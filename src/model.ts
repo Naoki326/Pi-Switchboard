@@ -33,6 +33,7 @@ export interface Task {
   owner: string
   createdAt: string
   acceptedAt: string | null
+  acceptedRunId: string | null
   archivedAt: string | null
   runs: Run[]
 }
@@ -58,6 +59,7 @@ export interface Run {
   id: string
   taskId: number
   question: string | null
+  sourceRunId: string | null
   executor: string
   startedAt: string
   endedAt: string | null
