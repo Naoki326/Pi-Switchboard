@@ -5,5 +5,19 @@ export interface Task {
   owner: string
   createdAt: string
   archivedAt: string | null
-  runs: never[]
+  runs: Run[]
+}
+
+export interface Run {
+  id: string
+  taskId: number
+  executor: string
+  startedAt: string
+  endedAt: string | null
+  status: 'running' | 'succeeded' | 'failed'
+  output: string
+  evidence: string
+  error: string | null
+  sessionId: string | null
+  available: boolean
 }

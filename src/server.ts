@@ -1,18 +1,41 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
-import type { Task } from './model.ts'
+import type { Task, Run } from './model.ts'
 
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
 mkdirSync(dir, { recursive: true })
+Object.assign(process.env, {
+  PI_CODING_AGENT_DIR: join(dir, 'agent'), PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
+  HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir,
+})
 const db = new DatabaseSync(join(dir, 'board.sqlite'))
 db.exec(`
   CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY, goal TEXT NOT NULL, creator TEXT NOT NULL,
     owner TEXT NOT NULL, createdAt TEXT NOT NULL, archivedAt TEXT
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, taskId INTEGER NOT NULL REFERENCES tasks, requestId TEXT NOT NULL,
+    executor TEXT NOT NULL, startedAt TEXT NOT NULL, endedAt TEXT, sessionId TEXT, file TEXT,
+    status TEXT NOT NULL, output TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '',
+    error TEXT, UNIQUE(taskId, requestId)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS calls (runId TEXT NOT NULL REFERENCES runs, input TEXT NOT NULL) STRICT;
 `)
+
+async function execute(id: string, prompt: string) {
+  let error = null
+  try {
+    const { investigate } = await import('./pi.ts')
+    await investigate(db, dir, id, prompt)
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e)
+  }
+  db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ? WHERE id = ?')
+    .run(error === null ? 'succeeded' : 'failed', new Date().toISOString(), error, id)
+}
 
 const app = express()
 app.use((req, res, next) => {
@@ -27,7 +50,12 @@ app.use((req, res, next) => {
 app.use(express.json())
 app.get('/api/tasks', (_, res) => {
   const tasks = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all() as unknown as Task[]
-  for (const task of tasks) task.runs = []
+  const history = db.prepare('SELECT * FROM runs WHERE taskId = ? ORDER BY rowid DESC')
+  for (const task of tasks) {
+    task.runs = history.all(task.id).map(({ file, requestId, ...run }) => ({
+      ...run, available: typeof file === 'string' && existsSync(file),
+    })) as Run[]
+  }
   res.json(tasks)
 })
 app.post('/api/tasks', (req, res) => {
@@ -44,6 +72,21 @@ app.post('/api/tasks/:id/archive', (req, res) => {
     .run(Number(archived), new Date().toISOString(), req.params.id)
   if (!changes) return res.sendStatus(404)
   res.json({ archived })
+})
+app.post('/api/tasks/:id/runs', (req, res) => {
+  const task = db.prepare('SELECT id, goal FROM tasks WHERE id = ?').get(req.params.id)
+  if (!task) return res.sendStatus(404)
+  const requestId = req.body?.requestId
+  if (typeof requestId !== 'string' || !requestId) return res.sendStatus(400)
+  const id = crypto.randomUUID()
+  const { changes } = db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status)
+    VALUES (?, ?, ?, 'Architect', ?, 'running') ON CONFLICT(taskId, requestId) DO NOTHING`)
+    .run(id, task.id, requestId, new Date().toISOString())
+  if (!changes) {
+    return res.json(db.prepare('SELECT id FROM runs WHERE taskId = ? AND requestId = ?').get(task.id, requestId))
+  }
+  void execute(id, String(task.goal))
+  res.status(201).json({ id })
 })
 app.use(express.static('dist'))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
