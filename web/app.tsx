@@ -1,11 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Archive, ArchiveRestore, ArrowUpRight, Bot, ChevronRight, Folder, FolderPlus, Inbox, Layers3, PanelLeft, Pencil, Plus, Radio, UsersRound } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Bot, ChevronRight, Folder, FolderPlus, Inbox, Layers3, Menu, PanelLeft, Pencil, Plus, Radio, UsersRound, X } from 'lucide-react'
 import type { Agent, Desk, Project, Task } from '../src/model.ts'
 import { api, EditorDialog, type Editor } from './forms.tsx'
 import './app.css'
 import { History, states, time } from './history.tsx'
 import { Queue, code, Status } from './queue.tsx'
+import './mobile.css'
+
+const narrow = matchMedia('(max-width: 900px)')
+function watchWidth(update: () => void) {
+  narrow.addEventListener('change', update)
+  return () => narrow.removeEventListener('change', update)
+}
 
 const route = () => location.hash.slice(1).split('/')
 const go = (to: string) => { location.hash = to }
@@ -20,6 +27,8 @@ function App() {
   const [offline, setOffline] = useState(false)
   const [error, setError] = useState('')
   const [collapsed, fold] = useState(false)
+  const mobile = useSyncExternalStore(watchWidth, () => narrow.matches)
+  const drawer = useRef<HTMLDialogElement>(null)
   const [newlyCreated, setCreated] = useState('')
   const revision = useRef(0)
   async function refresh() {
@@ -53,9 +62,10 @@ function App() {
   const newAgent = () => edit({ kind: 'agent' })
   const newProject = () => edit({ kind: 'project' })
   const newTask = () => edit({ kind: 'task' })
-  const agent = agents.find(a => a.id === Number(key)) ?? agents[0]
-  return <div className={'shell' + (collapsed ? ' folded' : '')}>
-    <aside>
+  const agent = agents.find(a => a.id === Number(key)) ?? (mobile ? undefined : agents[0])
+  const detail = mobile && (team ? !!agent : list.some(t => t.id === Number(taskId)))
+  const sidebar = <aside>
+      {mobile && <button className="dismiss" aria-label="关闭导航"><X/></button>}
       <a className="brand" href="#desk"><span><Layers3/></span>Pi Switchboard</a>
       <button className="primary create" onClick={newTask}><Plus/>新建任务</button>
       <nav>
@@ -74,15 +84,25 @@ function App() {
       {!agents.length && <button onClick={newAgent}><Bot/>配置 Agent</button>}
       <div className="connection"><Radio/>{offline ? '连接中断' : '本地服务已连接'}</div>
     </aside>
+  return <div className={'shell' + (mobile ? ' mobile' : collapsed ? ' folded' : '')}>
+    {mobile ? <dialog className="drawer" aria-label="导航" ref={drawer} onClick={e => {
+      if (e.target === e.currentTarget || (e.target instanceof Element && e.target.closest('a,button'))) e.currentTarget.close()
+    }}>{sidebar}</dialog> : sidebar}
     <main>
-      <header className="toolbar"><button aria-label="切换侧栏" onClick={() => fold(!collapsed)}><PanelLeft/></button>
-        <strong>{team ? 'Agent 团队' : archived ? '归档' : '工作台'}</strong>
-        {project && <><ChevronRight/><span className="cut" title={project.path}>{project.name}</span></>}
+      <header className="toolbar">
+        {detail ? <a className="back" aria-label={team ? '返回成员列表' : '返回任务列表'} href={'#' + (team ? 'agents' : base)}><ArrowLeft/></a> :
+          mobile ? <button aria-label="打开导航" onClick={() => drawer.current?.showModal()}><Menu/></button> :
+            <button aria-label="切换侧栏" onClick={() => fold(!collapsed)}><PanelLeft/></button>}
+        <strong className="cut">{detail ? (team ? '成员详情' : '任务详情') :
+          team ? 'Agent 团队' : archived ? '归档' : mobile && project ? project.name : '工作台'}</strong>
+        {!mobile && project && <><ChevronRight/><span className="cut" title={project.path}>{project.name}</span></>}
         <div className="line end summary">
-          {desk.lab && <span className="lab">隔离测试 · 模拟模型</span>}
+          {desk.lab && <span className="lab">{mobile ? '模拟' : '隔离测试 · 模拟模型'}</span>}
           <span className="line"><i className={'dot' + (live.length ? ' busy' : '')}/><b>{live.length}</b> 执行中</span>
         </div>
-        {(collapsed || team) && <button onClick={team ? newAgent : newTask}><Plus/>{team ? '添加成员' : '新建工作'}</button>}
+        {!detail && (mobile || collapsed || team) && <button className={mobile ? 'primary' : ''} onClick={team ? newAgent : newTask}>
+          <Plus/>{team ? '添加成员' : mobile ? '新建任务' : '新建工作'}
+        </button>}
       </header>
       {offline && <div role="alert">与本地服务失去连接，正在重连。当前显示上一次同步的内容。</div>}
       {error && <div role="alert">{error}</div>}
@@ -90,7 +110,7 @@ function App() {
         <div className="empty"><Inbox/><h2>{archived ? '还没有归档任务' : project ? '在这个项目中开始工作' : '第一项工作，准备交给谁？'}</h2>
           {!archived && <><p>{project?.path || '选择本地项目，记录调查目标和验收要求。建档不会启动模型。'}</p>
             <button className="primary" onClick={projects.length ? newTask : newProject}><Plus/>{projects.length ? '创建第一项任务' : '添加第一个项目'}</button></>}
-        </div> : <Queue key={base + newlyCreated} desk={desk} list={list} base={base} selected={Number(taskId)}>
+        </div> : <Queue key={base + newlyCreated} desk={desk} list={list} base={base} selected={Number(taskId)} mobile={mobile}>
           {current => <article key={current.id}>
             <div className="line crumbs"><Folder/>{projects.find(p => p.id === current.projectId)?.name ?? '未绑定项目'}<ChevronRight/>{code(current.id)}
               <button className="end" onClick={async () => {
@@ -127,23 +147,25 @@ function Brief({ task, project }: { task: Task; project?: Project }) {
 }
 
 function Team({ desk, agent, edit }: { desk: Desk; agent?: Agent; edit: (e: Editor) => void }) {
-  if (!agent) return <div className="empty"><UsersRound/><h2>组建你的调查团队</h2><p>为每位 Agent 指定职责和 Pi 模型。不同任务可以同时委派。</p>
+  if (!desk.agents.length) return <div className="empty"><UsersRound/><h2>组建你的调查团队</h2><p>为每位 Agent 指定职责和 Pi 模型。不同任务可以同时委派。</p>
     <button className="primary" onClick={() => edit({ kind: 'agent' })}>创建第一位 Agent</button></div>
   const work = desk.tasks.flatMap(task => task.runs.map(run => ({ task, run })))
+  const roster = <section className="queue teamlist" aria-label="成员列表">{desk.agents.map(a => {
+    const count = work.filter(({run}) => run.agentId === a.id && run.status === 'running').length
+    return <a key={a.id} href={'#agents/' + a.id} className={a === agent ? 'chosen' : ''}>
+      <div className="line"><Avatar agent={a}/><div className="flex"><strong>{a.name}</strong>
+        <small className="cut">{a.provider} / {a.model}</small></div>
+        <small className="end">{count ? count + ' 项执行中' : '空闲'}</small>
+      </div></a>
+  })}</section>
+  if (!agent) return <div className="split">{roster}</div>
   const mine = work.filter(item => item.run.agentId === agent.id).sort((a,b) => b.run.startedAt.localeCompare(a.run.startedAt))
   const active = mine.filter(item => item.run.status === 'running')
   const planned = desk.tasks.filter(t => !t.archivedAt && t.agentId === agent.id && !t.runs.length)
   const past = mine.filter(item => item.run.status !== 'running')
   return <div className="split">
-    <section className="queue teamlist">{desk.agents.map(a => {
-      const count = work.filter(({run}) => run.agentId === a.id && run.status === 'running').length
-      return <a key={a.id} href={'#agents/' + a.id} className={a === agent ? 'chosen' : ''}>
-        <div className="line"><Avatar agent={a}/><div className="flex"><strong>{a.name}</strong>
-          <small className="cut">{a.provider} / {a.model}</small></div>
-          <small className="end">{count ? count + ' 项执行中' : '空闲'}</small>
-        </div></a>
-    })}</section>
-    <article><div className="line profile"><Avatar agent={agent}/><h1>{agent.name}</h1>
+    {roster}
+    <article key={agent.id}><div className="line profile"><Avatar agent={agent}/><h1>{agent.name}</h1>
       <button className="end outline" onClick={() => edit({ kind: 'agent', agent })}><Pencil/>编辑 Agent</button></div>
       <dl><dt>职责</dt><dd>{agent.role}</dd><dt>执行模型</dt><dd className="mono">{agent.provider} / {agent.model}</dd>
         <dt>工作能力</dt><dd>项目内只读　·　列目录、读取文件、搜索文本</dd></dl>

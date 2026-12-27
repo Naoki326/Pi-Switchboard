@@ -1,0 +1,70 @@
+.shell.mobile,.mobile .split{grid-template-columns:minmax(0,1fr)}
+.mobile .split:has(article) .queue{display:none}
+.mobile button,.mobile summary{min-height:44px;font-size:14px}
+.mobile input,.mobile select,.mobile textarea{font-size:16px}
+.mobile .empty{overflow:auto;justify-content:safe center;padding:22px}
+.mobile .toolbar{height:60px;gap:8px;padding:0 12px 0 6px}
+.mobile .toolbar strong{font-size:17px}
+.mobile .toolbar button:first-child,.mobile .back{display:grid;place-items:center;width:44px;height:44px;flex:none;color:var(--ink)}
+.mobile .toolbar :is(button:first-child,.back) svg{width:21px;height:21px}
+.mobile .toolbar .primary{min-height:40px;gap:4px;padding-inline:9px}
+.mobile .summary,.mobile .summary .line{gap:5px;white-space:nowrap}
+.mobile .lab{padding:2px 5px}
+.mobile .drawer{width:min(320px,88vw);height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0 14px 14px 0}
+.drawer aside{position:relative;height:100%;padding-inline:12px;font-size:15px}
+.drawer .brand{font-size:16px;gap:10px}
+.drawer .brand span{display:grid}
+.drawer .dismiss{position:absolute;top:7px;right:12px}
+.drawer .cap{margin-top:12px}
+.drawer .cap button,.drawer a:not(.brand),.drawer aside>button{min-height:44px}
+.drawer .cap button{width:44px}
+
+.mobile .queue{border:0;padding-inline:10px}
+.mobile .shortcuts,.mobile kbd{display:none}
+.mobile .filters{padding:12px 6px 14px}
+.mobile .search,.mobile .filter{height:44px}
+.mobile .filter{width:44px}
+.mobile .filter select{height:100%}
+.mobile .search button{width:38px;margin-right:-8px}
+.mobile .work h3{font-size:14px}
+.mobile .queue a{padding:14px 11px}
+.mobile .queue a+a{border-top:1px solid #edf0ee;border-radius:0}
+.mobile .queue a strong{font-size:16px}
+.mobile .rowmeta,.mobile .progress,.mobile .state{font-size:13px}
+.mobile .rowmeta .end{display:block}
+.mobile .work,.mobile .teamlist,.mobile article,.drawer aside{padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+
+.mobile article{padding-top:8px;overflow-wrap:anywhere}
+.mobile .crumbs button{padding-inline:6px}
+.mobile h1{margin-top:8px;font-size:20px}
+.mobile .meta{gap:6px 12px}
+.mobile dl{margin:16px 0;padding:14px 0;font-size:14px;grid-template-columns:68px minmax(0,1fr)}
+.mobile .dispatch{padding:14px}
+.mobile .dispatch .line{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.mobile .runhead h2{display:block}
+.mobile .runhead select{min-height:44px;margin-left:auto;width:auto;max-width:65%}
+.mobile .runhead .end{width:100%}
+.mobile .runhead .line button{flex:1}
+.mobile .facts{gap:8px 12px}
+.mobile .facts code{order:1;width:100%}
+.mobile .verdict,.mobile .section-title{flex-wrap:wrap;gap:6px}
+.mobile .timeline summary{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:3px 8px}
+.mobile .timeline summary code{grid-row:2;grid-column:1/-1;white-space:normal;color:var(--muted)}
+.mobile .timeline summary code:empty{display:none}
+.mobile .timeline p{white-space:pre-wrap}
+.mobile .related .pill{white-space:nowrap}
+.mobile .profile h1{margin:14px 0}
+.mobile .report{font-size:15px}
+
+.mobile dialog:not(.drawer){width:min(540px,calc(100vw - 20px));max-width:100vw;max-height:calc(100dvh - 20px);overflow-wrap:anywhere}
+.mobile dialog header{padding:6px 8px 6px 16px}
+.mobile dialog form{padding:16px;gap:14px}
+.mobile .picker{grid-template-columns:minmax(0,1fr)}
+.mobile .folders button{white-space:normal;text-align:left}
+.mobile footer{flex-wrap:wrap}
+.mobile footer small{width:100%}
+@media(max-width:360px){
+  .mobile .toolbar{gap:4px;padding-right:8px}
+  .mobile .toolbar strong{font-size:15px}
+  .mobile .toolbar .primary svg{display:none}
+}

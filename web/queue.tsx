@@ -60,10 +60,11 @@ type QueueProps = {
   list: Task[]
   base: string
   selected: number
+  mobile: boolean
   children: (task: Task) => ReactNode
 }
 
-export function Queue({ desk, list, base, selected, children }: QueueProps) {
+export function Queue({ desk, list, base, selected, mobile, children }: QueueProps) {
   const [query, search] = useState('')
   const [filter, setFilter] = useState(-1)
   const input = useRef<HTMLInputElement>(null)
@@ -80,8 +81,10 @@ export function Queue({ desk, list, base, selected, children }: QueueProps) {
   const ordered = sections.flat()
   const [initial] = useState(ordered[0]?.id)
   const current = visible.find(t => t.id === (selected || initial)) ?? ordered[0]
+  const detail = mobile ? list.find(t => t.id === selected) : current
   const index = ordered.indexOf(current)
   useEffect(() => {
+    if (mobile) return
     const keydown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || document.querySelector('dialog[open]')) return
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) return
@@ -93,8 +96,8 @@ export function Queue({ desk, list, base, selected, children }: QueueProps) {
     return () => window.removeEventListener('keydown', keydown)
   })
   useEffect(() => {
-    document.querySelector('.queue .chosen')?.scrollIntoView({ block: 'nearest' })
-  }, [current?.id])
+    if (!mobile) document.querySelector('.queue .chosen')?.scrollIntoView({ block: 'nearest' })
+  }, [current?.id, mobile])
   function clear() { search(''); setFilter(-1) }
   return <div className="split">
     <section className="queue work" aria-label="工作队列">
@@ -113,13 +116,13 @@ export function Queue({ desk, list, base, selected, children }: QueueProps) {
       {filter !== -1 && <button className="clear" onClick={clear}>仅看{groups[filter]}<X/></button>}
       {sections.map((tasks, i) => tasks.length > 0 && <section key={i}>
         <h3 className="line"><span>{groups[i]}</span><small>{tasks.length}</small></h3>
-        {tasks.map(t => <a key={t.id} href={'#' + base + '/' + t.id} className={current === t ? 'chosen' : ''}>
+        {tasks.map(t => <a key={t.id} href={'#' + base + '/' + t.id} className={detail === t ? 'chosen' : ''}>
           <Row desk={desk} task={t}/>
         </a>)}
       </section>)}
       {!current && <div className="empty">没有匹配的任务<button className="outline" onClick={clear}>清除筛选</button></div>}
       <small className="shortcuts"><kbd>J</kbd><kbd>K</kbd> 切换任务</small>
     </section>
-    {current ? children(current) : <div className="empty"><Search/>尝试其他项目或成员名称</div>}
+    {detail ? children(detail) : !mobile && <div className="empty"><Search/>尝试其他项目或成员名称</div>}
   </div>
 }
