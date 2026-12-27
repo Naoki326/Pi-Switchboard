@@ -1,7 +1,7 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { open, opendir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, parse, relative, sep } from 'node:path'
-import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 
 function local(path: string) {
@@ -31,19 +31,23 @@ export function browse(input: string): { path: string; parent: string | null; fo
   }
 }
 
-const maxChars = 16_000
-
 async function result(rows: AsyncIterable<string>, empty: string) {
   let text = ''
   let count = 0
+  let remaining = DEFAULT_MAX_BYTES
   for await (const row of rows) {
-    if (count < 500) text += (count ? '\n' : '') + row
-    if (++count > 500 || text.length > maxChars) {
-      text = text.slice(0, maxChars) + '\n[结果已截断]'
+    const line = (count ? '\n' : '') + row
+    const size = Buffer.byteLength(line)
+    if (count === DEFAULT_MAX_LINES || size > remaining) {
+      if (!count) text = new TextDecoder().decode(Buffer.from(row).subarray(0, remaining), { stream: true })
+      text += '\n[结果已截断]'
       break
     }
+    text += line
+    remaining -= size
+    count++
   }
-  return { content: [{ type: 'text' as const, text: count ? text : empty }], details: undefined }
+  return { content: [{ type: 'text' as const, text: count || text ? text : empty }], details: undefined }
 }
 
 async function* list(path: string, signal?: AbortSignal) {
@@ -73,26 +77,16 @@ async function* lines(path: string, signal?: AbortSignal, range?: { offset?: num
 
 async function* search(root: string, path: string, pattern: string, signal?: AbortSignal) {
   const pending = [path]
-  let entries = 5000
-  let bytes = 32 * 1024 * 1024
   while (pending.length) {
     signal?.throwIfAborted()
     const current = pending.pop()!
     const info = await stat(current)
     if (info.isDirectory()) {
       for await (const entry of await opendir(current)) {
-        if (--entries < 0) {
-          yield '[搜索已截断，请缩小目录范围]'
-          return
-        }
+        signal?.throwIfAborted()
         if (entry.isFile() || entry.isDirectory()) pending.push(join(current, entry.name))
       }
     } else if (info.isFile()) {
-      bytes -= info.size
-      if (bytes < 0) {
-        yield '[搜索已截断，请缩小文件范围]'
-        return
-      }
       let number = 0
       for await (const line of lines(current, signal)) {
         number++

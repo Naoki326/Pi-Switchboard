@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -94,7 +94,8 @@ test('SDK 仅提供项目内只读工具，tool_execution_end 保留文本结果
   }
   writeFileSync(join(cwd, 'binary'), 'a.c secret\n\0')
   await call('read', { path: 'binary' }, true)
-  assert.doesNotMatch(await call('grep', { path: '.', pattern }), /secret/)
+  truncateSync(join(cwd, 'binary'), 34 * 1024 * 1024)
+  assert.equal(await call('grep', { path: '.', pattern }), `${path}:2:a.c 中文`)
   writeFileSync(join(cwd, 'long.txt'), 'x'.repeat(100_000))
   const output = await call('read', { path: 'long.txt' })
   assert.match(output, /截断/)
