@@ -22,7 +22,22 @@ export interface Desk {
   tasks: Task[]
 }
 
+export interface BoardEntry {
+  id: number
+  taskId: number
+  kind: 'note' | 'decision' | 'question'
+  author: string
+  agentId: number | null
+  runId: string | null
+  text: string
+  createdAt: string
+  answer: string | null
+  answeredAt: string | null
+  continuationId: string | null
+}
+
 export interface Task {
+  board: BoardEntry[]
   projectId: number | null
   agentId: number | null
   context: string
@@ -56,6 +71,9 @@ export interface Run extends RunSummary {
 }
 
 export interface RunSummary {
+  replyTo: number | null
+  consultants: Agent[]
+  collaborate: boolean
   agentId: number | null
   role: string | null
   provider: string | null

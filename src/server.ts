@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import type { Agent, Run } from './model.ts'
+import { mountBoard, sharedContext } from './board.ts'
 import { browse, projectRoot } from './project.ts'
 
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
@@ -117,6 +118,7 @@ app.use((req, res, next) => {
   next()
 })
 app.use(express.json())
+const board = mountBoard(app, db)
 app.get('/api/folders', (req, res) => {
   res.json(browse(String(req.query.path ?? '')))
 })
@@ -147,14 +149,15 @@ app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
 function listTasks(summary: boolean) {
   const tasks = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all()
   const fields = summary
-    ? 'id, taskId, executor, agentId, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, executor, agentId, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   return tasks.map(task => {
-    const runs = history.all(task.id)
-    return { ...task, runs: summary ? runs : runs.map(({ file, requestId, ...run }) => ({
-      ...run, available: typeof file === 'string' && existsSync(file),
-    })) }
+    const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, ...run }) => ({
+      ...run, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
+    }))
+    return { ...task, board: board(Number(task.id)), runs }
   })
 }
 app.get('/api/tasks', (_, res) => res.json(listTasks(false)))
@@ -235,6 +238,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
     if (!prior) return res.status(400).send('请选择本任务的原成果')
     prompt += '\n已有成果：' + prior.output + '\n补充要求：' + question
   }
+  prompt += sharedContext(board(Number(task.id)))
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
       agentId, role, provider, model, cwd, sourceRunId)
