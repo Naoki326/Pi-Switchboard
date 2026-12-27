@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Bot, ChevronRight, Folder, FolderPlus, Inbox, Layers3, Menu, PanelLeft, Pencil, Plus, Radio, UsersRound, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Bot, ChevronRight, Folder, FolderPlus, Inbox, Layers3, Mail, Menu, PanelLeft, Pencil, Plus, Radio, UsersRound, X } from 'lucide-react'
 import type { Agent, Desk, Project, Task } from '../src/model.ts'
 import { api, EditorDialog, type Editor } from './forms.tsx'
 import './app.css'
 import { History, states, time } from './history.tsx'
+import { Mailbox } from './mail.tsx'
 import { Queue, code, Status } from './queue.tsx'
 import './mobile.css'
 
@@ -54,6 +55,7 @@ function App() {
   const { projects, tasks, agents } = desk
   const project = view === 'project' ? projects.find(p => p.id === Number(key)) : undefined
   const team = view === 'agents'
+  const mail = view === 'mail'
   const archived = view === 'archive'
   const list = tasks.filter(t => !!t.archivedAt === archived && (!project || t.projectId === project.id))
   const live = tasks.flatMap(t => t.runs.filter(r => r.status === 'running'))
@@ -69,7 +71,8 @@ function App() {
       <a className="brand" href="#desk"><span><Layers3/></span>Pi Switchboard</a>
       <button className="primary create" onClick={newTask}><Plus/>新建任务</button>
       <nav>
-        <a className={!team && base === 'desk' ? 'on' : ''} href="#desk"><Inbox/>工作台 <small>{tasks.filter(t => !t.archivedAt && !t.acceptedAt).length}</small></a>
+        <a className={!team && !mail && base === 'desk' ? 'on' : ''} href="#desk"><Inbox/>工作台 <small>{tasks.filter(t => !t.archivedAt && !t.acceptedAt).length}</small></a>
+        <a className={mail ? 'on' : ''} href="#mail"><Mail/>信箱</a>
         <a className={team ? 'on' : ''} href="#agents"><UsersRound/>Agent 团队<small>{agents.length}</small></a>
         <a className={archived ? 'on' : ''} href="#archive"><Archive/>归档</a>
       </nav>
@@ -94,7 +97,7 @@ function App() {
           mobile ? <button aria-label="打开导航" onClick={() => drawer.current?.showModal()}><Menu/></button> :
             <button aria-label="切换侧栏" onClick={() => fold(!collapsed)}><PanelLeft/></button>}
         <strong className="cut">{detail ? (team ? '成员详情' : '任务详情') :
-          team ? 'Agent 团队' : archived ? '归档' : mobile && project ? project.name : '工作台'}</strong>
+          mail ? '信箱' : team ? 'Agent 团队' : archived ? '归档' : mobile && project ? project.name : '工作台'}</strong>
         {!mobile && project && <><ChevronRight/><span className="cut" title={project.path}>{project.name}</span></>}
         <div className="line end summary">
           {desk.lab && <span className="lab">{mobile ? '模拟' : '隔离测试 · 模拟模型'}</span>}
@@ -106,7 +109,7 @@ function App() {
       </header>
       {offline && <div role="alert">与本地服务失去连接，正在重连。当前显示上一次同步的内容。</div>}
       {error && <div role="alert">{error}</div>}
-      {team ? <Team desk={desk} agent={agent} edit={edit}/> : !list.length ?
+      {mail ? <Mailbox desk={desk}/> : team ? <Team desk={desk} agent={agent} edit={edit}/> : !list.length ?
         <div className="empty"><Inbox/><h2>{archived ? '还没有归档任务' : project ? '在这个项目中开始工作' : '第一项工作，准备交给谁？'}</h2>
           {!archived && <><p>{project?.path || '选择本地项目，记录调查目标和验收要求。建档不会启动模型。'}</p>
             <button className="primary" onClick={projects.length ? newTask : newProject}><Plus/>{projects.length ? '创建第一项任务' : '添加第一个项目'}</button></>}

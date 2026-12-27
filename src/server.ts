@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import type { Agent, Run } from './model.ts'
+import { mountMail } from './mail.ts'
 import { mountBoard, sharedContext } from './board.ts'
 import { browse, projectRoot } from './project.ts'
 
@@ -119,6 +120,7 @@ app.use((req, res, next) => {
 })
 app.use(express.json())
 const board = mountBoard(app, db)
+const mail = mountMail(app, db, dir)
 app.get('/api/folders', (req, res) => {
   res.json(browse(String(req.query.path ?? '')))
 })

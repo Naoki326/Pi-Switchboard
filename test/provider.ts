@@ -8,9 +8,11 @@ import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
 
 const content = Type.Union([Type.String(), Type.Null(), Type.Array(Type.Object({ text: Type.Optional(Type.String()) }))])
-const toolCall = Type.Object({ id: Type.String(), function: Type.Object({ name: Type.String() }) })
+const tool = Type.Object({ name: Type.String() })
+const toolCall = Type.Object({ id: Type.String(), function: tool })
 const completion = Type.Object({
   model: Type.String(),
+  tools: Type.Optional(Type.Array(Type.Object({ function: tool }))),
   messages: Type.Array(Type.Object({
     role: Type.String(), content: Type.Optional(content),
     tool_calls: Type.Optional(Type.Array(toolCall)), tool_call_id: Type.Optional(Type.String()),
@@ -21,13 +23,24 @@ function text(value?: Static<typeof content>) {
   return typeof value === 'string' ? value : value?.map(part => part.text).join('') ?? ''
 }
 
-function reply({ model, messages }: Static<typeof completion>, res: ServerResponse, unknownTool: boolean) {
+function firstConsultant(messages: Static<typeof completion>['messages']) {
+  const system = messages.filter(m => m.role === 'system').map(m => text(m.content)).join('\n')
+  const members: unknown = JSON.parse(system.match(/^可咨询成员：(.+)$/m)?.[1] ?? '[]')
+  Value.Assert(Type.Array(Type.Object({ id: Type.Integer() })), members)
+  return members.at(0)
+}
+
+function reply({ model, messages, tools = [] }: Static<typeof completion>, res: ServerResponse, unknownTool: boolean) {
   const turn = messages.slice(messages.findLastIndex(m => m.role === 'user'))
-  const prompt = text(turn[0].content).replaceAll('\\', '/')
-  const file = prompt.match(/(?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.[a-zA-Z][\w-]*/g)?.at(-1)
+  const prompt = text(turn[0].content)
   const result = turn.findLast(m => m.role === 'tool')
-  const call = turn.flatMap(m => m.tool_calls ?? []).find(c => c.id === result?.tool_call_id)
-  const path = file ?? 'README.md'
+  const calls = turn.flatMap(m => m.tool_calls ?? [])
+  const lastTool = calls.find(c => c.id === result?.tool_call_id)?.function.name
+  const available = new Set(tools.map(t => t.function.name))
+  const basis = model === 'lead' ? prompt.match(/本次继续依据：(.*)/s)?.[1].trim() : undefined
+  const collaborate = model === 'lead' && basis === undefined && available.has('ask_human')
+  const consultant = collaborate && available.has('consult') && available.has('post_board')
+    ? firstConsultant(messages) : undefined
 
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
   const id = crypto.randomUUID()
@@ -41,15 +54,37 @@ function reply({ model, messages }: Static<typeof completion>, res: ServerRespon
     send({}, reason)
     res.end('data: [DONE]\n\n')
   }
-
-  if (call?.function.name !== 'read') {
-    const list = !file && !result
+  const invoke = (name: string, args: object) => {
     send({ role: 'assistant', tool_calls: [{
       index: 0, id: `call_${id}`, type: 'function',
-      function: { name: unknownTool ? 'missing_tool' : list ? 'ls' : 'read', arguments: JSON.stringify({ path: list ? '.' : path }) },
+      function: { name: unknownTool ? 'missing_tool' : name, arguments: JSON.stringify(args) },
     }] })
     finish('tool_calls')
-    return
+  }
+  const stop = (content: string) => {
+    send({ role: 'assistant', content })
+    finish('stop')
+  }
+
+  if (!tools.length) return stop(`模拟邮件回复：${prompt}`)
+  if (collaborate) {
+    if (lastTool === 'ask_human') return stop('已提出验收范围问题，等待人工答复。')
+    if (consultant) {
+      if (!result) return invoke('post_board', { text: '将核对 src/start.ts 中的源码调用次数和行号。' })
+      if (lastTool === 'consult') return invoke('post_board', { text: text(result?.content).split(/\r?\n/, 1)[0] })
+      if (!calls.some(c => c.function.name === 'consult')) {
+        return invoke('consult', { agentId: consultant.id, question: '请核对源码调用次数和行号，文件为 src/start.ts' })
+      }
+    }
+    return invoke('ask_human', { question: '是否仅以源码调用次数作为本次验收范围？' })
+  }
+
+  const file = basis !== undefined ? 'src/start.ts' :
+    prompt.replaceAll('\\', '/').match(/(?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.[a-zA-Z][\w-]*/g)?.at(-1)
+  const path = file ?? 'README.md'
+  if (lastTool !== 'read') {
+    if (!file && !result) return invoke('ls', { path: '.' })
+    return invoke('read', { path })
   }
 
   const lines = text(result?.content).trimEnd().split(/\r?\n/)
@@ -63,7 +98,8 @@ function reply({ model, messages }: Static<typeof completion>, res: ServerRespon
   })
   const facts = Array.from(points, ([name, positions]) =>
     `\`${name}()\` 在源码中被 await 调用 ${positions.length} 次，位于第 ${positions.join('、')} 行。`).join('\n')
-  send({ role: 'assistant', content: `${facts || lines.find(line => line && !line.startsWith('#')) || path}\n\n` })
+  const citation = basis === undefined ? '' : `依据人工答复「${basis}」继续核对。\n\n`
+  send({ role: 'assistant', content: `${citation}${facts || lines.find(line => line && !line.startsWith('#')) || path}\n\n` })
   const timer = setTimeout(() => {
     send({ content: `**模拟摘录** · \`${path}\` · 仅按文本统计，未运行代码。\n\n` +
       '```\n' + lines.slice(0, 8).join('\n') + '\n```' })
@@ -133,7 +169,7 @@ export async function simulator(dir: string, unknownTool = false) {
     const { port } = server.address() as AddressInfo
     const lab = {
       api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'lab-test-key',
-      models: [{ id: 'scout' }, { id: 'review' }],
+      models: [{ id: 'scout' }, { id: 'review' }, { id: 'lead' }],
     }
     writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
     return { agentDir, project, second, close }
