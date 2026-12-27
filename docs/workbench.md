@@ -1,5 +1,7 @@
 # P1 产品化 · 直接管理工作
 
+这里限定 P1 的验收范围。产品整体按[协作模型](collaboration.md)理解。多位成员各自执行调查，或由人改派补充，都不能作为已实现黑板、邮件或事件唤醒的证据。
+
 用户离开再回来，不翻会话也能找到最需要介入的工作，知道谁在执行、读过什么、交付物是否符合要求，并决定中止、要求补充或验收。
 
 [规格 #6](https://github.com/Naoki326/Pi-Switchboard/issues/6) 下的 [#7](https://github.com/Naoki326/Pi-Switchboard/issues/7)、[#8](https://github.com/Naoki326/Pi-Switchboard/issues/8)、[#9](https://github.com/Naoki326/Pi-Switchboard/issues/9)、[#10](https://github.com/Naoki326/Pi-Switchboard/issues/10) 依次依赖前一票。原型保存在本地分支 `prototype/p1-queue`。采用行动队列和详情并排的布局，切换任务时保留项目和筛选条件。
