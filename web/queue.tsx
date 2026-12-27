@@ -9,6 +9,8 @@ const activeRun = (task: Task) => task.runs.find(r => r.status === 'running')
 const groups = ['待我处理', '执行中', '待委派', '已验收']
 const rank = { 高: 0, 普通: 1, 低: 2 }
 const phases = {
+  waiting: { group: 0, label: '等你答复', icon: AlertCircle },
+  paused: { group: 0, label: '待继续', icon: CircleDashed },
   review: { group: 0, label: '待验收', icon: ClipboardCheck },
   follow: { group: 0, label: '待跟进', icon: AlertCircle },
   live: { group: 1, label: '执行中', icon: CirclePlay },
@@ -18,6 +20,8 @@ const phases = {
 function phase(task: Task) {
   if (activeRun(task)) return 'live'
   if (task.acceptedAt) return 'accepted'
+  if (task.board.some(e => e.kind === 'question' && !e.answer)) return 'waiting'
+  if (task.board.some(e => e.kind === 'question' && !e.continuationId)) return 'paused'
   if (!task.runs.length) return 'draft'
   return task.runs[0].status === 'succeeded' && task.runs[0].agentId ? 'review' : 'follow'
 }
@@ -36,7 +40,7 @@ function Row({ task, desk }: { task: Task; desk: Desk }) {
   const run = activeRun(task) ?? task.runs.find(r => r.id === task.acceptedRunId) ?? task.runs[0]
   const project = desk.projects.find(p => p.id === task.projectId)
   const executor = run?.executor ?? desk.agents.find(a => a.id === task.agentId)?.name
-  let progress = ''
+  let progress = task.board.find(e => e.kind === 'question' && !e.continuationId)?.text ?? ''
   if (run?.status === 'running') progress = run.lastActivity || (run.sessionId ? '等待模型响应' : '准备会话')
   if (phase(task) === 'follow') {
     progress = run.agentId ? states[run.status] + ' · ' + (run.error || run.lastActivity || '检查后重新委派') : '旧版模拟样本'
@@ -74,7 +78,8 @@ export function Queue({ desk, list, base, selected, mobile, children }: QueuePro
     if (!match) return true
     const project = desk.projects.find(p => p.id === task.projectId)
     const planned = desk.agents.find(a => a.id === task.agentId)
-    return [task.goal, code(task.id), project?.name, planned?.name, ...task.runs.map(r => r.executor)]
+    return [task.goal, code(task.id), project?.name, planned?.name, ...task.board.map(e => e.text),
+      ...task.consultations.map(m => m.toName), ...task.runs.map(r => r.executor)]
       .some(value => value?.toLowerCase().includes(match))
   })
   const sections = groups.map((_, i) => visible.filter(t => phases[phase(t)].group === i).sort(priority))

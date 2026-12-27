@@ -5,6 +5,7 @@ import type { Agent, Desk, Project, Task } from '../src/model.ts'
 import { api, EditorDialog, type Editor } from './forms.tsx'
 import './app.css'
 import { History, states, time } from './history.tsx'
+import { Studio } from './studio.tsx'
 import { Mailbox } from './mail.tsx'
 import { Queue, code, Status } from './queue.tsx'
 import './mobile.css'
@@ -23,7 +24,7 @@ function Avatar({ agent }: { agent: Pick<Agent, 'id' | 'name'> }) {
 
 function App() {
   const [desk, setDesk] = useState<Desk>()
-  const [[view, key, selected], navigate] = useState(route)
+  const [[view, key, selected, projectRun], navigate] = useState(route)
   const [editor, edit] = useState<Editor>()
   const [offline, setOffline] = useState(false)
   const [error, setError] = useState('')
@@ -54,24 +55,26 @@ function App() {
   if (!desk) return <div className="empty">{offline ? '本地服务未连接，正在重试…' : '正在载入工作区…'}</div>
   const { projects, tasks, agents } = desk
   const project = view === 'project' ? projects.find(p => p.id === Number(key)) : undefined
+  const home = !view || view === 'home'
   const team = view === 'agents'
   const mail = view === 'mail'
   const archived = view === 'archive'
   const list = tasks.filter(t => !!t.archivedAt === archived && (!project || t.projectId === project.id))
   const live = tasks.flatMap(t => t.runs.filter(r => r.status === 'running'))
-  const [taskId, runId] = project ? [selected, undefined] : [key, selected]
+  const [taskId, runId] = project ? [selected, projectRun] : [key, selected]
   const base = project ? `project/${project.id}` : archived ? 'archive' : 'desk'
   const newAgent = () => edit({ kind: 'agent' })
   const newProject = () => edit({ kind: 'project' })
   const newTask = () => edit({ kind: 'task' })
   const agent = agents.find(a => a.id === Number(key)) ?? (mobile ? undefined : agents[0])
-  const detail = mobile && (team ? !!agent : list.some(t => t.id === Number(taskId)))
+  const detail = mobile && !home && !mail && (team ? !!agent : list.some(t => t.id === Number(taskId)))
   const sidebar = <aside>
       {mobile && <button className="dismiss" aria-label="关闭导航"><X/></button>}
-      <a className="brand" href="#desk"><span><Layers3/></span>Pi Switchboard</a>
+      <a className="brand" href="#home"><span><Layers3/></span>Pi Switchboard</a>
       <button className="primary create" onClick={newTask}><Plus/>新建任务</button>
       <nav>
-        <a className={!team && !mail && base === 'desk' ? 'on' : ''} href="#desk"><Inbox/>工作台 <small>{tasks.filter(t => !t.archivedAt && !t.acceptedAt).length}</small></a>
+        <a className={home ? 'on' : ''} href="#home"><Radio/>团队现场</a>
+        <a className={!home && !team && !mail && base === 'desk' ? 'on' : ''} href="#desk"><Inbox/>工作台 <small>{tasks.filter(t => !t.archivedAt && !t.acceptedAt).length}</small></a>
         <a className={mail ? 'on' : ''} href="#mail"><Mail/>信箱</a>
         <a className={team ? 'on' : ''} href="#agents"><UsersRound/>Agent 团队<small>{agents.length}</small></a>
         <a className={archived ? 'on' : ''} href="#archive"><Archive/>归档</a>
@@ -87,7 +90,7 @@ function App() {
       {!agents.length && <button onClick={newAgent}><Bot/>配置 Agent</button>}
       <div className="connection"><Radio/>{offline ? '连接中断' : '本地服务已连接'}</div>
     </aside>
-  return <div className={'shell' + (mobile ? ' mobile' : collapsed ? ' folded' : '')}>
+  return <div className={'shell' + (home ? ' at-home' : '') + (mobile ? ' mobile' : collapsed ? ' folded' : '')}>
     {mobile ? <dialog className="drawer" aria-label="导航" ref={drawer} onClick={e => {
       if (e.target === e.currentTarget || (e.target instanceof Element && e.target.closest('a,button'))) e.currentTarget.close()
     }}>{sidebar}</dialog> : sidebar}
@@ -97,7 +100,7 @@ function App() {
           mobile ? <button aria-label="打开导航" onClick={() => drawer.current?.showModal()}><Menu/></button> :
             <button aria-label="切换侧栏" onClick={() => fold(!collapsed)}><PanelLeft/></button>}
         <strong className="cut">{detail ? (team ? '成员详情' : '任务详情') :
-          mail ? '信箱' : team ? 'Agent 团队' : archived ? '归档' : mobile && project ? project.name : '工作台'}</strong>
+          home ? '团队现场' : mail ? '信箱' : team ? 'Agent 团队' : archived ? '归档' : mobile && project ? project.name : '工作台'}</strong>
         {!mobile && project && <><ChevronRight/><span className="cut" title={project.path}>{project.name}</span></>}
         <div className="line end summary">
           {desk.lab && <span className="lab">{mobile ? '模拟' : '隔离测试 · 模拟模型'}</span>}
@@ -109,7 +112,8 @@ function App() {
       </header>
       {offline && <div role="alert">与本地服务失去连接，正在重连。当前显示上一次同步的内容。</div>}
       {error && <div role="alert">{error}</div>}
-      {mail ? <Mailbox desk={desk}/> : team ? <Team desk={desk} agent={agent} edit={edit}/> : !list.length ?
+      {home ? <Studio desk={desk} selected={Number(key)} newTask={newTask} newAgent={newAgent} newProject={newProject}/> :
+        mail ? <Mailbox key={key} desk={desk} initialId={Number(key) || undefined}/> : team ? <Team desk={desk} agent={agent} edit={edit}/> : !list.length ?
         <div className="empty"><Inbox/><h2>{archived ? '还没有归档任务' : project ? '在这个项目中开始工作' : '第一项工作，准备交给谁？'}</h2>
           {!archived && <><p>{project?.path || '选择本地项目，记录调查目标和验收要求。建档不会启动模型。'}</p>
             <button className="primary" onClick={projects.length ? newTask : newProject}><Plus/>{projects.length ? '创建第一项任务' : '添加第一个项目'}</button></>}
@@ -127,7 +131,7 @@ function App() {
             <div className="line meta"><Status task={current}/>负责人 <strong>{current.owner}</strong><span>优先级　{current.priority}</span>
               <span>创建于 {time(current.createdAt)}</span></div>
             <Brief task={current} project={projects.find(p => p.id === current.projectId)}/>
-            <History key={runId} initialRun={runId} task={current} projects={projects} agents={agents} newAgent={newAgent} refresh={refresh}/>
+            <History key={runId} initialRun={runId} openRun={id => go(`${base}/${current.id}/${id}`)} task={current} projects={projects} agents={agents} newAgent={newAgent} refresh={refresh}/>
           </article>}
         </Queue>}
     </main>

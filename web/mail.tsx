@@ -13,9 +13,9 @@ const states = {
 
 type Editor = { kind: 'compose'; prior?: Mail } | { kind: 'excerpt'; mail: Mail }
 
-export function Mailbox({ desk }: { desk: Desk }) {
+export function Mailbox({ desk, initialId }: { desk: Desk; initialId?: number }) {
   const [letters, setLetters] = useState<Mail[]>([])
-  const [chosen, select] = useState<number>()
+  const [chosen, select] = useState(initialId)
   const [recipient, filter] = useState('')
   const [editor, edit] = useState<Editor>()
   const [error, setError] = useState('')
