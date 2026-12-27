@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+2026-12-27T17:58:56Z	规格	按可验收行为拆成四票	先验证建档无调用，再检验委派、中止和验收	https://github.com/Naoki326/Pi-Switchboard/issues/1	已核对 #2 到 #5 的原生依赖
