@@ -1,10 +1,30 @@
 # Pi Switchboard
 
-**P0 技术验证已完成，产品尚未实现。** 一个独立的 Web 工作台，让你把一件事交给一个或多个 Pi Agent，离开后再回来，能看清谁在负责、做到哪里、什么需要你决定，以及如何接手。
+Pi Switchboard 是独立的 Web 工作台。P1 已支持创建任务、委派只读调查、查看进展和证据、中止、补充、验收与归档。执行使用真实 Pi SDK 和进程内模拟模型，暂不接入真实模型。
 
 [领域词表](GLOSSARY.md) · [架构与接入依据](docs/architecture.md) · [实施顺序与验收](docs/roadmap.md) · [P0 实验与证据](experiments/p0/README.md)
 
-## 一次完整使用
+## 启动 P1
+
+使用 Node.js 25.9.0 和 npm。在项目根目录的 Git Bash 中执行：
+
+```bash
+unset NODE_OPTIONS
+export npm_config_script_shell='C:/Program Files/Git/bin/bash.exe'
+npm ci --ignore-scripts
+npm run build
+npm start
+```
+
+打开 [http://127.0.0.1:4317](http://127.0.0.1:4317)。点击**新建任务**，填写「比较两种导出方案」。点击**委派调查**，等待 Architect 返回 CSV 与 JSON 的对比。展开证据查看实际序列化样本。点击**补充调查**，要求核对换行、引号和空值。检查两次结果后点击**验收任务**。归档后可从左侧**归档**找回。
+
+已有依赖和构建时，运行 `env -u NODE_OPTIONS node src/server.ts` 即可。用 `PORT` 和 `SWITCHBOARD_DIR` 指定端口和数据目录。默认数据保存在项目的 `.switchboard/`。同一目录只运行一个后端。按 Ctrl+C 退出，未结束的执行会在下次启动时标为中断。
+
+**模拟范围。** 可记录任意目标。模拟模型固定调查本地导出样本，补充时固定检查上述边界情况。它不会分析任意项目或按自然语言自由推理。无需 GitHub、模型凭据或 pi-web。
+
+[P1 规格](docs/p1.md) · [验收截图与复跑](docs/evidence/p1/README.md) · [决策记录](docs/decisions.tsv)
+
+## 产品愿景示例（含后续阶段）
 
 以“为 pi-trail 选定一种数据导出方案”为假设场景，不代表已有开发需求。
 
