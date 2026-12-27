@@ -1,5 +1,7 @@
 # P1 验收记录
 
+本页对应旧版本 `78b94ad`。当前版本的复跑命令、场景与截图见 [产品化验收](../workbench/README.md)。
+
 [规格 #1](https://github.com/Naoki326/Pi-Switchboard/issues/1) · [本地规格](../../p1.md) · [架构取舍](../../architecture.md) · [决策记录](../../decisions.tsv)
 
 场景是「比较两种导出方案」。实测使用 Windows、Node.js 25.9.0、Pi SDK 1.11.0 和 Chrome。后端通过 Pi 的 `fauxProvider` 返回脚本化内容，不连接模型服务。测试不需要 GitHub、pi-web 或真实会话。
