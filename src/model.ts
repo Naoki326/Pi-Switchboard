@@ -38,6 +38,15 @@ export interface BoardEntry {
 
 export interface Task {
   board: BoardEntry[]
+  consultations: {
+    id: number
+    runId: string
+    fromName: string
+    agentId: number
+    toName: string
+    status: RunSummary['status'] | 'queued'
+    createdAt: string
+  }[]
   projectId: number | null
   agentId: number | null
   context: string
