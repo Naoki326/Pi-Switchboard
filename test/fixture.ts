@@ -42,8 +42,8 @@ export async function waitRun(app: Awaited<ReturnType<typeof serve>>, id: string
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-'))) {
-  const lab = await simulator(dir)
+export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-')), options?: { unknownTool: boolean }) {
+  const lab = await simulator(dir, options?.unknownTool)
   const app = await serve(dir, lab.agentDir, true).catch(async error => {
     await lab.close()
     throw error

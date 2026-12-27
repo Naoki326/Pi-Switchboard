@@ -41,7 +41,7 @@ export interface Task {
 
 export interface Activity {
   id: number
-  tool: 'ls' | 'read' | 'grep' | 'note'
+  tool: string
   path: string
   detail: string
   result: string

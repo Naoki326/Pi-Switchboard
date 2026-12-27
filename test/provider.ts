@@ -21,7 +21,7 @@ function text(value?: Static<typeof content>) {
   return typeof value === 'string' ? value : value?.map(part => part.text).join('') ?? ''
 }
 
-function reply({ model, messages }: Static<typeof completion>, res: ServerResponse) {
+function reply({ model, messages }: Static<typeof completion>, res: ServerResponse, unknownTool: boolean) {
   const turn = messages.slice(messages.findLastIndex(m => m.role === 'user'))
   const prompt = text(turn[0].content).replaceAll('\\', '/')
   const file = prompt.match(/(?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.[a-zA-Z][\w-]*/g)?.at(-1)
@@ -46,7 +46,7 @@ function reply({ model, messages }: Static<typeof completion>, res: ServerRespon
     const list = !file && !result
     send({ role: 'assistant', tool_calls: [{
       index: 0, id: `call_${id}`, type: 'function',
-      function: { name: list ? 'ls' : 'read', arguments: JSON.stringify({ path: list ? '.' : path }) },
+      function: { name: unknownTool ? 'missing_tool' : list ? 'ls' : 'read', arguments: JSON.stringify({ path: list ? '.' : path }) },
     }] })
     finish('tool_calls')
     return
@@ -80,7 +80,7 @@ function sample(dir: string, readme: string, source: string) {
   }
 }
 
-export async function simulator(dir: string) {
+export async function simulator(dir: string, unknownTool = false) {
   const agentDir = join(dir, 'pi-config')
   const project = join(dir, '订单看板')
   const second = join(dir, '库存查询')
@@ -113,7 +113,8 @@ export async function simulator(dir: string) {
       const body = await json(req)
       appendFileSync(log, JSON.stringify(body) + '\n')
       Value.Assert(completion, body)
-      reply(body, res)
+      reply(body, res, unknownTool)
+      unknownTool = false
     } catch (error) {
       res.writeHead(400).end(String(error))
     }

@@ -49,11 +49,16 @@ export async function investigate({ db, dir, id, prompt, agent, cwd, signal }: I
     const unsubscribe = session.subscribe(event => {
       if (event.type === 'agent_start' && signal.aborted) abort()
       if (event.type === 'tool_execution_start') {
-        const { path, pattern, offset, limit } = event.args
-        const detail = pattern ?? (offset || limit ? `第 ${offset ?? 1} 行起${limit ? '，最多 ' + limit + ' 行' : ''}` : '')
+        const args = event.args ?? {}
+        const path = typeof args.path === 'string' ? args.path : ''
+        const offset = Number.isInteger(args.offset) ? args.offset : undefined
+        const limit = Number.isInteger(args.limit) ? args.limit : undefined
+        const detail = typeof args.pattern === 'string' ? args.pattern :
+          offset || limit ? `第 ${offset ?? 1} 行起${limit ? '，最多 ' + limit + ' 行' : ''}` : ''
         const row = begin.run(id, event.toolName, path, detail, now())
         calls.set(event.toolCallId, row.lastInsertRowid)
-        const label = event.toolName === 'ls' ? '列目录' : event.toolName === 'grep' ? '搜索' : '读取'
+        const label = event.toolName === 'ls' ? '列目录' : event.toolName === 'grep' ? '搜索' :
+          event.toolName === 'read' ? '读取' : event.toolName
         last.run(`${label} ${path}`, id)
       }
       if (event.type === 'tool_execution_end') {

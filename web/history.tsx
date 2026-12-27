@@ -8,7 +8,10 @@ import './history.css'
 
 export const time = (date: string) => new Date(date).toLocaleString('zh-CN', { hour12: false })
 export const states = { running: '执行中', succeeded: '执行成功', failed: '执行失败', stopped: '已停止', interrupted: '已中断' }
-const tools = { ls: ['列出目录', FolderOpen], read: ['读取文件', BookOpen], grep: ['搜索文本', Search], note: ['阶段说明', MessageSquareText] } as const
+const tools = new Map<string, [string, typeof Pulse]>([
+  ['ls', ['列出目录', FolderOpen]], ['read', ['读取文件', BookOpen]],
+  ['grep', ['搜索文本', Search]], ['note', ['阶段说明', MessageSquareText]],
+])
 
 export function elapsed(run: RunSummary) {
   const seconds = Math.max(0, Math.floor(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000))
@@ -31,6 +34,7 @@ export function History({ task, agents, projects, newAgent, refresh, initialRun 
   const [dialog, show] = useState<'more' | 'accept'>()
   const [question, ask] = useState('')
   const success = run?.status === 'succeeded'
+  const report = useReport(run)
   const attempt = runs.length - runs.indexOf(run)
   const source = runs.findIndex(r => r.id === run?.sourceRunId)
   const canDelegate = !task.acceptedAt && task.projectId && !runs.some(r => r.status === 'running')
@@ -51,7 +55,8 @@ export function History({ task, agents, projects, newAgent, refresh, initialRun 
   }
   function dispatch() {
     request.current ||= crypto.randomUUID()
-    const followUp = dialog === 'more' ? { question, sourceRunId: run.id } : {}
+    const followUp = dialog === 'more' ? { question, sourceRunId: run.id } :
+      run?.sourceRunId ? { question: run.question, sourceRunId: run.sourceRunId } : {}
     void submit(`/tasks/${task.id}/runs`, { requestId: request.current, agentId: executor, ...followUp }, id => {
       request.current = ''; select(id); show(undefined); ask('')
     })
@@ -78,7 +83,7 @@ export function History({ task, agents, projects, newAgent, refresh, initialRun 
     {canDelegate && (!success || !run.agentId) && <div className="dispatch">
       {agents.length ? <>
         <div className="line">{picker}
-          <button className="primary" disabled={!agent || busy} onClick={dispatch}><Send/>{run ? '再次委派' : '委派调查'}</button></div>
+          <button className="primary" disabled={!agent || busy} onClick={dispatch}><Send/>{run?.sourceRunId ? '重新补充' : run ? '再次委派' : '委派调查'}</button></div>
         {scope}
       </> : <><h3>还没有执行者</h3><p>先为调查指定一位有职责和模型的 Agent。</p>
         <button onClick={newAgent} className="outline"><UserPlus/>添加 Agent</button></>}
@@ -94,7 +99,7 @@ export function History({ task, agents, projects, newAgent, refresh, initialRun 
         }}>
           {runs.map((r, i) => <option key={r.id} value={r.id}>第 {runs.length - i} 次{r.question ? '补充' : '调查'}{r.id !== run.id && ' · ' + r.executor + ' · ' + states[r.status]}</option>)}
         </select>
-        {canDelegate && success && run.agentId && <div className="line end">
+        {canDelegate && success && run.agentId && report.data && <div className="line end">
           <button className="outline" onClick={() => { select(run.id); choose(run.agentId); show('more') }}><MessageSquarePlus/>要求补充</button>
           <button className="primary" onClick={() => { select(run.id); show('accept') }}><Check/>验收任务</button>
         </div>}
@@ -111,7 +116,9 @@ export function History({ task, agents, projects, newAgent, refresh, initialRun 
       {run.error && <div role="alert">{run.error}</div>}
       {run.status === 'interrupted' && <p className="notice">服务退出，调查已中断。已有记录保留，未自动重试。</p>}
       {run.question && <p className="notice">{source >= 0 && `基于第 ${runs.length - source} 次成果 · `}补充要求　{run.question}</p>}
-      <Report key={run.id} run={run}/>
+      {report.error ? <div className="line" role="alert">报告加载失败，请重新获取执行记录。
+        <button className="outline end" onClick={report.reload}>重新加载</button>
+      </div> : report.data ? <Report key={run.id} run={run} data={report.data}/> : <small>正在加载执行记录…</small>}
     </section>}
     {dialog && <Modal title={dialog === 'more' ? '要求补充' : '验收任务'} close={close}>
       <form onSubmit={e => {
@@ -139,41 +146,55 @@ export function History({ task, agents, projects, newAgent, refresh, initialRun 
   </>
 }
 
-function Report({ run }: { run: RunSummary }) {
-  const [data, setData] = useState<{ events: Activity[]; output: string; evidence: string; available: boolean }>()
-  const events = data?.events
-  const [error, setError] = useState(false)
-  const live = run.status === 'running'
+type ReportData = { events: Activity[]; output: string; evidence: string; available: boolean }
+
+function useReport(run?: RunSummary) {
+  const [retry, setRetry] = useState(0)
+  const [result, setResult] = useState<{ key: string; data?: ReportData }>()
+  const id = run?.id
+  const live = run?.status === 'running'
+  const key = `${id}:${live}:${retry}`
   useEffect(() => {
+    if (!id) return
     let active = true
     let timer: ReturnType<typeof setTimeout>
     async function load() {
       try {
-        const report = await api(`/runs/${run.id}/report`)
-        if (active) { setData(report); setError(false) }
-      } catch { if (active) setError(true) }
+        const data = await api(`/runs/${id}/report`)
+        if (active) setResult({ key, data })
+      } catch { if (active) setResult({ key }) }
       if (active && live) timer = setTimeout(load, 850)
     }
     void load()
     return () => { active = false; clearTimeout(timer) }
-  }, [run.id, live])
+  }, [id, key, live])
+  return {
+    data: result?.key === key ? result.data : undefined,
+    error: result?.key === key && !result.data,
+    reload: () => setRetry(n => n + 1),
+  }
+}
+
+function Report({ run, data }: { run: RunSummary; data: ReportData }) {
+  const { events } = data
+  const live = run.status === 'running'
   const report = <>
     <div className="section-title line"><FileText/>{run.status === 'succeeded' ? '调查成果' : '阶段输出'}</div>
-    <div className="report">{data?.output ? <Markdown remarkPlugins={[remarkGfm]} skipHtml
+    <div className="report">{data.output ? <Markdown remarkPlugins={[remarkGfm]} skipHtml
       components={{ img: ({ alt }) => <span>{alt}</span>, a: ({ children }) => <span>{children}</span> }}>
       {data.output}
-    </Markdown> : !data ? '加载成果…' : live ? '等待输出…' : '没有返回文本'}</div>
+    </Markdown> : live ? '等待输出…' : '没有返回文本'}</div>
   </>
-  const reads = new Set(events?.filter(e => e.tool === 'read' && !e.failed && e.endedAt).map(e => e.path))
+  const reads = new Set(events.filter(e => e.tool === 'read' && !e.failed && e.endedAt).map(e => e.path))
   return <>
     {!live && report}
-    <div className="section-title line"><Pulse/>执行活动 <small>{events?.length}</small>
+    <div className="section-title line"><Pulse/>执行活动 <small>{events.length}</small>
       {!!reads.size && <small className="end">已读取 {reads.size} 个文件 · 展开核对原文</small>}
     </div>
-    {error ? <div role="alert">无法读取本次执行活动</div> : !events ? <small>载入中…</small> : !events.length ?
+    {!events.length ?
       <p className="quiet">{live ? run.sessionId ? '已启动 Pi 会话，等待模型响应…' : '正在准备私有会话…' : '没有工具调用记录'}</p> :
       <div className="timeline">{events.map(event => {
-        const [label, Icon] = tools[event.tool]
+        const [label, Icon] = tools.get(event.tool) ?? [event.tool, Pulse]
         const failed = !!event.failed
         return <details key={event.id}>
           <summary><time>{time(event.startedAt).split(' ').pop()}</time><Icon/><span>{label}</span>
@@ -184,13 +205,13 @@ function Report({ run }: { run: RunSummary }) {
         </details>
       })}</div>}
     {live && report}
-    {data?.evidence && <details><summary>旧版模拟证据</summary><pre>{data.evidence}</pre></details>}
+    {data.evidence && <details><summary>旧版模拟证据</summary><pre>{data.evidence}</pre></details>}
     <details className="session"><summary>执行环境与私有会话</summary><dl>
       <dt>执行职责</dt><dd>{run.role || '旧版模拟调查'}</dd>
       <dt>目录</dt><dd>{run.cwd || '旧版样本'}</dd>
       <dt>开始</dt><dd>{time(run.startedAt)}</dd>
       {run.endedAt && <><dt>结束</dt><dd>{time(run.endedAt)}</dd></>}
-      <dt>Run</dt><dd className="mono">{run.id}</dd><dt>Session</dt><dd>{data?.available ? '私有文件已保存' : '会话文件暂不可用'}<br/>{run.sessionId}</dd>
+      <dt>Run</dt><dd className="mono">{run.id}</dd><dt>Session</dt><dd>{data.available ? '私有文件已保存' : '会话文件暂不可用'}<br/>{run.sessionId}</dd>
     </dl></details>
   </>
 }

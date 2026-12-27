@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { calls, launch, waitRun } from './fixture.ts'
+import { calls, launch, waitRun, prepare } from './fixture.ts'
 import { populate } from './scenario.ts'
 
 test('多项目工作台：筛选、查看负载、定向中止、转给其他成员补充和验收', async t => {
@@ -121,5 +121,49 @@ test('多项目工作台：筛选、查看负载、定向中止、转给其他�
   assert.equal(calls(app.dir).length, 5)
   assert.ok(calls(app.dir).at(-1)?.input.includes(question))
   assert.equal(await page.locator('a[href*="session="]').count(), 0)
+  assert.deepEqual(errors, [])
+})
+
+test('未知工具保留错误，最终报告没加载不能误验，重派补充保留原成果', async t => {
+  const app = await launch(undefined, { unknownTool: true })
+  t.after(app.close)
+  const config = await prepare(app)
+  await app.request('/tasks', { ...config, goal: '检查 src/start.ts' })
+  const first = await app.request('/tasks/1/runs', { requestId: 'one', agentId: config.agentId })
+  const original = await waitRun(app, first.id, run => run.status === 'succeeded')
+  const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(6000)
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(app.url)
+  await page.locator('.timeline').getByText(/missing_tool/).first().waitFor()
+  await page.locator('.timeline').getByText('失败', { exact: true }).waitFor()
+  await click('要求补充')
+  const question = '核对 README.md'
+  await page.getByLabel('补充要求').fill(question)
+  await click('提交补充调查')
+  await page.locator('.pill.running').waitFor()
+  await click('中止本次执行')
+  await page.locator('.pill.stopped').waitFor()
+  await click('重新补充')
+  await page.locator('.pill.running').waitFor()
+  await page.route('**/report', route => route.fulfill({ status: 503, body: 'offline' }))
+  await page.locator('.pill.succeeded').waitFor()
+  await page.getByText(/报告加载失败/).waitFor()
+  assert.equal(await page.getByRole('button', { name: '验收任务' }).count(), 0)
+  assert.equal(await page.locator('.report').count(), 0)
+  await page.unroute('**/report')
+  await click('重新加载')
+  await page.locator('.report pre').filter({ hasText: /订单看板/ }).waitFor()
+  const [task] = await app.request('/tasks')
+  assert.equal(task.runs[0].sourceRunId, first.id)
+  assert.equal(task.runs[0].question, question)
+  assert.ok(calls(app.dir).at(-1)?.input.includes(original.output))
+  await click('验收任务')
+  await click('确认验收')
+  await page.locator('.verdict').waitFor()
   assert.deepEqual(errors, [])
 })
