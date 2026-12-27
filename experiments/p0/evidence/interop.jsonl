@@ -1,0 +1,73 @@
+{"versions":{"node":"v25.9.0","web":"0.25.0","sdk":"1.11.0","build":"RcNI1IftXDq3C9qZrLDdl"},"root":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-3jcd1q","cwd":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-3jcd1q\\work","web":"C:\\Users\\Naoki\\AppData\\Roaming\\npm\\node_modules\\@agegr\\pi-web"}
+{"pid":28628,"phase":"web","origin":"http://127.0.0.1:60265","sessions":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-3jcd1q\\agent\\sessions","writable":false}
+{"chromium":"151.0.7922.10"}
+{"mock":["Private"]}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-81fa-74ac-a83d-a3753bd50bc3","runId":"Private","delta":"replyPrivate"}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-81fa-74ac-a83d-a3753bd50bc3","runId":"Private","delta":"Done"}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-81fa-74ac-a83d-a3753bd50bc3","runId":"Private","stop":"stop"}
+{"pid":58568,"phase":"empty","id":"01a2b891-82cd-74ac-a83d-a377e550437d","file":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-3jcd1q\\agent\\sessions\\--C--Users-Naoki-AppData-Local-Temp-switchboard-p0-3jcd1q-work--\\2026-12-27T17-34-33-677Z_01a2b891-82cd-74ac-a83d-a377e550437d.jsonl","privateRef":{"id":"01a2b891-81fa-74ac-a83d-a3753bd50bc3","file":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-3jcd1q\\work\\private\\2026-12-27T17-34-33-466Z_01a2b891-81fa-74ac-a83d-a3753bd50bc3.jsonl"}}
+{"phase":"private","exists":true,"listed":false,"forceListed":false,"running":false,"runtime":false,"detail":404,"visible":[],"disk":[{"role":"user","text":"Private"},{"role":"assistant","text":"replyPrivateDone","stop":"stop"}]}
+{"phase":"empty","exists":false,"listed":false,"forceListed":false,"running":false,"runtime":false,"detail":404,"visible":[],"disk":[]}
+{"mock":["One"]}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-82cd-74ac-a83d-a377e550437d","runId":"One","delta":"replyOne"}
+{"pid":58568,"phase":"One-delta"}
+{"phase":"first stream","exists":true,"listed":false,"forceListed":true,"running":false,"runtime":false,"detail":200,"visible":["One"],"disk":[{"role":"user","text":"One"}]}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-82cd-74ac-a83d-a377e550437d","runId":"One","delta":"Done"}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-82cd-74ac-a83d-a377e550437d","runId":"One","stop":"stop"}
+{"pid":58568,"phase":"One-end"}
+{"phase":"first complete","exists":true,"listed":true,"forceListed":true,"running":false,"runtime":false,"detail":200,"visible":["One","replyOneDone"],"disk":[{"role":"user","text":"One"},{"role":"assistant","text":"replyOneDone","stop":"stop"}]}
+{"method":"POST","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/lease","status":200}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d?deferThinking=1&deferMedia=1&deferUploads=1&tree=summary&force=1","status":200,"rebuilt":false}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/events?holder=my64omtv-quq23er0&outputDeltas=1","status":200}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d/state","status":200}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d?systemPrompt=0","status":200}
+{"pollRunning":false}
+{"phase":"already open","url":"http://127.0.0.1:60265/?session=01a2b891-82cd-74ac-a83d-a377e550437d","text":"Pi Web\n新建\nwork\nOne\n刚刚\n打开其他项目…\n文件\n~\\work\nprivate\n模型\n技能\n设置\n受限模式\n完整历史\n生成标题\nAgents\n系统\n工具\n0% / 128k\n\nOne\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyOneDone\n\n耗时 0s\n复制\n01:34\n发送\necho\noff\nconfigured\n压缩\n没有打开的文件"}
+{"mock":["One","replyOneDone","Two"]}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-82cd-74ac-a83d-a377e550437d","runId":"Two","delta":"replyTwo"}
+{"pid":58568,"phase":"Two-delta"}
+{"pollRunning":false}
+{"phase":"second stream","exists":true,"listed":true,"forceListed":true,"running":false,"runtime":true,"streaming":false,"detail":200,"visible":["One","replyOneDone"],"disk":[{"role":"user","text":"One"},{"role":"assistant","text":"replyOneDone","stop":"stop"},{"role":"user","text":"Two"}]}
+{"phase":"open during stream","url":"http://127.0.0.1:60265/?session=01a2b891-82cd-74ac-a83d-a377e550437d","text":"Pi Web\n新建\nwork\nOne\n刚刚\n打开其他项目…\n文件\n~\\work\nprivate\n模型\n技能\n设置\n受限模式\n完整历史\n生成标题\nAgents\n系统\n工具\n0% / 128k\n\nOne\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyOneDone\n\n耗时 0s\n复制\n01:34\n发送\necho\noff\nconfigured\n压缩\n没有打开的文件"}
+{"method":"POST","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/lease","status":200}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d?deferThinking=1&deferMedia=1&deferUploads=1&tree=summary&force=1","status":200,"rebuilt":true}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d/state","status":200}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/events?holder=my64oqsv-xsnwr990&outputDeltas=1","status":200}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d?systemPrompt=0","status":200}
+{"pollRunning":false}
+{"phase":"reload during stream","url":"http://127.0.0.1:60265/?session=01a2b891-82cd-74ac-a83d-a377e550437d","text":"Pi Web\n新建\nwork\nOne\n刚刚\n打开其他项目…\n文件\n~\\work\nprivate\n模型\n技能\n设置\n受限模式\n完整历史\n生成标题\nAgents\n系统\n工具\n0% / 128k\n\nOne\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyOneDone\n\n耗时 0s\n复制\n01:34\n\nTwo\n\n复制\n从此处编辑\n新会话\n01:34\n发送\necho\noff\nconfigured\n压缩\n没有打开的文件"}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-82cd-74ac-a83d-a377e550437d","runId":"Two","delta":"Done"}
+{"pid":58568,"agentId":"Architect","sessionId":"01a2b891-82cd-74ac-a83d-a377e550437d","runId":"Two","stop":"stop"}
+{"pid":58568,"phase":"Two-end"}
+{"pollRunning":false}
+{"phase":"second complete","exists":true,"listed":true,"forceListed":true,"running":false,"runtime":true,"streaming":false,"detail":200,"visible":["One","replyOneDone","Two"],"disk":[{"role":"user","text":"One"},{"role":"assistant","text":"replyOneDone","stop":"stop"},{"role":"user","text":"Two"},{"role":"assistant","text":"replyTwoDone","stop":"stop"}]}
+{"phase":"open after completion","url":"http://127.0.0.1:60265/?session=01a2b891-82cd-74ac-a83d-a377e550437d","text":"Pi Web\n新建\nwork\nOne\n刚刚\n打开其他项目…\n文件\n~\\work\nprivate\n模型\n技能\n设置\n受限模式\n完整历史\n生成标题\nAgents\n系统\n工具\n0% / 128k\n\nOne\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyOneDone\n\n耗时 0s\n复制\n01:34\n\nTwo\n\n复制\n从此处编辑\n新会话\n01:34\n发送\necho\noff\nconfigured\n压缩\n没有打开的文件"}
+{"method":"POST","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/lease","status":200}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d?deferThinking=1&deferMedia=1&deferUploads=1&tree=summary&force=1","status":200,"rebuilt":true}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d/state","status":200}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/events?holder=my64outi-giboavay&outputDeltas=1","status":200}
+{"phase":"reload after completion","url":"http://127.0.0.1:60265/?session=01a2b891-82cd-74ac-a83d-a377e550437d","text":"Pi Web\n新建\nwork\nOne\n刚刚\n打开其他项目…\n文件\n~\\work\nprivate\n模型\n技能\n设置\n受限模式\n完整历史\n生成标题\nAgents\n系统\n工具\n\nOne\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyOneDone\n\n耗时 0s\n复制\n01:34\n\nTwo\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyTwoDone\n\n耗时 5s\n复制\n01:34\n发送\necho\nauto\nconfigured\n压缩\n没有打开的文件"}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d?systemPrompt=0","status":200}
+{"mode":"interop","pid":58568,"code":0,"signal":null}
+{"mode":"observer","pid":28628,"code":0,"signal":null}
+{"published":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-3jcd1q\\agent\\sessions\\--C--Users-Naoki-AppData-Local-Temp-switchboard-p0-3jcd1q-work--\\2026-12-27T17-34-33-466Z_01a2b891-81fa-74ac-a83d-a3753bd50bc3.jsonl","oldPathExists":false}
+{"pid":57852,"phase":"web","origin":"http://127.0.0.1:52105","sessions":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-3jcd1q\\agent\\sessions","writable":true}
+{"phase":"published","exists":true,"listed":true,"forceListed":true,"running":false,"runtime":false,"detail":200,"visible":["Private","replyPrivateDone"],"disk":[{"role":"user","text":"Private"},{"role":"assistant","text":"replyPrivateDone","stop":"stop"}]}
+{"method":"POST","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/lease","status":200}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d?deferThinking=1&deferMedia=1&deferUploads=1&tree=summary&force=1","status":200,"rebuilt":false}
+{"phase":"cold link","url":"http://127.0.0.1:52105/?session=01a2b891-82cd-74ac-a83d-a377e550437d","text":"Pi Web\n新建\nwork\nOne\n刚刚\nPrivate\n刚刚\n打开其他项目…\n文件\n~\\work\nprivate\n模型\n技能\n设置\n完整历史\n生成标题\nAgents\n系统\n工具\n\nOne\n\n复制\n从此处编辑\n新会话\n01:34\np0/echo\n\nreplyOneDone\n\n耗时 0s\n复制\n01:34\n\nTwo\n\n复制\n从此处编辑\n新会话\n01:34\np0/echo\n\nreplyTwoDone\n\n耗时 5s\n复制\n01:34\n发送\necho\nauto\nconfigured\n压缩\n没有打开的文件"}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/events?holder=my64owq0-yp3xbd7o&outputDeltas=1","status":200}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d/state","status":200}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d?systemPrompt=0","status":200}
+{"pollRunning":false}
+{"phase":"before handoff","exists":true,"listed":true,"forceListed":true,"running":false,"runtime":true,"streaming":false,"detail":200,"visible":["One","replyOneDone","Two","replyTwoDone"],"disk":[{"role":"user","text":"One"},{"role":"assistant","text":"replyOneDone","stop":"stop"},{"role":"user","text":"Two"},{"role":"assistant","text":"replyTwoDone","stop":"stop"}]}
+{"mock":["One","replyOneDone","Two","replyTwoDone","Three"]}
+{"accepted":{"success":true,"data":null}}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d?systemPrompt=0","status":200}
+{"method":"GET","api":"/api/sessions/01a2b891-82cd-74ac-a83d-a377e550437d?deferThinking=1&deferMedia=1&deferUploads=1&tree=summary","status":200}
+{"method":"GET","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d","status":200}
+{"phase":"pi-web reply","url":"http://127.0.0.1:52105/?session=01a2b891-82cd-74ac-a83d-a377e550437d","text":"Pi Web\n新建\nwork\nOne\n刚刚\nPrivate\n刚刚\n打开其他项目…\n文件\n~\\work\nprivate\n模型\n技能\n设置\n受限模式\n完整历史\n生成标题\nAgents\n系统\n工具\n0% / 128k\n\nOne\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyOneDone\n\n耗时 0s\n复制\n01:34\n\nTwo\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyTwoDone\n\n耗时 5s\n复制\n01:34\n\nThree\n\n复制\n从此处编辑\n新会话\n01:34\necho\n\nreplyThreeDone\n\n耗时 0s\n复制\n01:34\n发送\necho\noff\nconfigured\n压缩\n没有打开的文件"}
+{"phase":"after handoff","exists":true,"listed":true,"forceListed":true,"running":false,"runtime":true,"streaming":false,"detail":200,"visible":["One","replyOneDone","Two","replyTwoDone","Three","replyThreeDone"],"disk":[{"role":"user","text":"One"},{"role":"assistant","text":"replyOneDone","stop":"stop"},{"role":"user","text":"Two"},{"role":"assistant","text":"replyTwoDone","stop":"stop"},{"role":"user","text":"Three"},{"role":"assistant","text":"replyThreeDone","stop":"stop"}]}
+{"result":"interop passed","url":"http://127.0.0.1:52105/?session=01a2b891-82cd-74ac-a83d-a377e550437d"}
+{"method":"POST","api":"/api/agent/01a2b891-82cd-74ac-a83d-a377e550437d/lease","status":200}
+{"mode":"writer","pid":57852,"code":0,"signal":null}

@@ -1,0 +1,25 @@
+{"versions":{"node":"v25.9.0","web":"0.25.0","sdk":"1.11.0","build":"RcNI1IftXDq3C9qZrLDdl"},"root":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-7fJ07S"}
+{"mock":["A1"]}
+{"mock":["B1"]}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fce-7733-afce-09f8b02c5583","runId":"A1","delta":"replyA1"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B1","delta":"replyB1"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fce-7733-afce-09f8b02c5583","runId":"A1","stop":"aborted","error":"Request was aborted"}
+{"pid":30664,"phase":"A-aborted-B-streaming","files":[{"id":"01a2b891-6fce-7733-afce-09f8b02c5583","file":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-7fJ07S\\agent\\sessions\\--C--Users-Naoki-AppData-Local-Temp-switchboard-p0-7fJ07S-work--\\2026-12-27T17-34-28-814Z_01a2b891-6fce-7733-afce-09f8b02c5583.jsonl"},{"id":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","file":"C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-7fJ07S\\agent\\sessions\\--C--Users-Naoki-AppData-Local-Temp-switchboard-p0-7fJ07S-work--\\2026-12-27T17-34-28-840Z_01a2b891-6fe8-7733-afce-09fa0a7b6a32.jsonl"}]}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B1","delta":"Done"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B1","stop":"stop"}
+{"mock":["B1","replyB1Done","Bplus"]}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B1","delta":"replyBplus"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B1","delta":"Done"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B1","stop":"stop"}
+{"mock":["A1","A2"]}
+{"mock":["B1","replyB1Done","Bplus","replyBplusDone","B2"]}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fce-7733-afce-09f8b02c5583","runId":"A2","delta":"replyA2"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fce-7733-afce-09f8b02c5583","runId":"A2","delta":"Done"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fce-7733-afce-09f8b02c5583","runId":"A2","stop":"stop"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B2","delta":"replyB2"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B2","delta":"Done"}
+{"pid":30664,"agentId":"Architect","sessionId":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","runId":"B2","stop":"stop"}
+{"mode":"parallel","pid":30664,"code":0,"signal":null}
+{"id":"01a2b891-6fce-7733-afce-09f8b02c5583","messages":[{"role":"system","text":""},{"role":"user","text":"A1"},{"role":"assistant","text":"replyA1","stop":"aborted"},{"role":"user","text":"A2"},{"role":"assistant","text":"replyA2Done","stop":"stop"}]}
+{"id":"01a2b891-6fe8-7733-afce-09fa0a7b6a32","messages":[{"role":"system","text":""},{"role":"user","text":"B1"},{"role":"assistant","text":"replyB1Done","stop":"stop"},{"role":"user","text":"Bplus"},{"role":"assistant","text":"replyBplusDone","stop":"stop"},{"role":"user","text":"B2"},{"role":"assistant","text":"replyB2Done","stop":"stop"}]}
+{"result":"parallel passed"}

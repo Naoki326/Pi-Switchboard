@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const dir = process.cwd();
+const require = createRequire(join(dir, 'package.json'));
+const sessions = join(process.env.PI_CODING_AGENT_DIR, 'sessions');
+const writable = process.permission.has('fs.write', sessions);
+assert.equal(writable, process.argv[2] === 'writer');
+assert.equal(process.permission.has('fs.write', join(sessions, 'project', 'probe.jsonl')), writable);
+assert.equal(homedir(), process.env.USERPROFILE);
+const next = require('next');
+const app = next({ dir, dev: false, hostname: '127.0.0.1' });
+await app.prepare();
+const handle = app.getRequestHandler();
+const server = createServer((req, res) => handle(req, res));
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+process.send({ phase: 'web', origin: `http://127.0.0.1:${server.address().port}`, sessions, writable });
+await Promise.race([once(process, 'message'), once(process, 'disconnect')]);
+server.close();
+server.closeAllConnections();
+await app.close();
+process.exit(0);

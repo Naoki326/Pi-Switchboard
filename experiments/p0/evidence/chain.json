@@ -1,0 +1,72 @@
+{
+  "header": {
+    "type": "session",
+    "version": 3,
+    "id": "01a2b891-82cd-74ac-a83d-a377e550437d",
+    "timestamp": "2026-12-27T17:34:33.677Z",
+    "cwd": "C:\\Users\\Naoki\\AppData\\Local\\Temp\\switchboard-p0-3jcd1q\\work"
+  },
+  "entries": [
+    {
+      "id": "55605884",
+      "parentId": null,
+      "type": "model_change"
+    },
+    {
+      "id": "85316580",
+      "parentId": "55605884",
+      "type": "thinking_level_change"
+    },
+    {
+      "id": "05ea3fc6",
+      "parentId": "85316580",
+      "type": "message",
+      "role": "system"
+    },
+    {
+      "id": "01c05f0d",
+      "parentId": "05ea3fc6",
+      "type": "message",
+      "role": "user"
+    },
+    {
+      "id": "3da56578",
+      "parentId": "01c05f0d",
+      "type": "message",
+      "role": "assistant",
+      "stop": "stop"
+    },
+    {
+      "id": "3b111526",
+      "parentId": "3da56578",
+      "type": "message",
+      "role": "user"
+    },
+    {
+      "id": "b0fd86a9",
+      "parentId": "3b111526",
+      "type": "message",
+      "role": "assistant",
+      "stop": "stop"
+    },
+    {
+      "id": "c0e31ef8",
+      "parentId": "b0fd86a9",
+      "type": "message",
+      "role": "system"
+    },
+    {
+      "id": "dc23e575",
+      "parentId": "c0e31ef8",
+      "type": "message",
+      "role": "user"
+    },
+    {
+      "id": "e5c2250c",
+      "parentId": "dc23e575",
+      "type": "message",
+      "role": "assistant",
+      "stop": "stop"
+    }
+  ]
+}
