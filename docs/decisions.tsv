@@ -1,2 +1,3 @@
 ts	phase	decision	why	evidence	result
 2026-12-27T17:58:56Z	规格	按可验收行为拆成四票	先验证建档无调用，再检验委派、中止和验收	https://github.com/Naoki326/Pi-Switchboard/issues/1	已核对 #2 到 #5 的原生依赖
+2026-12-27T18:01:22Z	#2	把归档和任务状态分开保存	归档不应代替验收	test/tasks.test.ts, test/browser.ts	Chrome 建档、刷新、归档和移出通过，重启后无会话文件

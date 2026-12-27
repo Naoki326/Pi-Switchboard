@@ -1,0 +1,30 @@
+{
+  "name": "pi-switchboard",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=25.9.0"
+  },
+  "scripts": {
+    "build": "esbuild web/app.tsx --bundle --minify --outdir=dist --jsx=automatic && node -e \"require('fs').copyFileSync('web/index.html','dist/index.html')\"",
+    "start": "node src/server.ts",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "e2e": "node --test test/browser.ts"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^25.9.13",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
+    "typescript": "5.9"
+  }
+}
