@@ -7,7 +7,9 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { compareExports } from './investigation.ts'
 
-export async function investigate(db: DatabaseSync, dir: string, id: string, prompt: string) {
+export async function investigate(db: DatabaseSync, dir: string, id: string, prompt: string,
+  signal: AbortSignal): Promise<'succeeded' | 'stopped'> {
+  if (signal.aborted) return 'stopped'
   const agentDir = join(dir, 'agent')
   const cwd = join(dir, 'work')
   mkdirSync(cwd, { recursive: true })
@@ -42,7 +44,10 @@ export async function investigate(db: DatabaseSync, dir: string, id: string, pro
     let reason: string | undefined
     let error: string | undefined
     const append = db.prepare('UPDATE runs SET output = output || ? WHERE id = ?')
+    const abort = () => { void session.abort() }
+    signal.addEventListener('abort', abort)
     const unsubscribe = session.subscribe(event => {
+      if (event.type === 'agent_start' && signal.aborted) abort()
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
         append.run(event.assistantMessageEvent.delta, id)
       }
@@ -52,11 +57,15 @@ export async function investigate(db: DatabaseSync, dir: string, id: string, pro
       }
     })
     try {
+      if (signal.aborted) return 'stopped'
       db.prepare('UPDATE runs SET sessionId = ?, file = ? WHERE id = ?')
         .run(session.sessionId, session.sessionFile!, id)
       await session.prompt(prompt)
+      if (reason === 'aborted') return 'stopped'
       if (reason !== 'stop') throw Error(error || '会话未正常结束')
+      return 'succeeded'
     } finally {
+      signal.removeEventListener('abort', abort)
       unsubscribe()
       session.dispose()
     }

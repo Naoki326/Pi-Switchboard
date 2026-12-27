@@ -2,3 +2,4 @@ ts	phase	decision	why	evidence	result
 2026-12-27T17:58:56Z	规格	按可验收行为拆成四票	先验证建档无调用，再检验委派、中止和验收	https://github.com/Naoki326/Pi-Switchboard/issues/1	已核对 #2 到 #5 的原生依赖
 2026-12-27T18:01:22Z	#2	把归档和任务状态分开保存	归档不应代替验收	test/tasks.test.ts, test/browser.ts	Chrome 建档、刷新、归档和移出通过，重启后无会话文件
 2026-12-27T18:05:33Z	#3	每次委派独占会话，使用 SDK 内置 fauxProvider	不需要模型凭据或监听模拟端口，原生增量能写入私有会话	test/runs.test.ts, src/pi.ts	重发只产生一次提供方请求，刷新后 Chrome 可见结果与样本
+2026-12-27T18:07:25Z	#4	按 Run 中止，工作区用独立 SQLite 排他事务管理	迟到的命令不能停新会话，第二实例不能误判中断	test/stop.test.ts, test/browser.ts	立即停止可能已进入提供方，改以实际 aborted 或未发起为准。并发隔离和中断重启通过

@@ -8,7 +8,7 @@ import type { Run, Task } from '../src/model.ts'
 export function calls(dir: string) {
   const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
   try {
-    return db.prepare('SELECT * FROM calls ORDER BY rowid').all() as { input: string }[]
+    return db.prepare('SELECT * FROM calls ORDER BY rowid').all() as { input: string; runId: string }[]
   } finally { db.close() }
 }
 

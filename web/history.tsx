@@ -3,7 +3,7 @@ import { Bot, Database, FileSearch, Send } from 'lucide-react'
 import type { Run, Task } from '../src/model.ts'
 
 export const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
-const states = { running: '执行中', succeeded: '执行成功', failed: '执行失败' }
+const states = { running: '执行中', succeeded: '执行成功', failed: '执行失败', stopped: '已停止', interrupted: '已中断' }
 
 export function taskState(task: Task) {
   if (!task.runs.length) return '待委派'
@@ -34,7 +34,7 @@ export function History({ task, busy, submit }: Props) {
   return <>
     <div className="action row">
       <Bot />
-      <div><strong>{active ? 'Architect 正在调查' : run ? '检查调查结果与证据' : '委派给 Architect'}</strong>
+      <div><strong>{active ? 'Architect 正在调查' : run ? run.status === 'succeeded' ? '检查调查结果与证据' : '核对已有进展，可再次委派' : '委派给 Architect'}</strong>
         <p>只读调查 · 本地模拟提供方，仅比较 CSV 与 JSON 导出样本</p></div>
       {!active && <button className="primary" disabled={busy} onClick={delegate}>
         <Send />{run ? '再次委派' : '委派调查'}
@@ -50,18 +50,20 @@ export function History({ task, busy, submit }: Props) {
               <small className={item.status}>{states[item.status]}</small>
             </button>
           )}</div>
-          <Report run={run} key={run.id} />
+          <Report run={run} key={run.id} busy={busy} stop={() => submit('/runs/' + run.id + '/stop', {})} />
         </div>}
     </section>
   </>
 }
 
-function Report({ run }: { run: Run }) {
+function Report({ run, busy, stop }: { run: Run; busy: boolean; stop: () => void }) {
   return <div className="report">
     <div className="row"><Bot size={17} /> 执行者 <strong>{run.executor}</strong>
       <small className={'badge ' + run.status}>{states[run.status]}</small>
+      {run.status === 'running' && <button className="danger" disabled={busy} onClick={stop}>中止本次执行</button>}
     </div>
     <div className="dates">开始 {time(run.startedAt)} {run.endedAt && ' · 结束 ' + time(run.endedAt)}</div>
+    {run.status === 'interrupted' && <p>服务退出，执行中断。结束时间为重启时确认中断的时间，未自动重试。</p>}
     <h3><FileSearch />{run.status === 'succeeded' ? '调查结果' : '执行进展'}</h3>
     <div className="output">{run.output || (run.status === 'running' ? '正在准备私有会话…' : '没有返回内容')}</div>
     {run.error && <div role="alert">{run.error}</div>}

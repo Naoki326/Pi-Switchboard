@@ -14,7 +14,7 @@ export interface Run {
   executor: string
   startedAt: string
   endedAt: string | null
-  status: 'running' | 'succeeded' | 'failed'
+  status: 'running' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'
   output: string
   evidence: string
   error: string | null

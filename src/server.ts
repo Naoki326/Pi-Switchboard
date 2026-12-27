@@ -10,6 +10,17 @@ Object.assign(process.env, {
   PI_CODING_AGENT_DIR: join(dir, 'agent'), PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
   HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir,
 })
+const writer = new DatabaseSync(join(dir, 'writer.sqlite'))
+try {
+  writer.exec('BEGIN EXCLUSIVE')
+} catch (e) {
+  if (e instanceof Error && 'errcode' in e && e.errcode === 5) {
+    console.error('该工作区已由另一个 Switchboard 服务管理', dir)
+    process.exit(1)
+  }
+  throw e
+}
+process.on('exit', () => writer.close())
 const db = new DatabaseSync(join(dir, 'board.sqlite'))
 db.exec(`
   CREATE TABLE IF NOT EXISTS tasks (
@@ -25,16 +36,27 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS calls (runId TEXT NOT NULL REFERENCES runs, input TEXT NOT NULL) STRICT;
 `)
 
+db.prepare("UPDATE runs SET status = 'interrupted', endedAt = ? WHERE status = 'running'")
+  .run(new Date().toISOString())
+
+const active = new Map<string, AbortController>()
+
 async function execute(id: string, prompt: string) {
+  const controller = new AbortController()
+  active.set(id, controller)
+  let status: Run['status']
   let error = null
   try {
     const { investigate } = await import('./pi.ts')
-    await investigate(db, dir, id, prompt)
+    status = await investigate(db, dir, id, prompt, controller.signal)
   } catch (e) {
+    status = 'failed'
     error = e instanceof Error ? e.message : String(e)
+  } finally {
+    active.delete(id)
   }
   db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ? WHERE id = ?')
-    .run(error === null ? 'succeeded' : 'failed', new Date().toISOString(), error, id)
+    .run(status, new Date().toISOString(), error, id)
 }
 
 const app = express()
@@ -87,6 +109,11 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   }
   void execute(id, String(task.goal))
   res.status(201).json({ id })
+})
+app.post('/api/runs/:id/stop', (req, res) => {
+  const controller = active.get(req.params.id)
+  controller?.abort()
+  res.json({ requested: !!controller })
 })
 app.use(express.static('dist'))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {

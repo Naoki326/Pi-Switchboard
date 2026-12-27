@@ -55,7 +55,10 @@ h2 small { font-weight: normal; margin-left: 4px }
 .attempts button[aria-pressed=true] { background: #f1f5ff; border-color: #cddcfa }
 .succeeded { color: #10725a }
 .badge.succeeded { background: #e3f6f0 }
-.failed { color: #b6341b }
+.failed, .danger { color: #b6341b }
+.danger { border-color: #edd0c9 }
+.danger:hover { background: #fff3ef }
+.stopped, .interrupted { color: #9c5618 }
 .running { color: #205ac9 }
 .report { border-left: 1px solid var(--line); padding: 6px 0 6px 24px; overflow-wrap: anywhere }
 .report .row { flex-wrap: wrap }
