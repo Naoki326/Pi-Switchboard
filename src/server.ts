@@ -244,7 +244,6 @@ interface Dispatch {
   question: string | null
   source: string | null
   replyTo?: number
-  answer?: string
 }
 
 function openTask(taskId: number) {
@@ -255,7 +254,7 @@ function openTask(taskId: number) {
   return task
 }
 
-function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo, answer }: Dispatch) {
+function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo }: Dispatch) {
   const taskId = Number(task.id)
   if (typeof task.path !== 'string') throw Error('请先指定工作目录')
   const cwd = projectRoot(task.path)
@@ -267,8 +266,12 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     if (!prior) throw Error('请选择本任务的原成果')
     prompt += '\n已有成果：' + prior.output + '\n补充要求：' + question
   }
-  prompt += sharedContext(board(taskId))
-  if (answer) prompt += '\n本次继续依据：' + answer
+  const entries = board(taskId)
+  prompt += sharedContext(entries)
+  if (replyTo) {
+    const entry = entries.find(e => e.id === replyTo)!
+    prompt += `\n本轮答复的是黑板 #${entry.id}：${entry.text}\n本次继续依据：${entry.answer}`
+  }
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
       agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo)
@@ -330,7 +333,7 @@ app.post('/api/board/:id/answer', (req, res) => {
     }
     if (!resume) return
     return schedule({
-      task: openTask(Number(entry.taskId)), answer, replyTo: Number(entry.id), requestId: crypto.randomUUID(),
+      task: openTask(Number(entry.taskId)), replyTo: Number(entry.id), requestId: crypto.randomUUID(),
       agent: { id: Number(entry.agentId), name: String(entry.executor), role: String(entry.role),
         provider: String(entry.provider), model: String(entry.model) },
       collaborate: true, consultants: JSON.parse(String(entry.consultants)),

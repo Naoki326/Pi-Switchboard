@@ -55,7 +55,7 @@ test('主动咨询只返回给发件人；待决问题重启可答，只记录�
   assert.notEqual(last.sessionId, first.sessionId)
   const requests = calls(next.dir)
   assert.equal(requests.length, 3)
-  assert.ok(requests[2].input.includes(question.text))
+  assert.ok(requests[2].input.endsWith(`本轮答复的是黑板 #${question.id}：${question.text}\n本次继续依据：${text}`))
   assert.doesNotMatch(requests[2].input, /模拟摘录/)
   await assert.rejects(next.request('/tasks/1/accept', { runId: first.id }), /成果/)
   await next.request('/tasks/1/accept', { runId: last.id })
