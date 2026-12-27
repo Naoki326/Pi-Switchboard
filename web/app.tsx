@@ -54,6 +54,7 @@ function App() {
   }, [running])
   if (!desk) return <div className="empty">{offline ? '本地服务未连接，正在重试…' : '正在载入工作区…'}</div>
   const { projects, tasks, agents } = desk
+  const practice = desk.practice === 'active'
   const project = view === 'project' ? projects.find(p => p.id === Number(key)) : undefined
   const home = !view || view === 'home'
   const team = view === 'agents'
@@ -71,7 +72,7 @@ function App() {
   const sidebar = <aside>
       {mobile && <button className="dismiss" aria-label="关闭导航"><X/></button>}
       <a className="brand" href="#home"><span><Layers3/></span>Pi Switchboard</a>
-      <button className="primary create" onClick={newTask}><Plus/>新建任务</button>
+      {!practice && <button className="primary create" onClick={newTask}><Plus/>新建任务</button>}
       <nav>
         <a className={home ? 'on' : ''} href="#home"><Radio/>团队现场</a>
         <a className={!home && !team && !mail && base === 'desk' ? 'on' : ''} href="#desk"><Inbox/>工作台 <small>{tasks.filter(t => !t.archivedAt && !t.acceptedAt).length}</small></a>
@@ -79,12 +80,12 @@ function App() {
         <a className={team ? 'on' : ''} href="#agents"><UsersRound/>Agent 团队<small>{agents.length}</small></a>
         <a className={archived ? 'on' : ''} href="#archive"><Archive/>归档</a>
       </nav>
-      <div className="cap">本地项目<button onClick={newProject} title="添加项目" aria-label="登记项目"><Plus/></button></div>
+      <div className="cap">本地项目{!practice && <button onClick={newProject} title="添加项目" aria-label="登记项目"><Plus/></button>}</div>
       {projects.map(p => <a href={'#project/' + p.id} title={p.path} className={p === project ? 'on' : ''} key={p.id}>
         <Folder/><span className="cut">{p.name}</span><small>{tasks.filter(t => t.projectId === p.id && !t.archivedAt && !t.acceptedAt).length}</small>
       </a>)}
       {!projects.length && <button onClick={newProject}><FolderPlus/>添加本地目录</button>}
-      <div className="cap">协作者<button onClick={newAgent} title="新建 Agent" aria-label="新建 Agent"><Plus/></button></div>
+      <div className="cap">协作者{!practice && <button onClick={newAgent} title="新建 Agent" aria-label="新建 Agent"><Plus/></button>}</div>
       {agents.map(a => <a key={a.id} href={'#agents/' + a.id}><Avatar agent={a}/><span className="cut">{a.name}</span>
         {live.some(r => r.agentId === a.id) && <i className="end dot busy" title="执行中"/>}</a>)}
       {!agents.length && <button onClick={newAgent}><Bot/>配置 Agent</button>}
@@ -106,16 +107,17 @@ function App() {
           {desk.lab && <span className="lab">{mobile ? '模拟' : '隔离测试 · 模拟模型'}</span>}
           <span className="line"><i className={'dot' + (live.length ? ' busy' : '')}/><b>{live.length}</b> 执行中</span>
         </div>
-        {!detail && (mobile || collapsed || team) && <button className={mobile ? 'primary' : ''} onClick={team ? newAgent : newTask}>
+        {practice && <a className="exit-lab" href="../">退出演练</a>}
+        {!practice && !detail && (mobile || collapsed || team) && <button className={mobile ? 'primary' : ''} onClick={team ? newAgent : newTask}>
           <Plus/>{team ? '添加成员' : mobile ? '新建任务' : '新建工作'}
         </button>}
       </header>
       {offline && <div role="alert">与本地服务失去连接，正在重连。当前显示上一次同步的内容。</div>}
       {error && <div role="alert">{error}</div>}
-      {home ? <Studio desk={desk} selected={Number(key)} newTask={newTask} newAgent={newAgent} newProject={newProject}/> :
+      {home ? <Studio desk={desk} refresh={refresh} selected={Number(key)} newTask={newTask} newAgent={newAgent} newProject={newProject}/> :
         mail ? <Mailbox key={key} desk={desk} initialId={Number(key) || undefined}/> : team ? <Team desk={desk} agent={agent} edit={edit}/> : !list.length ?
         <div className="empty"><Inbox/><h2>{archived ? '还没有归档任务' : project ? '在这个项目中开始工作' : '第一项工作，准备交给谁？'}</h2>
-          {!archived && <><p>{project?.path || '选择本地项目，记录调查目标和验收要求。建档不会启动模型。'}</p>
+          {practice && !archived ? <a href="#home">回到团队现场发起演练</a> : !archived && <><p>{project?.path || '选择本地项目，记录调查目标和验收要求。建档不会启动模型。'}</p>
             <button className="primary" onClick={projects.length ? newTask : newProject}><Plus/>{projects.length ? '创建第一项任务' : '添加第一个项目'}</button></>}
         </div> : <Queue key={base + newlyCreated} desk={desk} list={list} base={base} selected={Number(taskId)} mobile={mobile}>
           {current => <article key={current.id}>
@@ -173,7 +175,7 @@ function Team({ desk, agent, edit }: { desk: Desk; agent?: Agent; edit: (e: Edit
   return <div className="split">
     {roster}
     <article key={agent.id}><div className="line profile"><Avatar agent={agent}/><h1>{agent.name}</h1>
-      <button className="end outline" onClick={() => edit({ kind: 'agent', agent })}><Pencil/>编辑 Agent</button></div>
+      {desk.practice !== 'active' && <button className="end outline" onClick={() => edit({ kind: 'agent', agent })}><Pencil/>编辑 Agent</button>}</div>
       <dl><dt>职责</dt><dd>{agent.role}</dd><dt>执行模型</dt><dd className="mono">{agent.provider} / {agent.model}</dd>
         <dt>工作能力</dt><dd>项目内只读　·　列目录、读取文件、搜索文本</dd></dl>
       {[{ title: '执行中', jobs: active }, { title: '执行历史', jobs: past }].map(({title, jobs}) =>

@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { calls, launch, waitRun, prepare } from './fixture.ts'
+import { calls, launch, waitRun, prepare, serve } from './fixture.ts'
 import { populate } from './scenario.ts'
 
 test('多项目工作台：筛选、查看负载、定向中止、转给其他成员补充和验收', async t => {
@@ -363,4 +364,46 @@ test('迟到的答复响应不能替换正在验收的成果，旧问题仍然�
   await page.goto(app.url + '/#home/1')
   await page.locator('.studio-event').filter({ hasText: '提出问题' }).click()
   assert.equal(await page.getByLabel('切换执行记录').inputValue(), question.id)
+})
+
+test('统一入口的演练在独立进程执行，不共用正式任务、项目或模型，重启保留问题', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'switchboard-practice-'))
+  const start = () => serve(dir, join(dir, 'empty'), false, true)
+  const app = await start()
+  t.after(app.close)
+  const original = await app.request('/desk')
+  assert.equal(original.lab, false)
+  const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  await page.goto(app.url)
+  await page.getByRole('link', { name: '协作演练' }).tap()
+  await page.getByText('发起模拟协作').waitFor()
+  assert.equal(page.url(), app.url + '/practice/')
+  assert.deepEqual(calls(join(dir, 'practice')), [])
+  for (const path of ['projects','agents','agents/1','folders','models','other']) {
+    const response = await page.request.post(`${app.url}/practice/api/${path}`, { data: { path: dir } })
+    assert.equal(response.status(), 403)
+  }
+  await page.getByText('发起模拟协作').tap()
+  await page.getByRole('link', { name: '答复问题' }).waitFor()
+  assert.deepEqual(await app.request('/desk'), original)
+  assert.deepEqual(await app.request('/mail'), [])
+  assert.deepEqual(calls(join(dir, 'practice')).map(r => r.model), ['lead','scout'])
+  await page.goto('about:blank')
+  await app.close()
+  const next = await start()
+  t.after(next.close)
+  await page.goto(next.url + '/practice/')
+  await page.getByRole('link', { name: '答复问题' }).tap()
+  await page.getByLabel('答复内容').fill('核对源码即可')
+  await page.getByRole('button', { name: '答复并继续' }).tap()
+  await page.locator('.report').getByText(/核对源码即可/).waitFor()
+  await page.getByText('验收任务', { exact: true }).tap()
+  await page.getByRole('button', { name: '确认验收' }).tap()
+  await page.locator('.verdict').waitFor()
+  await page.getByText('退出演练').tap()
+  await page.getByRole('link', { name: '协作演练' }).waitFor()
+  assert.equal(page.url(), next.url + '/')
+  assert.deepEqual(await next.request('/desk'), original)
 })

@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { api } from './forms.tsx'
 import { ArrowUpRight, ChevronDown, MessagesSquare, Plus } from 'lucide-react'
 import type { Desk, RunSummary, Task } from '../src/model.ts'
 import { states, time, useReport } from './history.tsx'
@@ -6,7 +8,7 @@ import { Portrait, Room, type Member } from './room.tsx'
 import { SourceClip } from './source-clip.tsx'
 import './studio.css'
 
-type Props = { desk: Desk; selected: number; newAgent: () => void; newProject: () => void; newTask: () => void }
+type Props = { desk: Desk; refresh: () => Promise<void>; selected: number; newAgent: () => void; newProject: () => void; newTask: () => void }
 
 function destination(task: Task, run?: RunSummary) {
   return `#desk/${task.id}` + (run ? `/${run.id}` : '')
@@ -86,7 +88,34 @@ function activity(task: Task) {
   return [...posts, ...runs, ...consultations].sort((a, b) => b.date.localeCompare(a.date))
 }
 
-export function Studio({ desk, newAgent, newProject, newTask, selected }: Props) {
+function Rehearsal({ desk, refresh }: Pick<Props, 'desk' | 'refresh'>) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function begin() {
+    setBusy(true)
+    setError('')
+    try {
+      const agentId = desk.agents.find(a => a.model === 'lead')!.id
+      const consultant = desk.agents.find(a => a.model === 'scout')!
+      const { id } = await api('/tasks', {
+        agentId, projectId: desk.projects[0].id, goal: '订单首屏为什么加载两次？',
+        criteria: '找出调用位置，区分静态代码和实际网络请求。', context: '请咨询林深核对启动源码，确认验收范围后再交付。',
+      })
+      await api(`/tasks/${id}/runs`, { agentId, collaborate: true, consultantIds: [consultant.id], requestId: crypto.randomUUID() })
+      await refresh()
+      location.hash = 'home/' + id
+    } catch (e) { setError(String(e)) }
+    finally { setBusy(false) }
+  }
+  return <div className="rehearse">
+    <button className="primary" onClick={() => void begin()} disabled={busy}>
+      {busy ? '正在委派…' : desk.tasks.length ? '再演练一次' : '发起模拟协作'}
+    </button>
+    {error && <div role="alert">{error}</div>}
+  </div>
+}
+
+export function Studio({ desk, newAgent, newProject, newTask, selected, refresh }: Props) {
   const work = desk.tasks.filter(task => !task.archivedAt).map(focusFor)
     .sort((a, b) => a.rank - b.rank || b.updated.localeCompare(a.updated))
   const current = work.find(item => item.task.id === selected) ?? work[0]
@@ -100,11 +129,19 @@ export function Studio({ desk, newAgent, newProject, newTask, selected }: Props)
             {work.map(({ task, status }) => <option key={task.id} value={task.id}>{status} · {task.goal}</option>)}
           </select><ChevronDown aria-hidden="true"/>
         </label>}
+        {desk.practice === 'available' && <a className="try-it" href="./practice/">协作演练<ArrowUpRight/></a>}
+        {desk.practice === 'active' && current && <Rehearsal desk={desk} refresh={refresh}/>}
         <a href="#desk">全部任务<ArrowUpRight aria-hidden="true"/></a>
       </div>
       {current ? <Workspace key={current.task.id} work={current} desk={desk}/> : <>
         <div className="studio-stage"><Room members={[]}/></div>
         <section className="studio-letter studio-welcome">
+          {desk.practice === 'active' ? <>
+            <h1>订单首屏为什么加载两次？</h1>
+            <p>北辰会请林深查启动代码，把发现写到黑板，再请你决定验收范围。你可以离开，稍后回来答复。</p>
+            <p>使用独立示例项目和脚本模拟模型，不调用日常模型。记录只保存在演练区。</p>
+            <Rehearsal desk={desk} refresh={refresh}/>
+          </> : <>
           <h1>{desk.tasks.length ? '当前任务都已归档' : '想先查清什么？'}</h1>
           <p>{desk.projects.length ? '写下工作目标和验收要求。创建任务不会启动执行。' : '添加本地项目，再写下工作目标。添加目录不会调用模型。'}</p>
           <div className="studio-actions">
@@ -113,6 +150,7 @@ export function Studio({ desk, newAgent, newProject, newTask, selected }: Props)
               <Plus/>{desk.projects.length ? '创建任务' : '添加第一个项目'}
             </button>
           </div>
+          </>}
         </section>
       </>}
       {waiting.length > 0 && <section className="studio-waiting">

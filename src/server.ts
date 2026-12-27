@@ -139,6 +139,11 @@ app.use((req, res, next) => {
 app.use(express.json())
 const board = mountBoard(app, db)
 const mail = mountMail(app, db, dir)
+const practice = process.env.SWITCHBOARD_PRACTICE === '1' && process.env.SWITCHBOARD_LAB !== '1'
+if (practice) {
+  const { mountPractice } = await import('./practice.ts')
+  mountPractice(app, dir)
+}
 app.get('/api/folders', (req, res) => {
   res.json(browse(String(req.query.path ?? '')))
 })
@@ -186,6 +191,7 @@ app.get('/api/tasks', (_, res) => res.json(listTasks(false)))
 app.get('/api/desk', (_, res) => {
   res.json({
     lab: process.env.SWITCHBOARD_LAB === '1',
+    practice: practice ? 'available' : undefined,
     tasks: listTasks(true),
     projects: db.prepare('SELECT * FROM projects ORDER BY id DESC').all(),
     agents: db.prepare('SELECT * FROM agents ORDER BY id').all(),

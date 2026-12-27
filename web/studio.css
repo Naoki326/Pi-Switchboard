@@ -56,6 +56,15 @@
   font-weight: 600;
   gap: 5px;
 }
+.studio-nav .try-it { color: #ffdc94 }
+.studio-nav .try-it + a { margin-left: 0 }
+.studio-welcome .rehearse { margin-top: 22px }
+.studio-nav .rehearse { flex: none }
+.exit-lab { white-space: nowrap; font-size: 13px; text-decoration: underline }
+@media(max-width:620px) {
+  .studio-nav:has(.try-it,.rehearse) { flex-wrap: wrap; gap: 5px 14px }
+  .studio-nav:has(.try-it,.rehearse) .studio-switch { flex-basis: 100% }
+}
 .studio-nav a:hover, .studio-log-head a:hover { color: white }
 .studio-switch { position: relative; min-width: 0; width: min(100%, 600px); gap: 14px }
 .studio-switch span { flex: none; color: var(--lilac) }

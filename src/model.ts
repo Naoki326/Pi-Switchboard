@@ -16,6 +16,7 @@ export interface Agent extends Model {
 }
 
 export interface Desk {
+  practice?: 'available' | 'active'
   lab: boolean
   projects: Project[]
   agents: Agent[]

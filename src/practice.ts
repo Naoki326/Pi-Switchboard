@@ -1,0 +1,39 @@
+import { join } from 'node:path'
+import express, { type Express } from 'express'
+import type { Desk } from './model.ts'
+import { launch } from '../test/fixture.ts'
+
+async function start(dir: string) {
+  const lab = await launch(join(dir, 'practice'))
+  try {
+    const desk: Desk = await lab.request('/desk')
+    if (!desk.lab) throw Error('演练工作区未隔离')
+    if (!desk.projects.length) await lab.request('/projects', { path: lab.project })
+    for (const agent of [
+      { name: '北辰', role: '主持订单调查，汇总证据并请求决定', model: 'lead' },
+      { name: '林深', role: '复核启动源码和调用次数', model: 'scout' },
+    ]) {
+      if (!desk.agents.some(a => a.model === agent.model)) await lab.request('/agents', { ...agent, provider: 'lab' })
+    }
+    return lab
+  } catch (error) {
+    await lab.close()
+    throw error
+  }
+}
+
+export function mountPractice(app: Express, dir: string) {
+  let workspace: ReturnType<typeof start> | undefined
+  app.use('/practice/api', async (req, res) => {
+    const path = req.path
+    const allowed = req.method === 'GET' ? /^\/(desk|tasks|mail|runs\/[\da-f-]+\/report)$/ :
+      req.method === 'POST' ? /^\/(tasks|tasks\/\d+\/(board|runs|accept|archive)|board\/\d+\/answer|runs\/[\da-f-]+\/stop|mail|mail\/\d+\/(wake|stop))$/ : null
+    if (!allowed?.test(path)) return res.status(403).send('演练仅使用示例目录和模拟成员')
+    workspace ??= start(dir).catch(error => { workspace = undefined; throw error })
+    const lab = await workspace
+    const data = await lab.request(path, req.method === 'POST' ? req.body ?? {} : undefined)
+    res.json(path === '/desk' ? { ...data, practice: 'active' } : data)
+  })
+  app.get(/^\/practice$/, (_, res) => res.redirect('./practice/'))
+  app.use('/practice', express.static('dist', { redirect: false }))
+}
