@@ -36,19 +36,27 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS calls (runId TEXT NOT NULL REFERENCES runs, input TEXT NOT NULL) STRICT;
 `)
 
+if (db.prepare('PRAGMA user_version').get()?.user_version === 0) {
+  db.exec(`BEGIN;
+    ALTER TABLE tasks ADD COLUMN acceptedAt TEXT;
+    ALTER TABLE runs ADD COLUMN question TEXT;
+    PRAGMA user_version = 1;
+    COMMIT;`)
+}
+
 db.prepare("UPDATE runs SET status = 'interrupted', endedAt = ? WHERE status = 'running'")
   .run(new Date().toISOString())
 
 const active = new Map<string, AbortController>()
 
-async function execute(id: string, prompt: string) {
+async function execute(id: string, prompt: string, question: string | null) {
   const controller = new AbortController()
   active.set(id, controller)
   let status: Run['status']
   let error = null
   try {
     const { investigate } = await import('./pi.ts')
-    status = await investigate(db, dir, id, prompt, controller.signal)
+    status = await investigate({ db, dir, id, prompt, question, signal: controller.signal })
   } catch (e) {
     status = 'failed'
     error = e instanceof Error ? e.message : String(e)
@@ -95,19 +103,37 @@ app.post('/api/tasks/:id/archive', (req, res) => {
   if (!changes) return res.sendStatus(404)
   res.json({ archived })
 })
+app.post('/api/tasks/:id/accept', (req, res) => {
+  const record = db.prepare(`UPDATE tasks SET acceptedAt = coalesce(acceptedAt, ?)
+    WHERE id = ? RETURNING acceptedAt`).get(new Date().toISOString(), req.params.id)
+  if (!record) return res.sendStatus(404)
+  res.json(record)
+})
 app.post('/api/tasks/:id/runs', (req, res) => {
-  const task = db.prepare('SELECT id, goal FROM tasks WHERE id = ?').get(req.params.id)
+  const task = db.prepare('SELECT id, goal, acceptedAt FROM tasks WHERE id = ?').get(req.params.id)
   if (!task) return res.sendStatus(404)
   const requestId = req.body?.requestId
   if (typeof requestId !== 'string' || !requestId) return res.sendStatus(400)
-  const id = crypto.randomUUID()
-  const { changes } = db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status)
-    VALUES (?, ?, ?, 'Architect', ?, 'running') ON CONFLICT(taskId, requestId) DO NOTHING`)
-    .run(id, task.id, requestId, new Date().toISOString())
-  if (!changes) {
-    return res.json(db.prepare('SELECT id FROM runs WHERE taskId = ? AND requestId = ?').get(task.id, requestId))
+  const previous = db.prepare('SELECT id FROM runs WHERE taskId = ? AND requestId = ?')
+    .get(task.id, requestId)
+  if (previous) return res.json(previous)
+  if (task.acceptedAt) return res.status(409).send('该任务已验收')
+  const question = req.body.question ?? null
+  if (question !== null && (typeof question !== 'string' || !question.trim())) {
+    return res.status(400).send('请填写补充要求')
   }
-  void execute(id, String(task.goal))
+  let prompt = '工作目标：' + task.goal
+  if (question) {
+    const prior = db.prepare(`SELECT output FROM runs WHERE taskId = ? AND status = 'succeeded'
+      ORDER BY rowid DESC LIMIT 1`).get(task.id)
+    if (prior) prompt += '\n已有成果：' + prior.output
+    prompt += '\n补充要求：' + question
+  }
+  const id = crypto.randomUUID()
+  db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question)
+    VALUES (?, ?, ?, 'Architect', ?, 'running', ?)`)
+    .run(id, task.id, requestId, new Date().toISOString(), question)
+  void execute(id, prompt, question)
   res.status(201).json({ id })
 })
 app.post('/api/runs/:id/stop', (req, res) => {

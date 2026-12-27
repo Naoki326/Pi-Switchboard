@@ -1,6 +1,8 @@
 import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
 import { chromium } from 'playwright-core'
-import { launch } from './fixture.ts'
+import { calls, launch, messages } from './fixture.ts'
 
 test('工作台', async t => {
   const app = await launch()
@@ -8,6 +10,8 @@ test('工作台', async t => {
   const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  mkdirSync('.scratch/screens', { recursive: true })
+  const capture = (name: string) => page.screenshot({ path: '.scratch/screens/' + name + '.png' })
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   const goal = '比较两种导出方案'
   await page.goto(app.url)
@@ -21,10 +25,12 @@ test('工作台', async t => {
   await page.reload()
   await page.getByRole('heading', { name: goal }).waitFor()
   await click('移出归档')
+  assert.equal(calls(app.dir).length, 0)
   await click('委派调查')
   await page.getByText('执行进展').waitFor()
   await page.reload()
   await page.getByText(/已对同一组/).waitFor()
+  await capture('running')
   await click('中止本次执行')
   await page.locator('.report').getByText('已停止').waitFor()
   await click('再次委派')
@@ -32,4 +38,33 @@ test('工作台', async t => {
   await page.getByText('查看证据', { exact: false }).click()
   await page.getByText(/"导出,示例"/).waitFor()
   await page.getByText('私有会话 · 仅 Switchboard 可用').waitFor()
+  await page.locator('main').getByText('待验收').waitFor()
+  await page.setViewportSize({ width: 1440, height: 1150 })
+  await capture('report')
+  await click('补充调查')
+  const question = '请补充核对换行、引号和空值'
+  await page.getByLabel('补充要求').fill(question)
+  await click('提交补充调查')
+  await page.getByText('补充要求 · ' + question).waitFor()
+  await page.getByRole('heading', { name: '调查结果' }).waitFor()
+  await page.getByText(/读回后/).waitFor()
+  await page.getByRole('button', { name: /第 2 次执行/ }).click()
+  await page.getByText(/人工筛选/).waitFor()
+  await page.getByRole('button', { name: /第 3 次/ }).click()
+  await click('验收任务')
+  await page.getByText('任务已验收').waitFor()
+  await click('归档任务')
+  await page.getByText('已归档', { exact: true }).waitFor()
+  await page.reload()
+  await page.getByText('任务已验收').waitFor()
+  await capture('accepted')
+  const [task] = await app.request('/tasks')
+  assert.ok(task.acceptedAt && task.archivedAt)
+  assert.equal(task.runs.length, 3)
+  assert.deepEqual(task.runs.map((r: {sessionId: string}) => messages(app.dir, r.sessionId).at(-1).stopReason),
+    ['stop', 'stop', 'aborted'])
+  const requests = calls(app.dir)
+  assert.equal(requests.length, 3)
+  assert.ok(requests[2].input.includes(question))
+  assert.equal(await page.locator('a[href*="session="]').count(), 0)
 })

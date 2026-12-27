@@ -47,7 +47,14 @@ textarea { display: block; width: 100%; padding: 12px; min-height: 96px; resize:
 [role=alert] { padding: 10px; background: #fff1ed; color: #a52e18; overflow-wrap: anywhere }
 .badge { display: inline-block; background: #edf2fc; border-radius: 5px; font-size: 12px; padding: 2px 8px; color: #2c56ac }
 .action { margin-top: 22px; background: #f4f7fe; border: 1px solid #dbe5fa; border-radius: 10px; padding: 15px 18px; gap: 14px; flex-wrap: wrap }
-.action > svg { color: var(--blue) }
+.action .row { flex-wrap: wrap }
+.action svg:not(button svg) { color: var(--blue); margin-right: 4px }
+.actions, .action form button:first-of-type { margin-left: auto }
+.action form { margin-top: 16px }
+.action form button:last-child { margin-left: 0 }
+.action.accepted { background: #ebf8f3; border-color: #c9e6dc; color: #10674e }
+.action.accepted svg { color: #108264 }
+.question { padding: 8px 12px; margin-top: 14px; border-left: 3px solid #98b8ee; background: #f5f8fd; white-space: pre-wrap }
 .action p { margin-top: 2px }
 h2 small { font-weight: normal; margin-left: 4px }
 .history { display: grid; grid-template-columns: 150px minmax(0,1fr); gap: 24px; margin-top: 16px }

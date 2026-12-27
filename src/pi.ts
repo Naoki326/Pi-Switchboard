@@ -7,8 +7,16 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { compareExports } from './investigation.ts'
 
-export async function investigate(db: DatabaseSync, dir: string, id: string, prompt: string,
-  signal: AbortSignal): Promise<'succeeded' | 'stopped'> {
+interface Investigation {
+  db: DatabaseSync
+  dir: string
+  id: string
+  prompt: string
+  question: string | null
+  signal: AbortSignal
+}
+
+export async function investigate({ db, dir, id, prompt, question, signal }: Investigation): Promise<'succeeded' | 'stopped'> {
   if (signal.aborted) return 'stopped'
   const agentDir = join(dir, 'agent')
   const cwd = join(dir, 'work')
@@ -24,7 +32,7 @@ export async function investigate(db: DatabaseSync, dir: string, id: string, pro
       const input = typeof last.content === 'string' ? last.content :
         last.content.map(c => c.type === 'text' ? c.text : '').join('')
       db.prepare('INSERT INTO calls(runId, input) VALUES (?, ?)').run(id, input)
-      const report = compareExports()
+      const report = compareExports(question !== null)
       db.prepare('UPDATE runs SET evidence = ? WHERE id = ?').run(report.evidence, id)
       return fauxAssistantMessage(report.output)
     }])

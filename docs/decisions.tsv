@@ -3,3 +3,4 @@ ts	phase	decision	why	evidence	result
 2026-12-27T18:01:22Z	#2	把归档和任务状态分开保存	归档不应代替验收	test/tasks.test.ts, test/browser.ts	Chrome 建档、刷新、归档和移出通过，重启后无会话文件
 2026-12-27T18:05:33Z	#3	每次委派独占会话，使用 SDK 内置 fauxProvider	不需要模型凭据或监听模拟端口，原生增量能写入私有会话	test/runs.test.ts, src/pi.ts	重发只产生一次提供方请求，刷新后 Chrome 可见结果与样本
 2026-12-27T18:07:25Z	#4	按 Run 中止，工作区用独立 SQLite 排他事务管理	迟到的命令不能停新会话，第二实例不能误判中断	test/stop.test.ts, test/browser.ts	立即停止可能已进入提供方，改以实际 aborted 或未发起为准。并发隔离和中断重启通过
+2026-12-27T18:11:22Z	#5	补充调查带上目标、最近成功结果和新要求，单独记录人工验收	执行结束不能代替用户决定	test/accept.test.ts, docs/evidence/p1/accepted.png	Chrome 中止、再次委派、补充、回看、验收和归档通过，另核对会话结束原因与 SQLite 一致
