@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, CircleCheck, MessageSquarePlus, Activity as Pulse, BookOpen, Clock3, FileText, FolderOpen, LoaderCircle, MessageSquareText, Search, Send, Square, UserPlus } from 'lucide-react'
-import type { Activity, Agent, Run, Task, Project } from '../src/model.ts'
+import type { Activity, Agent, RunSummary, Task, Project } from '../src/model.ts'
 import { api, Modal } from './forms.tsx'
 import './history.css'
 
@@ -10,22 +10,23 @@ export const time = (date: string) => new Date(date).toLocaleString('zh-CN', { h
 export const states = { running: '执行中', succeeded: '执行成功', failed: '执行失败', stopped: '已停止', interrupted: '已中断' }
 const tools = { ls: ['列出目录', FolderOpen], read: ['读取文件', BookOpen], grep: ['搜索文本', Search], note: ['阶段说明', MessageSquareText] } as const
 
-export function elapsed(run: Run) {
+export function elapsed(run: RunSummary) {
   const seconds = Math.max(0, Math.floor(((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - Date.parse(run.startedAt)) / 1000))
   return seconds < 60 ? seconds + ' 秒' : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
 }
 
 type Props = {
   task: Task
+  initialRun?: string
   agents: Agent[]
   projects: Project[]
   newAgent: () => void
   refresh: () => Promise<void>
 }
 
-export function History({ task, agents, projects, newAgent, refresh }: Props) {
+export function History({ task, agents, projects, newAgent, refresh, initialRun }: Props) {
   const { runs } = task
-  const [selected, select] = useState('')
+  const [selected, select] = useState(initialRun ?? '')
   const run = runs.find(r => r.id === (selected || task.acceptedRunId)) ?? runs.find(r => r.status === 'running') ?? runs[0]
   const [dialog, show] = useState<'more' | 'accept'>()
   const [question, ask] = useState('')
@@ -86,12 +87,16 @@ export function History({ task, agents, projects, newAgent, refresh }: Props) {
     {run && <section className="history">
       <div className="line runhead">
         <h2>执行记录</h2>
-        <select aria-label="切换执行记录" value={run.id} onChange={e => select(e.target.value)}>
-          {runs.map((r, i) => <option key={r.id} value={r.id}>第 {runs.length - i} 次{r.question ? '补充' : '调查'} · {r.executor} · {states[r.status]}</option>)}
+        <select aria-label="切换执行记录" value={run.id} onChange={e => {
+          select(e.target.value)
+          ask('')
+          request.current = ''
+        }}>
+          {runs.map((r, i) => <option key={r.id} value={r.id}>第 {runs.length - i} 次{r.question ? '补充' : '调查'}{r.id !== run.id && ' · ' + r.executor + ' · ' + states[r.status]}</option>)}
         </select>
         {canDelegate && success && run.agentId && <div className="line end">
-          <button className="outline" onClick={() => { choose(run.agentId); show('more') }}><MessageSquarePlus/>要求补充</button>
-          <button className="primary" onClick={() => show('accept')}><Check/>验收任务</button>
+          <button className="outline" onClick={() => { select(run.id); choose(run.agentId); show('more') }}><MessageSquarePlus/>要求补充</button>
+          <button className="primary" onClick={() => { select(run.id); show('accept') }}><Check/>验收任务</button>
         </div>}
         {run.status === 'running' && <button className="danger outline end" disabled={busy || stopping === run.id} onClick={() => {
           void submit(`/runs/${run.id}/stop`, {}, () => stop(run.id))
@@ -99,7 +104,7 @@ export function History({ task, agents, projects, newAgent, refresh }: Props) {
       </div>
       <div className="line facts">
         <span className={'pill ' + run.status}>{run.status === 'running' && <LoaderCircle className="spin"/>}{states[run.status]}</span>
-        <strong title={run.role ?? ''}>{run.executor}</strong>
+        <span>执行者 <strong title={run.role ?? ''}>{run.executor}</strong></span>
         {run.model ? <code>{run.provider} / {run.model}</code> : '旧版模拟样本'}
         <span><Clock3/> {run.status === 'interrupted' ? '重启时确认中断' : elapsed(run)}</span>
       </div>
@@ -134,8 +139,9 @@ export function History({ task, agents, projects, newAgent, refresh }: Props) {
   </>
 }
 
-function Report({ run }: { run: Run }) {
-  const [events, setEvents] = useState<Activity[]>()
+function Report({ run }: { run: RunSummary }) {
+  const [data, setData] = useState<{ events: Activity[]; output: string; evidence: string; available: boolean }>()
+  const events = data?.events
   const [error, setError] = useState(false)
   const live = run.status === 'running'
   useEffect(() => {
@@ -143,8 +149,8 @@ function Report({ run }: { run: Run }) {
     let timer: ReturnType<typeof setTimeout>
     async function load() {
       try {
-        const data = await api(`/runs/${run.id}/activity`)
-        if (active) { setEvents(data); setError(false) }
+        const report = await api(`/runs/${run.id}/report`)
+        if (active) { setData(report); setError(false) }
       } catch { if (active) setError(true) }
       if (active && live) timer = setTimeout(load, 850)
     }
@@ -153,10 +159,10 @@ function Report({ run }: { run: Run }) {
   }, [run.id, live])
   const report = <>
     <div className="section-title line"><FileText/>{run.status === 'succeeded' ? '调查成果' : '阶段输出'}</div>
-    <div className="report">{run.output ? <Markdown remarkPlugins={[remarkGfm]} skipHtml
+    <div className="report">{data?.output ? <Markdown remarkPlugins={[remarkGfm]} skipHtml
       components={{ img: ({ alt }) => <span>{alt}</span>, a: ({ children }) => <span>{children}</span> }}>
-      {run.output}
-    </Markdown> : live ? '等待输出…' : '没有返回文本'}</div>
+      {data.output}
+    </Markdown> : !data ? '加载成果…' : live ? '等待输出…' : '没有返回文本'}</div>
   </>
   const reads = new Set(events?.filter(e => e.tool === 'read' && !e.failed && e.endedAt).map(e => e.path))
   return <>
@@ -178,13 +184,13 @@ function Report({ run }: { run: Run }) {
         </details>
       })}</div>}
     {live && report}
-    {run.evidence && <details><summary>旧版模拟证据</summary><pre>{run.evidence}</pre></details>}
+    {data?.evidence && <details><summary>旧版模拟证据</summary><pre>{data.evidence}</pre></details>}
     <details className="session"><summary>执行环境与私有会话</summary><dl>
       <dt>执行职责</dt><dd>{run.role || '旧版模拟调查'}</dd>
       <dt>目录</dt><dd>{run.cwd || '旧版样本'}</dd>
       <dt>开始</dt><dd>{time(run.startedAt)}</dd>
       {run.endedAt && <><dt>结束</dt><dd>{time(run.endedAt)}</dd></>}
-      <dt>Run</dt><dd className="mono">{run.id}</dd><dt>Session</dt><dd>{run.available ? '私有文件已保存' : '会话文件暂不可用'}<br/>{run.sessionId}</dd>
+      <dt>Run</dt><dd className="mono">{run.id}</dd><dt>Session</dt><dd>{data?.available ? '私有文件已保存' : '会话文件暂不可用'}<br/>{run.sessionId}</dd>
     </dl></details>
   </>
 }

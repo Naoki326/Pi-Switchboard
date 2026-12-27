@@ -16,6 +16,7 @@ export interface Agent extends Model {
 }
 
 export interface Desk {
+  lab: boolean
   projects: Project[]
   agents: Agent[]
   tasks: Task[]
@@ -35,7 +36,7 @@ export interface Task {
   acceptedAt: string | null
   acceptedRunId: string | null
   archivedAt: string | null
-  runs: Run[]
+  runs: RunSummary[]
 }
 
 export interface Activity {
@@ -49,7 +50,12 @@ export interface Activity {
   failed: number
 }
 
-export interface Run {
+export interface Run extends RunSummary {
+  evidence: string
+  available: boolean
+}
+
+export interface RunSummary {
   agentId: number | null
   role: string | null
   provider: string | null
@@ -65,8 +71,6 @@ export interface Run {
   endedAt: string | null
   status: 'running' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'
   output: string
-  evidence: string
   error: string | null
   sessionId: string | null
-  available: boolean
 }

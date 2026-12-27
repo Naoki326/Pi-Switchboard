@@ -3,7 +3,7 @@ import { simulator } from './provider.ts'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { setTimeout } from 'node:timers/promises'
-import type { Run, Task } from '../src/model.ts'
+import type { Run } from '../src/model.ts'
 
 export function calls(dir: string) {
   return readFileSync(join(dir, 'requests.jsonl'), 'utf8').split('\n').filter(Boolean)
@@ -29,10 +29,10 @@ export function messages(dir: string, sessionId: string) {
     .map(line => JSON.parse(line).message).filter(Boolean)
 }
 
-export async function waitRun(app: Awaited<ReturnType<typeof launch>>, id: string, match: (run: Run) => boolean) {
+export async function waitRun(app: Awaited<ReturnType<typeof serve>>, id: string, match: (run: Run) => boolean) {
   const deadline = Date.now() + 20000
   while (true) {
-    const tasks: Task[] = await app.request('/tasks')
+    const tasks: { runs: Run[] }[] = await app.request('/tasks')
     const run = tasks.flatMap(t => t.runs).find(r => r.id === id)
     if (run && match(run)) return run
     if (!run || run.status === 'failed' || Date.now() > deadline) throw Error(JSON.stringify(run))
@@ -44,11 +44,22 @@ import { join } from 'node:path'
 
 export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-'))) {
   const lab = await simulator(dir)
+  const app = await serve(dir, lab.agentDir, true).catch(async error => {
+    await lab.close()
+    throw error
+  })
+  return { ...app, project: lab.project, second: lab.second, async close() {
+    await app.close()
+    await lab.close()
+  }}
+}
+
+export async function serve(dir: string, agentDir: string, lab = false) {
   const proc = fork(new URL('../src/server.ts', import.meta.url), {
-    env: { PI_CODING_AGENT_DIR: lab.agentDir, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: dir, TMP: dir,
+    env: { SWITCHBOARD_LAB: lab ? '1' : '', PI_CODING_AGENT_DIR: agentDir, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: dir, TMP: dir,
       HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: '0', SWITCHBOARD_DIR: dir }, execArgv: [],
   })
-  const exit = once(proc, 'exit').finally(lab.close)
+  const exit = once(proc, 'exit')
   const url = await Promise.race([
     once(proc, 'message').then(([url]) => String(url)),
     exit.then(([code]) => { throw Error('服务启动失败 ' + code) }),
@@ -60,7 +71,7 @@ export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-
     if (!response.ok) throw Error(await response.text())
     return response.json()
   }
-  return { dir, url, request, project: lab.project, second: lab.second, async close() {
+  return { dir, url, request, async close() {
     if (proc.connected) proc.disconnect()
     await exit
   }}

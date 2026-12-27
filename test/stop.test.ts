@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { launch, waitRun, messages, calls, prepare } from './fixture.ts'
+import { launch, waitRun, messages, calls, prepare, serve } from './fixture.ts'
 import type { Run } from '../src/model.ts'
 
 const streaming = (run: Run) => run.status === 'running' && run.output.length > 0
@@ -42,7 +42,7 @@ test('第二个服务不能接管，原进程退出后重启记中断且不重�
   const dispatch = { requestId: 'lost', agentId: config.agentId }
   const { id } = await app.request('/tasks/1/runs', dispatch)
   const part = await waitRun(app, id, streaming)
-  await assert.rejects(launch(app.dir).then(async other => { await other.close() }), /启动失败/)
+  await assert.rejects(serve(app.dir, app.dir).then(async other => { await other.close() }), /启动失败/)
   await waitRun(app, id, streaming)
   await app.close()
   const next = await launch(app.dir)

@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Archive, ArchiveRestore, ArrowUpRight, Bot, CheckCheck, ChevronRight, Folder, FolderPlus, Inbox, Layers3, PanelLeft, Pencil, Plus, Radio, UsersRound } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowUpRight, Bot, ChevronRight, Folder, FolderPlus, Inbox, Layers3, PanelLeft, Pencil, Plus, Radio, UsersRound } from 'lucide-react'
 import type { Agent, Desk, Project, Task } from '../src/model.ts'
 import { api, EditorDialog, type Editor } from './forms.tsx'
 import './app.css'
-import { History } from './history.tsx'
+import { History, states, time } from './history.tsx'
+import { Queue, code, Status } from './queue.tsx'
 
-const code = (id: number) => 'T-' + String(id).padStart(3, '0')
 const route = () => location.hash.slice(1).split('/')
 const go = (to: string) => { location.hash = to }
-export function Avatar({ agent }: { agent: Pick<Agent, 'id' | 'name'> }) {
+function Avatar({ agent }: { agent: Pick<Agent, 'id' | 'name'> }) {
   return <span className={'avatar tone' + agent.id % 5}>{agent.name.slice(0, 1).toUpperCase()}</span>
 }
 
@@ -20,6 +20,7 @@ function App() {
   const [offline, setOffline] = useState(false)
   const [error, setError] = useState('')
   const [collapsed, fold] = useState(false)
+  const [newlyCreated, setCreated] = useState('')
   const revision = useRef(0)
   async function refresh() {
     const current = ++revision.current
@@ -46,7 +47,8 @@ function App() {
   const team = view === 'agents'
   const archived = view === 'archive'
   const list = tasks.filter(t => !!t.archivedAt === archived && (!project || t.projectId === project.id))
-  const current = list.find(t => t.id === Number(project ? selected : key)) ?? list[0]
+  const live = tasks.flatMap(t => t.runs.filter(r => r.status === 'running'))
+  const [taskId, runId] = project ? [selected, undefined] : [key, selected]
   const base = project ? `project/${project.id}` : archived ? 'archive' : 'desk'
   const newAgent = () => edit({ kind: 'agent' })
   const newProject = () => edit({ kind: 'project' })
@@ -67,7 +69,8 @@ function App() {
       </a>)}
       {!projects.length && <button onClick={newProject}><FolderPlus/>添加本地目录</button>}
       <div className="cap">协作者<button onClick={newAgent} title="新建 Agent" aria-label="新建 Agent"><Plus/></button></div>
-      {agents.map(a => <a key={a.id} href={'#agents/' + a.id}><Avatar agent={a}/><span className="cut">{a.name}</span></a>)}
+      {agents.map(a => <a key={a.id} href={'#agents/' + a.id}><Avatar agent={a}/><span className="cut">{a.name}</span>
+        {live.some(r => r.agentId === a.id) && <i className="end dot busy" title="执行中"/>}</a>)}
       {!agents.length && <button onClick={newAgent}><Bot/>配置 Agent</button>}
       <div className="connection"><Radio/>{offline ? '连接中断' : '本地服务已连接'}</div>
     </aside>
@@ -75,7 +78,11 @@ function App() {
       <header className="toolbar"><button aria-label="切换侧栏" onClick={() => fold(!collapsed)}><PanelLeft/></button>
         <strong>{team ? 'Agent 团队' : archived ? '归档' : '工作台'}</strong>
         {project && <><ChevronRight/><span className="cut" title={project.path}>{project.name}</span></>}
-        {(collapsed || team) && <button className="end" onClick={team ? newAgent : newTask}><Plus/>{team ? '添加成员' : '新建工作'}</button>}
+        <div className="line end summary">
+          {desk.lab && <span className="lab">隔离测试 · 模拟模型</span>}
+          <span className="line"><i className={'dot' + (live.length ? ' busy' : '')}/><b>{live.length}</b> 执行中</span>
+        </div>
+        {(collapsed || team) && <button onClick={team ? newAgent : newTask}><Plus/>{team ? '添加成员' : '新建工作'}</button>}
       </header>
       {offline && <div role="alert">与本地服务失去连接，正在重连。当前显示上一次同步的内容。</div>}
       {error && <div role="alert">{error}</div>}
@@ -83,11 +90,8 @@ function App() {
         <div className="empty"><Inbox/><h2>{archived ? '还没有归档任务' : project ? '在这个项目中开始工作' : '第一项工作，准备交给谁？'}</h2>
           {!archived && <><p>{project?.path || '选择本地项目，记录调查目标和验收要求。建档不会启动模型。'}</p>
             <button className="primary" onClick={projects.length ? newTask : newProject}><Plus/>{projects.length ? '创建第一项任务' : '添加第一个项目'}</button></>}
-        </div> : <div className="split">
-          <section className="queue">{list.map(t => <a key={t.id} href={'#' + base + '/' + t.id} className={t === current ? 'chosen' : ''}>
-            <strong>{t.goal}</strong><small>{code(t.id)} · {projects.find(p => p.id === t.projectId)?.name} · {t.priority}优先级</small>
-          </a>)}</section>
-          <article key={current.id}>
+        </div> : <Queue key={base + newlyCreated} desk={desk} list={list} base={base} selected={Number(taskId)}>
+          {current => <article key={current.id}>
             <div className="line crumbs"><Folder/>{projects.find(p => p.id === current.projectId)?.name ?? '未绑定项目'}<ChevronRight/>{code(current.id)}
               <button className="end" onClick={async () => {
                 try {
@@ -97,15 +101,20 @@ function App() {
               }}>{archived ? <ArchiveRestore/> : <Archive/>}{archived ? '移出归档' : '归档任务'}</button>
             </div>
             <h1>{current.goal}</h1>
-            <div className="line meta">负责人 <strong>{current.owner}</strong><span>优先级　{current.priority}</span>
-              {current.acceptedAt && <span><CheckCheck/>已验收</span>}</div>
+            <div className="line meta"><Status task={current}/>负责人 <strong>{current.owner}</strong><span>优先级　{current.priority}</span>
+              <span>创建于 {time(current.createdAt)}</span></div>
             <Brief task={current} project={projects.find(p => p.id === current.projectId)}/>
-            <History task={current} projects={projects} agents={agents} newAgent={newAgent} refresh={refresh}/>
-          </article>
-        </div>}
+            <History key={runId} initialRun={runId} task={current} projects={projects} agents={agents} newAgent={newAgent} refresh={refresh}/>
+          </article>}
+        </Queue>}
     </main>
     {editor && <EditorDialog editor={editor} desk={desk} project={project} close={() => edit(undefined)}
-      saved={async to => { await refresh(); edit(undefined); go(to) }}/>}
+      saved={async to => {
+        await refresh()
+        if (editor.kind === 'task') setCreated(to)
+        edit(undefined)
+        go(to)
+      }}/>}
   </div>
 }
 
@@ -120,15 +129,34 @@ function Brief({ task, project }: { task: Task; project?: Project }) {
 function Team({ desk, agent, edit }: { desk: Desk; agent?: Agent; edit: (e: Editor) => void }) {
   if (!agent) return <div className="empty"><UsersRound/><h2>组建你的调查团队</h2><p>为每位 Agent 指定职责和 Pi 模型。不同任务可以同时委派。</p>
     <button className="primary" onClick={() => edit({ kind: 'agent' })}>创建第一位 Agent</button></div>
+  const work = desk.tasks.flatMap(task => task.runs.map(run => ({ task, run })))
+  const mine = work.filter(item => item.run.agentId === agent.id).sort((a,b) => b.run.startedAt.localeCompare(a.run.startedAt))
+  const active = mine.filter(item => item.run.status === 'running')
+  const planned = desk.tasks.filter(t => !t.archivedAt && t.agentId === agent.id && !t.runs.length)
+  const past = mine.filter(item => item.run.status !== 'running')
   return <div className="split">
-    <section className="queue">{desk.agents.map(a => <a key={a.id} href={'#agents/' + a.id} className={a === agent ? 'chosen' : ''}>
-      <div className="line"><Avatar agent={a}/><strong>{a.name}</strong></div><small>{a.provider} / {a.model}</small></a>)}</section>
+    <section className="queue teamlist">{desk.agents.map(a => {
+      const count = work.filter(({run}) => run.agentId === a.id && run.status === 'running').length
+      return <a key={a.id} href={'#agents/' + a.id} className={a === agent ? 'chosen' : ''}>
+        <div className="line"><Avatar agent={a}/><div className="flex"><strong>{a.name}</strong>
+          <small className="cut">{a.provider} / {a.model}</small></div>
+          <small className="end">{count ? count + ' 项执行中' : '空闲'}</small>
+        </div></a>
+    })}</section>
     <article><div className="line profile"><Avatar agent={agent}/><h1>{agent.name}</h1>
       <button className="end outline" onClick={() => edit({ kind: 'agent', agent })}><Pencil/>编辑 Agent</button></div>
       <dl><dt>职责</dt><dd>{agent.role}</dd><dt>执行模型</dt><dd className="mono">{agent.provider} / {agent.model}</dd>
         <dt>工作能力</dt><dd>项目内只读　·　列目录、读取文件、搜索文本</dd></dl>
-      <h2>计划委派</h2>
-      {desk.tasks.filter(t => t.agentId === agent.id && !t.runs.length).map(t => <a className="line related" key={t.id} href={'#' + (t.archivedAt ? 'archive' : 'desk') + '/' + t.id}>{t.goal}<ArrowUpRight/></a>)}
+      {[{ title: '执行中', jobs: active }, { title: '执行历史', jobs: past }].map(({title, jobs}) =>
+        <section className="jobgroup" key={title}><h3>{title}<small>{jobs.length}</small></h3>
+          {!jobs.length && <p>{title === '执行中' ? '当前空闲，可以委派新的调查。' : '尚无执行记录'}</p>}
+          {jobs.map(({task, run}) => <a className="line related" key={run.id}
+            href={'#' + (task.archivedAt ? 'archive' : 'desk') + '/' + task.id + '/' + run.id}>
+            <div>{task.goal}<small>{desk.projects.find(p => p.id === task.projectId)?.name}　·　{time(run.startedAt)}　·　{run.lastActivity}</small></div>
+            <span className={'end pill ' + run.status}>{states[run.status]}</span><ArrowUpRight/></a>)}
+        </section>)}
+      {!!planned.length && <section className="jobgroup"><h3>计划委派</h3>
+        {planned.map(t => <a className="line related" key={t.id} href={'#desk/' + t.id}>{t.goal}<ArrowUpRight/></a>)}</section>}
     </article>
   </div>
 }

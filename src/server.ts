@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
-import type { Agent, Task, Run } from './model.ts'
+import type { Agent, Run } from './model.ts'
 import { browse, projectRoot } from './project.ts'
 
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
@@ -144,20 +144,24 @@ app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
   res.json(agent)
 })
 
-function listTasks() {
-  const tasks = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all() as unknown as Task[]
-  const history = db.prepare('SELECT * FROM runs WHERE taskId = ? ORDER BY rowid DESC')
-  for (const task of tasks) {
-    task.runs = history.all(task.id).map(({ file, requestId, ...run }) => ({
+function listTasks(summary: boolean) {
+  const tasks = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all()
+  const fields = summary
+    ? 'id, taskId, executor, agentId, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
+    : '*'
+  const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
+  return tasks.map(task => {
+    const runs = history.all(task.id)
+    return { ...task, runs: summary ? runs : runs.map(({ file, requestId, ...run }) => ({
       ...run, available: typeof file === 'string' && existsSync(file),
-    })) as Run[]
-  }
-  return tasks
+    })) }
+  })
 }
-app.get('/api/tasks', (_, res) => res.json(listTasks()))
+app.get('/api/tasks', (_, res) => res.json(listTasks(false)))
 app.get('/api/desk', (_, res) => {
   res.json({
-    tasks: listTasks(),
+    lab: process.env.SWITCHBOARD_LAB === '1',
+    tasks: listTasks(true),
     projects: db.prepare('SELECT * FROM projects ORDER BY id DESC').all(),
     agents: db.prepare('SELECT * FROM agents ORDER BY id').all(),
   })
@@ -240,8 +244,13 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   void execute(id, prompt, agent as unknown as Agent, cwd)
   res.status(201).json({ id })
 })
-app.get('/api/runs/:id/activity', (req, res) => {
-  res.json(db.prepare('SELECT * FROM activity WHERE runId=? ORDER BY id').all(req.params.id))
+app.get('/api/runs/:id/report', (req, res) => {
+  const run = db.prepare('SELECT output, evidence, file FROM runs WHERE id=?').get(req.params.id)
+  if (!run) return res.sendStatus(404)
+  res.json({
+    output: run.output, evidence: run.evidence, available: typeof run.file === 'string' && existsSync(run.file),
+    events: db.prepare('SELECT * FROM activity WHERE runId=? ORDER BY id').all(req.params.id),
+  })
 })
 app.post('/api/runs/:id/stop', (req, res) => {
   const controller = active.get(req.params.id)

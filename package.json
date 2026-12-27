@@ -8,6 +8,7 @@
   "scripts": {
     "build": "esbuild web/app.tsx --bundle --minify --outdir=dist --jsx=automatic && node -e \"require('fs').copyFileSync('web/index.html','dist/index.html')\"",
     "start": "node src/server.ts",
+    "sandbox": "node test/sandbox.ts",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "e2e": "node --test test/browser.ts"

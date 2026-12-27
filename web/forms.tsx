@@ -62,20 +62,20 @@ export function EditorDialog({ editor, desk, project, close, saved }: Props) {
       {editor.kind === 'agent' ? <AgentForm agent={agent}/> : <>
         {editor.kind === 'task' && <label>工作目标<input name="goal" required autoFocus placeholder="要查清什么问题？"/></label>}
         {editor.kind === 'task' && <div className="line">
-          <label className="flex">项目<select value={picking ? 'new' : chosen ?? ''} onChange={e => {
+          <label className="flex">项目<select aria-label="项目" value={picking ? 'new' : chosen ?? ''} onChange={e => {
             pick(e.target.value === 'new'); choose(Number(e.target.value) || undefined)
           }}>
             <option disabled value="">选择本地目录</option>
             {desk.projects.map(p => <option key={p.id} value={p.id}>{p.name} · {p.path}</option>)}
             <option value="new">＋ 添加本地项目</option>
           </select></label>
-          <label>优先级<select name="priority" defaultValue="普通"><option>高</option><option>普通</option><option>低</option></select></label>
+          <label>优先级<select aria-label="优先级" name="priority" defaultValue="普通"><option>高</option><option>普通</option><option>低</option></select></label>
         </div>}
         {picking && <Folders value={folder} set={setFolder}/>}
         {editor.kind === 'task' && <>
           <label>背景<textarea name="context" placeholder="相关现象、已知线索或调查范围"/></label>
           <label>验收要求<textarea name="criteria" placeholder="需要哪些依据？怎样判断调查完成？"/></label>
-          <label>计划执行者<select name="agentId"><option value="">稍后选择</option>
+          <label>计划执行者<select aria-label="计划执行者" name="agentId"><option value="">稍后选择</option>
             {desk.agents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.model} · {a.role}</option>)}
           </select></label>
         </>}

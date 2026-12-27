@@ -53,9 +53,20 @@ function reply({ model, messages }: Static<typeof completion>, res: ServerRespon
   }
 
   const lines = text(result?.content).trimEnd().split(/\r?\n/)
-  send({ role: 'assistant', content: `**模拟摘录** · \`${path}\`，读取工具返回 ${lines.length} 行。\n\n` })
+  const points = new Map<string, number[]>()
+  lines.forEach((line, index) => {
+    for (const [, name] of line.matchAll(/\bawait\s+(\w+)\s*\(/g)) {
+      const positions = points.get(name) ?? []
+      positions.push(index + 1)
+      points.set(name, positions)
+    }
+  })
+  const facts = Array.from(points, ([name, positions]) =>
+    `\`${name}()\` 在源码中被 await 调用 ${positions.length} 次，位于第 ${positions.join('、')} 行。`).join('\n')
+  send({ role: 'assistant', content: `${facts || lines.find(line => line && !line.startsWith('#')) || path}\n\n` })
   const timer = setTimeout(() => {
-    send({ content: '```\n' + lines.slice(0, 8).join('\n') + '\n```' })
+    send({ content: `**模拟摘录** · \`${path}\` · 仅按文本统计，未运行代码。\n\n` +
+      '```\n' + lines.slice(0, 8).join('\n') + '\n```' })
     finish('stop')
   }, model === 'review' ? 8000 : 1500)
   res.once('close', () => clearTimeout(timer))
