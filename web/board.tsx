@@ -1,87 +1,639 @@
 import { useRef, useState } from 'react'
-import { ArrowUpRight, MessagesSquare } from 'lucide-react'
-import type { BoardEntry, Task } from '../src/model.ts'
-import { api } from './forms.tsx'
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  CircleHelp,
+  CornerDownRight,
+  FileText,
+  Mail,
+  MessageSquare,
+  Send,
+  Square,
+} from 'lucide-react'
+import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
+import { api, Assignment, type Editor, initialAssignment, Modal } from './forms.tsx'
+import { Report, useReport } from './history.tsx'
+import { Compose as DirectMail, LetterDialog } from './mail.tsx'
+import {
+  attempt,
+  type Change,
+  changes,
+  deliveries,
+  mailStatus,
+  questionFor,
+  statuses,
+  summarize,
+  taskLink,
+  time,
+  waiting,
+} from './work.ts'
 import './board.css'
 
-const date = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
-const labels = { note: '留言', decision: '决定', question: '请求决定' }
-type Props = { task: Task; refresh: () => Promise<void>; select: (id: string) => void }
+type Context = { desk: Desk; refresh: () => Promise<void> }
+type Work = Context & { task: Task }
+type Intent = { action: 'accept' | 'more' | 'retry'; run: RunSummary } | { action: 'start' }
+const drafts = new Map<string, string>()
+function useDraft(key: string) {
+  const [value, set] = useState(() => drafts.get(key) ?? '')
+  return [
+    value,
+    (text: string) => {
+      set(text)
+      if (text) drafts.set(key, text)
+      else drafts.delete(key)
+    },
+  ] as const
+}
 
-export function Board({ task, refresh, select }: Props) {
-  const [kind, setKind] = useState('note')
-  const [text, setText] = useState('')
+export function Board({
+  desk,
+  task,
+  runId,
+  refresh,
+  edit,
+  back,
+  next,
+}: Work & {
+  runId?: string
+  edit: (v: Editor) => void
+  back: string
+  next?: { task: Task; phase: string }
+}) {
+  const [intent, show] = useState<Intent>()
+  const [letter, open] = useState<number>()
+  const [writing, write] = useState(false)
+  const [error, fail] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const project = desk.projects.find((p) => p.id === task.projectId)
+  const { phase, description } = summarize(task)
+  const [last] = task.runs
+  const run = runId ? task.runs.find((r) => r.id === runId) : (task.runs.find((r) => r.id === task.acceptedRunId) ?? last)
+  const report = useReport(run)
+  if (runId && !run)
+    return (
+      <p className="notice">
+        没有找到指定的调查记录。<a href={taskLink(task)}>返回这件工作</a>
+      </p>
+    )
+  const questions = waiting(task)
+  const live = task.runs.find((r) => r.status === 'running')
+  const canAct = !live && !task.acceptedAt && !questions.some((q) => !q.answer)
+  const asked = run && questionFor(task, run)
+  const delivery = run && deliveries(task).includes(run)
+  const related = task.consultations.filter((m) => m.runId === run?.id || questions.some((e) => e.runId === m.runId))
+  const posts = changes(task).map((change) => ({ task, change }))
+  const reply = task.board.find((e) => e.id === run?.replyTo)
+  const props = { desk, task, refresh }
+  async function send(path: string, data: object) {
+    setBusy(true)
+    fail('')
+    try {
+      await api(path, data)
+      await refresh()
+    } catch (e) {
+      fail(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <article className="workspace">
+      <div className="line switcher">
+        <a href={back}>
+          <ArrowLeft />
+          {back === '#archive' ? '返回归档' : '全部工作'}
+        </a>
+        {next && (
+          <a className="end" href={taskLink(next.task)}>
+            下一件 · {next.phase}
+            <span className="cut">{next.task.goal}</span>
+            <ArrowRight />
+          </a>
+        )}
+      </div>
+      <div className="spread">
+        <section className="paper panel">
+          <header className="brief">
+            <div className="line">
+              <span title={project?.path}>
+                {project?.name || '未关联项目'}　/　#{task.id}
+              </span>
+              {task.priority !== '普通' && <small>{task.priority}优先级</small>}
+              <span className="phase end" data-phase={phase}>
+                {phase}
+              </span>
+            </div>
+            <h1>{task.goal}</h1>
+            {task.context && <p>{task.context}</p>}
+            <div className="line owner">
+              <b>负责人 · {task.owner}</b>
+              <span>
+                {task.creator} 提出于 {time(task.createdAt)}
+              </span>
+              <button
+                className="quiet end"
+                disabled={busy}
+                onClick={() => void send(`/tasks/${task.id}/archive`, { archived: !task.archivedAt })}
+              >
+                {task.archivedAt ? '移出归档' : '归档工作'}
+              </button>
+            </div>
+            {task.criteria && (
+              <div className="criteria">
+                <CheckCheck />
+                <span>验收要求</span>
+                <div>{task.criteria}</div>
+              </div>
+            )}
+            <button className="mobile-board" onClick={() => document.querySelector('.blackboard')?.scrollIntoView()}>
+              查看黑板与讨论
+              <ChevronDown />
+            </button>
+          </header>
+          {error && <div role="alert">{error}</div>}
+          {task.acceptedAt && (
+            <div className="verdict line">
+              <CheckCheck />
+              已验收
+              {task.acceptedRunId && (
+                <a href={taskLink(task, task.acceptedRunId)}>{attempt(task, task.acceptedRunId)}成果</a>
+              )}
+              <small>{time(task.acceptedAt)}</small>
+            </div>
+          )}
+          {related.length > 0 && (
+            <div className="correspondence">
+              {related.map((m) => (
+                <button key={m.id} onClick={() => open(m.id)}>
+                  <Mail />
+                  {m.fromName} 向 {m.toName} 咨询 · {mailStatus[m.status]}
+                  <span className="end">查看原信</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {questions.map((q) => (
+            <Question key={q.id} {...props} entry={q} live={!!live} />
+          ))}
+          {live && (
+            <div className="line progress">
+              <strong className="flex">{description}</strong>
+              {live !== run && <a href={taskLink(task, live.id)}>查看进度</a>}
+              <button className="danger" disabled={busy} onClick={() => void send(`/runs/${live.id}/stop`, {})}>
+                <Square />
+                中止本次执行
+              </button>
+            </div>
+          )}
+          {canAct && !project && (
+            <div className="setup">
+              <h2>需要调查文件时，再关联本地项目</h2>
+              <small>现在就可以在黑板上讨论。关联后，调查只读该目录。</small>
+              <div className="line">
+                {!!desk.projects.length && (
+                  <select
+                    aria-label="关联项目"
+                    value=""
+                    disabled={busy}
+                    onChange={(e) => void send(`/tasks/${task.id}/project`, { projectId: Number(e.target.value) })}
+                  >
+                    <option disabled value="">
+                      选择工作目录
+                    </option>
+                    {desk.projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.path}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {desk.practice !== 'active' && <button onClick={() => edit({ kind: 'project' })}>登记项目</button>}
+              </div>
+            </div>
+          )}
+          {canAct && project && !delivery && !asked && (
+            <div className="setup">
+              {!run && (
+                <>
+                  <h2>下一步由你安排</h2>
+                  <p>先和团队在黑板上讨论，或请一位成员只读调查这个项目。</p>
+                </>
+              )}
+              {desk.agents.length ? (
+                <button className="primary" onClick={() => show(run ? { action: 'retry', run } : { action: 'start' })}>
+                  <Send />
+                  {run?.sourceRunId ? '重新补充' : run ? '再次委派' : '安排调查'}
+                </button>
+              ) : (
+                <button onClick={() => edit({ kind: 'agent' })}>添加成员</button>
+              )}
+            </div>
+          )}
+          {run && !(asked && questions.includes(asked) && task.runs.length === 1) && (
+            <section className="reading">
+              <div className="line runhead">
+                <strong>{run.executor}</strong>
+                <span className={'pill ' + run.status}>
+                  {asked ? '提出问题' : !run.agentId ? '旧版样本' : statuses[run.status]}
+                </span>
+                <select
+                  className="end"
+                  aria-label="切换执行记录"
+                  value={run.id}
+                  onChange={(e) => {
+                    location.hash = taskLink(task, e.target.value)
+                  }}
+                >
+                  {task.runs.map((r) => (
+                    <option value={r.id} key={r.id}>
+                      {attempt(task, r.id)}
+                      {r.question ? '补充' : r.replyTo ? '继续' : '调查'}
+                      {r !== run ? ' · ' + r.executor : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {run !== last && (
+                <a className="latest" href={taskLink(task, last.id)}>
+                  当前查看较早记录，查看最新进展 <ArrowRight />
+                </a>
+              )}
+              {run.question && (
+                <div className="connection">
+                  {run.sourceRunId && (
+                    <a href={taskLink(task, run.sourceRunId)}>
+                      <CornerDownRight />
+                      基于{attempt(task, run.sourceRunId)}成果
+                    </a>
+                  )}
+                  <p>{run.question}</p>
+                </div>
+              )}
+              {reply && (
+                <div className="connection">
+                  <a href={taskLink(task, reply.runId!)}>依据你的答复继续</a>
+                  <p>{reply.answer}</p>
+                </div>
+              )}
+              {asked?.answer && !questions.includes(asked) && (
+                <div className="connection">
+                  {asked.text}
+                  <p>我答复：{asked.answer}</p>
+                  {asked.continuationId && <a href={taskLink(task, asked.continuationId)}>查看答复后的执行</a>}
+                </div>
+              )}
+              {run.error && <div role="alert">{run.error}</div>}
+              {run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
+              {report.error ? (
+                <div className="line" role="alert">
+                  报告加载失败，请重新获取执行记录。<button onClick={report.reload}>重新加载</button>
+                </div>
+              ) : report.data ? (
+                <Report key={run.id} run={run} data={report.data} asked={!!asked} />
+              ) : (
+                <small>正在读取本次调查…</small>
+              )}
+              {delivery && canAct && report.data && (
+                <footer className="line judgment">
+                  <small className="flex">
+                    {attempt(task, run.id)}成果 · {run.executor}
+                  </small>
+                  {project && <button onClick={() => show({ action: 'more', run })}>要求补充</button>}
+                  <button className="primary" onClick={() => show({ action: 'accept', run })}>
+                    <Check />
+                    验收任务
+                  </button>
+                </footer>
+              )}
+            </section>
+          )}
+        </section>
+        <section className="blackboard" aria-label="任务黑板">
+          <div className="line">
+            <h2>共享黑板</h2>
+            {desk.agents.length > 0 && (
+              <button className="quiet end" onClick={() => write(true)}>
+                <Mail />
+                单独写信
+              </button>
+            )}
+          </div>
+          <Compose {...props} />
+          <Stream {...props} entries={posts} />
+        </section>
+      </div>
+      {writing && (
+        <DirectMail
+          desk={desk}
+          recipient=""
+          close={() => write(false)}
+          delivered={(m) => {
+            write(false)
+            location.hash = 'mail/' + m.id
+          }}
+        />
+      )}
+      {letter && <LetterDialog {...props} id={letter} close={() => open(undefined)} />}
+      {intent && <Action {...props} intent={intent} close={() => show(undefined)} />}
+    </article>
+  )
+}
+
+function Question({ entry, task, refresh, desk, live }: Work & { entry: BoardEntry; live: boolean }) {
+  const [text, write] = useDraft('answer:' + entry.id)
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState('')
+  const source = task.runs.find((r) => r.id === entry.runId)!
+  const basis = task.board.findLast((e) => e.runId === source.id && e.kind === 'note' && e.id < entry.id)
+  const [expanded, expand] = useState(false)
+  const report = useReport(expanded ? source : undefined)
+  async function answer(resume: boolean) {
+    setBusy(true)
+    fail('')
+    try {
+      const origin = location.hash
+      const { id } = await api(`/board/${entry.id}/answer`, { text: entry.answer ?? text, resume })
+      write('')
+      await refresh()
+      if (id && location.hash === origin && origin.endsWith('/' + source.id) && !document.querySelector('dialog[open]')) {
+        location.hash = taskLink(task, id)
+      }
+    } catch (e) {
+      fail(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="question">
+      <h2 className="line">
+        <CircleHelp />
+        {entry.author} {entry.answer ? '已收到答复，尚未继续' : '等你答复'}
+      </h2>
+      {basis && <blockquote>{basis.text}</blockquote>}
+      <p>{entry.text}</p>
+      {entry.answer ? (
+        <p>你的答复：{entry.answer}</p>
+      ) : (
+        <textarea
+          aria-label="答复内容"
+          rows={2}
+          disabled={busy}
+          placeholder="告诉团队你的取舍或下一步…"
+          value={text}
+          onChange={(e) => write(e.target.value)}
+        />
+      )}
+      <small>
+        继续时沿用 {source.provider} / {source.model} 与原授权
+        {source.consultants.length > 0 && `，可咨询 ${source.consultants.map((a) => a.name).join('、')}`}。
+        {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}
+      </small>
+      {error && <div role="alert">{error}</div>}
+      <div className="line">
+        <button className="quiet" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+          {expanded ? '收起依据' : '提问依据'}
+        </button>
+        {!entry.answer && (
+          <button className="end" disabled={busy || !text.trim()} onClick={() => void answer(false)}>
+            仅记录答复
+          </button>
+        )}
+        <button
+          className="primary"
+          disabled={busy || live || (!entry.answer && !text.trim())}
+          onClick={() => void answer(true)}
+        >
+          {entry.answer ? '按答复继续' : '答复并继续'}
+        </button>
+      </div>
+      {expanded &&
+        (report.data ? (
+          <Report run={source} data={report.data} asked />
+        ) : report.error ? (
+          <button onClick={report.reload}>加载失败，重新加载</button>
+        ) : (
+          <small>读取中…</small>
+        ))}
+    </section>
+  )
+}
+
+function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent; close: () => void }) {
+  const run = intent.action !== 'start' ? intent.run : undefined
+  const [assignment, set] = useState(() => initialAssignment(run?.agentId ?? task.agentId))
+  const [question, ask] = useDraft('more:' + run?.id)
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState('')
   const request = useRef('')
+  const accept = intent.action === 'accept'
+  const more = intent.action === 'more'
   async function submit() {
-    setBusy(true); setError('')
+    setBusy(true)
+    fail('')
+    const origin = location.hash
+    try {
+      if (accept) {
+        await api(`/tasks/${task.id}/accept`, { runId: run!.id })
+        await refresh()
+      } else {
+        request.current ||= crypto.randomUUID()
+        const source = more
+          ? { question, sourceRunId: run!.id }
+          : run?.sourceRunId
+            ? { question: run.question, sourceRunId: run.sourceRunId }
+            : {}
+        const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, requestId: request.current })
+        if (more) ask('')
+        await refresh()
+        if (origin === location.hash) location.hash = taskLink(task, id)
+      }
+      close()
+    } catch (e) {
+      fail(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title={accept ? '验收任务' : more ? '要求补充' : '安排调查'} close={busy ? () => {} : close}>
+      <form
+        className="action"
+        onChange={() => {
+          request.current = ''
+        }}
+        onSubmit={(e) => {
+          e.preventDefault()
+          void submit()
+        }}
+      >
+        <h3>{task.goal}</h3>
+        {run && (
+          <div className="notice">
+            {attempt(task, run.id)}
+            {more || accept ? '成果' : '调查'} · {run.executor} · {time(run.startedAt)}
+          </div>
+        )}
+        {accept ? (
+          <>
+            <p>验收要求：{task.criteria || '未填写'}</p>
+            <p>以这次成果结束工作？验收后保留全部记录，不再委派。</p>
+          </>
+        ) : (
+          <>
+            {more ? (
+              <label>
+                补充要求
+                <textarea
+                  required
+                  data-initial-focus
+                  rows={3}
+                  value={question}
+                  onChange={(e) => ask(e.target.value)}
+                  placeholder="结合这次成果，还要查什么？"
+                />
+              </label>
+            ) : (
+              run?.question && <p>继续补充：{run.question}</p>
+            )}
+            <small>项目目录：{desk.projects.find((p) => p.id === task.projectId)?.path}</small>
+            <Assignment agents={desk.agents} lab={desk.lab} value={assignment} onChange={set} />
+          </>
+        )}
+        {error && <div role="alert">{error}</div>}
+        <footer className="line">
+          <button type="button" disabled={busy} onClick={close}>
+            取消
+          </button>
+          <button className="primary" disabled={busy || (!accept && (!assignment.agentId || (more && !question.trim())))}>
+            {accept ? '确认验收' : more ? '提交补充调查' : '委派调查'}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  )
+}
+
+function Compose({ task, refresh }: Work) {
+  const [text, write] = useDraft('note:' + task.id)
+  const [kind, choose] = useDraft('kind:' + task.id)
+  const [busy, setBusy] = useState(false)
+  const request = useRef('')
+  const [error, fail] = useState('')
+  async function post() {
+    setBusy(true)
+    fail('')
     request.current ||= crypto.randomUUID()
     try {
-      await api(`/tasks/${task.id}/board`, { text, requestId: request.current, kind })
+      await api(`/tasks/${task.id}/board`, { kind: kind || 'note', text, requestId: request.current })
+      write('')
+      choose('')
+      request.current = ''
       await refresh()
-      setText(''); request.current = ''
-    } catch (e) { setError(String(e)) }
-    finally { setBusy(false) }
+    } catch (e) {
+      fail(String(e))
+    } finally {
+      setBusy(false)
+    }
   }
-  const waiting = task.board.filter(e => e.kind === 'question' && !e.continuationId && !task.acceptedAt)
-  const history = task.board.filter(e => !waiting.includes(e)).reverse()
-  return <section className="blackboard" aria-label="任务黑板">
-    <h2 className="line"><MessagesSquare/>任务黑板 <small>{task.board.length} 条</small></h2>
-    {waiting.map(entry => <Question key={entry.id} entry={entry} task={task} select={select} refresh={refresh}/>)}
-    <form onSubmit={e => { e.preventDefault(); void submit() }} onChange={() => { request.current = '' }}>
-      <textarea rows={2} aria-label="黑板内容" disabled={busy} value={text} onChange={e => setText(e.target.value)}
-        placeholder="把发现、分歧或决定留给接手的人…"/>
+  return (
+    <form
+      className="composer"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void post()
+      }}
+      onChange={() => {
+        request.current = ''
+      }}
+    >
+      <textarea
+        rows={3}
+        value={text}
+        aria-label="黑板内容"
+        placeholder="留下发现、分歧或需要接手的人知道的事…"
+        disabled={busy}
+        onChange={(e) => write(e.target.value)}
+      />
       <div className="line">
-        <select aria-label="发言类型" value={kind} disabled={busy} onChange={e => setKind(e.target.value)}>
-          <option value="note">留言</option><option value="decision">决定</option>
+        <select aria-label="发言类型" value={kind || 'note'} onChange={(e) => choose(e.target.value)} disabled={busy}>
+          <option value="note">留言</option>
+          <option value="decision">决定</option>
         </select>
-        <small>本任务共享，不唤醒成员</small>
-        <button className="end outline" disabled={busy || !text.trim()}>{kind === 'note' ? '发布留言' : '记录决定'}</button>
+        <small>共享，不唤醒成员</small>
+        <button className="end" disabled={busy || !text.trim()}>
+          {kind === 'decision' ? '记录决定' : '发布留言'}
+        </button>
       </div>
       {error && <div role="alert">{error}</div>}
     </form>
-    {!!task.consultations.length && <div className="letters">{task.consultations.map(m =>
-      <a key={m.id} href={'#mail/' + m.id}>{m.fromName} 向 {m.toName} 咨询 · {mailStatus[m.status]} <ArrowUpRight/></a>)}</div>}
-    {!!history.length && <div className="posts">{history.map(entry => <div key={entry.id}>
-      <div className="line"><strong>{entry.author}</strong><b>{labels[entry.kind]}</b><small>{date(entry.createdAt)}</small>
-        {entry.runId && <button onClick={() => select(entry.runId!)}>原执行 <ArrowUpRight/></button>}</div>
-      <p>{entry.text}</p>
-      {entry.answer && <p className="answered">我 · {date(entry.answeredAt!)}　{entry.answer}</p>}
-      {entry.continuationId && <button onClick={() => select(entry.continuationId!)}>查看答复后的执行 <ArrowUpRight/></button>}
-    </div>)}</div>}
-  </section>
+  )
 }
 
-export const mailStatus = {
-  queued: '已投递', running: '正在回复', succeeded: '已回复', failed: '回复失败', stopped: '回复已停止', interrupted: '回复中断',
-}
-
-function Question({ entry, task, refresh, select }: Props & { entry: BoardEntry }) {
-  const [text, write] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const source = task.runs.find(run => run.id === entry.runId)!
-  async function answer(resume: boolean) {
-    setBusy(true); setError('')
-    try {
-      const { id } = await api(`/board/${entry.id}/answer`, { text: entry.answer ?? text, resume })
-      await refresh()
-      if (id) select(id)
-    } catch (e) { setError(String(e)) }
-    finally { setBusy(false) }
-  }
-  return <div className="ask-owner">
-    <strong>{entry.author} · {entry.answer ? '已收到答复，尚未继续' : '等你答复'}</strong>
-    <p>{entry.text}</p>
-    {entry.answer ? <p>你的答复　{entry.answer}</p> :
-      <textarea disabled={busy} aria-label="答复内容" placeholder="明确范围、取舍或下一步" value={text} onChange={e => write(e.target.value)}/>}
-    <small>继续会沿用 {source.provider} / {source.model} 和原授权{source.consultants.length ? `（可咨询 ${source.consultants.map(m => m.name).join('、')}）` : ''}，可能产生费用。</small>
-    {error && <div role="alert">{error}</div>}
-    <div className="line">
-      {!entry.answer && <button className="outline" disabled={busy || !text.trim()} onClick={() => void answer(false)}>仅记录答复</button>}
-      <button className="primary" disabled={busy || (!entry.answer && !text.trim())} onClick={() => void answer(true)}>
-        {entry.answer ? '按答复继续' : '答复并继续'}</button>
-    </div>
-  </div>
+const icons = { 讨论: MessageSquare, 决定: CheckCheck, 咨询: Mail, 交付: FileText, 进展: CornerDownRight }
+export function Stream({
+  entries,
+  desk,
+  refresh,
+  global = false,
+}: Context & { entries: { task: Task; change: Change }[]; global?: boolean }) {
+  const [category, filter] = useState('')
+  const [mail, open] = useState<number>()
+  const items = entries.filter(({ change }) => !category || category === change.kind)
+  return (
+    <>
+      <div className="categories" aria-label="按动态筛选">
+        {['', ...Object.keys(icons)].map((k) => (
+          <button className="quiet" aria-pressed={category === k} key={k} onClick={() => filter(k)}>
+            {k || '全部'}
+          </button>
+        ))}
+      </div>
+      <div className="posts">
+        {!items.length && <p>还没有{category || '协作动态'}记录</p>}
+        {items.map(({ task, change: c }) => {
+          const Icon = icons[c.kind]
+          const label = (
+            <>
+              <b>{c.who}</b> {c.action}
+            </>
+          )
+          return (
+            <section key={task.id + c.key} className="post" data-kind={c.kind}>
+              <i>
+                <Icon />
+              </i>
+              <div>
+                {global && (
+                  <a className="origin" href={taskLink(task, c.runId)}>
+                    {task.goal}
+                  </a>
+                )}
+                {c.mailId ? (
+                  <button className="quiet" onClick={() => open(c.mailId)}>
+                    {label}
+                    <ArrowUpRight />
+                  </button>
+                ) : c.runId ? (
+                  <a href={taskLink(task, c.runId)}>
+                    {label}
+                    <ArrowUpRight />
+                  </a>
+                ) : (
+                  <span>{label}</span>
+                )}
+                {c.text && <p>{c.text}</p>}
+                <time>{time(c.at)}</time>
+              </div>
+            </section>
+          )
+        })}
+      </div>
+      {mail && <LetterDialog desk={desk} refresh={refresh} id={mail} close={() => open(undefined)} />}
+    </>
+  )
 }

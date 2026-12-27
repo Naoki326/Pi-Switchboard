@@ -2,7 +2,11 @@
 
 [产品定义](../README.md) · [协作模型与实现对照](collaboration.md#实现对照) · [架构依据](architecture.md)
 
-## 当前交付 · 同一件事从咨询到验收
+## 当前交付 · 以工作为入口
+
+[工作空间 #17](https://github.com/Naoki326/Pi-Switchboard/issues/17) 取代原来的团队舞台、侧边栏和任务详情。#18 交代工作和授权，#19 原信与追问，#20 交付阅读和证据，#21 黑板与跨工作动态。日常使用及验收见[新版工作空间](evidence/workspace/README.md)。下一步仍需分别验证持续参与、责任转交与接回，不从授权名单或历史执行推断这些关系。
+
+## 协作核心 · 同一件事从咨询到验收
 
 [协作核心规格 #11](https://github.com/Naoki326/Pi-Switchboard/issues/11) 以可实际体验的工作为单位，不按下文的历史阶段排队。交付依次验证黑板（#12）、独立邮件（#13）、主动咨询和按答复继续（#14）、团队现场与验收（#15）、统一入口隔离演练（#16）。[验收记录](evidence/collaboration/README.md)和[协作模型](collaboration.md#实现对照)列出已实现行为与边界。
 
