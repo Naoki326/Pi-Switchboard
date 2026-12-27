@@ -1,14 +1,14 @@
 import { existsSync, mkdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import type { Task, Run } from './model.ts'
+import { browse, projectRoot } from './project.ts'
 
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
 mkdirSync(dir, { recursive: true })
 Object.assign(process.env, {
-  PI_CODING_AGENT_DIR: join(dir, 'agent'), PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
-  HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir,
+  PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
 })
 const writer = new DatabaseSync(join(dir, 'writer.sqlite'))
 try {
@@ -41,6 +41,20 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 0) {
     ALTER TABLE tasks ADD COLUMN acceptedAt TEXT;
     ALTER TABLE runs ADD COLUMN question TEXT;
     PRAGMA user_version = 1;
+    COMMIT;`)
+}
+
+if (db.prepare('PRAGMA user_version').get()?.user_version === 1) {
+  db.exec(`BEGIN;
+    CREATE TABLE projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE) STRICT;
+    CREATE TABLE agents(id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,
+      provider TEXT NOT NULL, model TEXT NOT NULL) STRICT;
+    ALTER TABLE tasks ADD COLUMN projectId INTEGER REFERENCES projects;
+    ALTER TABLE tasks ADD COLUMN agentId INTEGER REFERENCES agents;
+    ALTER TABLE tasks ADD COLUMN context TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN criteria TEXT NOT NULL DEFAULT '';
+    ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT '普通';
+    PRAGMA user_version = 2;
     COMMIT;`)
 }
 
@@ -78,7 +92,34 @@ app.use((req, res, next) => {
   next()
 })
 app.use(express.json())
-app.get('/api/tasks', (_, res) => {
+app.get('/api/folders', (req, res) => {
+  res.json(browse(String(req.query.path ?? '')))
+})
+app.post('/api/projects', (req, res) => {
+  const path = projectRoot(String(req.body?.path ?? '').trim())
+  const project = db.prepare(`INSERT INTO projects(name,path) VALUES (?,?)
+    ON CONFLICT(path) DO UPDATE SET path=excluded.path RETURNING *`).get(basename(path) || path, path)
+  res.status(201).json(project)
+})
+app.get('/api/models', async (_, res) => {
+  const { catalog } = await import('./catalog.ts')
+  res.json(await catalog())
+})
+app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
+  const { name, role, provider, model } = req.body ?? {}
+  if (![name, role, provider, model].every(s => typeof s === 'string' && s.trim())) {
+    return res.status(400).send('请填写名称、职责并选择模型')
+  }
+  const fields = [name.trim(), role.trim(), provider, model]
+  const agent = req.params.id
+    ? db.prepare('UPDATE agents SET name=?, role=?, provider=?, model=? WHERE id=? RETURNING *')
+        .get(...fields, String(req.params.id))
+    : db.prepare('INSERT INTO agents(name,role,provider,model) VALUES (?,?,?,?) RETURNING *').get(...fields)
+  if (!agent) return res.sendStatus(404)
+  res.json(agent)
+})
+
+function listTasks() {
   const tasks = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all() as unknown as Task[]
   const history = db.prepare('SELECT * FROM runs WHERE taskId = ? ORDER BY rowid DESC')
   for (const task of tasks) {
@@ -86,13 +127,26 @@ app.get('/api/tasks', (_, res) => {
       ...run, available: typeof file === 'string' && existsSync(file),
     })) as Run[]
   }
-  res.json(tasks)
+  return tasks
+}
+app.get('/api/tasks', (_, res) => res.json(listTasks()))
+app.get('/api/desk', (_, res) => {
+  res.json({
+    tasks: listTasks(),
+    projects: db.prepare('SELECT * FROM projects ORDER BY id DESC').all(),
+    agents: db.prepare('SELECT * FROM agents ORDER BY id').all(),
+  })
 })
 app.post('/api/tasks', (req, res) => {
   const goal = req.body?.goal
   if (typeof goal !== 'string' || !goal.trim()) return res.status(400).send('请填写工作目标')
-  const record = db.prepare('INSERT INTO tasks(goal,creator,owner,createdAt) VALUES (?,?,?,?)')
-    .run(goal.trim(), '我', '我', new Date().toISOString())
+  const { projectId = null, agentId = null, context = '', criteria = '', priority = '普通' } = req.body
+  if (typeof context !== 'string' || typeof criteria !== 'string' || !['普通','高','低'].includes(priority)) {
+    return res.status(400).send('请检查任务信息')
+  }
+  const record = db.prepare(`INSERT INTO tasks(goal,creator,owner,createdAt,projectId,agentId,context,criteria,priority)
+    VALUES (?, '我', '我', ?, ?, ?, ?, ?, ?)`)
+    .run(goal.trim(), new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority)
   res.status(201).json({ id: record.lastInsertRowid })
 })
 app.post('/api/tasks/:id/archive', (req, res) => {
@@ -140,6 +194,9 @@ app.post('/api/runs/:id/stop', (req, res) => {
   const controller = active.get(req.params.id)
   controller?.abort()
   res.json({ requested: !!controller })
+})
+app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  res.status(400).type('text').send(error.message)
 })
 app.use(express.static('dist'))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {

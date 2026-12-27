@@ -1,4 +1,32 @@
+export interface Project {
+  id: number
+  name: string
+  path: string
+}
+
+export interface Model {
+  provider: string
+  model: string
+}
+
+export interface Agent extends Model {
+  id: number
+  name: string
+  role: string
+}
+
+export interface Desk {
+  projects: Project[]
+  agents: Agent[]
+  tasks: Task[]
+}
+
 export interface Task {
+  projectId: number | null
+  agentId: number | null
+  context: string
+  criteria: string
+  priority: '高' | '普通' | '低'
   id: number
   goal: string
   creator: string

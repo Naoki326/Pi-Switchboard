@@ -8,3 +8,4 @@ ts	phase	decision	why	evidence	result
 2026-12-27T18:36:12Z	start	接管技术闭环，保留未提交的相对路径	此前 2026-12-27T17:58:56Z 至 2026-12-27T18:14:33Z 属于上一轮	Pi 01a2b8c7-3a83-766e-98df-5bd040195dc7	基线 78b94ad
 2026-12-27T18:36:12Z	基线	用启动问题替换导出题目	检验目标能否改变工作结果	docs/evidence/workbench/before.png	返回无关的导出样本
 2026-12-27T18:36:12Z	设计	保留行动队列和右侧上下文，成员分组放入团队页	看板选中后要离开队列找依据，成员表会拆散需要我决策的事项	prototype/p1-queue:.scratch/p1x/prototype.html	选择 B，缩短每行并分区滚动
+2026-12-27T18:43:15Z	#7	按真实目录与 Pi 模型登记工作，分离协作者与执行	计划委派不应花费模型额度	test/workspace.test.ts, test/project.test.ts	浏览器创建并编辑成员，保存任务后回环请求日志为空；类型检查通过

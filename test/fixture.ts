@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process'
+import { simulator } from './provider.ts'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { setTimeout } from 'node:timers/promises'
@@ -34,11 +35,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-'))) {
+  const lab = await simulator(dir)
   const proc = fork(new URL('../src/server.ts', import.meta.url), {
-    env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: dir, TMP: dir,
+    env: { PI_CODING_AGENT_DIR: lab.agentDir, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: dir, TMP: dir,
       HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: '0', SWITCHBOARD_DIR: dir }, execArgv: [],
   })
-  const exit = once(proc, 'exit')
+  const exit = once(proc, 'exit').finally(lab.close)
   const url = await Promise.race([
     once(proc, 'message').then(([url]) => String(url)),
     exit.then(([code]) => { throw Error('服务启动失败 ' + code) }),
@@ -50,7 +52,7 @@ export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-
     if (!response.ok) throw Error(await response.text())
     return response.json()
   }
-  return { dir, url, request, async close() {
+  return { dir, url, request, project: lab.project, second: lab.second, async close() {
     if (proc.connected) proc.disconnect()
     await exit
   }}

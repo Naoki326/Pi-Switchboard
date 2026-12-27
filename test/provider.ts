@@ -1,0 +1,132 @@
+import { once } from 'node:events'
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { json } from 'node:stream/consumers'
+import { Type, type Static } from 'typebox'
+import { Value } from 'typebox/value'
+
+const content = Type.Union([Type.String(), Type.Null(), Type.Array(Type.Object({ text: Type.Optional(Type.String()) }))])
+const toolCall = Type.Object({ id: Type.String(), function: Type.Object({ name: Type.String() }) })
+const completion = Type.Object({
+  model: Type.String(),
+  messages: Type.Array(Type.Object({
+    role: Type.String(), content: Type.Optional(content),
+    tool_calls: Type.Optional(Type.Array(toolCall)), tool_call_id: Type.Optional(Type.String()),
+  })),
+})
+
+function text(value?: Static<typeof content>) {
+  return typeof value === 'string' ? value : value?.map(part => part.text).join('') ?? ''
+}
+
+function reply({ model, messages }: Static<typeof completion>, res: ServerResponse) {
+  const turn = messages.slice(messages.findLastIndex(m => m.role === 'user'))
+  const prompt = text(turn[0].content).replaceAll('\\', '/')
+  const file = prompt.match(/(?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.[a-zA-Z][\w-]*/g)?.at(-1)
+  const result = turn.findLast(m => m.role === 'tool')
+  const call = turn.flatMap(m => m.tool_calls ?? []).find(c => c.id === result?.tool_call_id)
+  const path = file ?? 'README.md'
+
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+  const id = crypto.randomUUID()
+  const send = (delta: object, finish_reason: 'tool_calls' | 'stop' | null = null) => {
+    res.write(`data: ${JSON.stringify({
+      id: `chatcmpl-${id}`, object: 'chat.completion.chunk', created: 1, model,
+      choices: [{ index: 0, delta, finish_reason }],
+    })}\n\n`)
+  }
+  const finish = (reason: 'tool_calls' | 'stop') => {
+    send({}, reason)
+    res.end('data: [DONE]\n\n')
+  }
+
+  if (call?.function.name !== 'read') {
+    const list = !file && !result
+    send({ role: 'assistant', tool_calls: [{
+      index: 0, id: `call_${id}`, type: 'function',
+      function: { name: list ? 'ls' : 'read', arguments: JSON.stringify({ path: list ? '.' : path }) },
+    }] })
+    finish('tool_calls')
+    return
+  }
+
+  const lines = text(result?.content).trimEnd().split(/\r?\n/)
+  send({ role: 'assistant', content: `**模拟摘录** · \`${path}\`，读取工具返回 ${lines.length} 行。\n\n` })
+  const timer = setTimeout(() => {
+    send({ content: '```\n' + lines.slice(0, 8).join('\n') + '\n```' })
+    finish('stop')
+  }, model === 'review' ? 8000 : 1500)
+  res.once('close', () => clearTimeout(timer))
+}
+
+function sample(dir: string, readme: string, source: string) {
+  mkdirSync(join(dir, 'src'), { recursive: true })
+  for (const [name, content] of [['README.md', readme], ['src/start.ts', source]]) {
+    const path = join(dir, name)
+    if (!existsSync(path)) writeFileSync(path, content)
+  }
+}
+
+export async function simulator(dir: string) {
+  const agentDir = join(dir, 'pi-config')
+  const project = join(dir, '订单看板')
+  const second = join(dir, '库存查询')
+  mkdirSync(agentDir, { recursive: true })
+  sample(project, `# 订单看板
+
+启动时显示今日订单数。最近首屏变慢，请核对订单列表的请求次数。
+`, `export async function start(loadOrders: () => Promise<string[]>) {
+  console.log('正在加载今日订单')
+  await loadOrders()
+  const orders = await loadOrders()
+  console.log('今日订单数', orders.length)
+  return orders
+}
+`)
+  sample(second, `# 库存查询
+
+仓库终端启动时加载库存快照，只显示有货的商品。
+`, `export async function start(loadStock: () => Promise<Record<string, number>>) {
+  const stock = await loadStock()
+  const available = Object.keys(stock).filter(sku => stock[sku] > 0)
+  console.log('有货商品数', available.length)
+  return available
+}
+`)
+  const log = join(dir, 'requests.jsonl')
+  appendFileSync(log, '')
+  const server = createServer(async (req, res) => {
+    try {
+      const body = await json(req)
+      appendFileSync(log, JSON.stringify(body) + '\n')
+      Value.Assert(completion, body)
+      reply(body, res)
+    } catch (error) {
+      res.writeHead(400).end(String(error))
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  let closing: Promise<void> | undefined
+  const close = () => {
+    if (!closing) {
+      closing = server[Symbol.asyncDispose]()
+      server.closeAllConnections()
+    }
+    return closing
+  }
+  try {
+    const { port } = server.address() as AddressInfo
+    const lab = {
+      api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'lab-test-key',
+      models: [{ id: 'scout' }, { id: 'review' }],
+    }
+    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
+    return { agentDir, project, second, close }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
