@@ -1,30 +1,41 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { launch, waitRun, messages, calls } from './fixture.ts'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { launch, waitRun, messages, calls, prepare } from './fixture.ts'
 
-test('并发重发、刷新和重启重发只进行一次只读调查', async t => {
+test('重发只调查一次，模型使用真实文件；切换目录或修改源码会改变交付', async t => {
   const app = await launch()
   t.after(app.close)
-  const goal = '比较两种导出方案'
-  const { id } = await app.request('/tasks', { goal })
-  assert.equal(calls(app.dir).length, 0)
+  const goal = '核对 src/start.ts 的加载次数'
+  const config = await prepare(app)
+  const { id } = await app.request('/tasks', { goal, ...config, context: '新版本', criteria: '引用调用行' })
   const path = '/tasks/' + id + '/runs'
-  const body = { requestId: 'delegation' }
+  const body = { requestId: 'delegation', agentId: config.agentId }
   const [a,b] = await Promise.all([app.request(path, body), app.request(path, body)])
   assert.equal(a.id, b.id)
   const active = await waitRun(app, a.id, r => r.status === 'running' && !!r.output)
   const finished = await waitRun(app, a.id, r => r.status === 'succeeded')
   assert.ok(finished.output.length > active.output.length)
-  assert.match(finished.output, /CSV/)
-  assert.match(finished.output, /JSON/)
-  assert.match(finished.evidence, /"导出,示例"/)
-  assert.equal(finished.executor, 'Architect')
+  assert.match(finished.output, /await loadOrders/)
+  assert.equal(finished.executor, '北辰')
   assert.ok(finished.sessionId && finished.available && finished.endedAt)
   const history = messages(app.dir, finished.sessionId)
   assert.equal(history.at(-1).stopReason, 'stop')
-  assert.equal(history.at(-1).provider, 'switchboard')
+  assert.equal(history.at(-1).provider, 'lab')
   assert.equal(history.at(-1).content[0].text, finished.output)
-  assert.equal(history.filter(m => m.role === 'user').length, 1)
+  const result = history.find(m => m.role === 'toolResult')
+  assert.equal(result.toolName, 'read')
+  const events = await app.request('/runs/' + a.id + '/activity')
+  assert.equal(events[0].path, 'src/start.ts')
+  assert.equal(events[0].result, result.content[0].text)
+  assert.ok(events[0].endedAt)
+  const requests = calls(app.dir)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].model, 'scout')
+  for (const expected of [goal, '新版本', '引用调用行', '分析冷启动链路']) {
+    assert.ok(JSON.stringify(requests[0].messages).includes(expected), expected)
+  }
   await app.close()
   const next = await launch(app.dir)
   t.after(next.close)
@@ -32,7 +43,16 @@ test('并发重发、刷新和重启重发只进行一次只读调查', async t 
   const [task] = await next.request('/tasks')
   assert.equal(task.owner, '我')
   assert.deepEqual(task.runs, [finished])
-  const requests = calls(app.dir)
-  assert.equal(requests.length, 1)
-  assert.match(requests[0].input, /比较两种导出方案/)
+  assert.equal(calls(app.dir).length, 1)
+  const other = await next.request('/tasks', { goal, ...await prepare(next, next.second) })
+  const again = await next.request('/tasks/' + other.id + '/runs', body)
+  const stock = await waitRun(next, again.id, r => r.status === 'succeeded')
+  assert.match(stock.output, /await loadStock/)
+  assert.doesNotMatch(stock.output, /loadOrders/)
+  const target = join(next.second, 'src/start.ts')
+  const nonce = crypto.randomUUID()
+  writeFileSync(target, 'export const version = "' + nonce + '"')
+  const changed = await next.request('/tasks/' + other.id + '/runs', { ...body, requestId: 'change' })
+  assert.ok((await waitRun(next, changed.id, r => r.status === 'succeeded')).output.includes(nonce))
+  assert.equal(readFileSync(target, 'utf8'), 'export const version = "' + nonce + '"')
 })

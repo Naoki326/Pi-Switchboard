@@ -1,24 +1,25 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { launch, waitRun, calls } from './fixture.ts'
+import { launch, waitRun, calls, prepare } from './fixture.ts'
 
 test('补充携带目标、原成果和要求，人工验收后归档重启仍能复核', async t => {
   const app = await launch()
   t.after(app.close)
-  const goal = '比较两种导出方案'
-  const question = '请补充换行、引号及空值的处理'
-  await app.request('/tasks', { goal })
+  const goal = '阅读 README.md'
+  const question = '请补充核对 src/start.ts'
+  const config = await prepare(app)
+  await app.request('/tasks', { goal, ...config })
   const path = '/tasks/1/runs'
-  const first = await app.request(path, { requestId: 'first' })
+  const first = await app.request(path, { requestId: 'first', agentId: config.agentId })
   const one = await waitRun(app, first.id, r => r.status === 'succeeded')
-  const body = { requestId: 'more', question }
+  const body = { requestId: 'more', question, agentId: config.agentId }
   const second = await app.request(path, body)
   assert.notEqual(first.id, second.id)
   const two = await waitRun(app, second.id, r => r.status === 'succeeded')
   assert.equal(two.question, question)
   assert.notEqual(one.sessionId, two.sessionId)
-  assert.match(two.output, /换行/)
-  assert.match(two.evidence, /null/)
+  assert.match(two.output, /loadOrders/)
+  assert.match(one.output, /订单看板/)
   const [original, followUp] = calls(app.dir)
   assert.ok(original.input.includes(goal))
   assert.ok(followUp.input.includes(goal))

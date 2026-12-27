@@ -37,7 +37,24 @@ export interface Task {
   runs: Run[]
 }
 
+export interface Activity {
+  id: number
+  tool: 'ls' | 'read' | 'grep' | 'note'
+  path: string
+  detail: string
+  result: string
+  startedAt: string
+  endedAt: string | null
+  failed: number
+}
+
 export interface Run {
+  agentId: number | null
+  role: string | null
+  provider: string | null
+  model: string | null
+  cwd: string | null
+  lastActivity: string | null
   id: string
   taskId: number
   question: string | null

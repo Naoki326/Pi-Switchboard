@@ -3,14 +3,22 @@ import { simulator } from './provider.ts'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { setTimeout } from 'node:timers/promises'
-import { DatabaseSync } from 'node:sqlite'
 import type { Run, Task } from '../src/model.ts'
 
 export function calls(dir: string) {
-  const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
-  try {
-    return db.prepare('SELECT * FROM calls ORDER BY rowid').all() as { input: string; runId: string }[]
-  } finally { db.close() }
+  return readFileSync(join(dir, 'requests.jsonl'), 'utf8').split('\n').filter(Boolean)
+    .map(line => JSON.parse(line)).filter(request => request.messages.at(-1).role === 'user')
+    .map(({ messages, model }) => {
+      const { content } = messages.at(-1)
+      const input = typeof content === 'string' ? content : content.map((part: { text: string }) => part.text).join('')
+      return { input, model, messages }
+    })
+}
+
+export async function prepare(app: Awaited<ReturnType<typeof launch>>, path = app.project, model = 'scout') {
+  const project = await app.request('/projects', { path })
+  const agent = await app.request('/agents', { name: '北辰', role: '分析冷启动链路', provider: 'lab', model })
+  return { projectId: project.id, agentId: agent.id }
 }
 
 export function messages(dir: string, sessionId: string) {
@@ -26,8 +34,8 @@ export async function waitRun(app: Awaited<ReturnType<typeof launch>>, id: strin
   while (true) {
     const tasks: Task[] = await app.request('/tasks')
     const run = tasks.flatMap(t => t.runs).find(r => r.id === id)
+    if (run && match(run)) return run
     if (!run || run.status === 'failed' || Date.now() > deadline) throw Error(JSON.stringify(run))
-    if (match(run)) return run
     await setTimeout(60)
   }
 }

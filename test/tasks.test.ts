@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readdirSync } from 'node:fs'
-import { launch } from './fixture.ts'
+import { launch, calls } from './fixture.ts'
 
 test('独立建档不执行，归档不验收，重启后仍可查看', async t => {
   const app = await launch()
@@ -22,5 +22,6 @@ test('独立建档不执行，归档不验收，重启后仍可查看', async t 
   const [record] = await next.request('/tasks')
   assert.ok(record.archivedAt)
   assert.deepEqual(record, { ...task, archivedAt: record.archivedAt })
-  assert.deepEqual(readdirSync(app.dir, { recursive: true }).filter(f => String(f).endsWith('.jsonl')), [])
+  assert.deepEqual(calls(app.dir), [])
+  assert.equal(readdirSync(app.dir).includes('sessions'), false)
 })

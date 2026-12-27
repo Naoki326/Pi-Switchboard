@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Archive, ArchiveRestore, ArrowUpRight, Bot, CheckCheck, ChevronRight, CircleDashed, Folder, FolderPlus, Inbox, Layers3, PanelLeft, Pencil, Plus, Radio, UsersRound } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowUpRight, Bot, CheckCheck, ChevronRight, Folder, FolderPlus, Inbox, Layers3, PanelLeft, Pencil, Plus, Radio, UsersRound } from 'lucide-react'
 import type { Agent, Desk, Project, Task } from '../src/model.ts'
 import { api, EditorDialog, type Editor } from './forms.tsx'
 import './app.css'
+import { History } from './history.tsx'
 
 const code = (id: number) => 'T-' + String(id).padStart(3, '0')
 const route = () => location.hash.slice(1).split('/')
@@ -99,7 +100,7 @@ function App() {
             <div className="line meta">负责人 <strong>{current.owner}</strong><span>优先级　{current.priority}</span>
               {current.acceptedAt && <span><CheckCheck/>已验收</span>}</div>
             <Brief task={current} project={projects.find(p => p.id === current.projectId)}/>
-            <p className="notice line"><CircleDashed/>计划执行者　{agents.find(a => a.id === current.agentId)?.name || '尚未指定'}</p>
+            <History task={current} agents={agents} newAgent={newAgent} refresh={refresh}/>
           </article>
         </div>}
     </main>

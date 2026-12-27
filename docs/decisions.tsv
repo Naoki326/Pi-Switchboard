@@ -9,3 +9,5 @@ ts	phase	decision	why	evidence	result
 2026-12-27T18:36:12Z	基线	用启动问题替换导出题目	检验目标能否改变工作结果	docs/evidence/workbench/before.png	返回无关的导出样本
 2026-12-27T18:36:12Z	设计	保留行动队列和右侧上下文，成员分组放入团队页	看板选中后要离开队列找依据，成员表会拆散需要我决策的事项	prototype/p1-queue:.scratch/p1x/prototype.html	选择 B，缩短每行并分区滚动
 2026-12-27T18:43:15Z	#7	按真实目录与 Pi 模型登记工作，分离协作者与执行	计划委派不应花费模型额度	test/workspace.test.ts, test/project.test.ts	浏览器创建并编辑成员，保存任务后回环请求日志为空；类型检查通过
+2026-12-27T18:47:59Z	#8	删除固定样本，模型经 Pi SDK 调用项目只读工具	同一请求换目录或修改文件必须返回不同证据	test/runs.test.ts, src/pi.ts	旧版返回 CSV；新路径实测订单、库存和随机标记；浏览器中止与重派对应两份私有会话
+2026-12-27T18:47:59Z	#8 复验	按提供方实际消息格式核对输入，分开检查会话与请求日志	用户内容是文本块数组，空请求日志也用 JSONL 扩展名	test/fixture.ts, test/tasks.test.ts	更正测试观察点后全套业务测试通过

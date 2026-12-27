@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
-import type { Task, Run } from './model.ts'
+import type { Agent, Task, Run } from './model.ts'
 import { browse, projectRoot } from './project.ts'
 
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
@@ -33,7 +33,6 @@ db.exec(`
     status TEXT NOT NULL, output TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '',
     error TEXT, UNIQUE(taskId, requestId)
   ) STRICT;
-  CREATE TABLE IF NOT EXISTS calls (runId TEXT NOT NULL REFERENCES runs, input TEXT NOT NULL) STRICT;
 `)
 
 if (db.prepare('PRAGMA user_version').get()?.user_version === 0) {
@@ -58,19 +57,37 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 1) {
     COMMIT;`)
 }
 
+if (db.prepare('PRAGMA user_version').get()?.user_version === 2) {
+  db.exec(`BEGIN;
+    ALTER TABLE runs ADD COLUMN agentId INTEGER REFERENCES agents;
+    ALTER TABLE runs ADD COLUMN role TEXT;
+    ALTER TABLE runs ADD COLUMN provider TEXT;
+    ALTER TABLE runs ADD COLUMN model TEXT;
+    ALTER TABLE runs ADD COLUMN cwd TEXT;
+    ALTER TABLE runs ADD COLUMN lastActivity TEXT;
+    CREATE TABLE activity (
+      id INTEGER PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs, tool TEXT NOT NULL, path TEXT NOT NULL,
+      detail TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', failed INTEGER NOT NULL DEFAULT 0,
+      startedAt TEXT NOT NULL, endedAt TEXT
+    ) STRICT;
+    CREATE INDEX activity_run ON activity(runId);
+    PRAGMA user_version = 3;
+    COMMIT;`)
+}
+
 db.prepare("UPDATE runs SET status = 'interrupted', endedAt = ? WHERE status = 'running'")
   .run(new Date().toISOString())
 
 const active = new Map<string, AbortController>()
 
-async function execute(id: string, prompt: string, question: string | null) {
+async function execute(id: string, prompt: string, agent: Agent, cwd: string) {
   const controller = new AbortController()
   active.set(id, controller)
   let status: Run['status']
   let error = null
   try {
     const { investigate } = await import('./pi.ts')
-    status = await investigate({ db, dir, id, prompt, question, signal: controller.signal })
+    status = await investigate({ db, dir, id, prompt, agent, cwd, signal: controller.signal })
   } catch (e) {
     status = 'failed'
     error = e instanceof Error ? e.message : String(e)
@@ -164,7 +181,8 @@ app.post('/api/tasks/:id/accept', (req, res) => {
   res.json(record)
 })
 app.post('/api/tasks/:id/runs', (req, res) => {
-  const task = db.prepare('SELECT id, goal, acceptedAt FROM tasks WHERE id = ?').get(req.params.id)
+  const task = db.prepare(`SELECT tasks.*, projects.path FROM tasks
+    LEFT JOIN projects ON tasks.projectId = projects.id WHERE tasks.id = ?`).get(req.params.id)
   if (!task) return res.sendStatus(404)
   const requestId = req.body?.requestId
   if (typeof requestId !== 'string' || !requestId) return res.sendStatus(400)
@@ -176,7 +194,12 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   if (question !== null && (typeof question !== 'string' || !question.trim())) {
     return res.status(400).send('请填写补充要求')
   }
-  let prompt = '工作目标：' + task.goal
+  const agent = db.prepare('SELECT * FROM agents WHERE id = ?').get(req.body.agentId ?? null)
+  if (!agent) return res.status(400).send('请选择执行者')
+  if (typeof task.path !== 'string') return res.status(400).send('请先指定工作目录')
+  const cwd = projectRoot(task.path)
+  if (cwd !== task.path) return res.status(409).send('项目目录指向已变化，请核对路径')
+  let prompt = ['工作目标：' + task.goal, '背景：' + task.context, '验收要求：' + task.criteria].join('\n')
   if (question) {
     const prior = db.prepare(`SELECT output FROM runs WHERE taskId = ? AND status = 'succeeded'
       ORDER BY rowid DESC LIMIT 1`).get(task.id)
@@ -184,11 +207,16 @@ app.post('/api/tasks/:id/runs', (req, res) => {
     prompt += '\n补充要求：' + question
   }
   const id = crypto.randomUUID()
-  db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question)
-    VALUES (?, ?, ?, 'Architect', ?, 'running', ?)`)
-    .run(id, task.id, requestId, new Date().toISOString(), question)
-  void execute(id, prompt, question)
+  db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
+      agentId, role, provider, model, cwd)
+    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`)
+    .run(id, task.id, requestId, agent.name, new Date().toISOString(), question,
+      agent.id, agent.role, agent.provider, agent.model, cwd)
+  void execute(id, prompt, agent as unknown as Agent, cwd)
   res.status(201).json({ id })
+})
+app.get('/api/runs/:id/activity', (req, res) => {
+  res.json(db.prepare('SELECT * FROM activity WHERE runId=? ORDER BY id').all(req.params.id))
 })
 app.post('/api/runs/:id/stop', (req, res) => {
   const controller = active.get(req.params.id)
