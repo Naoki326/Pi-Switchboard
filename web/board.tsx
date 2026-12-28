@@ -16,8 +16,8 @@ import {
 } from 'lucide-react'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { api, Assignment, type Editor, initialAssignment, Modal } from './forms.tsx'
-import { Report, useReport } from './history.tsx'
-import { Compose as DirectMail, LetterDialog } from './mail.tsx'
+import { Formatted, Report, useReport } from './history.tsx'
+import type { Chat } from './mail.tsx'
 import {
   attempt,
   type Change,
@@ -56,16 +56,17 @@ export function Board({
   refresh,
   edit,
   back,
+  openChat,
   next,
 }: Work & {
   runId?: string
   edit: (v: Editor) => void
   back: string
+  openChat: (chat: Chat) => void
   next?: { task: Task; phase: string }
 }) {
   const [intent, show] = useState<Intent>()
-  const [letter, open] = useState<number>()
-  const [writing, write] = useState(false)
+  const blackboard = useRef<HTMLElement>(null)
   const [error, fail] = useState('')
   const [busy, setBusy] = useState(false)
   const project = desk.projects.find((p) => p.id === task.projectId)
@@ -115,8 +116,8 @@ export function Board({
           </a>
         )}
       </div>
-      <div className="spread">
-        <section className="paper panel">
+      <div className="paper panel">
+        <section>
           <header className="brief">
             <div className="line">
               <span title={project?.path}>
@@ -149,8 +150,8 @@ export function Board({
                 <div>{task.criteria}</div>
               </div>
             )}
-            <button className="mobile-board" onClick={() => document.querySelector('.blackboard')?.scrollIntoView()}>
-              查看黑板与讨论
+            <button className="discussion-link" onClick={() => blackboard.current?.scrollIntoView()}>
+              共同讨论与决定 · {task.board.length}
               <ChevronDown />
             </button>
           </header>
@@ -168,7 +169,7 @@ export function Board({
           {related.length > 0 && (
             <div className="correspondence">
               {related.map((m) => (
-                <button key={m.id} onClick={() => open(m.id)}>
+                <button key={m.id} onClick={() => openChat({ kind: 'thread', id: m.id })}>
                   <Mail />
                   {m.fromName} 向 {m.toName} 咨询 · {mailStatus[m.status]}
                   <span className="end">查看原信</span>
@@ -236,7 +237,18 @@ export function Board({
           {run && !(asked && questions.includes(asked) && task.runs.length === 1) && (
             <section className="reading">
               <div className="line runhead">
-                <strong>{run.executor}</strong>
+                {run.agentId ? (
+                  <button
+                    className="contact"
+                    title="独立对话，不携带工作内容"
+                    onClick={() => openChat({ kind: 'person', id: run.agentId! })}
+                  >
+                    <strong>{run.executor}</strong>
+                    <MessageSquare />
+                  </button>
+                ) : (
+                  <strong>{run.executor}</strong>
+                )}
                 <span className={'pill ' + run.status}>
                   {asked ? '提出问题' : !run.agentId ? '旧版样本' : statuses[run.status]}
                 </span>
@@ -312,38 +324,21 @@ export function Board({
             </section>
           )}
         </section>
-        <section className="blackboard" aria-label="任务黑板">
+        <section className="blackboard" aria-label="任务黑板" ref={blackboard}>
           <div className="line">
-            <h2>共享黑板</h2>
-            {desk.agents.length > 0 && (
-              <button className="quiet end" onClick={() => write(true)}>
-                <Mail />
-                单独写信
-              </button>
-            )}
+            <h2>共同讨论与决定</h2>
+            <small>这件工作的共享黑板</small>
           </div>
           <Compose {...props} />
-          <Stream {...props} entries={posts} />
+          <Stream entries={posts} openChat={openChat} />
         </section>
       </div>
-      {writing && (
-        <DirectMail
-          desk={desk}
-          recipient=""
-          close={() => write(false)}
-          delivered={(m) => {
-            write(false)
-            location.hash = 'mail/' + m.id
-          }}
-        />
-      )}
-      {letter && <LetterDialog {...props} id={letter} close={() => open(undefined)} />}
       {intent && <Action {...props} intent={intent} close={() => show(undefined)} />}
     </article>
   )
 }
 
-function Question({ entry, task, refresh, desk, live }: Work & { entry: BoardEntry; live: boolean }) {
+export function Question({ entry, task, refresh, desk, live }: Work & { entry: BoardEntry; live: boolean }) {
   const [text, write] = useDraft('answer:' + entry.id)
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
@@ -374,7 +369,11 @@ function Question({ entry, task, refresh, desk, live }: Work & { entry: BoardEnt
         <CircleHelp />
         {entry.author} {entry.answer ? '已收到答复，尚未继续' : '等你答复'}
       </h2>
-      {basis && <blockquote>{basis.text}</blockquote>}
+      {basis && (
+        <blockquote>
+          <Formatted text={basis.text} />
+        </blockquote>
+      )}
       <p>{entry.text}</p>
       {entry.answer ? (
         <p>你的答复：{entry.answer}</p>
@@ -577,12 +576,14 @@ function Compose({ task, refresh }: Work) {
 const icons = { 讨论: MessageSquare, 决定: CheckCheck, 咨询: Mail, 交付: FileText, 进展: CornerDownRight }
 export function Stream({
   entries,
-  desk,
-  refresh,
+  openChat,
   global = false,
-}: Context & { entries: { task: Task; change: Change }[]; global?: boolean }) {
+}: {
+  openChat: (chat: Chat) => void
+  entries: { task: Task; change: Change }[]
+  global?: boolean
+}) {
   const [category, filter] = useState('')
-  const [mail, open] = useState<number>()
   const items = entries.filter(({ change }) => !category || category === change.kind)
   return (
     <>
@@ -614,7 +615,7 @@ export function Stream({
                   </a>
                 )}
                 {c.mailId ? (
-                  <button className="quiet" onClick={() => open(c.mailId)}>
+                  <button className="quiet" onClick={() => openChat({ kind: 'thread', id: c.mailId! })}>
                     {label}
                     <ArrowUpRight />
                   </button>
@@ -633,7 +634,6 @@ export function Stream({
           )
         })}
       </div>
-      {mail && <LetterDialog desk={desk} refresh={refresh} id={mail} close={() => open(undefined)} />}
     </>
   )
 }

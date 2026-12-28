@@ -7,6 +7,13 @@ import { api } from './forms.tsx'
 import { time } from './work.ts'
 import './history.css'
 
+export function Formatted({ text }: { text: string }) {
+  return <Markdown remarkPlugins={[remarkGfm]} skipHtml
+      components={{ img: ({ alt }) => <span>{alt}</span>, a: ({ children }) => <span>{children}</span> }}>
+      {text}
+    </Markdown>
+}
+
 export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[] }
 
 export function useReport(run?: RunSummary) {
@@ -119,10 +126,7 @@ export function Report({ run, data, asked }: { run: RunSummary; data: ReportData
   const text = data.output || (run.status !== 'succeeded' && data.events.findLast(e => e.tool === 'note')?.result)
   return <section className="delivery" key={run.id}>
     <h3>{title}</h3>
-    <div className="report">{text ? <Markdown remarkPlugins={[remarkGfm]} skipHtml
-      components={{ img: ({ alt }) => <span>{alt}</span>, a: ({ children }) => <span>{children}</span> }}>
-      {text}
-    </Markdown> : <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>}</div>
+    <div className="report">{text ? <Formatted text={text}/> : <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>}</div>
     {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
     <details className="delivery-origin">
       <summary>执行环境与私有会话</summary>

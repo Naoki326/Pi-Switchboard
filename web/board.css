@@ -12,12 +12,6 @@
   max-width: 300px;
   color: var(--ink);
 }
-.spread {
-  display: grid;
-  grid-template-columns: minmax(0, 1.85fr) minmax(340px, 1fr);
-  gap: clamp(24px, 3.4vw, 48px);
-  align-items: start;
-}
 .paper {
   padding: clamp(22px, 3vw, 42px);
   padding-top: 28px;
@@ -61,7 +55,7 @@
 }
 .brief p {
   line-height: 1.8;
-  color: #41566c;
+  color: #43554e;
 }
 .brief .owner {
   margin-top: 12px;
@@ -83,7 +77,7 @@
   gap: 9px;
   border-top: 1px solid var(--line);
   font-size: 14px;
-  color: #384e65;
+  color: #374c44;
 }
 .criteria span {
   flex: none;
@@ -98,8 +92,23 @@
   margin-top: 3px;
   color: var(--green);
 }
-.mobile-board {
-  display: none;
+.discussion-link,
+.contact {
+  font-size: 13px;
+  color: var(--blue);
+  border: none;
+  padding: 0;
+  background: none;
+}
+.discussion-link {
+  margin-top: 14px;
+}
+.contact {
+  text-align: left;
+  color: var(--ink);
+}
+.contact svg {
+  color: var(--blue);
 }
 .progress,
 .verdict,
@@ -136,7 +145,7 @@
   width: 100%;
   border: 0;
   text-align: left;
-  background: #eef4fd;
+  background: #eaf4ed;
   color: var(--blue);
   padding: 11px 14px;
 }
@@ -157,7 +166,7 @@
   font-size: 16px;
   color: #794a11;
 }
-.question p {
+.question > p {
   font-size: 17px;
   font-weight: 500;
   line-height: 1.8;
@@ -224,7 +233,7 @@
 }
 .connection {
   margin: 12px 0 20px;
-  background: #f6f8fb;
+  background: #f5f6f3;
   border-radius: 9px;
   padding: 12px 16px;
   font-size: 14px;
@@ -250,6 +259,9 @@
 }
 .blackboard {
   min-width: 0;
+  padding-top: 24px;
+  margin-top: 32px;
+  border-top: 1px solid var(--line);
   scroll-margin: 20px;
 }
 .blackboard > div:first-child {
@@ -335,7 +347,7 @@
   left: 14px;
   top: 52px;
   bottom: -12px;
-  border-left: 1px solid #d6dee8;
+  border-left: 1px solid #dde3dc;
 }
 .post i {
   display: grid;
@@ -343,12 +355,12 @@
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: #e6ecf3;
+  background: #ecf0ea;
   color: var(--muted);
 }
 .post[data-kind='交付'] i,
 .post[data-kind='咨询'] i {
-  background: #e1ecff;
+  background: #dceee6;
   color: var(--blue);
 }
 .post[data-kind='决定'] i {
@@ -361,7 +373,7 @@
 .post a,
 .post button.quiet,
 .post span {
-  color: #425872;
+  color: #45574d;
 }
 .post b {
   color: var(--ink);
@@ -383,7 +395,7 @@
   width: 14px;
   height: 14px;
   margin-left: 4px;
-  color: #7388a1;
+  color: #728479;
 }
 .post p {
   margin: 6px 0;
@@ -404,10 +416,6 @@
   font-size: 15px;
 }
 @media (max-width: 940px) {
-  .spread {
-    grid-template-columns: minmax(0, 1fr) 310px;
-    gap: 20px;
-  }
   .paper {
     padding: 20px;
   }
@@ -428,9 +436,6 @@
   }
   .switcher .cut {
     display: none;
-  }
-  .spread {
-    display: block;
   }
   .paper {
     padding: 18px 15px;
@@ -454,13 +459,6 @@
   .criteria svg {
     display: none;
   }
-  .mobile-board {
-    display: flex;
-    font-size: 13px;
-    color: var(--blue);
-    border: 0;
-    padding: 10px 0 0;
-  }
   .progress,
   .verdict,
   .correspondence,
@@ -469,7 +467,7 @@
   .reading {
     margin-top: 15px;
   }
-  .question p {
+  .question > p {
     font-size: 15px;
   }
   .question button {

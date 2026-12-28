@@ -3,12 +3,14 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
   ArrowRight,
-  BookOpen,
+  Sun,
+  MessageCircle,
+  PanelRightClose,
+  X,
   FlaskConical,
   FolderPlus,
   Layers,
-  Mail,
-  Network,
+  PanelsTopLeft,
   Plus,
   Search,
   Users,
@@ -16,19 +18,26 @@ import {
 import type { Desk, Task } from '../src/model.ts'
 import './app.css'
 import { api, EditorDialog, type Editor } from './forms.tsx'
-import { Mailbox } from './mail.tsx'
+import { Conversations, type Chat, useMail } from './mail.tsx'
+import { attentionCount, Today } from './today.tsx'
+import { OpenSharedWork } from './share.tsx'
 import { Board, Stream } from './board.tsx'
 import { changes, phases, prioritized, statuses, taskLink, time } from './work.ts'
 
 type Props = { desk: Desk; edit: (editor: Editor) => void }
 const readRoute = () => location.hash.slice(1).split('/')
 const nav = [
-  ['home', '黑板', BookOpen],
+  ['home', '我的一天', Sun],
   ['desk', '工作', Layers],
   ['events', '动态', Activity],
-  ['mail', '信箱', Mail],
   ['agents', '团队', Users],
 ] as const
+
+const compact = window.matchMedia('(max-width: 980px)')
+function chatLink([, key, agent]: string[]): Chat {
+  if (key === 'new' && Number(agent)) return { kind: 'person', id: Number(agent) }
+  return Number(key) ? { kind: 'thread', id: Number(key) } : { kind: 'people' }
+}
 
 function App() {
   const [desk, update] = useState<Desk>()
@@ -36,8 +45,37 @@ function App() {
   const [editor, edit] = useState<Editor>()
   const [error, fail] = useState('')
   const [search, filter] = useState({ query: '', phase: '', project: '' })
-  const [pinned, pin] = useState<number>()
-  const [blackboard, remember] = useState('#home')
+  const mail = useMail()
+  const [chat, select] = useState<Chat>(() => (view === 'mail' ? chatLink(readRoute()) : { kind: 'people' }))
+  const [narrow, resize] = useState(compact.matches)
+  const [folded, fold] = useState(false)
+  const [overlay, cover] = useState(view === 'mail')
+  const shown = narrow ? overlay : !folded
+  const panel = useRef<HTMLElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const scrollToBoard = useRef(false)
+  function openChat(next: Chat) {
+    if (next.kind === 'thread' && !mail.letters?.some((m) => m.id === next.id)) mail.reload()
+    select(next)
+    fold(false)
+    cover(compact.matches)
+  }
+  function hideChat() {
+    if (!compact.matches) fold(true)
+    cover(false)
+    toggle.current?.focus({ preventScroll: true })
+  }
+  useEffect(() => {
+    const change = () => {
+      resize(compact.matches)
+      cover(false)
+    }
+    compact.addEventListener('change', change)
+    return () => compact.removeEventListener('change', change)
+  }, [])
+  useEffect(() => {
+    if (narrow && overlay) panel.current?.focus({ preventScroll: true })
+  }, [narrow, overlay, !!desk])
   const revision = useRef(0)
   async function refresh() {
     const seq = ++revision.current
@@ -59,9 +97,15 @@ function App() {
       if (mounted) timer = setTimeout(poll, 1500)
     }
     const change = () => {
-      navigate(readRoute())
+      const route = readRoute()
+      if (route[0] === 'mail') {
+        openChat(chatLink(route))
+      } else {
+        cover(false)
+        if (!scrollToBoard.current) window.scrollTo(0, 0)
+      }
+      navigate(route)
       edit(undefined)
-      window.scrollTo(0, 0)
     }
     window.addEventListener('hashchange', change)
     window.addEventListener('focus', refresh)
@@ -78,21 +122,33 @@ function App() {
   const scoped = view === 'project'
   const id = Number(scoped ? sub : key)
   const index = (view === 'desk' || scoped || archived) && !id
-  const active = view === 'agents' || view === 'mail' || view === 'events' ? view : index ? 'desk' : 'home'
+  const isWork = !!id && ['home', 'desk', 'project', 'archive'].includes(view)
+  const active = view === 'agents' || view === 'events' ? view : index || isWork ? 'desk' : 'home'
   const list = prioritized(tasks.filter((t) => !t.archivedAt))
-  const current = id ? tasks.find((t) => t.id === id) : (list.find((row) => row.task.id === pinned)?.task ?? list[0]?.task)
+  const current = isWork ? tasks.find((t) => t.id === id) : undefined
   const project = desk?.projects.find(
-    (p) => p.id === (scoped ? Number(key) : active === 'home' ? current?.projectId : Number(search.project)),
+    (p) => p.id === (scoped ? Number(key) : (current?.projectId ?? (index ? Number(search.project) : undefined))),
   )
-  useEffect(() => {
-    if (active === 'home' && current) {
-      pin(current.id)
-      remember(taskLink(current, scoped ? detail : sub))
+  function openSharedWork(taskId: number, created: boolean) {
+    cover(false)
+    const target = '#desk/' + taskId
+    if (!created && current?.id === taskId) {
+      document.querySelector('.blackboard')?.scrollIntoView()
+      return
     }
-  }, [active, current?.id, scoped, detail, sub])
+    scrollToBoard.current = !created
+    location.hash = target
+  }
+  useEffect(() => {
+    if (current && scrollToBoard.current) {
+      scrollToBoard.current = false
+      document.querySelector('.blackboard')?.scrollIntoView()
+    }
+  }, [current?.id])
   useEffect(() => {
     function move(e: KeyboardEvent) {
       if (
+        (narrow && overlay) ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
@@ -106,40 +162,32 @@ function App() {
         else document.querySelector<HTMLInputElement>('.filters input')?.focus()
         return
       }
-      if (active !== 'home' || !current || !['j', 'k'].includes(e.key)) return
+      if (!current || !['j', 'k'].includes(e.key)) return
       const next = list[list.findIndex((r) => r.task === current) + (e.key === 'j' ? 1 : -1)]
       if (next) location.hash = taskLink(next.task)
     }
     window.addEventListener('keydown', move)
     return () => window.removeEventListener('keydown', move)
-  }, [active, current, list, index])
+  }, [current, list, index, narrow, overlay])
   if (!desk) return <main>{error || '正在读取工作区…'}</main>
   const practice = desk.practice === 'active'
   const newTask = () => edit({ kind: 'task' })
   const next = list.find((r) => r.task !== current && r.rank < 4)
-  const questions = list.filter((r) => r.phase === '待答复').length
+  const count = attentionCount(tasks)
   const back = archived || current?.archivedAt ? '#archive' : scoped ? '#project/' + key : '#desk'
   return (
     <>
-      <header className="mast">
+      <header className="mast" inert={narrow && overlay}>
         <div className="wrap">
           <a className="brand" href="#home">
-            <Network />
+            <PanelsTopLeft />
             Switchboard
           </a>
-          <nav>
-            {nav.map(([path, name, Icon]) => (
-              <a
-                key={path}
-                href={path === 'home' ? blackboard : '#' + path}
-                aria-current={path === active ? 'page' : undefined}
-              >
-                <Icon />
-                {name}
-                {path === 'desk' && questions > 0 && <b>{questions}</b>}
-              </a>
-            ))}
-          </nav>
+          {current && (
+            <a className="current-title cut" href={taskLink(current)}>
+              {current.goal}
+            </a>
+          )}
           {desk.practice && (
             <a className="lab" href={practice ? '../' : './practice/'}>
               <FlaskConical />
@@ -152,61 +200,81 @@ function App() {
           </button>
         </div>
       </header>
-      <main className="wrap">
-        {error && <div role="alert">{error}</div>}
-        {practice ? <Practice desk={desk} refresh={refresh} /> : desk.lab && <p className="notice">隔离环境 · 模拟模型</p>}
-        {active === 'mail' ? (
-          <Mailbox
-            desk={desk}
-            refresh={refresh}
-            initialId={Number(key) || undefined}
-            composeFor={key === 'new' ? Number(sub) : undefined}
-          />
-        ) : active === 'agents' ? (
-          <Team desk={desk} edit={edit} id={id} />
-        ) : active === 'events' ? (
-          <Events desk={desk} refresh={refresh} />
-        ) : index ? (
-          <Library
-            desk={desk}
-            edit={edit}
-            search={search}
-            filter={filter}
-            scope={scoped ? key : undefined}
-            archived={archived}
-          />
-        ) : current ? (
-          <Board
-            key={current.id}
-            desk={desk}
-            task={current}
-            runId={scoped ? detail : sub}
-            refresh={refresh}
-            edit={edit}
-            back={back}
-            next={next}
-          />
-        ) : (
-          <section className="welcome panel">
-            <BookOpen />
-            <h1>{id ? '找不到这项工作' : '今天想和团队一起做什么？'}</h1>
-            {id ? (
+      <div className="wrap office" data-side={shown}>
+        <main inert={narrow && overlay}>
+          {error && <div role="alert">{error}</div>}
+          {practice ? <Practice desk={desk} refresh={refresh} /> : desk.lab && <p className="notice">隔离环境 · 模拟模型</p>}
+          {active === 'home' ? (
+            <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask} />
+          ) : active === 'agents' ? (
+            <Team desk={desk} edit={edit} id={id} openChat={openChat} />
+          ) : active === 'events' ? (
+            <Events desk={desk} openChat={openChat} />
+          ) : index ? (
+            <Library
+              desk={desk}
+              edit={edit}
+              search={search}
+              filter={filter}
+              scope={scoped ? key : undefined}
+              archived={archived}
+            />
+          ) : current ? (
+            <Board
+              key={current.id}
+              desk={desk}
+              task={current}
+              runId={scoped ? detail : sub}
+              refresh={refresh}
+              edit={edit}
+              back={back}
+              openChat={openChat}
+              next={next}
+            />
+          ) : (
+            <section className="welcome panel">
+              <h1>找不到这项工作</h1>
               <a href="#desk">查看全部工作</a>
-            ) : (
-              <>
-                <p>先把想法写在黑板上。等范围明确了，再请成员调查。</p>
-                <div className="line">
-                  <button className="primary" onClick={newTask}>
-                    写下第一件工作
-                  </button>
-                  <a href="#mail">先单独问一位成员</a>
-                  {!!tasks.length && <a href="#archive">查看归档</a>}
-                </div>
-              </>
-            )}
-          </section>
-        )}
-      </main>
+            </section>
+          )}
+        </main>
+        <aside
+          ref={panel}
+          tabIndex={-1}
+          className="companion"
+          aria-label="同事与对话"
+          hidden={!shown}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !document.querySelector('dialog[open]')) hideChat()
+          }}
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest('a[href^="#"]')) cover(false)
+          }}
+        >
+          <header>
+            <h2>同事与对话</h2>
+            <button className="quiet" aria-label="收起对话" onClick={hideChat}>
+              {narrow ? <X /> : <PanelRightClose />}
+            </button>
+          </header>
+          <OpenSharedWork.Provider value={openSharedWork}>
+            <Conversations desk={desk} refresh={refresh} mail={mail} chat={chat} select={select} />
+          </OpenSharedWork.Provider>
+        </aside>
+      </div>
+      <nav className="dock" aria-label="个人工作栏" inert={narrow && overlay}>
+        {nav.map(([path, name, Icon]) => (
+          <a key={path} href={'#' + path} aria-current={path === active ? 'page' : undefined}>
+            <Icon />
+            {name}
+            {path === 'home' && count > 0 && <b title={count + ' 件工作需要关注'}>{count}</b>}
+          </a>
+        ))}
+        <button ref={toggle} aria-expanded={shown} onClick={() => (shown ? hideChat() : openChat(chat))}>
+          <MessageCircle />
+          对话
+        </button>
+      </nav>
       {editor && (
         <EditorDialog
           editor={editor}
@@ -350,7 +418,7 @@ function Library({
   )
 }
 
-function Events({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> }) {
+function Events({ desk, openChat }: { desk: Desk; openChat: (chat: Chat) => void }) {
   const [project, choose] = useState('')
   const updates = desk.tasks
     .filter((t) => !project || t.projectId === Number(project))
@@ -369,12 +437,12 @@ function Events({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> })
           ))}
         </select>
       </div>
-      <Stream desk={desk} entries={updates} refresh={refresh} global />
+      <Stream entries={updates} openChat={openChat} global />
     </section>
   )
 }
 
-function Team({ desk, edit, id }: Props & { id: number }) {
+function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (chat: Chat) => void }) {
   return (
     <section className="team">
       <div className="line page-head">
@@ -386,7 +454,7 @@ function Team({ desk, edit, id }: Props & { id: number }) {
           </button>
         )}
       </div>
-      {!desk.agents.length && <p>添加成员后，可以先写信交流，也可以请对方调查一件工作。</p>}
+      {!desk.agents.length && <p>添加成员后，可以先单独聊聊，也可以请对方调查一件工作。</p>}
       {desk.agents
         .toSorted((a, b) => Number(b.id === id) - Number(a.id === id))
         .map((a) => {
@@ -410,10 +478,10 @@ function Team({ desk, edit, id }: Props & { id: number }) {
               <div className="line">
                 <h2>{a.name}</h2>
                 <small>{live.length ? `${live.length} 项调查中` : '没有进行中的调查'}</small>
-                <a className="end" href={'#mail/new/' + a.id}>
-                  <Mail />
-                  写信
-                </a>
+                <button className="end" onClick={() => openChat({ kind: 'person', id: a.id })}>
+                  <MessageCircle />
+                  单独聊聊
+                </button>
                 {desk.practice !== 'active' && <button onClick={() => edit({ kind: 'agent', agent: a })}>编辑 Agent</button>}
               </div>
               <p>{a.role}</p>

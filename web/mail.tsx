@@ -1,18 +1,24 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowUpRight, Inbox, MailPlus, Quote, Reply, Send, Square } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowUpRight, CornerDownRight, MessageCirclePlus, Plus, Quote, Reply, Square } from 'lucide-react'
 import type { Mail } from '../src/mail.ts'
-import type { Desk } from '../src/model.ts'
-import { api, Modal } from './forms.tsx'
-import { summarize, taskLink, time } from './work.ts'
+import type { Agent, Desk, Model } from '../src/model.ts'
+import { api } from './forms.tsx'
+import { Formatted } from './history.tsx'
+import { Share } from './share.tsx'
+import { mailStatus, taskLink, time } from './work.ts'
 import './mail.css'
 
-type Props = { desk: Desk; refresh: () => Promise<void> }
-const states = {
-  queued: '已投递，待唤醒', running: '正在回复', succeeded: '已回复', failed: '回复失败',
-  stopped: '已停止', interrupted: '已中断',
+export type Chat = { kind: 'people' } | { kind: 'person'; id: number } | { kind: 'thread'; id: number }
+
+type Props = {
+  desk: Desk
+  refresh: () => Promise<void>
+  mail: ReturnType<typeof useMail>
+  chat: Chat
+  select: (chat: Chat) => void
 }
 
-function useMail() {
+export function useMail() {
   const [letters, setLetters] = useState<Mail[]>()
   const [offline, setOffline] = useState(false)
   const [revision, revise] = useState(0)
@@ -26,240 +32,406 @@ function useMail() {
         if (!active) return
         setLetters(list)
         setOffline(false)
-        running = list.some(m => m.status === 'running')
-      } catch { if (active) setOffline(true) }
+        running = list.some((m) => m.status === 'running')
+      } catch {
+        if (active) setOffline(true)
+      }
       if (active) timer = setTimeout(load, running ? 750 : 4000)
     }
     void load()
-    return () => { active = false; clearTimeout(timer) }
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
   }, [revision])
-  return { letters, offline, reload: () => revise(n => n + 1) }
+  return { letters, offline, reload: () => revise((n) => n + 1) }
 }
 
-// /mail 按新到旧返回。先让追问归入原信，再按最近一次往来排列对话。
-function conversations(letters: Mail[]) {
-  const byId = new Map<number, Mail[]>()
-  for (const mail of letters.toReversed()) {
-    const thread: Mail[] = mail.replyTo === null ? [] : byId.get(mail.replyTo)!
-    thread.push(mail)
-    byId.set(mail.id, thread)
-  }
-  return [...new Set(letters.map(m => byId.get(m.id)!))]
-}
-
-export function Mailbox({ desk, refresh, initialId, composeFor }: Props & { initialId?: number; composeFor?: number }) {
-  const { letters, offline, reload } = useMail()
-  const [recipient, filter] = useState('')
-  const [writing, write] = useState(false)
-  const selected = letters?.find(m => m.id === initialId)
-  const address = selected && recipient && selected.agentId !== Number(recipient) ? '' : recipient
-  const threads = conversations(letters ?? []).filter(([m]) => !address || m.agentId === Number(address))
-  const current = initialId !== undefined ? selected : composeFor === undefined ? threads[0]?.at(-1) : undefined
-  const thread = threads.find(items => items.some(m => m.id === current?.id))
-  function delivered(mail: Mail) {
-    write(false)
-    filter('')
-    location.hash = `mail/${mail.id}`
-    reload()
-  }
-  return <div className="mail-page">
-    <header className="line">
-      <h1 className="flex">信箱</h1>
-      {!!desk.agents.length && <button className="primary" onClick={() => write(true)}><MailPlus/>写邮件</button>}
-    </header>
-    <p>这里是定向往来。只有你选择摘录的内容才会写入任务黑板。</p>
-    {offline && <div role="alert">信箱未同步，正在重连。</div>}
-    <div className={'mailbox' + (initialId !== undefined ? ' mail-open' : '')}>
-      <section className="panel mail-list" aria-label="邮件列表">
-        <select aria-label="按收件人筛选" value={address} onChange={e => { filter(e.target.value); location.hash = 'mail' }}>
-          <option value="">全部收件人</option>
-          {desk.agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
-        {threads.map(thread => {
-          const first = thread[0], last = thread.at(-1)!
-          return <a key={first.id} className="mail-row" href={`#mail/${last.id}`} aria-current={thread.some(m => m.id === current?.id)}>
-            <span className="line"><strong className="cut flex">{first.fromName} 发给 {last.toName}</strong>
-              <small data-state={last.status}>{states[last.status]}</small></span>
-            <span className="mail-subject">{first.question}</span>
-            <small>{first.taskId !== null ? `任务咨询 #${first.taskId}` : thread.length > 1 ? `独立咨询 · ${thread.length - 1} 次追问` : '独立咨询'} · {time(last.createdAt)}</small>
-          </a>
-        })}
-        {!threads.length && <div className="mail-empty"><Inbox/>
-          {!letters ? '正在读取信件…' : !desk.agents.length ? <a href="#agents">先添加成员</a> : address ? '这位成员还没有收到邮件' : '还没有邮件'}
-        </div>}
-      </section>
-      <section className="panel mail-paper" aria-label="阅读邮件">
-        <a className="mail-back" href="#mail"><ArrowLeft/>返回信箱</a>
-        {current ? <Letter key={current.id} mail={current} letters={thread?.toReversed() ?? []} desk={desk} refresh={refresh} reload={reload} delivered={delivered}/> :
-          <div className="mail-empty">{!letters ? '正在读取信件…' : initialId !== undefined ? '找不到这封邮件' :
-            <><h2>直接向成员提问</h2>无需先建任务。仅投递不启动模型，唤醒后才会回复。</>}</div>}
-      </section>
-    </div>
-    {(writing || composeFor !== undefined) && <Compose key={composeFor} desk={desk} recipient={composeFor ?? address}
-      close={() => { write(false); if (composeFor !== undefined) location.hash = 'mail' }} delivered={delivered}/>}
-  </div>
-}
-
-export function LetterDialog({ desk, id, refresh, close }: Props & { id: number; close: () => void }) {
-  const { letters, offline, reload } = useMail()
-  const mail = letters?.find(m => m.id === id && m.taskId !== null)
-  return <Modal title="任务咨询" close={close}>
-    {offline && <div role="alert">信箱未同步，正在重连。</div>}
-    {mail ? <Letter key={id} mail={mail} desk={desk} refresh={refresh} reload={reload} closeDialog={close}/> :
-      <p>{letters ? '找不到这封咨询' : '正在读取咨询…'}</p>}
-  </Modal>
-}
-
-function Letter({ desk, mail, letters = [], refresh, reload, delivered, closeDialog }: Props & {
-  mail: Mail; reload: () => void
-} & (
-  | { letters: Mail[]; delivered: (mail: Mail) => void; closeDialog?: never }
-  | { closeDialog: () => void; letters?: never; delivered?: never }
-)) {
-  const [editor, edit] = useState<'followup' | 'excerpt'>()
-  const [posted, setPosted] = useState<number>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const task = desk.tasks.find(t => t.id === mail.taskId)
-  const target = desk.tasks.find(t => t.id === posted)
-  const prior: Mail[] = []
-  let parent = mail.replyTo
-  for (const letter of letters) {
-    if (parent === null) break
-    if (letter.id === parent) {
-      prior.push(letter)
-      parent = letter.replyTo
+// 信箱按投递倒序返回。列表按根问题聚合，但阅读和追问只沿所选信封的祖先链。
+function indexMail(letters: Mail[]) {
+  const byId = new Map<number, Mail>()
+  const children = new Map<number, Mail[]>()
+  const roots = new Map<number, Mail>()
+  for (const m of letters.toReversed()) {
+    byId.set(m.id, m)
+    roots.set(m.id, m.replyTo === null ? m : roots.get(m.replyTo)!)
+    if (m.replyTo !== null) {
+      const replies = children.get(m.replyTo) ?? []
+      replies.push(m)
+      children.set(m.replyTo, replies)
     }
   }
-  const close = () => edit(undefined)
-  async function act(action: 'wake' | 'stop') {
-    setBusy(true); setError('')
-    try {
-      await api(`/mail/${mail.id}/${action}`, {})
-      reload()
-      if (task) void refresh()
-    } catch (e) { setError(String(e)) }
-    finally { setBusy(false) }
+  const topics = new Map<Mail, Mail>()
+  for (const m of letters) {
+    const root = roots.get(m.id)!
+    if (!topics.has(root)) topics.set(root, m)
   }
-  const excerpt = editor === 'excerpt' && <Excerpt desk={desk} mail={mail} close={close}
-    shared={id => { setPosted(id); close(); void refresh() }}/>
-  if (excerpt && closeDialog) return <><h3>摘录到任务</h3>{excerpt}</>
-  return <article className="mail-detail">
-    <div className="line">
-      {task ? <a className="flex" href={taskLink(task, mail.runId ?? undefined)} onClick={closeDialog}>任务咨询 #{task.id} · {summarize(task).title} <ArrowUpRight/></a> :
-        <small>{mail.taskId !== null ? `任务咨询 #${mail.taskId}` : mail.replyTo ? '独立追问 · 不读取项目' : '独立咨询 · 不读取项目'}</small>}
-      <strong role="status" className="end" data-state={mail.status}>{states[mail.status]}</strong>
-    </div>
-    <h2>{mail.fromName} 发给 {mail.toName}</h2>
-    <small>{time(mail.createdAt)} · {mail.provider} / {mail.model}</small>
-    {mail.taskId !== null && <p className="notice">这是成员间的定向咨询，原信和回复不会自动写入黑板。</p>}
-    {!!prior.length && <details className="mail-context">
-      <summary>此前 {prior.length} 轮问答</summary>
-      {prior.reverse().map(m => <section key={m.id}>
-        <a href={`#mail/${m.id}`}>{m.replyTo ? '此前追问' : '原问题'} · {time(m.createdAt)} <ArrowUpRight/></a>
-        <p>{m.question}</p><strong>{m.toName} 的回复</strong><p>{m.answer}</p>
-      </section>)}
-    </details>}
-    <p className="mail-question">{mail.question}</p>
-    {mail.status === 'queued' && mail.runId === null && <div className="mail-wake">
-      <small>唤醒会把问题{mail.replyTo && '和此前问答'}发给上述模型，{desk.lab ? '本次为演练。' : '可能产生费用。'}</small>
-      <button className="primary" disabled={busy} onClick={() => void act('wake')}><Send/>唤醒并请求回复</button>
-    </div>}
-    {mail.status === 'running' && <button disabled={busy} onClick={() => void act('stop')}><Square/>停止回复</button>}
-    {mail.error && <div role="alert">{mail.error}</div>}
-    {error && <div role="alert">{error}</div>}
-    {mail.answer && <>
-      <h3>{mail.toName} 的回复</h3>
-      <p className="mail-answer">{mail.answer}</p>
-      <div className="line">
-        {mail.runId === null && <button onClick={() => edit('followup')}><Reply/>追问</button>}
-        <button onClick={() => edit('excerpt')}><Quote/>摘录到任务</button>
+  return { byId, children, roots, topics: [...topics] }
+}
+
+function Topics({ topics, select }: Pick<Props, 'select'> & { topics: [Mail, Mail][] }) {
+  return topics.map(([first, last]) => (
+    <button type="button" className="mail-topic" key={first.id} onClick={() => select({ kind: 'thread', id: last.id })}>
+      <span className="mail-line">
+        <strong className="mail-cut">
+          {first.taskId !== null && `${first.fromName} → `}
+          {last.toName}
+        </strong>
+        <small data-state={last.status}>{mailStatus[last.status]}</small>
+      </span>
+      <span className="mail-subject">{first.question}</span>
+      {last !== first && <span className="mail-cut mail-latest">追问：{last.question}</span>}
+      <span className="mail-line">
+        <small>{first.taskId === null ? '独立对话' : `任务咨询 #${first.taskId}`}</small>
+        <time dateTime={last.createdAt}>{time(last.createdAt)}</time>
+      </span>
+    </button>
+  ))
+}
+
+function Activation({ model, prior, lab }: { model: Model; prior: boolean; lab: boolean }) {
+  return (
+    <small className="mail-cost">
+      唤醒会把本次问题{prior && '和这条分支的历史问答'}发给 {model.provider} / {model.model}，
+      <strong>{lab ? '模拟演练，不产生实际费用。' : '可能产生费用。'}</strong>
+    </small>
+  )
+}
+
+type Draft = { text: string; requestId?: string; sending?: boolean; error?: string }
+
+function Composer({
+  agent,
+  prior,
+  lab,
+  draft,
+  write,
+  send,
+}: {
+  agent: Agent
+  prior?: Mail
+  lab: boolean
+  draft: Draft
+  write: (draft: Draft) => void
+  send: (wake: boolean) => void
+}) {
+  const disabled = draft.sending || !draft.text.trim()
+  return (
+    <form
+      className="mail-composer"
+      onSubmit={(e) => {
+        e.preventDefault()
+        send(false)
+      }}
+    >
+      <label>
+        <span className="mail-cut">{prior ? `追问 ${agent.name} · ${prior.question}` : `与 ${agent.name} 开始新话题`}</span>
+        <textarea
+          aria-label="对话内容"
+          rows={3}
+          required
+          value={draft.text}
+          disabled={draft.sending}
+          placeholder={prior ? '沿这封回信继续问…' : '想聊点什么？'}
+          onChange={(e) => write({ text: e.target.value })}
+        />
+      </label>
+      <small>仅投递不调用模型，不会自动回复。</small>
+      <Activation model={agent} prior={!!prior} lab={lab} />
+      {draft.error && <div role="alert">{draft.error}</div>}
+      <div className="mail-send">
+        <button className="primary" type="submit" disabled={disabled}>
+          仅投递
+        </button>
+        <button type="button" onClick={() => send(true)} disabled={disabled}>
+          投递并唤醒
+        </button>
       </div>
-      {target && <div className="mail-posted" role="status"><a href={taskLink(target)} onClick={closeDialog}>已写入任务 #{target.id} 的黑板 <ArrowUpRight/></a></div>}
-    </>}
-    {letters.filter(m => m.replyTo === mail.id).map(m => <a className="mail-next line" key={m.id} href={`#mail/${m.id}`}>
-      <Reply/>后续追问 <span className="cut flex">{m.question}</span><small>{states[m.status]}</small>
-    </a>)}
-    {excerpt && <Modal title="摘录到任务" close={close}>{excerpt}</Modal>}
-    {editor === 'followup' && delivered && <Compose desk={desk} prior={mail} recipient={mail.agentId} close={close} delivered={delivered}/>}
-  </article>
-}
-
-export function Compose({ desk, recipient, prior, close, delivered }: {
-  desk: Desk; recipient: number | string; prior?: Mail; close: () => void; delivered: (mail: Mail) => void
-}) {
-  const [question, write] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const request = useRef('')
-  const agent = desk.agents.find(a => a.id === Number(recipient))
-  async function submit(agentId: number, wake: boolean) {
-    setBusy(true); setError('')
-    request.current ||= crypto.randomUUID()
-    let mail: Mail | undefined
-    try {
-      mail = await api('/mail', { requestId: request.current, question, agentId, replyTo: prior?.id }) as Mail
-      if (wake) await api(`/mail/${mail.id}/wake`, {})
-      delivered(mail)
-    } catch (e) { setError((mail ? '已投递，未能确认唤醒。' : '') + String(e)) }
-    finally { setBusy(false) }
-  }
-  return <Modal title={prior ? `追问 ${agent?.name}` : '写邮件'} close={busy ? () => {} : close}>
-    <form className="mail-editor" onChange={() => { request.current = '' }} onSubmit={e => {
-      e.preventDefault()
-      const agentId = prior?.agentId ?? Number(new FormData(e.currentTarget).get('agentId'))
-      void submit(agentId, (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'wake')
-    }}>
-      {prior ? <><p className="notice">原问题：{prior.question}</p><small>收件人：{agent?.name} · {agent?.provider} / {agent?.model}</small></> :
-        <label>收件人<select disabled={busy} name="agentId" required data-initial-focus={agent ? undefined : true} defaultValue={agent?.id ?? ''}>
-          <option value="" disabled>请选择成员</option>
-          {desk.agents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.provider} / {a.model}</option>)}
-        </select></label>}
-      <label>{prior ? '追问内容' : '问题'}<textarea data-initial-focus={agent ? true : undefined} rows={5} required disabled={busy} value={question} onChange={e => write(e.target.value)}/></label>
-      <small>仅投递不调用模型。唤醒会发送本次问题{prior && '和此前问答'}，{desk.lab ? '本次为演练。' : '可能产生费用。'}收件人不能读取项目。</small>
-      {error && <div role="alert">{error}</div>}
-      <footer className="line">
-        <button type="button" disabled={busy} onClick={close}>取消</button>
-        <button disabled={busy || !question.trim()}>仅投递</button>
-        <button className="primary" value="wake" disabled={busy || !question.trim()}>投递并唤醒</button>
-      </footer>
     </form>
-  </Modal>
+  )
 }
 
-function Excerpt({ desk, mail, close, shared }: {
-  desk: Desk; mail: Mail; close: () => void; shared: (id: number) => void
+type Action = { command: 'wake' | 'stop'; error?: string }
+
+function Thread({
+  desk,
+  refresh,
+  current,
+  index,
+  select,
+  action,
+  act,
+  reply,
+}: Pick<Props, 'desk' | 'refresh' | 'select'> & {
+  current: Mail
+  index: ReturnType<typeof indexMail>
+  action?: Action
+  act: (m: Mail, command: Action['command']) => void
+  reply: (m: Mail) => void
 }) {
-  const [text, write] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const request = useRef('')
-  async function submit(taskId: number) {
-    setBusy(true); setError('')
-    request.current ||= crypto.randomUUID()
-    try {
-      await api(`/tasks/${taskId}/board`, { kind: 'note', text: text.trim(), requestId: request.current })
-      shared(taskId)
-    } catch (e) { setError(String(e)) }
-    finally { setBusy(false) }
+  const [sharing, share] = useState<Mail>()
+  const anchor = useRef<HTMLElement>(null)
+  const path = [current]
+  for (let id = current.replyTo; id !== null;) {
+    const parent = index.byId.get(id)!
+    path.push(parent)
+    id = parent.replyTo
   }
-  return <form className="mail-editor" onChange={() => { request.current = '' }} onSubmit={e => {
-    e.preventDefault()
-    void submit(Number(new FormData(e.currentTarget).get('taskId')))
-  }}>
-    <label>在回复中选取原文<textarea rows={6} readOnly value={mail.answer ?? ''} onSelect={e => {
-      const { value, selectionStart, selectionEnd } = e.currentTarget
-      if (selectionStart !== selectionEnd) { write(value.slice(selectionStart, selectionEnd)); request.current = '' }
-    }}/></label>
-    <label>要公开的结论<textarea required rows={3} value={text} onChange={e => write(e.target.value)} placeholder="选取原文或输入结论"/></label>
-    <label>目标任务<select name="taskId" required defaultValue={desk.tasks.find(t => t.id === mail.taskId)?.id ?? ''}><option value="" disabled>请选择任务</option>
-      {desk.tasks.map(t => <option key={t.id} value={t.id}>#{t.id} {summarize(t).title}{t.archivedAt ? '（已归档）' : ''}</option>)}
-    </select></label>
-    <small>{desk.tasks.length ? '任务参与者会看到上面的结论。原信和其余回复不公开。' : '请先新建任务。'}</small>
-    {error && <div role="alert">{error}</div>}
-    <footer className="line">
-      <button type="button" onClick={close}>取消</button>
-      <button className="primary" disabled={busy || !text.trim() || !desk.tasks.length}>写入黑板</button>
-    </footer>
-  </form>
+  path.reverse()
+  const task = desk.tasks.find((t) => t.id === current.taskId)
+  useLayoutEffect(() => {
+    if (current.replyTo === null) return
+    const section = anchor.current!
+    section.closest('.mail-scroll')!.scrollTop = section.offsetTop
+  }, [current.id, current.replyTo])
+  return (
+    <>
+      {current.taskId !== null && (
+        <div className="mail-origin">
+          {task ? (
+            <a href={taskLink(task, current.runId ?? undefined)}>
+              任务咨询 #{task.id} · {task.goal} <ArrowUpRight />
+            </a>
+          ) : (
+            <strong>任务咨询 #{current.taskId}</strong>
+          )}
+          <p>由原执行发起，只读同一项目。回复回到原咨询，不自动写入黑板。</p>
+        </div>
+      )}
+      {path.map((m, i) => (
+        <section key={m.id} className="mail-turn" ref={m === current ? anchor : undefined}>
+          <div className="mail-line">
+            <strong>
+              {m.fromName}
+              {m.replyTo !== null && ' · 追问'}
+            </strong>
+            <time dateTime={m.createdAt}>{time(m.createdAt)}</time>
+          </div>
+          <p className="mail-question">{m.question}</p>
+          <div className="mail-line">
+            <strong>{m.toName}</strong>
+            <small role="status" data-state={m.status}>
+              {mailStatus[m.status]}
+            </small>
+          </div>
+          {m.status === 'queued' && m.taskId === null ? (
+            <div className="mail-wake">
+              <small>{action ? (action.error ? '已投递' : '正在请求唤醒…') : '已投递，尚未唤醒。'}</small>
+              <Activation model={m} prior={m.replyTo !== null} lab={desk.lab} />
+              <button disabled={!!action && !action.error} onClick={() => act(m, 'wake')}>
+                唤醒并请求回复
+              </button>
+            </div>
+          ) : (
+            <small>
+              {m.provider} / {m.model}
+              {desk.lab && ' · 模拟演练'}
+            </small>
+          )}
+          {m.status === 'running' && (
+            <div className="mail-tools">
+              <button disabled={!!action && !action.error} onClick={() => act(m, 'stop')}>
+                <Square />
+                停止回复
+              </button>
+            </div>
+          )}
+          {m.error && <div role="alert">{m.error}</div>}
+          {m === current && action?.error && <div role="alert">{action.error}</div>}
+          {m.answer && (
+            <>
+              <div className="mail-answer">
+                <Formatted text={m.answer} />
+              </div>
+              <div className="mail-tools">
+                {m.taskId === null && (
+                  <button onClick={() => reply(m)}>
+                    <Reply />
+                    追问
+                  </button>
+                )}
+                <button onClick={() => share(m)}>
+                  <Quote />
+                  带到工作
+                </button>
+              </div>
+            </>
+          )}
+          {index.children
+            .get(m.id)
+            ?.filter((child) => child !== path[i + 1])
+            .map((child) => (
+              <button key={child.id} className="mail-branch" onClick={() => select({ kind: 'thread', id: child.id })}>
+                <CornerDownRight />
+                <span className="mail-cut">其他追问：{child.question}</span>
+                <small data-state={child.status}>{mailStatus[child.status]}</small>
+              </button>
+            ))}
+        </section>
+      ))}
+      {sharing && <Share desk={desk} mail={sharing} refresh={refresh} close={() => share(undefined)} />}
+    </>
+  )
+}
+
+export function Conversations({ desk, refresh, mail, chat, select }: Props) {
+  const { letters, offline, reload } = mail
+  const index = useMemo(() => indexMail(letters ?? []), [letters])
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  const [actions, setActions] = useState<Record<number, Action | undefined>>({})
+  const [receipt, setReceipt] = useState<Mail>()
+  const key = chat.kind === 'people' ? 'people' : `${chat.kind}:${chat.id}`
+  const view = useRef(0)
+  const detail = useRef<HTMLDivElement>(null)
+  const focusReply = useRef(false)
+  function focusEditor() {
+    detail.current?.querySelector<HTMLTextAreaElement>('.mail-composer textarea')?.focus()
+  }
+  useLayoutEffect(() => {
+    view.current++
+    if (focusReply.current) focusEditor()
+    focusReply.current = false
+  }, [key])
+  const current =
+    chat.kind === 'thread' ? (index.byId.get(chat.id) ?? (receipt?.id === chat.id ? receipt : undefined)) : undefined
+  const agent = desk.agents.find((a) => a.id === (chat.kind === 'person' ? chat.id : current?.agentId))
+  const draft = drafts[key] ?? { text: '' }
+  const write = (value: Draft) => setDrafts((all) => ({ ...all, [key]: value }))
+
+  function reply(m: Mail) {
+    if (m === current) return focusEditor()
+    focusReply.current = true
+    select({ kind: 'thread', id: m.id })
+  }
+
+  async function act(m: Mail, command: Action['command']) {
+    const update = (state?: Action) => setActions((all) => ({ ...all, [m.id]: state }))
+    update({ command })
+    try {
+      await api(`/mail/${m.id}/${command}`, {})
+      update()
+      if (m.taskId !== null) void refresh()
+    } catch (e) {
+      update({ command, error: (command === 'wake' ? '已投递，未能确认唤醒。' : '未能确认停止。') + String(e) })
+    } finally {
+      reload()
+    }
+  }
+
+  async function send(agentId: number, wake: boolean) {
+    const origin = view.current
+    const requestId = draft.requestId ?? crypto.randomUUID()
+    write({ text: draft.text, requestId, sending: true })
+    let sent: Mail
+    try {
+      sent = await api('/mail', { requestId, agentId, question: draft.text, replyTo: current?.id })
+    } catch (e) {
+      write({ text: draft.text, requestId, error: String(e) })
+      return
+    }
+    write({ text: '' })
+    // 投递成功即结束这份草稿。唤醒只操作回执，不再导航，也不因失败重投。
+    if (origin === view.current) {
+      setReceipt(sent)
+      select({ kind: 'thread', id: sent.id })
+    }
+    if (wake && sent.status === 'queued') void act(sent, 'wake')
+    else reload()
+  }
+
+  const back = (
+    <button className="mail-back" aria-label="返回同事与话题" onClick={() => select({ kind: 'people' })}>
+      <ArrowLeft />
+    </button>
+  )
+  const taskMail = current && current.taskId !== null
+  const topic = current && !taskMail && index.roots.get(current.replyTo ?? current.id)
+  const action = current && actions[current.id]
+  const relevant = action?.command === 'wake' ? current?.status === 'queued' : current?.status === 'running'
+  const topics =
+    chat.kind === 'person' ? index.topics.filter(([m]) => m.taskId === null && m.agentId === chat.id) : index.topics
+  return (
+    <div className="mail-panel">
+      {offline && <div role="alert">对话未同步，正在重连。</div>}
+      {chat.kind === 'people' ? (
+        <div className="mail-scroll">
+          <h3 className="mail-caption">找同事聊聊</h3>
+          {desk.agents.map((a) => (
+            <button
+              className="mail-person"
+              key={a.id}
+              aria-label={'找' + a.name + '聊聊'}
+              onClick={() => select({ kind: 'person', id: a.id })}
+            >
+              <span className="mail-avatar" aria-hidden="true">
+                {Array.from(a.name)[0]}
+              </span>
+              <span className="mail-identity">
+                <strong className="mail-cut">{a.name}</strong>
+                <small className="mail-cut">{a.role}</small>
+              </span>
+              {drafts[`person:${a.id}`]?.text ? <small>草稿</small> : <MessageCirclePlus />}
+            </button>
+          ))}
+          {!desk.agents.length && <p className="mail-empty">还没有同事。在团队中添加成员后，就能直接聊聊。</p>}
+          <h3 className="mail-caption">最近话题</h3>
+          <Topics topics={topics} select={select} />
+          {!!desk.agents.length && !topics.length && (
+            <p className="mail-empty">{letters ? '还没有对话。点一位同事就能开始，不用先建工作。' : '正在读取对话…'}</p>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="mail-heading">
+            {back}
+            <h3 className="mail-cut">
+              {taskMail ? `${current.fromName} → ${current.toName}` : (agent?.name ?? current?.toName)}
+              {topic && <small className="mail-cut">{topic.question}</small>}
+            </h3>
+            {current && !taskMail && (
+              <button onClick={() => select({ kind: 'person', id: current.agentId })}>
+                <Plus />
+                另起话题
+              </button>
+            )}
+          </div>
+          {!taskMail && agent && <p className="mail-scope">独立对话 · 不读取项目或其他话题，不自动公开。</p>}
+          <div className="mail-scroll mail-detail" key={key} ref={detail}>
+            {current && (
+              <Thread
+                desk={desk}
+                refresh={refresh}
+                current={current}
+                index={index}
+                select={select}
+                action={relevant ? action : undefined}
+                act={act}
+                reply={reply}
+              />
+            )}
+            {agent && (chat.kind === 'person' || (current?.answer && !taskMail)) && (
+              <Composer
+                agent={agent}
+                prior={current}
+                lab={desk.lab}
+                draft={draft}
+                write={write}
+                send={(wake) => void send(agent.id, wake)}
+              />
+            )}
+            {chat.kind === 'person' && agent && topics.length > 0 && (
+              <>
+                <h3 className="mail-caption">接着聊</h3>
+                <Topics topics={topics} select={select} />
+              </>
+            )}
+            {chat.kind === 'person' && !agent && <p className="mail-empty">找不到这位同事。</p>}
+            {chat.kind === 'thread' && !current && (
+              <p className="mail-empty">{letters ? '找不到这封信。' : '正在读取对话…'}</p>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
 }

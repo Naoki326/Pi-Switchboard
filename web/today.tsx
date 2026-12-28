@@ -1,0 +1,244 @@
+import { ArrowUpRight, FileCheck2, Hourglass, MessageCircle, Plus, Sunrise } from 'lucide-react'
+import Markdown from 'react-markdown'
+import type { Mail } from '../src/mail.ts'
+import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
+import { Question } from './board.tsx'
+import type { Chat } from './mail.tsx'
+import { attempt, questionFor, statuses, taskLink, time, waiting } from './work.ts'
+import './today.css'
+
+type Props = {
+  desk: Desk
+  refresh: () => Promise<void>
+  letters: Mail[]
+  openChat: (chat: Chat) => void
+  create: () => void
+}
+
+type Execution = { task: Task; run: RunSummary }
+
+function brief(tasks: Task[]) {
+  const questions: { task: Task; entry: BoardEntry; live: boolean }[] = []
+  const review: Execution[] = []
+  const running: Execution[] = []
+  const followUp: Execution[] = []
+  const unassigned: Task[] = []
+  let count = 0
+
+  for (const task of tasks) {
+    if (task.archivedAt || task.acceptedAt) continue
+    const [run] = task.runs
+    const active = task.runs.filter((r) => r.status === 'running')
+    for (const current of active) running.push({ task, run: current })
+    // 早先的待决问题与最新交付可以并存，但角标只算一件工作。
+    const pending = waiting(task)
+    for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
+    let needsAction = pending.length > 0
+    if (!run || (run.status === 'succeeded' && !run.agentId)) unassigned.push(task)
+    else if (run.status === 'succeeded' && !questionFor(task, run)) {
+      review.push({ task, run })
+      needsAction = true
+    } else if (run.status !== 'succeeded' && run.status !== 'running') {
+      followUp.push({ task, run })
+      needsAction = true
+    }
+    if (needsAction) count++
+  }
+  return { questions, review, running, followUp, unassigned, count }
+}
+
+export function attentionCount(tasks: Task[]): number {
+  return brief(tasks).count
+}
+
+function Progress({ task, run }: Execution) {
+  const waitingFor = task.consultations.filter((m) => m.runId === run.id && m.status === 'running')
+  return (
+    <a className="today-entry" href={taskLink(task, run.id)}>
+      <strong>{task.goal}</strong>
+      {waitingFor.length ? (
+        waitingFor.map((m) => (
+          <span key={m.id}>
+            {m.fromName} 正在等 {m.toName} 回信
+          </span>
+        ))
+      ) : (
+        <span>
+          {run.executor} 正在调查{run.lastActivity && ` · ${run.lastActivity}`}
+        </span>
+      )}
+      <ArrowUpRight />
+    </a>
+  )
+}
+
+function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'>) {
+  const direct = letters.filter((m) => m.taskId === null)
+  const queued = direct.filter((m) => m.status === 'queued')
+  const replies = direct.filter((m) => m.answer)
+  if (!queued.length && !replies.length) return null
+  function message(m: Mail) {
+    return (
+      <button className="today-entry" key={m.id} onClick={() => openChat({ kind: 'thread', id: m.id })}>
+        <strong>{m.answer ? `${m.toName} 的回信` : `发给 ${m.toName} · 已投递，待唤醒`}</strong>
+        <span className="today-preview">{m.question}</span>
+        {m.answer && <span className="today-preview today-reply">{m.answer}</span>}
+        <ArrowUpRight />
+      </button>
+    )
+  }
+  return (
+    <section className="today-section">
+      <h2>
+        <MessageCircle />
+        独立对话
+      </h2>
+      {queued.map(message)}
+      {replies.slice(0, 3).map(message)}
+      {replies.length > 3 && (
+        <details>
+          <summary>另有 {replies.length - 3} 封回信</summary>
+          {replies.slice(3).map(message)}
+        </details>
+      )}
+    </section>
+  )
+}
+
+export function Today({ desk, refresh, letters, openChat, create }: Props) {
+  const { questions, review, running, followUp, unassigned, count } = brief(desk.tasks)
+  questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
+  review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
+  const empty = !count && !running.length && !unassigned.length
+  const now = new Date()
+  const date = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+  return (
+    <article className="today">
+      <header className="today-heading">
+        <h1>我的一天</h1>
+        <time dateTime={now.toISOString()}>
+          <Sunrise />
+          {date}
+        </time>
+        {!empty && (
+          <p>
+            {count ? `有 ${count} 件工作需要你处理。` : '目前没有待答复或待复核的工作。'}
+            {unassigned.length > 0 && `还有 ${unassigned.length} 件待委派。`}
+          </p>
+        )}
+      </header>
+
+      {questions.map(({ task, entry, live }) => (
+        <section className="today-decision" key={entry.id}>
+          <div className="today-about">
+            <strong>{entry.answer ? '可继续' : '待答复'}</strong>
+            <a href={taskLink(task, entry.runId ?? undefined)}>
+              {task.goal} <ArrowUpRight />
+            </a>
+          </div>
+          {task.consultations
+            .filter((m) => m.runId === entry.runId)
+            .map((m) => (
+              <button className="today-source quiet" key={m.id} onClick={() => openChat({ kind: 'thread', id: m.id })}>
+                <MessageCircle />
+                {m.fromName} 咨询了 {m.toName} · 查看原信
+              </button>
+            ))}
+          <Question desk={desk} refresh={refresh} task={task} entry={entry} live={live} />
+        </section>
+      ))}
+
+      {review.length > 0 && (
+        <section className="today-section">
+          <h2>
+            <FileCheck2 />
+            待复核
+          </h2>
+          {review.map(({ task, run }) => (
+            <a key={run.id} className="today-review" href={taskLink(task, run.id)}>
+              <strong>{task.goal}</strong>
+              <span className="today-byline">
+                {run.executor} 提交了{attempt(task, run.id)}成果
+                {run.endedAt && <time dateTime={run.endedAt}>{time(run.endedAt)}</time>}
+              </span>
+              <span className="today-preview">
+                <Markdown allowedElements={['strong', 'em', 'code']} unwrapDisallowed skipHtml>
+                  {run.output.trim().split(/\n\s*\n/, 1)[0] ||
+                    task.board.findLast((e) => e.runId === run.id && e.kind === 'note')?.text ||
+                    '本次没有返回文字说明。'}
+                </Markdown>
+              </span>
+              <span className="today-open">
+                查看这次成果 <ArrowUpRight />
+              </span>
+            </a>
+          ))}
+        </section>
+      )}
+
+      {running.length > 0 && (
+        <section className="today-section">
+          <h2>
+            <Hourglass />
+            进行中
+          </h2>
+          {running.map(({ task, run }) => (
+            <Progress key={run.id} task={task} run={run} />
+          ))}
+        </section>
+      )}
+
+      {followUp.length > 0 && (
+        <section className="today-section">
+          <h2>需跟进</h2>
+          {followUp.map(({ task, run }) => (
+            <a key={run.id} className="today-entry" href={taskLink(task, run.id)}>
+              <strong>{task.goal}</strong>
+              <span className="today-preview">
+                {run.executor} · {statuses[run.status]}
+                {run.error ? `：${run.error}` : run.status === 'interrupted' && '：服务退出时调查中断，未自动重试。'}
+              </span>
+              <ArrowUpRight />
+            </a>
+          ))}
+        </section>
+      )}
+
+      {empty && (
+        <section className="today-start">
+          <h2>先找同事聊聊，或交代一件工作</h2>
+          <p>单独聊不需要项目。想让团队一起跟进时，再把选中的内容带到工作里。</p>
+          <div className="line">
+            <button className="primary" onClick={() => openChat({ kind: 'people' })}>
+              <MessageCircle />
+              找同事聊聊
+            </button>
+            <button onClick={create}>
+              <Plus />
+              新建工作
+            </button>
+          </div>
+        </section>
+      )}
+      <Conversations letters={letters} openChat={openChat} />
+
+      {unassigned.length > 0 && (
+        <section className="today-section">
+          <h2>待委派</h2>
+          {unassigned.map((task) => {
+            const post = task.board.at(-1)
+            return (
+              <a key={task.id} className="today-entry" href={taskLink(task)}>
+                <strong>{task.goal}</strong>
+                <span className="today-preview">
+                  {post ? `${post.author}：${post.text}` : task.context || '打开工作，讨论或安排调查'}
+                </span>
+                <ArrowUpRight />
+              </a>
+            )
+          })}
+        </section>
+      )}
+    </article>
+  )
+}

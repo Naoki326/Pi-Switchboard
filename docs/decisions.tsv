@@ -25,3 +25,4 @@ ts	phase	decision	why	evidence	result
 2026-12-27T20:25:00Z	演练	统一入口分开正式区与回环演练区	让人可实际答复、验收，不启用日常凭据	018bf07	两区独立，重启继续成功
 2026-12-27T20:25:00Z	部署	只更新 Switchboard，升级前备份	保留已有工作和中断证据	docs/evidence/collaboration/README.md	正式原有表字段逐一相等，未验证正式登录态
 2026-12-27T23:34:00Z	工作空间 #17	以一件工作的共享黑板取代舞台与管理式详情，复用同一组事实生成跨工作动态	成员、咨询、答复和交付要能追到实际来源，不能从授权推断协作	web/work.ts, docs/evidence/workspace/README.md	隔离构建、15 项业务测试和 7 条浏览器流程通过；统一入口正式后端两区记录与备份逐项一致
+2026-12-28T00:34:00Z	个人办公桌 #22	工作和对话同屏，只有明确选取的摘录进入工作；个人首页按问题答复、按交付版本复核	找人不需要 Task，打开对话也不代表授权共享或运行	docs/interface-research.md, docs/evidence/commons/README.md	15 项业务测试、10 条浏览器流程和隔离 HTTPS 验证通过；正式区及演练区数据与备份一致

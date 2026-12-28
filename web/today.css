@@ -1,0 +1,243 @@
+.today {
+  max-width: 820px;
+  min-width: 0;
+  margin: 0 auto;
+  padding-block: clamp(24px, 4vw, 44px);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.today-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 14px;
+  border-bottom: 1px solid var(--green);
+  padding-bottom: 18px;
+}
+.today-heading h1 {
+  font: 700 34px/1.35 'Songti SC', 'Noto Serif CJK SC', SimSun, serif;
+  letter-spacing: 0.06em;
+}
+.today-heading time {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-left: auto;
+  color: var(--green);
+  font-size: 14px;
+  letter-spacing: 0.03em;
+}
+.today-heading svg.lucide {
+  width: 24px;
+  height: 24px;
+  stroke-width: 1.5;
+}
+.today-heading p {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+.today-decision {
+  margin-top: 24px;
+}
+.today-about {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 14px;
+}
+.today-about strong {
+  flex: none;
+  color: var(--green);
+}
+.today-about a {
+  color: var(--ink);
+  border-left: 1px solid var(--line);
+  padding-left: 12px;
+}
+.today-source.quiet {
+  color: var(--green);
+  font-size: 13px;
+  padding: 4px 0;
+  text-align: left;
+  margin-top: 7px;
+}
+.today-preview code {
+  font: 0.94em Consolas, monospace;
+}
+.today-about svg {
+  color: var(--muted);
+}
+.today-decision .question {
+  margin-top: 11px;
+  padding: 18px 22px;
+  border-left: 3px solid var(--green);
+  background: var(--soft);
+  border-radius: 0;
+}
+.today-decision .question h2 {
+  color: var(--green);
+}
+.today-decision .question blockquote {
+  color: var(--muted);
+  line-height: 1.75;
+}
+.today-section {
+  margin-top: 32px;
+}
+.today-section > h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 17px;
+}
+.today-section > h2 svg {
+  color: var(--green);
+}
+.today-section > h2::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+  margin-left: 6px;
+}
+.today-review,
+.today .today-entry {
+  display: grid;
+  width: 100%;
+  gap: 4px 14px;
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  padding: 15px 0;
+  color: var(--muted);
+  background: transparent;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.65;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.today-entry > span {
+  grid-column: 1;
+}
+.today-entry > svg {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+}
+.today-review + .today-review,
+.today .today-entry + .today-entry {
+  border-top: 1px solid var(--line);
+}
+.today-review > strong,
+.today-entry strong {
+  color: var(--ink);
+  font-size: 16px;
+}
+.today .today-entry:hover:not(:disabled),
+.today-review:hover {
+  text-decoration: none;
+  background: var(--soft);
+  border-color: var(--line);
+}
+.today-review:hover strong,
+.today-entry:hover strong,
+.today-entry:hover svg,
+.today-about a:hover {
+  color: var(--green);
+}
+.today-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.today-review {
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: 19px;
+}
+.today-review > strong {
+  font-size: 18px;
+}
+.today-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  font-size: 13px;
+}
+.today-review .today-preview,
+.today-reply {
+  margin-block: 6px;
+  border-left: 2px solid var(--line);
+  padding-left: 14px;
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.8;
+  -webkit-line-clamp: 3;
+}
+.today-open,
+.today-section summary {
+  color: var(--green);
+  font-size: 14px;
+  font-weight: 550;
+}
+.today-section summary {
+  padding-block: 8px;
+}
+.today-start {
+  padding-block: clamp(28px, 6cqi, 52px) 12px;
+}
+.today-start h2 {
+  font-size: 22px;
+  text-wrap: balance;
+}
+.today-start p {
+  margin: 10px 0 20px;
+  color: var(--muted);
+}
+@container (max-width: 480px) {
+  .today-heading {
+    padding-bottom: 13px;
+  }
+  .today-heading h1 {
+    font-size: 26px;
+  }
+  .today-heading time {
+    gap: 5px;
+    font-size: 12px;
+  }
+  .today-heading svg.lucide {
+    width: 19px;
+    height: 19px;
+  }
+  .today-decision,
+  .today-section {
+    margin-top: 20px;
+  }
+  .today-about {
+    gap: 8px;
+    font-size: 13px;
+  }
+  .today-about a {
+    padding-left: 8px;
+  }
+  .today-decision .question {
+    padding: 14px 12px;
+  }
+  .today-decision .question > .line {
+    gap: 8px;
+  }
+  .today-decision .question button.end {
+    margin-left: 0;
+  }
+  .today-start h2 {
+    font-size: 19px;
+  }
+  .today-review > strong {
+    font-size: 16px;
+  }
+  .today-review .today-preview,
+  .today-reply {
+    font-size: 14px;
+    padding-left: 10px;
+  }
+}
