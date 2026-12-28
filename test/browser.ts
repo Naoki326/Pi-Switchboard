@@ -107,6 +107,8 @@ test('多项目工作台：筛选、查看负载、定向中止、转给其他�
     if (request.url().startsWith(app.url + '/') && !request.url().startsWith(entry)) outside.push(request.url())
   })
   await page.goto(entry)
+  assert.equal(await page.locator('link[rel="icon"]').evaluate((el: HTMLLinkElement) => el.href), entry + 'favicon.svg')
+  await page.locator('.brand-mark').evaluate((el: HTMLImageElement) => el.decode())
   const firstReport = page.locator('main a[href^="#desk/1/"]').first()
   await firstReport.waitFor()
   await capture('today')
@@ -868,6 +870,8 @@ test('统一入口的演练在独立进程执行，不共用正式任务、项�
   await page.getByRole('link', { name: '协作演练' }).tap()
   await page.getByText('发起模拟协作').waitFor()
   assert.equal(page.url(), app.url + '/practice/')
+  assert.equal(await page.locator('link[rel="icon"]').evaluate((el: HTMLLinkElement) => el.href), app.url + '/practice/favicon.svg')
+  await page.locator('.brand-mark').evaluate((el: HTMLImageElement) => el.decode())
   assert.deepEqual(calls(join(dir, 'practice')), [])
   for (const path of ['projects','agents','agents/1','folders','models','other']) {
     const response = await page.request.post(`${app.url}/practice/api/${path}`, { data: { path: dir } })

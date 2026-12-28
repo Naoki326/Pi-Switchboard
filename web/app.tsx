@@ -180,12 +180,7 @@ function App() {
       <header className="mast" inert={narrow && overlay}>
         <div className="wrap">
           <a aria-label="Switchboard" className="brand" href="#home">
-            <svg className="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
-              <rect x="1" y="1" width="38" height="38" rx="13" fill="#6351e8" />
-              <path fill="#fff" d="M8 18a12 11 0 1 1 7 10l-7 3 2-7q-2-3-2-6" />
-              <path d="M16 17v1m8-1v1m-7 4q3 3 6 0" fill="none" stroke="#5140c4" strokeWidth="2.3" strokeLinecap="round" />
-              <circle cx="32" cy="8" r="5" fill="#ffcb5b" stroke="white" strokeWidth="1.5" />
-            </svg>
+            <img className="brand-mark" src="./favicon.svg" alt="" />
             <span>Switchboard</span>
           </a>
           <nav className="dock" aria-label="个人工作栏" inert={narrow && overlay}>
