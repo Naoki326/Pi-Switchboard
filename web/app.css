@@ -1,11 +1,11 @@
 :root {
-  --ink: #252e2c;
-  --muted: #606c67;
-  --line: #dfe4dd;
-  --soft: #f4f6f2;
-  --blue: #166450;
-  --green: #116450;
-  --red: #a43a31;
+  --ink: #24233d;
+  --muted: #686881;
+  --line: #e5e5ef;
+  --soft: #f5f5fc;
+  --blue: #5746d9;
+  --green: #087967;
+  --red: #bd384d;
   --dock: calc(62px + env(safe-area-inset-bottom));
   --head: 65px;
   scroll-padding-bottom: calc(var(--dock) + 12px);
@@ -15,7 +15,7 @@
     system-ui,
     sans-serif;
   color: var(--ink);
-  background: #f7f7f3;
+  background: #f6f6fc;
   overflow-wrap: anywhere;
 }
 * {
@@ -74,7 +74,7 @@ select {
   font: inherit;
   font-size: 14px;
   color: inherit;
-  border: 1px solid #cdd6ce;
+  border: 1px solid #dcdbea;
   border-radius: 8px;
   background: white;
   padding: 8px 11px;
@@ -92,8 +92,8 @@ button {
   transition: background 0.12s;
 }
 button:hover:not(:disabled) {
-  border-color: #8cafa1;
-  background: #f1f6f3;
+  border-color: #bbb3ef;
+  background: #f6f4ff;
 }
 button.primary {
   color: white;
@@ -101,7 +101,7 @@ button.primary {
   border-color: var(--blue);
 }
 button.primary:hover:not(:disabled) {
-  background: #104c3c;
+  background: #4734c2;
 }
 button.quiet {
   background: transparent;
@@ -136,7 +136,7 @@ input[type='checkbox'] {
   accent-color: var(--blue);
 }
 :focus-visible {
-  outline: 2px solid #35836b;
+  outline: 2px solid #8171ed;
   outline-offset: 1px;
 }
 .line {
@@ -218,7 +218,7 @@ dialog form footer {
   padding: 0 clamp(22px, 3.6vw, 52px);
 }
 .mast {
-  background: #f7f7f3;
+  background: white;
   border-bottom: 1px solid var(--line);
 }
 .mast .wrap,
@@ -245,19 +245,14 @@ dialog form footer {
 .dock a:hover {
   text-decoration: none;
 }
-.brand svg.lucide {
-  color: white;
-  width: 30px;
-  height: 30px;
-  padding: 5px;
-  border-radius: 9px;
-  background: var(--blue);
-  stroke-width: 1.8;
+.brand-mark {
+  width: 36px;
+  height: 36px;
 }
 .current-title {
   font-size: 14px;
   color: var(--muted);
-  border-left: 1px solid #ced6ce;
+  border-left: 1px solid #dddbea;
   padding-left: 20px;
 }
 .lab {
@@ -268,7 +263,9 @@ dialog form footer {
   margin-left: auto;
 }
 .mast .primary {
-  padding: 8px 15px;
+  padding: 8px 16px;
+  box-shadow: 0 3px 8px #4332be22;
+  border-radius: 13px;
   flex: none;
 }
 .mast :not(.lab) + .primary {
@@ -283,7 +280,7 @@ dialog form footer {
   padding-bottom: calc(var(--dock) + 40px);
 }
 .office[data-side='true'] {
-  grid-template-columns: minmax(0, 820px) clamp(340px, 29vw, 390px);
+  grid-template-columns: minmax(0, 820px) clamp(360px, 29vw, 410px);
 }
 .office main {
   min-width: 0;
@@ -298,13 +295,13 @@ dialog form footer {
   justify-content: center;
   height: var(--dock);
   padding-bottom: env(safe-area-inset-bottom);
-  border-top: 1px solid #d9e1db;
+  border-top: 1px solid #e8e7f1;
   background: #fff;
-  box-shadow: 0 -4px 24px #173b2c04;
+  box-shadow: 0 -4px 24px #37346108;
 }
 .dock a,
 .dock button {
-  color: #58645e;
+  color: #61617b;
   font-size: 14px;
   line-height: 1.5;
   border: none;
@@ -322,8 +319,15 @@ dialog form footer {
 .dock a[aria-current],
 .dock a:hover,
 .dock button[aria-expanded='true'] {
-  background: #e5f1e9;
+  background: #eeebff;
   color: var(--blue);
+}
+.dock a[aria-current] svg {
+  fill: #d6ccff;
+}
+.dock button[aria-expanded='true'] {
+  color: var(--green);
+  background: #e2f7ef;
 }
 .dock b {
   font-size: 12px;
@@ -332,7 +336,7 @@ dialog form footer {
   padding: 0 4px;
   border-radius: 10px;
   text-align: center;
-  background: var(--green);
+  background: var(--blue);
   color: white;
 }
 .companion:not([hidden]) {
@@ -346,8 +350,8 @@ dialog form footer {
   margin-top: 22px;
   background: #fff;
   border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: 0 3px 9px #1b3a2804;
+  border-radius: 22px;
+  box-shadow: 0 6px 28px #3333640a;
   overflow: hidden;
 }
 .companion:focus {
@@ -361,7 +365,14 @@ dialog form footer {
   border-bottom: 1px solid var(--line);
 }
 .companion > header h2 {
-  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 16px;
+}
+.companion > header h2 svg {
+  color: var(--blue);
+  fill: #e4ddff;
 }
 .share textarea[readonly] {
   background: var(--soft);
@@ -386,7 +397,7 @@ dialog form footer {
 .welcome {
   padding: clamp(20px, 6vw, 96px);
   text-align: center;
-  margin-top: 44px;
+  margin-top: 20px;
 }
 .welcome p {
   color: var(--muted);
@@ -402,9 +413,7 @@ dialog form footer {
   color: var(--blue);
   margin-bottom: 18px;
 }
-.library,
-.team,
-.events {
+.team {
   margin-top: 30px;
 }
 .page-head {
@@ -416,7 +425,7 @@ dialog form footer {
 }
 .filters {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(120px, 23%) 135px;
+  grid-template-columns: minmax(0, 1fr) 135px;
   gap: 12px;
 }
 .filters label {
@@ -452,7 +461,7 @@ dialog form footer {
   border-top: 1px solid var(--line);
 }
 .bucket a:hover {
-  background: #edf5f0;
+  background: #faf9ff;
   text-decoration: none;
   color: var(--blue);
 }
@@ -467,6 +476,7 @@ dialog form footer {
 }
 .person {
   padding: 22px 26px;
+  box-shadow: 0 4px 14px #30286c06;
   margin: 18px 0;
 }
 .person p {
@@ -520,10 +530,9 @@ dialog form footer {
     font-size: 17px;
     gap: 6px;
   }
-  .brand svg.lucide {
-    width: 25px;
-    height: 25px;
-    padding: 4px;
+  .brand-mark {
+    width: 29px;
+    height: 29px;
   }
   .lab svg {
     display: none;
@@ -582,17 +591,15 @@ dialog form footer {
   .page-head select {
     max-width: 60%;
   }
-  .library,
-  .team,
-  .events {
+  .team {
     margin-top: 20px;
   }
   .filters {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 105px;
     gap: 8px;
   }
-  .filters label {
-    grid-column: 1/-1;
+  .filters select {
+    font-size: 14px;
   }
   .bucket a {
     flex-wrap: wrap;
@@ -639,7 +646,7 @@ dialog form footer {
   }
 }
 @media (max-width: 350px) {
-  .brand svg.lucide {
+  .brand-mark {
     display: none;
   }
   .dock a,

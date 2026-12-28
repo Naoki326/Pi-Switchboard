@@ -1,28 +1,16 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
-import {
-  Activity,
-  ArrowRight,
-  Sun,
-  MessageCircle,
-  PanelRightClose,
-  X,
-  FlaskConical,
-  FolderPlus,
-  Layers,
-  PanelsTopLeft,
-  Plus,
-  Search,
-  Users,
-} from 'lucide-react'
-import type { Desk, Task } from '../src/model.ts'
+import { Activity, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Layers, Plus, Users } from 'lucide-react'
+import type { Desk } from '../src/model.ts'
 import './app.css'
 import { api, EditorDialog, type Editor } from './forms.tsx'
 import { Conversations, type Chat, useMail } from './mail.tsx'
 import { attentionCount, Today } from './today.tsx'
 import { OpenSharedWork } from './share.tsx'
-import { Board, Stream } from './board.tsx'
-import { changes, phases, prioritized, statuses, taskLink, time } from './work.ts'
+import { Board } from './board.tsx'
+import { Avatar } from './avatar.tsx'
+import { ChooseProject, ProjectShelf, type Shelf, type Filter, shelfLink } from './projects.tsx'
+import { prioritized, statuses, taskLink, time } from './work.ts'
 
 type Props = { desk: Desk; edit: (editor: Editor) => void }
 const readRoute = () => location.hash.slice(1).split('/')
@@ -44,7 +32,7 @@ function App() {
   const [[view, key, sub, detail], navigate] = useState(readRoute)
   const [editor, edit] = useState<Editor>()
   const [error, fail] = useState('')
-  const [search, filter] = useState({ query: '', phase: '', project: '' })
+  const [filters, filter] = useState<Record<string, Filter>>({})
   const mail = useMail()
   const [chat, select] = useState<Chat>(() => (view === 'mail' ? chatLink(readRoute()) : { kind: 'people' }))
   const [narrow, resize] = useState(compact.matches)
@@ -118,17 +106,26 @@ function App() {
     }
   }, [])
   const tasks = desk?.tasks ?? []
-  const archived = view === 'archive'
-  const scoped = view === 'project'
+  const scoped = view === 'project' || view === 'events'
   const id = Number(scoped ? sub : key)
-  const index = (view === 'desk' || scoped || archived) && !id
-  const isWork = !!id && ['home', 'desk', 'project', 'archive'].includes(view)
-  const active = view === 'agents' || view === 'events' ? view : index || isWork ? 'desk' : 'home'
-  const list = prioritized(tasks.filter((t) => !t.archivedAt))
-  const current = isWork ? tasks.find((t) => t.id === id) : undefined
-  const project = desk?.projects.find(
-    (p) => p.id === (scoped ? Number(key) : (current?.projectId ?? (index ? Number(search.project) : undefined))),
-  )
+  const isWork = !!id && ['home', 'desk', 'project', 'archive', 'events'].includes(view)
+  const active =
+    view === 'agents' || view === 'events'
+      ? view
+      : view === 'desk' || view === 'project' || view === 'archive' || isWork
+        ? 'desk'
+        : 'home'
+  const mode: Shelf =
+    view === 'events' ? 'events' : view === 'archive' || (view === 'project' && sub === 'archive') ? 'archive' : 'work'
+  const selected = scoped && !!key
+  const scope = key === 'none' ? null : Number(key)
+  const current = isWork ? tasks.find((t) => t.id === id && (!selected || t.projectId === scope)) : undefined
+  const projectId = current ? current.projectId : selected ? scope : undefined
+  const project = desk?.projects.find((p) => p.id === projectId)
+  const projectTasks = tasks.filter((t) => t.projectId === projectId)
+  const list = prioritized(projectTasks.filter((t) => !t.archivedAt))
+  const index = !isWork && (active === 'desk' || active === 'events')
+  const filterKey = mode + ':' + key
   function openSharedWork(taskId: number, created: boolean) {
     cover(false)
     const target = '#desk/' + taskId
@@ -158,7 +155,8 @@ function App() {
         return
       if (e.key === '/') {
         e.preventDefault()
-        if (!index) location.hash = 'desk'
+        if (!index || !selected || mode !== 'work')
+          location.hash = projectId === undefined ? 'desk' : shelfLink('work', projectId)
         else document.querySelector<HTMLInputElement>('.filters input')?.focus()
         return
       }
@@ -168,19 +166,24 @@ function App() {
     }
     window.addEventListener('keydown', move)
     return () => window.removeEventListener('keydown', move)
-  }, [current, list, index, narrow, overlay])
+  }, [current, list, index, narrow, overlay, mode, selected, projectId])
   if (!desk) return <main>{error || '正在读取工作区…'}</main>
   const practice = desk.practice === 'active'
   const newTask = () => edit({ kind: 'task' })
   const next = list.find((r) => r.task !== current && r.rank < 4)
   const count = attentionCount(tasks)
-  const back = archived || current?.archivedAt ? '#archive' : scoped ? '#project/' + key : '#desk'
+  const back = shelfLink(view === 'events' ? 'events' : current?.archivedAt ? 'archive' : 'work', current?.projectId ?? null)
   return (
     <>
       <header className="mast" inert={narrow && overlay}>
         <div className="wrap">
           <a className="brand" href="#home">
-            <PanelsTopLeft />
+            <svg className="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+              <rect x="1" y="1" width="38" height="38" rx="13" fill="#6351e8" />
+              <path fill="#fff" d="M8 18a12 11 0 1 1 7 10l-7 3 2-7q-2-3-2-6" />
+              <path d="M16 17v1m8-1v1m-7 4q3 3 6 0" fill="none" stroke="#5140c4" strokeWidth="2.3" strokeLinecap="round" />
+              <circle cx="32" cy="8" r="5" fill="#ffcb5b" stroke="white" strokeWidth="1.5" />
+            </svg>
             Switchboard
           </a>
           {current && (
@@ -208,16 +211,17 @@ function App() {
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask} />
           ) : active === 'agents' ? (
             <Team desk={desk} edit={edit} id={id} openChat={openChat} />
-          ) : active === 'events' ? (
-            <Events desk={desk} openChat={openChat} />
-          ) : index ? (
-            <Library
-              desk={desk}
-              edit={edit}
-              search={search}
-              filter={filter}
-              scope={scoped ? key : undefined}
-              archived={archived}
+          ) : index && !selected ? (
+            <ChooseProject desk={desk} mode={mode} register={() => edit({ kind: 'project' })} />
+          ) : index && (project || scope === null) ? (
+            <ProjectShelf
+              key={filterKey}
+              project={project ?? null}
+              mode={mode}
+              tasks={projectTasks}
+              search={filters[filterKey] ?? { query: '', phase: '' }}
+              filter={(v) => filter((prev) => ({ ...prev, [filterKey]: v }))}
+              openChat={openChat}
             />
           ) : current ? (
             <Board
@@ -233,8 +237,8 @@ function App() {
             />
           ) : (
             <section className="welcome panel">
-              <h1>找不到这项工作</h1>
-              <a href="#desk">查看全部工作</a>
+              <h1>{index ? '找不到这个项目' : '找不到这项工作'}</h1>
+              <a href={view === 'events' ? '#events' : '#desk'}>重新选择项目</a>
             </section>
           )}
         </main>
@@ -252,7 +256,9 @@ function App() {
           }}
         >
           <header>
-            <h2>同事与对话</h2>
+            <h2>
+              <MessageCircle /> 对话
+            </h2>
             <button className="quiet" aria-label="收起对话" onClick={hideChat}>
               {narrow ? <X /> : <PanelRightClose />}
             </button>
@@ -284,161 +290,11 @@ function App() {
           close={() => edit(undefined)}
           saved={(route) => {
             edit(undefined)
-            location.hash = route
+            location.hash = editor.kind === 'project' && view === 'events' ? route.replace('project/', 'events/') : route
           }}
         />
       )}
     </>
-  )
-}
-
-type Filter = { phase: string; query: string; project: string }
-function Library({
-  desk,
-  edit,
-  archived,
-  scope,
-  search,
-  filter,
-}: Props & {
-  archived: boolean
-  scope?: string
-  search: Filter
-  filter: (v: Filter) => void
-}) {
-  const project = scope ?? search.project
-  const rows = prioritized(
-    desk.tasks.filter((t) => !!t.archivedAt === archived && (!project || t.projectId === Number(project))),
-  )
-  const matches = rows.filter(
-    (r) =>
-      (!search.phase || r.phase === search.phase) &&
-      [
-        r.title,
-        r.description,
-        r.task.context,
-        r.task.criteria,
-        '#' + r.task.id,
-        ...r.task.board.flatMap((e) => [e.text, e.answer]),
-        ...r.task.runs.map((run) => run.executor),
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(search.query.trim().toLowerCase()),
-  )
-  return (
-    <section className="library">
-      <div className="line page-head">
-        <h1 className="flex">{archived ? '已归档' : '全部工作'}</h1>
-        <a href={archived ? '#desk' : '#archive'}>{archived ? '返回工作' : '查看归档'}</a>
-        {desk.practice !== 'active' && (
-          <button onClick={() => edit({ kind: 'project' })}>
-            <FolderPlus />
-            登记项目
-          </button>
-        )}
-      </div>
-      <div className="filters">
-        <label>
-          <Search />
-          <input
-            autoFocus={window.matchMedia('(pointer: fine)').matches}
-            aria-label="搜索工作"
-            placeholder="搜索目标、成员或黑板内容"
-            value={search.query}
-            onChange={(e) => filter({ ...search, query: e.target.value })}
-          />
-        </label>
-        <select
-          aria-label="按项目筛选"
-          value={project}
-          onChange={(e) => {
-            filter({ ...search, project: e.target.value })
-            if (scope) location.hash = 'desk'
-          }}
-        >
-          <option value="">全部项目</option>
-          {desk.projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <select aria-label="按状态筛选" value={search.phase} onChange={(e) => filter({ ...search, phase: e.target.value })}>
-          <option value="">所有状态</option>
-          {phases.map((p) => (
-            <option key={p}>{p}</option>
-          ))}
-        </select>
-      </div>
-      {!matches.length && (
-        <div className="welcome">
-          <p>没有匹配的工作</p>
-          <button
-            onClick={() => {
-              filter({ query: '', phase: '', project: '' })
-              if (scope) location.hash = 'desk'
-            }}
-          >
-            清除筛选
-          </button>
-        </div>
-      )}
-      {phases.map((phase) => {
-        const group = matches.filter((r) => r.phase === phase)
-        return (
-          group.length > 0 && (
-            <section key={phase} className="bucket">
-              <h2>
-                {phase} <small>{group.length}</small>
-              </h2>
-              <div className="panel">
-                {group.map(({ task, description }) => (
-                  <a
-                    key={task.id}
-                    href={archived ? '#archive/' + task.id : scope ? `#project/${scope}/${task.id}` : taskLink(task)}
-                  >
-                    <span className="flex">
-                      <strong>{task.goal}</strong>
-                      <span className="cut">{description}</span>
-                    </span>
-                    <small>
-                      {task.priority === '高' && '优先 · '}
-                      {desk.projects.find((p) => p.id === task.projectId)?.name}　#{task.id}
-                    </small>
-                    <ArrowRight />
-                  </a>
-                ))}
-              </div>
-            </section>
-          )
-        )
-      })}
-    </section>
-  )
-}
-
-function Events({ desk, openChat }: { desk: Desk; openChat: (chat: Chat) => void }) {
-  const [project, choose] = useState('')
-  const updates = desk.tasks
-    .filter((t) => !project || t.projectId === Number(project))
-    .flatMap((task) => changes(task).map((change) => ({ task, change })))
-    .sort((a, b) => b.change.at.localeCompare(a.change.at))
-  return (
-    <section className="events">
-      <div className="line page-head">
-        <h1 className="flex">协作动态</h1>
-        <select aria-label="按项目筛选" value={project} onChange={(e) => choose(e.target.value)}>
-          <option value="">全部项目</option>
-          {desk.projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </div>
-      <Stream entries={updates} openChat={openChat} global />
-    </section>
   )
 }
 
@@ -476,6 +332,7 @@ function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (cha
           return (
             <section key={a.id} className="panel person">
               <div className="line">
+                <Avatar id={a.id} size={46} />
                 <h2>{a.name}</h2>
                 <small>{live.length ? `${live.length} 项调查中` : '没有进行中的调查'}</small>
                 <button className="end" onClick={() => openChat({ kind: 'person', id: a.id })}>

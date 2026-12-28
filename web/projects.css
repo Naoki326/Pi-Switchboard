@@ -1,0 +1,212 @@
+.project-picker {
+  padding-top: clamp(24px, 3vw, 42px);
+}
+.project-picker header h1 {
+  font-size: clamp(26px, 3vw, 32px);
+}
+.project-picker header button {
+  color: var(--blue);
+  border-radius: 12px;
+  font-weight: 600;
+}
+.project-picker > p {
+  margin: 7px 0 24px;
+  color: var(--muted);
+}
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
+  gap: 18px;
+}
+.project-card {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  padding: 20px 22px 14px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 21px;
+  min-width: 0;
+  color: var(--ink);
+  box-shadow: 0 5px 20px #30246f06;
+  transition:
+    box-shadow 0.17s,
+    border-color 0.17s;
+}
+.project-card:hover {
+  text-decoration: none;
+  border-color: #c6bfff;
+  box-shadow: 0 6px 18px #39229d12;
+  color: var(--blue);
+}
+.folder-art {
+  --front: #b2b5c8;
+  --back: #575774;
+  width: 70px;
+  flex: none;
+  vertical-align: middle;
+}
+.folder-art[data-hue='1'] {
+  --front: #ad9aff;
+  --back: #5545bf;
+}
+.folder-art[data-hue='2'] {
+  --front: #ffbf67;
+  --back: #a85528;
+}
+.folder-art[data-hue='3'] {
+  --front: #6fdbc3;
+  --back: #22766a;
+}
+.folder-art[data-hue='4'] {
+  --front: #ff9eb5;
+  --back: #ad365a;
+}
+.project-card strong {
+  margin: 12px 0 4px;
+  font-size: 19px;
+}
+.project-card span {
+  width: 100%;
+  min-width: 0;
+  margin-bottom: 18px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.project-card span bdi {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.project-card footer {
+  margin-top: auto;
+  width: 100%;
+  padding: 12px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+.project-card footer svg {
+  color: var(--blue);
+}
+.project-shelf {
+  padding-top: 22px;
+}
+.project-shelf > a {
+  font-size: 14px;
+  color: var(--muted);
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.project-shelf header {
+  margin-block: 14px;
+}
+.project-shelf header .folder-art {
+  width: 48px;
+}
+.shelf-tabs {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+.shelf-tabs a {
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 6px 11px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.shelf-tabs a:hover,
+.shelf-tabs a[aria-current] {
+  color: var(--blue);
+  text-decoration: none;
+}
+.shelf-tabs a[aria-current] {
+  box-shadow: 0 3px var(--blue);
+}
+.project-shelf .events {
+  padding: 0 clamp(16px, 2vw, 28px) 20px;
+}
+.project-shelf .events .categories {
+  gap: clamp(10px, 2vw, 24px);
+  margin-top: 14px;
+}
+.bucket h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bucket h2:before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  background: #a5a5be;
+  border-radius: 50%;
+  margin-right: 3px;
+}
+.bucket[data-phase='待复核'] h2:before {
+  background: #8369e9;
+}
+.bucket[data-phase='需跟进'] h2:before,
+.bucket[data-phase='待答复'] h2:before {
+  background: #ed7960;
+}
+.bucket[data-phase='进行中'] h2:before,
+.bucket[data-phase='可继续'] h2:before {
+  background: #469ee8;
+}
+.bucket[data-phase='已验收'] h2:before {
+  background: #28b28c;
+}
+@media (max-width: 600px) {
+  .project-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .project-card {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 12px;
+    padding: 14px 16px;
+  }
+  .project-card .folder-art {
+    grid-row: 1/3;
+    width: 52px;
+  }
+  .project-card strong {
+    margin: 0 0 3px;
+    font-size: 17px;
+  }
+  .project-card span {
+    margin: 0;
+    font-size: 12px;
+  }
+  .project-card footer {
+    grid-column: 1/-1;
+    margin-top: 12px;
+    padding-top: 8px;
+  }
+  .shelf-tabs {
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .project-shelf .events .categories {
+    gap: 6px;
+    justify-content: space-between;
+  }
+  .project-shelf .events .categories button {
+    font-size: 13px;
+  }
+}

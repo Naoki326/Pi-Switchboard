@@ -2,7 +2,11 @@
 
 [产品定义](../README.md) · [协作模型与实现对照](collaboration.md#实现对照) · [架构依据](architecture.md)
 
-## 当前交付 · 从对话到共同工作
+## 当前交付 · 先选项目，随时聊天
+
+[项目和聊天体验 #27](https://github.com/Naoki326/Pi-Switchboard/issues/27) 把工作、动态和归档收进对应项目（#28），对话使用最近会话、联系人和消息气泡（#29），个人首页、工作和团队统一使用同事头像和项目标识（#30）。[验证记录](evidence/spring/README.md)。
+
+## 个人办公桌 · 从对话到共同工作
 
 [个人办公桌 #22](https://github.com/Naoki326/Pi-Switchboard/issues/22) 把开始对话（#23）、带回共识（#24）、处理个人事项（#25）和保留工作现场（#26）连起来。可以先问同事，不产生工作；需要跟进时，再明确选择公开哪些内容。首页按问题、待复核交付、进展与异常组织，不用从工作列表找回昨天的决定。见[界面研究](interface-research.md)与[验证记录](evidence/commons/README.md)。
 

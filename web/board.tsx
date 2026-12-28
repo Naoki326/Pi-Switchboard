@@ -18,6 +18,7 @@ import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { api, Assignment, type Editor, initialAssignment, Modal } from './forms.tsx'
 import { Formatted, Report, useReport } from './history.tsx'
 import type { Chat } from './mail.tsx'
+import { Avatar } from './avatar.tsx'
 import {
   attempt,
   type Change,
@@ -106,7 +107,7 @@ export function Board({
       <div className="line switcher">
         <a href={back}>
           <ArrowLeft />
-          {back === '#archive' ? '返回归档' : '全部工作'}
+          {back.startsWith('#events/') ? '项目动态' : back.endsWith('/archive') ? '返回归档' : '项目工作'}
         </a>
         {next && (
           <a className="end" href={taskLink(next.task)}>
@@ -243,6 +244,7 @@ export function Board({
                     title="独立对话，不携带工作内容"
                     onClick={() => openChat({ kind: 'person', id: run.agentId! })}
                   >
+                    <Avatar id={run.agentId} size={32} />
                     <strong>{run.executor}</strong>
                     <MessageSquare />
                   </button>
@@ -598,6 +600,10 @@ export function Stream({
         {!items.length && <p>还没有{category || '协作动态'}记录</p>}
         {items.map(({ task, change: c }) => {
           const Icon = icons[c.kind]
+          const target =
+            global && task.projectId !== null
+              ? '#events/' + task.projectId + '/' + task.id + (c.runId ? '/' + c.runId : '')
+              : taskLink(task, c.runId)
           const label = (
             <>
               <b>{c.who}</b> {c.action}
@@ -610,7 +616,7 @@ export function Stream({
               </i>
               <div>
                 {global && (
-                  <a className="origin" href={taskLink(task, c.runId)}>
+                  <a className="origin" href={target}>
                     {task.goal}
                   </a>
                 )}
@@ -620,7 +626,7 @@ export function Stream({
                     <ArrowUpRight />
                   </button>
                 ) : c.runId ? (
-                  <a href={taskLink(task, c.runId)}>
+                  <a href={target}>
                     {label}
                     <ArrowUpRight />
                   </a>
