@@ -6,6 +6,7 @@ import {
   Folder,
   Hourglass,
   MessageCircle,
+  NotebookPen,
   Plus,
   UserRoundPlus,
 } from 'lucide-react'
@@ -35,6 +36,7 @@ function brief(tasks: Task[]) {
   const running: Execution[] = []
   const followUp: Execution[] = []
   const unassigned: Task[] = []
+  const independent: Task[] = []
   let count = 0
 
   for (const task of tasks) {
@@ -46,8 +48,10 @@ function brief(tasks: Task[]) {
     const pending = waiting(task)
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
     let needsAction = pending.length > 0
-    if (!run || (run.status === 'succeeded' && !run.agentId)) unassigned.push(task)
-    else if (run.status === 'succeeded' && !questionFor(task, run)) {
+    if (!run || (run.status === 'succeeded' && !run.agentId)) {
+      if (task.projectId === null) independent.push(task)
+      else unassigned.push(task)
+    } else if (run.status === 'succeeded' && !questionFor(task, run)) {
       review.push({ task, run })
       needsAction = true
     } else if (run.status !== 'succeeded' && run.status !== 'running') {
@@ -56,7 +60,7 @@ function brief(tasks: Task[]) {
     }
     if (needsAction) count++
   }
-  return { questions, review, running, followUp, unassigned, count }
+  return { questions, review, running, followUp, unassigned, independent, count }
 }
 
 export function attentionCount(tasks: Task[]): number {
@@ -73,8 +77,8 @@ function ProjectName({ desk, task }: { desk: Desk; task: Task }) {
   const project = desk.projects.find((p) => p.id === task.projectId)
   return (
     <small className="today-project" title={project?.path}>
-      <Folder />
-      {project?.name ?? '未关联项目'}
+      {project ? <Folder /> : <NotebookPen />}
+      {project?.name ?? '独立工作'}
     </small>
   )
 }
@@ -135,10 +139,10 @@ function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'
 }
 
 export function Today({ desk, refresh, letters, openChat, create }: Props) {
-  const { questions, review, running, followUp, unassigned, count } = brief(desk.tasks)
+  const { questions, review, running, followUp, unassigned, independent, count } = brief(desk.tasks)
   questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
   review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
-  const empty = !count && !running.length && !unassigned.length
+  const empty = !count && !running.length && !unassigned.length && !independent.length
   const pending = questions.filter(({ entry }) => !entry.answer).length
   const shortcuts = [
     ['decisions', '待答复', pending],
@@ -147,6 +151,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
     ['follow', '需跟进', followUp.length],
     ['running', '进行中', running.length],
     ['assign', '待委派', unassigned.length],
+    ['independent', '独立工作', independent.length],
   ] as const
   const visible = shortcuts.filter(([, , size]) => size)
   const now = new Date()
@@ -171,6 +176,8 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
             <>
               <b>{unassigned.length}</b> 件工作待委派
             </>
+          ) : independent.length ? (
+            `有 ${independent.length} 件独立工作`
           ) : (
             '目前没有待处理的工作'
           )}
@@ -305,26 +312,35 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
       )}
       <Conversations letters={letters} openChat={openChat} />
 
-      {unassigned.length > 0 && (
-        <section className="today-section" id="assign" tabIndex={-1}>
-          <h2>
-            <UserRoundPlus />
-            待委派
-          </h2>
-          {unassigned.map((task) => {
-            const post = task.board.at(-1)
-            return (
-              <a key={task.id} className="today-entry" href={taskLink(task)}>
-                <strong>{task.goal}</strong>
-                <ProjectName desk={desk} task={task} />
-                <span className="today-preview">
-                  {post ? `${post.author}：${post.text}` : task.context || '打开工作，讨论或安排调查'}
-                </span>
-                <ArrowUpRight />
-              </a>
-            )
-          })}
-        </section>
+      {(
+        [
+          ['assign', '待委派', UserRoundPlus, unassigned],
+          ['independent', '独立工作', NotebookPen, independent],
+        ] as const
+      ).map(([id, title, Icon, tasks]) =>
+        tasks.length ? (
+          <section key={id} className="today-section" id={id} tabIndex={-1}>
+            <h2>
+              <Icon />
+              {title}
+            </h2>
+            {tasks.map((task) => {
+              const post = task.board.at(-1)
+              return (
+                <a key={task.id} className="today-entry" href={taskLink(task)}>
+                  <strong>{task.goal}</strong>
+                  {task.projectId !== null && <ProjectName desk={desk} task={task} />}
+                  <span className="today-preview">
+                    {post
+                      ? `${post.author}：${post.text}`
+                      : task.context || (task.projectId === null ? '打开黑板，记录进展和决定' : '打开工作，讨论或安排调查')}
+                  </span>
+                  <ArrowUpRight />
+                </a>
+              )
+            })}
+          </section>
+        ) : null,
       )}
     </article>
   )

@@ -9,6 +9,40 @@
 .project-picker h1 {
   font-size: clamp(25px, 3vw, 30px);
 }
+.independent-card {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 20px;
+  margin-bottom: 28px;
+  border: 1px solid color-mix(in srgb, var(--blue) 20%, var(--line));
+  border-radius: 18px;
+  color: var(--ink);
+  background: linear-gradient(105deg, var(--tint), var(--surface) 75%);
+}
+.independent-card .folder-art {
+  grid-row: auto;
+}
+.independent-card span,
+.independent-card > svg:last-child {
+  color: var(--blue);
+}
+.independent-card span {
+  font-size: 14px;
+  font-weight: 600;
+}
+.independent-card:is(:hover, :focus-visible) {
+  text-decoration: none;
+  border-color: var(--blue);
+  box-shadow: var(--shadow);
+}
+.project-picker > p[role="status"] {
+  margin-top: 10px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.independent-card p,
 .project-picker header p,
 .project-heading p {
   margin-top: 3px;
@@ -173,8 +207,8 @@
   --back: light-dark(#ac3e60, #792f48);
 }
 .folder-art[data-hue='none'] {
-  --front: light-dark(#b5bdd5, #9ea6bf);
-  --back: light-dark(#5b6383, #393e57);
+  --front: light-dark(#9384f6, #ad9fff);
+  --back: light-dark(#4b3caa, #433685);
 }
 
 .project-heading {
@@ -343,6 +377,22 @@
 }
 
 @media (max-width: 600px) {
+  .independent-card {
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    padding: 14px 12px;
+    gap: 6px 9px;
+    margin-bottom: 18px;
+  }
+  .independent-card .folder-art {
+    grid-row: 1 / 3;
+  }
+  .independent-card > svg:last-child {
+    grid-area: 1 / 3 / 3;
+  }
+  .independent-card span,
+  .independent-card p {
+    font-size: 13px;
+  }
   .project-picker header,
   .project-heading,
   .shelf-tabs {

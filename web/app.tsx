@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
-import { FolderOpen, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users } from 'lucide-react'
+import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users } from 'lucide-react'
 import type { Desk } from '../src/model.ts'
 import './app.css'
 import { Appearance } from './appearance.tsx'
@@ -10,14 +10,14 @@ import { attentionCount, Today } from './today.tsx'
 import { OpenSharedWork } from './share.tsx'
 import { Board } from './board.tsx'
 import { Avatar } from './avatar.tsx'
-import { ChooseProject, ProjectShelf, type Shelf, type Filter, shelfLink } from './projects.tsx'
+import { ChooseWork, ProjectShelf, type Shelf, type Filter, shelfLink } from './projects.tsx'
 import { prioritized, statuses, taskLink, time } from './work.ts'
 
 type Props = { desk: Desk; edit: (editor: Editor) => void }
 const readRoute = () => location.hash.slice(1).split('/')
 const nav = [
   ['home', '我的一天', Sun],
-  ['desk', '项目', FolderOpen],
+  ['desk', '工作', BriefcaseBusiness],
   ['agents', '团队', Users],
 ] as const
 
@@ -227,7 +227,7 @@ function App() {
           ) : active === 'agents' ? (
             <Team desk={desk} edit={edit} id={id} openChat={openChat} />
           ) : index && !selected ? (
-            <ChooseProject desk={desk} mode={mode} register={() => edit({ kind: 'project' })} />
+            <ChooseWork desk={desk} mode={mode} register={() => edit({ kind: 'project' })} />
           ) : index && (project || scope === null) ? (
             <ProjectShelf
               key={filterKey}
@@ -253,7 +253,7 @@ function App() {
           ) : (
             <section className="welcome panel">
               <h1>{index ? '找不到这个项目' : '找不到这项工作'}</h1>
-              <a href={view === 'events' ? '#events' : '#desk'}>重新选择项目</a>
+              <a href={view === 'events' ? '#events' : '#desk'}>返回工作入口</a>
             </section>
           )}
         </main>
@@ -287,7 +287,7 @@ function App() {
         <EditorDialog
           editor={editor}
           desk={desk}
-          project={project}
+          project={project ?? (practice && projectId === undefined ? desk.projects[0] : undefined)}
           refresh={refresh}
           close={() => edit(undefined)}
           saved={(route) => {

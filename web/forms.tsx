@@ -87,7 +87,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 export function EditorDialog({ editor, desk, project, close, refresh, saved }: Props) {
   const practice = desk.practice === 'active'
-  const [chosen, choose] = useState(String((practice ? desk.projects[0] : project)?.id ?? ''))
+  const [chosen, choose] = useState(String(project?.id ?? ''))
   const selectedProject = desk.projects.find(p => p.id === Number(chosen))
   const [assignment, assign] = useState(() => initialAssignment(null))
   const [submission, setSubmission] = useState<Submission>({ state: 'editing' })
@@ -160,15 +160,15 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
               <label>优先级<select aria-label="优先级" name="priority" defaultValue="普通"><option>高</option><option>普通</option><option>低</option></select></label>
             </div>
           </details>
-          <label>项目<select aria-label="项目" value={chosen} disabled={practice} onChange={e => choose(e.target.value)}>
-            <option value="">暂不关联</option>
+          <label>项目<select aria-label="项目" value={chosen} onChange={e => choose(e.target.value)}>
+            <option value="">独立工作（不关联项目）</option>
             {desk.projects.map(p => <option key={p.id} value={p.id}>{p.name} · {p.path}</option>)}
             {!practice && <option value="new">＋ 添加本地项目</option>}
           </select></label>
           {selectedProject && <small className="sb-project-path">{selectedProject.path}</small>}
           {chosen === 'new' && <Folders/>}
           <Assignment agents={desk.agents} value={assignment} onChange={assign} lab={desk.lab}/>
-          <small>你仍是负责人。仅记录不调用模型。{!canDelegate ? '委派需选择项目和执行者。' : '协作授权只用于本次委派。'}</small>
+          <small>你仍是负责人。仅记录不调用模型。{!chosen ? '独立工作可以在黑板上讨论和记录决定。委派文件调查需关联项目。' : !canDelegate ? '委派需选择项目和执行者。' : '协作授权只用于本次委派。'}</small>
         </>}
       </fieldset>
       {busy && <small role="status">正在保存…</small>}

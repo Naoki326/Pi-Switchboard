@@ -96,7 +96,7 @@ export function Share({
             <option value="" disabled>
               请选择新工作或已有黑板
             </option>
-            <option value="new">＋ 新建工作</option>
+            <option value="new">＋ {desk.practice === 'active' ? '新建工作' : '新建独立工作'}</option>
             {desk.tasks.map((task) => (
               <option key={task.id} value={task.id}>
                 #{task.id} {task.goal}

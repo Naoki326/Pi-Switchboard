@@ -90,11 +90,12 @@ export function Board({
   const posts = changes(task).map((change) => ({ task, change }))
   const reply = task.board.find((e) => e.id === run?.replyTo)
   const props = { desk, task, refresh }
-  async function send(path: string, data: object) {
+  async function send(path: string, data: object, afterSave?: () => void) {
     setBusy(true)
     fail('')
     try {
       await api(path, data)
+      afterSave?.()
       await refresh()
     } catch (e) {
       fail(String(e))
@@ -107,7 +108,15 @@ export function Board({
       <div className="line switcher">
         <a href={back}>
           <ArrowLeft />
-          {back.startsWith('#events/') ? '项目动态' : back.endsWith('/archive') ? '返回归档' : '项目工作'}
+          {back.startsWith('#events/')
+            ? project
+              ? '项目动态'
+              : '独立工作动态'
+            : back.endsWith('/archive')
+              ? '返回归档'
+              : project
+                ? '项目工作'
+                : '独立工作'}
         </a>
         {next && (
           <a className="end" href={taskLink(next.task)}>
@@ -122,7 +131,7 @@ export function Board({
           <header className="brief">
             <div className="line">
               <span title={project?.path}>
-                {project?.name || '未关联项目'}　/　#{task.id}
+                {project?.name || '独立工作'}　/　#{task.id}
               </span>
               {task.priority !== '普通' && <small>{task.priority}优先级</small>}
               <span className="phase end" data-phase={phase}>
@@ -193,15 +202,20 @@ export function Board({
           )}
           {canAct && !project && (
             <div className="setup">
-              <h2>需要调查文件时，再关联本地项目</h2>
-              <small>现在就可以在黑板上讨论。关联后，调查只读该目录。</small>
+              <h2>关联项目（可选）</h2>
+              <small>关联后，这件工作和黑板将移入所选项目。只有委派调查后，成员才会读取目录。</small>
               <div className="line">
                 {!!desk.projects.length && (
                   <select
                     aria-label="关联项目"
                     value=""
                     disabled={busy}
-                    onChange={(e) => void send(`/tasks/${task.id}/project`, { projectId: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const origin = location.hash
+                      void send(`/tasks/${task.id}/project`, { projectId: Number(e.target.value) }, () => {
+                        if (location.hash === origin && origin.startsWith('#events/none/')) location.replace(taskLink(task))
+                      })
+                    }}
                   >
                     <option disabled value="">
                       选择工作目录
@@ -600,10 +614,9 @@ export function Stream({
         {!items.length && <p>还没有{category || '协作动态'}记录</p>}
         {items.map(({ task, change: c }) => {
           const Icon = icons[c.kind]
-          const target =
-            global && task.projectId !== null
-              ? '#events/' + task.projectId + '/' + task.id + (c.runId ? '/' + c.runId : '')
-              : taskLink(task, c.runId)
+          const target = global
+            ? '#events/' + (task.projectId ?? 'none') + '/' + task.id + (c.runId ? '/' + c.runId : '')
+            : taskLink(task, c.runId)
           const label = (
             <>
               <b>{c.who}</b> {c.action}

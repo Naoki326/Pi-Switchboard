@@ -24,7 +24,7 @@ export const mailStatus = {
   stopped: '回复已停止',
   interrupted: '回复中断',
 }
-export const phases = ['待答复', '待复核', '可继续', '需跟进', '进行中', '待委派', '已验收'] as const
+export const phases = ['待答复', '待复核', '可继续', '需跟进', '进行中', '待委派', '已记录', '已验收'] as const
 export function summarize(task: Task) {
   const [last] = task.runs
   const questions = waiting(task)
@@ -48,6 +48,7 @@ export function summarize(task: Task) {
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
   if (last && last.status !== 'succeeded')
     return state('需跟进', `${last.executor} · ${last.error || statuses[last.status]}`)
+  if (task.projectId === null) return state('已记录', task.board.at(-1)?.text || task.context || '在黑板上记录进展和决定')
   return state('待委派', task.board.at(-1)?.text || task.context || '尚未开始调查')
 }
 

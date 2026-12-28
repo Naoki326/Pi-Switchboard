@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Activity, Archive, ArrowLeftRight, ChevronRight, FolderPlus, Layers, Search, X } from 'lucide-react'
+import { Activity, Archive, ArrowLeft, ArrowLeftRight, ChevronRight, FolderPlus, Layers, Search, X } from 'lucide-react'
 import type { Desk, Task, Project } from '../src/model.ts'
 import { Stream } from './board.tsx'
 import type { Chat } from './mail.tsx'
@@ -20,8 +20,22 @@ export function shelfLink(mode: Shelf, projectId: number | null) {
 }
 
 function FolderArt({ id }: { id: number | null }) {
+  if (id === null)
+    return (
+      <svg viewBox="0 0 78 68" aria-hidden="true" className="folder-art" data-hue="none">
+        <g transform="rotate(-8 37 34)">
+          <rect x="17" y="6" width="46" height="57" rx="8" fill="var(--back)" />
+          <rect x="18" y="5" width="45" height="54" rx="7" fill="var(--front)" />
+          <path d="M15 17h9m-9 12h9m-9 12h9m-9 10h9" stroke="var(--back)" strokeWidth="4" strokeLinecap="round" />
+          <rect x="31" y="14" width="24" height="18" rx="4" fill="var(--paper)" />
+          <path d="M37 20v1m12-1v1m-9 3q3 4 6 0" stroke="var(--back)" strokeWidth="2.5" strokeLinecap="round" fill="none" />
+          <path d="M33 40h19m-19 7h11" stroke="var(--paper)" strokeWidth="3" strokeLinecap="round" />
+        </g>
+        <path d="M65 0q1 10 10 11-9 1-10 11-1-10-10-11 9-1 10-11" fill="#ffbd55" />
+      </svg>
+    )
   return (
-    <svg viewBox="0 0 78 68" aria-hidden="true" className="folder-art" data-hue={id === null ? 'none' : id % 5}>
+    <svg viewBox="0 0 78 68" aria-hidden="true" className="folder-art" data-hue={id % 5}>
       <path fill="var(--back)" d="M6 18q0-7 7-7h16q3 0 5 3l4 5h24q7 0 7 7v27q0 7-7 7H13q-7 0-7-7Z" />
       <rect x="15" y="18" width="45" height="35" rx="4" fill="var(--paper)" transform="rotate(-10 37 36)" />
       <path d="M22 24l22-4m-21 9 28-5" stroke="var(--front)" strokeWidth="2.6" strokeLinecap="round" />
@@ -78,10 +92,10 @@ function SearchField({
   )
 }
 
-const projectName = (project: Project | null) => project?.name ?? '未关联项目'
+const projectName = (project: Project | null) => project?.name ?? '独立工作'
 const directoryKey = (text: string) => text.toLowerCase().replaceAll('\\', '/')
 
-export function ChooseProject({ desk, mode, register }: { desk: Desk; mode: Shelf; register: () => void }) {
+export function ChooseWork({ desk, mode, register }: { desk: Desk; mode: Shelf; register: () => void }) {
   const [query, setQuery] = useState('')
   const counts = new Map<number | null, { work: number; archive: number }>()
   for (const task of desk.tasks) {
@@ -89,23 +103,29 @@ export function ChooseProject({ desk, mode, register }: { desk: Desk; mode: Shel
     count[task.archivedAt ? 'archive' : 'work']++
     counts.set(task.projectId, count)
   }
-  const groups: (Project | null)[] = [...desk.projects]
-  if (counts.has(null)) groups.push(null)
+  const independent = counts.get(null)
+  const projects = desk.projects
   const term = directoryKey(query.trim())
-  const matches = groups.filter(
-    (p) => !term || directoryKey(projectName(p)).includes(term) || (p && directoryKey(p.path).includes(term)),
-  )
+  const matches = projects.filter((p) => !term || directoryKey(p.name).includes(term) || directoryKey(p.path).includes(term))
   return (
     <section className="project-picker">
-      <header className="line">
-        <div className="flex">
-          <h1>项目</h1>
-          {!!groups.length && (
-            <p role="status">
-              {term ? `找到 ${matches.length} 项，共 ${groups.length} 项` : `选择项目，${pickerHints[mode]}。`}
-            </p>
-          )}
+      <header>
+        <h1>工作</h1>
+        <p>{pickerHints[mode]}</p>
+      </header>
+      <a className="independent-card" href={shelfLink(mode, null)}>
+        <FolderArt id={null} />
+        <div>
+          <h2>独立工作</h2>
+          <p>不依赖项目的调研、讨论和日常事务</p>
         </div>
+        <span>
+          {independent?.work ?? 0} 件工作 · {independent?.archive ?? 0} 件归档
+        </span>
+        <ChevronRight />
+      </a>
+      <header className="line">
+        <h2 className="flex">项目工作</h2>
         {desk.practice !== 'active' && (
           <button onClick={register}>
             <FolderPlus />
@@ -113,19 +133,22 @@ export function ChooseProject({ desk, mode, register }: { desk: Desk; mode: Shel
           </button>
         )}
       </header>
-      {!!groups.length && (
-        <SearchField label="搜索项目" placeholder="搜索项目名或目录" value={query} change={setQuery} />
+      {!!projects.length && <SearchField label="搜索项目" placeholder="搜索项目名或目录" value={query} change={setQuery} />}
+      {term && (
+        <p role="status">
+          找到 {matches.length} 个项目，共 {projects.length} 个
+        </p>
       )}
       <div className="project-grid">
         {matches.map((p) => {
-          const id = p?.id ?? null
+          const id = p.id
           const { work, archive } = counts.get(id) ?? { work: 0, archive: 0 }
           return (
-            <a key={id ?? 'none'} href={shelfLink(mode, id)} className="project-card" title={p?.path}>
+            <a key={id} href={shelfLink(mode, id)} className="project-card" title={p.path}>
               <FolderArt id={id} />
-              <strong title={projectName(p)}>{projectName(p)}</strong>
+              <strong title={p.name}>{p.name}</strong>
               <span className="project-path cut">
-                <bdi dir="ltr">{p?.path ?? '还没有选择工作目录的事项'}</bdi>
+                <bdi dir="ltr">{p.path}</bdi>
               </span>
               <footer>
                 <span>{work} 件工作</span>
@@ -136,17 +159,17 @@ export function ChooseProject({ desk, mode, register }: { desk: Desk; mode: Shel
           )
         })}
       </div>
-      {!!groups.length && !matches.length && (
+      {!!projects.length && !matches.length && (
         <div className="welcome panel">
           <p>没有匹配的项目</p>
           <button onClick={() => setQuery('')}>显示全部项目</button>
         </div>
       )}
-      {!groups.length && (
+      {!projects.length && (
         <div className="welcome panel">
           <FolderArt id={1} />
           <h2>还没有项目</h2>
-          <p>登记本机目录，或先交代一件工作。</p>
+          <p>登记本机目录后，就可以按项目安排文件调查。</p>
         </div>
       )}
     </section>
@@ -175,20 +198,18 @@ export function ProjectShelf({
       <header className="project-heading">
         <FolderArt id={id} />
         <h1 title={project?.path}>{projectName(project)}</h1>
-        <p>{project?.path ?? '还没有选择工作目录的事项'}</p>
+        <p>{project?.path ?? '无需项目，在黑板上记录进展和决定。'}</p>
         <a href={mode === 'work' ? '#desk' : '#' + mode} className="project-switch">
-          <ArrowLeftRight />
-          切换项目
+          {project ? <ArrowLeftRight /> : <ArrowLeft />}
+          {project ? '切换项目' : '返回工作'}
         </a>
       </header>
-      <div className="shelf-tabs" role="group" aria-label="项目视图">
+      <div className="shelf-tabs" role="group" aria-label={project ? '项目视图' : '独立工作视图'}>
         {modes.map(([key, label, Icon]) => (
           <a key={key} href={shelfLink(key, id)} aria-current={mode === key ? 'page' : undefined}>
             <Icon />
             {label}
-            {key !== 'events' && (
-              <small aria-hidden="true">{key === 'archive' ? archive : tasks.length - archive}</small>
-            )}
+            {key !== 'events' && <small aria-hidden="true">{key === 'archive' ? archive : tasks.length - archive}</small>}
           </a>
         ))}
       </div>
@@ -203,23 +224,26 @@ export function ProjectShelf({
           />
         </div>
       ) : (
-        <Library tasks={tasks} archived={mode === 'archive'} search={search} filter={filter} />
+        <Library independent={!project} tasks={tasks} archived={mode === 'archive'} search={search} filter={filter} />
       )}
     </section>
   )
 }
 
 function Library({
+  independent,
   tasks,
   archived,
   search,
   filter,
 }: {
+  independent: boolean
   tasks: Task[]
   archived: boolean
   search: Filter
   filter: (v: Filter) => void
 }) {
+  const visiblePhases = phases.filter((p) => p !== (independent ? '待委派' : '已记录'))
   const rows = prioritized(tasks.filter((t) => !!t.archivedAt === archived))
   const term = search.query.trim().toLowerCase()
   const matches = rows.filter((r) => {
@@ -255,7 +279,7 @@ function Library({
           onChange={(e) => filter({ ...search, phase: e.target.value })}
         >
           <option value="">所有状态</option>
-          {phases.map((p) => (
+          {visiblePhases.map((p) => (
             <option key={p}>{p}</option>
           ))}
         </select>
@@ -273,7 +297,7 @@ function Library({
           {filtering && <button onClick={() => filter({ query: '', phase: '' })}>清除筛选</button>}
         </div>
       )}
-      {phases.map((phase) => {
+      {visiblePhases.map((phase) => {
         const group = matches.filter((r) => r.phase === phase)
         return (
           group.length > 0 && (
