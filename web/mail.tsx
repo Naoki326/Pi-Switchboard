@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowUpRight, ChevronDown, CornerDownRight, LockKeyhole, MessagesSquare, Plus, Quote,
-  Reply, Search, Send, Square, Zap,
+  ArrowDown, ArrowLeft, ArrowUpRight, ChevronDown, CornerDownRight, LockKeyhole, Plus, Quote,
+  Reply, Search, Send, Square, X, Zap,
 } from 'lucide-react'
 import type { Mail } from '../src/mail.ts'
 import type { Agent, Desk, Model } from '../src/model.ts'
@@ -97,30 +97,67 @@ function Portrait({ mail }: { mail: Mail }) {
   )
 }
 
-function Topics({ topics, select }: Pick<Props, 'select'> & { topics: [Mail, Mail][] }) {
+// 让长消息中命中的文字也出现在单行预览内，打开时仍读取整封原信。
+function Match({ text, query }: { text: string; query: string }) {
+  const start = query ? text.toLowerCase().indexOf(query) : -1
+  if (start < 0) return text
+  const before = Array.from(text.slice(0, start))
+  return (
+    <>
+      {before.length > 4 && '…'}{before.slice(-4).join('')}
+      <mark>{text.slice(start, start + query.length)}</mark>{text.slice(start + query.length)}
+    </>
+  )
+}
+
+function Topics({ topics, select, query = '' }: Pick<Props, 'select'> & { topics: [Mail, Mail][]; query?: string }) {
   return topics.map(([first, last]) => (
     <button type="button" className="mail-topic" key={last.id} onClick={() => select({ kind: 'thread', id: last.id })}>
       <Portrait mail={last} />
       <span className="mail-summary">
         <span className="mail-line">
           <strong className="mail-cut">
-            {last.taskId !== null && `${last.fromName} → `}{last.toName}
+            {last.taskId !== null && <><Match text={last.fromName} query={query} /> → </>}
+            <Match text={last.toName} query={query} />
           </strong>
           <small>投递 <SentAt iso={last.createdAt} compact /></small>
         </span>
-        {(last.answer || last !== first) && (
-          <span className="mail-cut mail-subject">{first.question}</span>
+        {(last.answer || last !== first || last.taskId !== null) && (
+          <span className="mail-cut mail-subject"><Match text={first.question} query={query} /></span>
         )}
         <span className="mail-line">
           {last.taskId !== null && <small className="mail-tag">任务咨询 #{last.taskId}</small>}
-          <span className="mail-cut mail-preview">
-            {!last.answer && last.taskId === null && '我：'}{last.answer ?? last.question}
-          </span>
+          {(last.answer || last.taskId === null) && (
+            <span className="mail-cut mail-preview">
+              {!last.answer && '我：'}<Match text={last.answer ?? last.question} query={query} />
+            </span>
+          )}
           <small data-state={last.status}>{mailStatus[last.status]}</small>
         </span>
       </span>
     </button>
   ))
+}
+
+function Envelope() {
+  return (
+    <svg className="mail-envelope" viewBox="0 0 152 108" fill="none" aria-hidden="true">
+      <ellipse cx="74" cy="96" rx="45" ry="4" fill="currentColor" opacity=".09" />
+      <path d="M12 68C4 37 39 25 45 46S14 58 31 34Q48 11 96 26" stroke="currentColor"
+        strokeWidth="1.6" strokeDasharray="3 5" strokeLinecap="round" opacity=".5" />
+      <g transform="rotate(-7 73 65)">
+        <path d="M34 52 68 25Q73 21 78 25L112 52V81Q112 89 104 89H42Q34 89 34 81Z" fill="var(--accent)" />
+        <rect x="44" y="34" width="58" height="48" rx="5" fill="var(--raised)" />
+        <path d="M54 45H79M54 52H90" stroke="currentColor" strokeWidth="3" strokeLinecap="round" opacity=".42" />
+        <path d="M34 52 73 73 112 52V81Q112 89 104 89H42Q34 89 34 81Z" fill="currentColor" />
+        <path d="M34 52 73 73 112 52V81Q112 89 104 89H42Q34 89 34 81Z" fill="var(--surface)" opacity=".61" />
+        <path d="M36 87 68 66Q73 63 78 66L110 87Q108 89 104 89H42Q38 89 36 87Z" fill="currentColor" opacity=".36" />
+      </g>
+      <path d="M97 20 139 7 124 39 114 29 108 35 107 25Z" fill="currentColor" />
+      <path d="M97 20 139 7 107 25Z" fill="var(--surface)" opacity=".6" />
+      <path d="M107 25 139 7 112 28 108 35Z" fill="var(--accent)" />
+    </svg>
+  )
 }
 
 type Draft = { text: string; requestId?: string; sending?: boolean; error?: string }
@@ -130,6 +167,7 @@ function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail
   drafts: Record<string, Draft>
 }) {
   const [search, setSearch] = useState('')
+  const searchBox = useRef<HTMLInputElement>(null)
   const [expanded, expand] = useState(false)
   const query = search.trim().toLowerCase()
   const contacts = desk.agents
@@ -143,16 +181,29 @@ function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail
     : index.topics
   return (
     <>
-      <label className="mail-search">
+      <div className="mail-search">
         <Search />
         <input
+          ref={searchBox}
           type="search"
           aria-label="搜索对话"
           placeholder="搜索同事或消息"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-      </label>
+        {search && (
+          <button
+            type="button"
+            aria-label="清空搜索"
+            onClick={() => {
+              setSearch('')
+              searchBox.current?.focus()
+            }}
+          >
+            <X />
+          </button>
+        )}
+      </div>
       <div className="mail-scroll mail-inbox" key={query}>
         {contacts.length > 0 && (
           <>
@@ -173,22 +224,39 @@ function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail
                   title={`${a.name} · ${a.role}`}
                   onClick={() => select({ kind: 'person', id: a.id })}
                 >
-                  <Avatar id={a.id} size={44} />
-                  <span className="mail-cut">{a.name}</span>
-                  {drafts[`person:${a.id}`]?.text && <small>草稿</small>}
+                  <Avatar id={a.id} size={46} />
+                  <span className="mail-cut"><Match text={a.name} query={query} /></span>
+                  {query && a.role.toLowerCase().includes(query) && (
+                    <small className="mail-cut"><Match text={a.role} query={query} /></small>
+                  )}
+                  {drafts[`person:${a.id}`]?.text && <small className="mail-draft">草稿</small>}
                 </button>
               ))}
             </div>
           </>
         )}
-        {!desk.agents.length && !query && <p className="mail-empty">在团队中添加成员后，就能直接聊聊。</p>}
-        <div className="mail-caption"><h3>{query ? '消息结果' : '最近会话'}</h3></div>
-        <Topics topics={topics} select={select} />
+        {(contacts.length > 0 || topics.length > 0) && (
+          <div className="mail-caption">
+            <h3>{query ? '消息结果' : '最近会话'}</h3>
+            {query && mail.letters && <small>{topics.length} 封</small>}
+          </div>
+        )}
+        <Topics topics={topics} select={select} query={query} />
         {!topics.length && (
-          <div className="mail-empty">
-            <MessagesSquare />
-            <p>{!mail.letters ? '正在读取对话…' : query ? '没有匹配的消息' : '还没有对话'}</p>
-            {!query && contacts.length > 0 && <small>点上方头像，聊聊你的想法。</small>}
+          <div className="mail-empty" role="status">
+            {!mail.letters ? '正在读取对话…' : query ? (
+              <>
+                <Search />
+                <p>{contacts.length ? '没有匹配的消息' : '没有匹配的同事或消息'}</p>
+                <small>试试姓名、职责或消息中的关键词。</small>
+              </>
+            ) : (
+              <>
+                <Envelope />
+                <p>还没有对话</p>
+                <small>{contacts.length ? '点上方头像，发出第一条消息。' : '在团队中添加成员后，就能直接聊聊。'}</small>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -229,16 +297,22 @@ function Composer({
         send(false)
       }}
     >
-      {prior && <small className="mail-cut mail-replying"><Reply /> 追问 {agent.name} · {prior.question}</small>}
-      <textarea
-        aria-label="对话内容"
-        rows={2}
-        required
-        value={draft.text}
-        disabled={draft.sending}
-        placeholder={prior ? '接着聊…' : `和${agent.name}聊点什么？`}
-        onChange={(e) => write({ text: e.target.value })}
-      />
+      <div className="mail-editor">
+        {prior && (
+          <small className="mail-cut mail-replying" title={prior.question}>
+            <Reply /> 追问 {agent.name} · {prior.question}
+          </small>
+        )}
+        <textarea
+          aria-label="对话内容"
+          rows={2}
+          required
+          value={draft.text}
+          disabled={draft.sending}
+          placeholder={prior ? '接着聊…' : `和${agent.name}聊点什么？`}
+          onChange={(e) => write({ text: e.target.value })}
+        />
+      </div>
       <div className="mail-hint">
         <small>仅投递不调用模型，不会自动回复。</small>
         <Activation model={agent} prior={!!prior} lab={lab} />
@@ -258,6 +332,69 @@ function Composer({
 
 type Action = { command: 'wake' | 'stop'; error?: string }
 
+function ReadingPane({ current, children }: { current?: Mail; children: ReactNode }) {
+  const viewport = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const [away, setAway] = useState(false)
+
+  useLayoutEffect(() => {
+    if (!current) return
+    const scroll = viewport.current!
+    const isReply = current.replyTo !== null
+    let opened = false
+    let following = false
+    function track() {
+      if (!scroll.clientHeight) return
+      // scrollTop 可含小数，另外两个高度是整数。
+      following = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 1
+      setAway(!following)
+    }
+    function layout() {
+      if (!scroll.clientHeight) return
+      if (!opened) {
+        // 打开原信先读本轮开头；收起的侧栏等重新可见后再定位。
+        if (isReply) {
+          const turn = scroll.querySelector<HTMLElement>('.mail-turn:last-of-type')!
+          scroll.scrollTop = turn.offsetTop
+        }
+        opened = true
+      } else if (following) {
+        // 只在原本贴底时跟随回信或输入区高度变化。翻阅旧信时不写入滚动位置。
+        scroll.scrollTop = scroll.scrollHeight
+      }
+      track()
+    }
+    layout()
+    const observer = new ResizeObserver(layout)
+    observer.observe(scroll)
+    observer.observe(content.current!)
+    scroll.addEventListener('scroll', track)
+    return () => {
+      observer.disconnect()
+      scroll.removeEventListener('scroll', track)
+    }
+  }, [current?.id, current?.replyTo])
+
+  function jumpToLatest() {
+    const scroll = viewport.current!
+    scroll.scrollTop = scroll.scrollHeight
+    scroll.focus({ preventScroll: true })
+  }
+
+  return (
+    <div className="mail-reading">
+      <div className="mail-scroll mail-detail" ref={viewport} tabIndex={0}>
+        <div ref={content}>{children}</div>
+      </div>
+      {current && away && (
+        <button className="mail-latest" type="button" onClick={jumpToLatest}>
+          <ArrowDown /> 回到最新消息
+        </button>
+      )}
+    </div>
+  )
+}
+
 function Thread({
   desk,
   refresh,
@@ -271,8 +408,6 @@ function Thread({
   reply: (m: Mail) => void
 }) {
   const [sharing, share] = useState<Mail>()
-  const anchor = useRef<HTMLElement>(null)
-  const opened = useRef(false)
   const path = [current]
   for (let id = current.replyTo; id !== null;) {
     const parent = index.byId.get(id)!
@@ -281,15 +416,6 @@ function Thread({
   }
   path.reverse()
   const task = desk.tasks.find((t) => t.id === current.taskId)
-  useLayoutEffect(() => {
-    if (current.replyTo === null) return
-    const section = anchor.current!
-    const scroll = section.closest('.mail-scroll')!
-    // 首次定位到本轮；回信到达时，避免把正在翻看历史的人拉回来。
-    const top = section.offsetTop - scroll.scrollTop
-    if (!opened.current || (top >= 0 && top < scroll.clientHeight)) scroll.scrollTop = section.offsetTop
-    opened.current = true
-  }, [current.id, current.replyTo, current.status])
   return (
     <>
       {current.taskId !== null && (
@@ -305,7 +431,7 @@ function Thread({
         </div>
       )}
       {path.map((m, i) => (
-        <section key={m.id} className="mail-turn" ref={m === current ? anchor : undefined}>
+        <section key={m.id} className="mail-turn">
           <div className="mail-message" data-mine={m.taskId === null}>
             <Avatar id={m.fromId ?? 0} size={32} />
             <div className="mail-body">
@@ -470,7 +596,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               </button>
             )}
           </div>
-          <div className="mail-scroll mail-detail" key={key}>
+          <ReadingPane key={key} current={current}>
             {!taskMail && agent && (
               <p className="mail-scope"><LockKeyhole /> 不读取项目或其他话题，不自动公开。</p>
             )}
@@ -493,7 +619,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                 </div>
                 {topics.length > 0 && (
                   <>
-                    <div className="mail-caption"><h3>最近话题</h3><small>点开接着聊</small></div>
+                    <div className="mail-caption"><h3>最近话题</h3></div>
                     <Topics topics={topics} select={select} />
                   </>
                 )}
@@ -503,7 +629,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
             {chat.kind === 'thread' && !current && (
               <p className="mail-empty">{letters ? '找不到这封信。' : '正在读取对话…'}</p>
             )}
-          </div>
+          </ReadingPane>
           {agent && (chat.kind === 'person' || (current?.answer && !taskMail)) && (
             <Composer
               key={`composer:${key}`}

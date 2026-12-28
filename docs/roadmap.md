@@ -2,7 +2,11 @@
 
 [产品定义](../README.md) · [协作模型与实现对照](collaboration.md#实现对照) · [架构依据](architecture.md)
 
-## 当前交付 · 先选项目，随时聊天
+## 当前交付 · 浅色与深色工作空间
+
+[双主题工作空间 #31](https://github.com/Naoki326/Pi-Switchboard/issues/31) 提供跟随系统、浅色和深色外观（#32）。聊天可以翻阅历史再回到最新消息（#33），工作与动态可按目录查找项目（#34），「我的一天」能按事项类型直接定位（#35）。[界面与验证记录](evidence/light/README.md)。
+
+## 先选项目，随时聊天
 
 [项目和聊天体验 #27](https://github.com/Naoki326/Pi-Switchboard/issues/27) 把工作、动态和归档收进对应项目（#28），对话使用最近会话、联系人和消息气泡（#29），个人首页、工作和团队统一使用同事头像和项目标识（#30）。[验证记录](evidence/spring/README.md)。
 

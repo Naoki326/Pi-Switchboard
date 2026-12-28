@@ -9,6 +9,7 @@ import {
   Plus,
   UserRoundPlus,
 } from 'lucide-react'
+import { Landscape } from './landscape.tsx'
 import Markdown from 'react-markdown'
 import type { Mail } from '../src/mail.ts'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
@@ -62,57 +63,10 @@ export function attentionCount(tasks: Task[]): number {
   return brief(tasks).count
 }
 
-function MorningSky() {
-  return (
-    <svg
-      className="today-sky"
-      viewBox="0 0 300 112"
-      aria-hidden="true"
-      fill="none"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M18 75Q51 44 104 49T208 38" stroke="#e7e4ff" strokeWidth="24" />
-      <path d="M143 30q-4-9 8-10c1-16 26-20 31-4q16-5 17 11-23 4-56 3Z" fill="white" stroke="#aaa2e7" strokeWidth="2" />
-      <g transform="rotate(-9 85 55)">
-        <path
-          d="M85 11l1-8M106 16l5-8M122 34l9-5M129 55l11 1M123 76l7 5M107 93l5 9M85 99l-1 9M47 32l-8-6M62 17l-5-9M41 53l-11 1"
-          stroke="#ffac39"
-          strokeWidth="5"
-        />
-        <path d="M49 54C50 8 120 5 121 54c1 49-75 49-72 0Z" fill="#ffda60" stroke="#f9a438" strokeWidth="2.5" />
-        <path d="M59 39q5-9 17-12" stroke="#fff5bd" strokeWidth="4" />
-        <g fill="#ff9275">
-          <ellipse cx="66" cy="60" rx="6" ry="3.5" />
-          <ellipse cx="105" cy="60" rx="6" ry="3.5" />
-        </g>
-        <path d="M73 49v5m24-5v5" stroke="var(--ink)" strokeWidth="4.5" />
-        <path d="M78 60q7 12 15 0" stroke="var(--ink)" strokeWidth="3.5" />
-      </g>
-      <path
-        d="M10 96Q0 79 22 77c-3-21 30-26 35-4q12-5 17 8 16-3 17 12-34 5-81 3Z"
-        fill="white"
-        stroke="#9288dc"
-        strokeWidth="2.5"
-      />
-      <path d="m30 103 32-1m8-1h6" stroke="#bfb9f1" strokeWidth="3" />
-      <path
-        d="M141 81c26 21 64-6 48-21s-32 13-8 21q28 10 59-23"
-        stroke="#7665d5"
-        strokeWidth="2.5"
-        strokeDasharray="4 7"
-      />
-      <g stroke="#423693" strokeWidth="2.5">
-        <path d="m226 36 68-23-24 57-16-17-12 7 2-16Z" fill="#fff" />
-        <path d="m242 60 2-16 50-31-40 40Z" fill="#aba0ff" />
-        <path d="m254 53 40-40-24 57Z" fill="#dcd7ff" />
-      </g>
-      <path d="m215 9 2 7 7 2-7 2-2 7-2-7-7-2 7-2Z" fill="#ff8b8b" />
-      <path d="m243 78 3 9 9 3-9 3-3 9-3-9-9-3 9-3Z" fill="#ffbc44" />
-      <circle cx="17" cy="40" r="4" fill="#64cbb3" />
-      <circle cx="159" cy="48" r="3" fill="#ff8b8b" />
-    </svg>
-  )
+function jumpTo(section: string) {
+  const target = document.getElementById(section)!
+  target.focus({ preventScroll: true })
+  target.scrollIntoView({ block: 'start' })
 }
 
 function ProjectName({ desk, task }: { desk: Desk; task: Task }) {
@@ -185,27 +139,61 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
   questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
   review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
   const empty = !count && !running.length && !unassigned.length
+  const pending = questions.filter(({ entry }) => !entry.answer).length
+  const shortcuts = [
+    ['decisions', '待答复', pending],
+    ['resume', '可继续', questions.length - pending],
+    ['reviews', '待复核', review.length],
+    ['follow', '需跟进', followUp.length],
+    ['running', '进行中', running.length],
+    ['assign', '待委派', unassigned.length],
+  ] as const
+  const visible = shortcuts.filter(([, , size]) => size)
   const now = new Date()
   const date = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
   return (
     <article className="today">
       <header className="today-heading">
-        <h1>我的一天</h1>
+        <Landscape />
         <time dateTime={now.toISOString()}>
           <CalendarDays />
           {date}
         </time>
-        <MorningSky />
-        {!empty && (
-          <p>
-            {count ? `有 ${count} 件工作需要你处理。` : '目前没有待答复或待复核的工作。'}
-            {unassigned.length > 0 && `还有 ${unassigned.length} 件待委派。`}
-          </p>
-        )}
+        <h1>我的一天</h1>
+        <p>
+          {count ? (
+            <>
+              <b>{count}</b> 件工作等你处理
+            </>
+          ) : running.length ? (
+            '调查进行中，暂时不用你处理'
+          ) : unassigned.length ? (
+            <>
+              <b>{unassigned.length}</b> 件工作待委派
+            </>
+          ) : (
+            '目前没有待处理的工作'
+          )}
+        </p>
       </header>
+      {visible.length > 1 && (
+        <div className="today-jump" role="group" aria-label="跳到事项">
+          {visible.map(([section, label, size]) => (
+            <button key={section} onClick={() => jumpTo(section)}>
+              {label}
+              <b>{size}</b>
+            </button>
+          ))}
+        </div>
+      )}
 
-      {questions.map(({ task, entry, live }) => (
-        <section className="today-decision" key={entry.id}>
+      {questions.map(({ task, entry, live }, index) => (
+        <section
+          className="today-decision"
+          key={entry.id}
+          tabIndex={-1}
+          id={index === pending ? 'resume' : index === 0 ? 'decisions' : undefined}
+        >
           <div className="today-about">
             <strong className={entry.answer ? 'answered' : undefined}>{entry.answer ? '可继续' : '待答复'}</strong>
             <a href={taskLink(task, entry.runId ?? undefined)}>
@@ -226,7 +214,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
       ))}
 
       {review.length > 0 && (
-        <section className="today-section">
+        <section className="today-section" id="reviews" tabIndex={-1}>
           <h2>
             <FileCheck2 />
             待复核
@@ -240,7 +228,17 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
                 <span>
                   {run.executor} 提交了{attempt(task, run.id)}成果
                 </span>
-                {run.endedAt && <time dateTime={run.endedAt}>{time(run.endedAt)}</time>}
+                {run.endedAt && (
+                  <time dateTime={run.endedAt} title={time(run.endedAt)}>
+                    {new Date(run.endedAt).toLocaleString('zh-CN', {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: false,
+                    })}
+                  </time>
+                )}
               </span>
               <span className="today-preview">
                 <Markdown allowedElements={['strong', 'em', 'code']} unwrapDisallowed skipHtml>
@@ -257,20 +255,8 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
         </section>
       )}
 
-      {running.length > 0 && (
-        <section className="today-section">
-          <h2>
-            <Hourglass />
-            进行中
-          </h2>
-          {running.map(({ task, run }) => (
-            <Progress key={run.id} desk={desk} task={task} run={run} />
-          ))}
-        </section>
-      )}
-
       {followUp.length > 0 && (
-        <section className="today-section">
+        <section className="today-section" id="follow" tabIndex={-1}>
           <h2>
             <Flag />
             需跟进
@@ -285,6 +271,18 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
               </span>
               <ArrowUpRight />
             </a>
+          ))}
+        </section>
+      )}
+
+      {running.length > 0 && (
+        <section className="today-section" id="running" tabIndex={-1}>
+          <h2>
+            <Hourglass />
+            进行中
+          </h2>
+          {running.map(({ task, run }) => (
+            <Progress key={run.id} desk={desk} task={task} run={run} />
           ))}
         </section>
       )}
@@ -308,7 +306,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
       <Conversations letters={letters} openChat={openChat} />
 
       {unassigned.length > 0 && (
-        <section className="today-section">
+        <section className="today-section" id="assign" tabIndex={-1}>
           <h2>
             <UserRoundPlus />
             待委派

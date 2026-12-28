@@ -1,22 +1,27 @@
 .mail-panel {
-  --mail-pad: 16px;
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  container-type: inline-size;
   overflow-wrap: anywhere;
   font-size: 14px;
   color: var(--ink);
+  background: var(--surface);
 }
 .mail-scroll {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 var(--mail-pad) 18px;
+  padding: 0 clamp(12px, 4.5cqi, 20px) 20px;
   scrollbar-width: thin;
+  scrollbar-color: var(--control) transparent;
+  outline-offset: -2px;
 }
 .mail-panel .mail-cut {
   display: block;
@@ -33,242 +38,335 @@
   gap: 8px;
 }
 .mail-line small, .mail-meta small, .mail-branch small { flex: none }
+.mail-panel svg.lucide { width: 16px; height: 16px }
 .mail-panel button:is(.mail-person, .mail-topic, .mail-branch),
-.mail-panel :is(.mail-heading, .mail-tools, .mail-caption) button {
+.mail-panel :is(.mail-heading, .mail-tools, .mail-caption, .mail-search) button {
   border: none;
   background: transparent;
   color: var(--blue);
-  padding: 6px;
+  padding: 6px 8px;
   gap: 5px;
   font-size: 13px;
 }
 .mail-panel button:is(.mail-person, .mail-topic, .mail-branch):hover,
-.mail-panel :is(.mail-heading, .mail-tools, .mail-caption) button:hover { background: #eeebff }
-.mail-panel svg.lucide { width: 16px; height: 16px }
+.mail-panel :is(.mail-heading, .mail-tools, .mail-caption, .mail-search) button:hover { background: var(--tint) }
 
-/* 会话列表 */
+/* 搜索框固定，联系人和会话共用一个滚动区。 */
 .mail-search {
-  position: relative;
-  margin: 14px var(--mail-pad) 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 16px clamp(12px, 4.5cqi, 20px) 2px;
+  padding-left: 13px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--soft);
   color: var(--muted);
 }
-.mail-search svg { position: absolute; top: 50%; left: 13px; transform: translateY(-50%) }
+.mail-search svg.lucide { width: 18px; height: 18px }
 .mail-search input {
-  width: 100%;
-  padding: 8px 12px 8px 38px;
-  border-color: transparent;
-  border-radius: 14px;
-  background: var(--soft);
+  flex: 1;
+  height: 42px;
+  padding: 0 10px 0 0;
   color: var(--ink);
+  background: transparent;
+  border: none;
+  outline: none;
 }
-.mail-search input:focus, .mail-composer textarea:focus {
-  background: white;
-  border-color: #afa5f6;
-  outline: 3px solid #eeeaff;
-  outline-offset: 0;
+.mail-search input::-webkit-search-cancel-button { appearance: none }
+.mail-panel .mail-search button { width: 42px; height: 42px; color: var(--muted) }
+.mail-search:focus-within, .mail-editor:focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px var(--tint);
+  background: var(--raised);
 }
-.mail-caption { margin: 12px 0 3px; min-height: 30px }
+.mail-search:focus-within > svg { color: var(--blue) }
+.mail-panel mark { background: var(--tint); color: var(--blue); border-radius: 3px; font-weight: 650 }
+.mail-caption { margin: 12px 0 4px; min-height: 36px }
 .mail-caption h3 { font-size: 14px }
-.mail-panel .mail-caption button { margin-right: -5px; font-size: 12px; gap: 2px }
+.mail-panel .mail-caption button { margin: -2px -8px -2px 0; min-height: 40px; gap: 2px }
 .mail-caption [aria-expanded='true'] svg { transform: rotate(180deg) }
 .mail-contacts {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: min(25%, 80px);
-  overflow: auto;
-  padding: 3px 0 12px;
+  grid-auto-columns: min(25%, 96px);
+  margin-inline: -6px;
+  padding: 2px 0 14px;
   border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
   scrollbar-width: thin;
+  scrollbar-color: var(--control) transparent;
 }
 .mail-contacts[data-expanded='true'] {
   grid-auto-flow: row;
-  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(25%, 80px), 1fr));
 }
 .mail-panel button.mail-person {
   position: relative;
   flex-direction: column;
   justify-content: flex-start;
+  padding: 6px 3px;
+  gap: 8px;
   color: var(--ink);
-  border-radius: 14px;
+  font-weight: 550;
+  border-radius: 15px;
   outline-offset: -2px;
+  scroll-snap-align: start;
 }
-.mail-person small {
+.mail-person .mail-draft {
   position: absolute;
   right: 0;
   top: 0;
-  padding: 0 5px;
-  background: #ffe1e4;
-  border-radius: 8px;
-  color: #a33054;
+  padding-inline: 5px;
+  line-height: 18px;
+  background: var(--amber-bg);
+  color: var(--amber);
+  border: 2px solid var(--surface);
+  border-radius: 10px;
 }
 .mail-panel button.mail-topic {
+  position: relative;
   display: flex;
   width: calc(100% + 16px);
   max-width: none;
   margin-inline: -8px;
-  padding: 12px 8px;
+  padding: 14px 8px;
   gap: 12px;
   border-radius: 14px;
   color: var(--ink);
   text-align: left;
   font-weight: 400;
 }
-.mail-summary { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px }
-.mail-summary strong { font-size: 15px }
-.mail-summary time { font-variant-numeric: tabular-nums }
-.mail-subject { font-size: 14px }
-.mail-preview { flex: 1; color: var(--muted) }
-.mail-tag {
-  padding: 0 5px;
-  color: #884c18;
-  background: #fff0d5;
-  border-radius: 5px;
+.mail-topic + .mail-topic::before {
+  content: '';
+  position: absolute;
+  inset: 0 8px auto 62px;
+  border-top: 1px solid var(--line);
 }
+.mail-topic:hover::before, .mail-topic:hover + .mail-topic::before { border-color: transparent }
+.mail-summary { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px }
+.mail-summary strong { font-size: 15px; font-weight: 650 }
+.mail-panel time { font-variant-numeric: tabular-nums; white-space: nowrap }
+.mail-subject, .mail-preview { flex: 1 }
+.mail-subject { font-size: 14px }
+.mail-preview { color: var(--muted) }
+.mail-tag, .mail-panel [data-state] {
+  padding: 1px 6px;
+  border-radius: 6px;
+  line-height: 18px;
+  font-size: 12px;
+  background: var(--soft);
+  color: var(--muted);
+}
+.mail-tag { color: var(--amber); background: var(--amber-bg) }
 .mail-pair { display: block; position: relative; width: 42px; height: 42px; flex: none }
-.mail-pair svg:last-child { position: absolute; bottom: 0; right: 0; box-shadow: 0 0 0 2px white }
-.mail-panel [data-state='succeeded'] { color: var(--green) }
-.mail-panel [data-state='running'] { color: var(--blue); font-weight: 600 }
-.mail-panel [data-state='failed'], .mail-panel [data-state='interrupted'] { color: var(--red) }
-.mail-empty { padding: 28px 0; color: var(--muted); font-size: 14px; text-align: center }
+.mail-pair svg:last-child { position: absolute; bottom: 0; right: 0; box-shadow: 0 0 0 2px var(--surface) }
+.mail-panel [data-state='succeeded'] { color: var(--green); background: var(--green-bg) }
+.mail-panel [data-state='running'] { color: var(--blue); background: var(--tint); font-weight: 600 }
+.mail-panel :is([data-state='failed'], [data-state='interrupted']) { color: var(--red); background: var(--red-bg) }
+.mail-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: clamp(24px, 6dvh, 64px) 0;
+  color: var(--muted);
+  text-align: center;
+}
+.mail-empty p { font-size: 16px; font-weight: 600; color: var(--ink) }
+.mail-empty small { font-size: 13px }
+.mail-envelope { width: 148px; margin-bottom: 8px; color: var(--blue) }
 .mail-empty svg.lucide {
   width: 48px;
   height: 48px;
-  padding: 10px;
+  padding: 12px;
   margin-bottom: 8px;
-  border-radius: 18px;
+  border-radius: 16px;
   color: var(--blue);
-  background: #eeeaff;
-  transform: rotate(-7deg);
+  background: var(--tint);
 }
 
 /* 当前身份与话题 */
 .mail-heading {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 8px;
-  padding: 9px 10px 9px 6px;
+  gap: 9px;
+  padding: 10px 10px 10px 4px;
   border-bottom: 1px solid var(--line);
 }
-.mail-heading button { flex: none; min-height: 36px }
-.mail-panel .mail-heading .mail-back { width: 34px; color: var(--ink) }
+.mail-heading button { flex: none; min-height: 44px }
+.mail-panel .mail-heading .mail-back { width: 42px; margin-right: -6px; color: var(--ink) }
 .mail-back svg.lucide { width: 20px; height: 20px }
-.mail-identity { flex: 1; min-width: 0 }
-.mail-identity h3 { font-size: 15px }
-.mail-picker { display: flex; position: relative; align-items: center; gap: 3px; font-size: 12px; color: var(--blue) }
+.mail-identity { flex: 1; min-width: 0; position: relative }
+.mail-identity h3 { font-size: 16px; margin-bottom: 2px }
+.mail-picker { display: flex; align-items: center; gap: 3px; font-size: 12px; color: var(--blue) }
 .mail-picker select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0 }
-.mail-picker:focus-within { outline: 2px solid var(--blue); border-radius: 4px }
-.mail-detail {
-  background: radial-gradient(ellipse at top right, #eae6ff82, transparent 65%), linear-gradient(#f6f7ff, #f5f5fc);
+.mail-identity:focus-within { outline: 2px solid var(--blue); border-radius: 5px; outline-offset: 2px }
+.mail-reading { display: flex; flex: 1; min-height: 0 }
+.mail-detail { background: var(--canvas); scroll-padding-block: 12px }
+/* 与收起按钮并排，长消息不会被悬浮按钮盖住。 */
+.mail-panel button.mail-latest {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 60px;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 600;
 }
+.mail-panel button.mail-latest:hover { background: var(--tint) }
 .mail-scope, .mail-intro { text-align: center; color: var(--muted) }
-.mail-scope { padding-top: 12px; font-size: 12px }
-.mail-scope svg.lucide { width: 13px; height: 13px; vertical-align: -2px }
-.mail-intro { margin: 24px auto; font-size: 13px }
-.mail-intro h3 { margin: 6px 0; color: var(--ink); font-size: 18px }
-.mail-intro svg { box-shadow: 0 0 0 5px #fff, 0 6px 15px #332e6714 }
-.mail-origin { padding-block: 12px; border-bottom: 1px solid var(--line); font-size: 13px }
+.mail-scope { padding-top: 14px; font-size: 12px }
+.mail-scope svg.lucide { width: 13px; height: 13px; vertical-align: -2px; margin-right: 2px }
+.mail-intro { margin: clamp(22px, 4dvh, 42px) auto; font-size: 14px }
+.mail-intro h3 { margin: 10px 0 4px; color: var(--ink); font-size: 19px }
+.mail-intro svg { box-shadow: 0 0 0 5px var(--surface), var(--shadow) }
+.mail-origin { padding-block: 14px; border-bottom: 1px solid var(--line); font-size: 14px }
 .mail-origin a { font-weight: 600 }
-.mail-origin p { margin-top: 4px; color: var(--muted); font-size: 12px }
+.mail-origin p { margin-top: 5px; color: var(--muted); font-size: 12px }
 
-/* 消息只在中间的阅读区滚动。任务咨询的两位同事都不是我。 */
-.mail-turn { padding-top: 16px }
-.mail-message { display: flex; align-items: flex-start; gap: 8px }
-.mail-message + .mail-message { margin-top: 14px }
+/* 任务咨询双方均在左侧，只有本人发出的私信靠右。 */
+.mail-turn { padding-top: 20px }
+.mail-message { display: flex; align-items: flex-start; gap: 9px }
+.mail-message + .mail-message { margin-top: 20px }
 .mail-body {
   display: flex;
   align-items: flex-start;
   flex-direction: column;
   min-width: 0;
-  max-width: 84%;
+  max-width: min(84%, 38rem);
 }
 .mail-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 8px;
-  margin-bottom: 4px;
-  font-size: 12px;
+  align-items: center;
+  gap: 2px 8px;
+  margin-bottom: 6px;
+  font-size: 13px;
   color: var(--muted);
 }
 .mail-meta strong { color: var(--ink) }
 .mail-question, .mail-answer {
   min-width: 0;
   max-width: 100%;
-  padding: 10px 13px;
-  border-radius: 4px 16px 16px;
-  background: white;
-  box-shadow: 0 2px 5px #25235509;
-  line-height: 1.7;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 5px 17px 17px;
+  background: var(--raised);
+  box-shadow: 0 2px 4px light-dark(#25235506, #00000014);
+  line-height: 1.75;
 }
-.mail-question { white-space: pre-wrap; background: #ffefcf }
+.mail-question { white-space: pre-wrap; background: var(--tint) }
 .mail-message[data-mine='true'] { flex-direction: row-reverse }
 .mail-message[data-mine='true'] .mail-body { align-items: flex-end }
 .mail-message[data-mine='true'] .mail-question {
   color: white;
-  background: linear-gradient(115deg, #6755e3, var(--blue));
-  border-radius: 16px 4px 16px 16px;
+  background: var(--accent);
+  border-color: transparent;
+  border-radius: 17px 5px 17px 17px;
 }
-.mail-model { margin-top: 4px; line-height: 1.5 }
+.mail-model { margin-top: 7px; line-height: 1.5 }
 .mail-answer > :first-child { margin-top: 0 }
 .mail-answer > :last-child { margin-bottom: 0 }
-.mail-answer p + p { margin-top: 8px }
-.mail-answer :is(h1,h2,h3,h4,h5,h6) { font-size: 15px; margin: 10px 0 6px }
-.mail-answer blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid #dcd7ff }
+.mail-answer p + p { margin-top: 9px }
+.mail-answer :is(h1,h2,h3,h4,h5,h6) { font-size: 15px; margin: 12px 0 6px }
+.mail-answer blockquote { margin: 9px 0; padding-left: 10px; border-left: 3px solid var(--control) }
 .mail-answer pre, .question blockquote pre { overflow: auto; padding: 10px; background: var(--soft); font-size: 13px }
 .mail-answer table, .question blockquote table { display: block; overflow: auto }
 .mail-answer :is(ol,ul), .question blockquote :is(ol,ul) { padding-left: 20px }
-.mail-tools { display: flex; flex-wrap: wrap; gap: 7px; margin: 2px 0 0 -6px }
-.mail-panel .mail-tools button { min-height: 34px; font-size: 12px }
+.mail-answer pre { border-radius: 9px; line-height: 1.6 }
+.mail-answer :not(pre) > code { padding: 2px 4px; border-radius: 4px; background: var(--soft); font-size: .94em }
+.mail-answer table { border-collapse: collapse; white-space: nowrap; font-size: 13px }
+.mail-answer :is(th, td) { padding: 4px 8px; border: 1px solid var(--line) }
+.mail-answer th { background: var(--soft) }
+.mail-answer hr { border: none; border-top: 1px solid var(--line) }
+.mail-tools { display: flex; flex-wrap: wrap; gap: 7px; margin: 1px 0 -6px -8px }
+.mail-panel .mail-tools button { min-height: 42px }
 .mail-panel button.mail-branch {
   display: flex;
   justify-content: flex-start;
   width: 100%;
-  min-height: 36px;
-  margin-top: 6px;
-  padding-inline: 8px;
+  min-height: 44px;
+  margin-top: 12px;
+  padding-inline: 10px;
   text-align: left;
-  background: #ffffffa8;
+  background: var(--surface);
+  border: 1px solid var(--line);
 }
 .mail-branch span { flex: 1 }
 
-/* 输入区不随消息移动；极长的模型名或错误只在此处换行滚动。 */
+/* 输入区与阅读区独立；长模型名和错误在底部区域内换行、滚动。 */
 .mail-composer, .mail-pending {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
   flex: none;
-  max-height: 52%;
+  max-height: 54%;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 12px var(--mail-pad) 14px;
-  gap: 8px;
+  scrollbar-width: thin;
+  padding: 14px clamp(12px, 4.5cqi, 20px) 16px;
+  gap: 10px;
   border-top: 1px solid var(--line);
-  background: white;
+  background: var(--surface);
 }
-.mail-composer textarea {
-  padding: 9px 12px;
-  line-height: 1.5;
+.mail-editor {
+  min-width: 0;
+  border: 1px solid var(--control);
   border-radius: 14px;
   background: var(--soft);
-  border-color: transparent;
+}
+.mail-composer textarea {
+  field-sizing: content;
+  min-height: calc(3em + 18px);
+  max-height: max(3em + 18px, 14dvh);
+  padding: 9px 12px;
+  line-height: 1.5;
+  border: none;
+  background: transparent;
+  outline: none;
   resize: none;
 }
-.mail-replying { color: var(--blue) }
-.mail-hint { font-size: 12px; line-height: 1.5 }
+.mail-replying { color: var(--blue); margin: 8px 12px 0; line-height: 18px }
+.mail-hint { display: grid; gap: 2px; line-height: 1.5 }
 .mail-cost strong { color: var(--ink) }
-.mail-send { display: flex; gap: 8px }
-.mail-send button { flex: 1; padding-inline: 6px; white-space: nowrap }
-.mail-send button, .mail-pending button { border-radius: 12px; min-height: 40px }
+.mail-send { display: grid; grid-template-columns: 1fr 1.15fr; gap: 10px }
+.mail-send button, .mail-pending button { padding-inline: 6px; min-height: 44px; font-weight: 600 }
 .mail-send button:not(.primary), .mail-pending button {
   color: var(--blue);
-  border-color: #e5e0ff;
-  background: #f2efff;
+  border-color: transparent;
+  background: var(--tint);
 }
-.mail-send button:not(.primary):hover:not(:disabled), .mail-pending button:hover:not(:disabled) { background: #e9e4ff }
+.mail-send button:not(.primary):hover:not(:disabled), .mail-pending button:hover:not(:disabled) {
+  border-color: var(--blue);
+  background: var(--tint);
+}
 .mail-pending { font-size: 13px }
 .mail-panel > [role='alert'], .mail-body > [role='alert'],
-.mail-composer > [role='alert'], .mail-pending > [role='alert'] { padding: 8px 12px; margin: 0; font-size: 13px }
-@media (max-width: 480px) {
-  .mail-panel { --mail-pad: 12px }
+.mail-composer > [role='alert'], .mail-pending > [role='alert'] {
+  padding: 8px 12px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--red);
+  background: var(--red-bg);
+}
+@media (max-width: 760px) {
   .mail-composer textarea, .mail-search input { font-size: 16px }
-  .mail-composer, .mail-pending { padding-block: 10px }
+  .mail-message { font-size: 15px }
+}
+@media (max-height: 660px) {
+  .mail-heading { padding-block: 7px }
+  .mail-composer, .mail-pending { padding-block: 10px; gap: 8px }
+  .mail-turn { padding-top: 14px }
+  .mail-message + .mail-message { margin-top: 14px }
+}
+@container (max-width: 350px) {
+  .mail-heading { gap: 6px; padding-right: 4px }
+  .mail-panel button.mail-topic { gap: 9px }
+  .mail-question, .mail-answer { padding: 9px 11px }
+  .mail-send { gap: 8px }
 }

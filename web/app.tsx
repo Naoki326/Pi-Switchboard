@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Activity, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Layers, Plus, Users } from 'lucide-react'
 import type { Desk } from '../src/model.ts'
 import './app.css'
+import { Appearance } from './appearance.tsx'
 import { api, EditorDialog, type Editor } from './forms.tsx'
 import { Conversations, type Chat, useMail } from './mail.tsx'
 import { attentionCount, Today } from './today.tsx'
@@ -146,10 +147,11 @@ function App() {
     function move(e: KeyboardEvent) {
       if (
         (narrow && overlay) ||
+        e.isComposing ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
-        document.querySelector('dialog[open]') ||
+        document.querySelector('dialog[open], :popover-open') ||
         (e.target as HTMLElement).closest('input,select,textarea,button,[contenteditable]')
       )
         return
@@ -167,7 +169,12 @@ function App() {
     window.addEventListener('keydown', move)
     return () => window.removeEventListener('keydown', move)
   }, [current, list, index, narrow, overlay, mode, selected, projectId])
-  if (!desk) return <main>{error || '正在读取工作区…'}</main>
+  if (!desk)
+    return (
+      <main className="loading" role="status">
+        {error || '正在读取工作区…'}
+      </main>
+    )
   const practice = desk.practice === 'active'
   const newTask = () => edit({ kind: 'task' })
   const next = list.find((r) => r.task !== current && r.rank < 4)
@@ -177,30 +184,48 @@ function App() {
     <>
       <header className="mast" inert={narrow && overlay}>
         <div className="wrap">
-          <a className="brand" href="#home">
+          <a aria-label="Switchboard" className="brand" href="#home">
             <svg className="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
               <rect x="1" y="1" width="38" height="38" rx="13" fill="#6351e8" />
               <path fill="#fff" d="M8 18a12 11 0 1 1 7 10l-7 3 2-7q-2-3-2-6" />
               <path d="M16 17v1m8-1v1m-7 4q3 3 6 0" fill="none" stroke="#5140c4" strokeWidth="2.3" strokeLinecap="round" />
               <circle cx="32" cy="8" r="5" fill="#ffcb5b" stroke="white" strokeWidth="1.5" />
             </svg>
-            Switchboard
+            <span>Switchboard</span>
           </a>
-          {current && (
-            <a className="current-title cut" href={taskLink(current)}>
-              {current.goal}
-            </a>
-          )}
-          {desk.practice && (
-            <a className="lab" href={practice ? '../' : './practice/'}>
-              <FlaskConical />
-              {practice ? '退出演练' : '协作演练'}
-            </a>
-          )}
-          <button className="primary" onClick={newTask}>
-            <Plus />
-            交代工作
-          </button>
+          <nav className="dock" aria-label="个人工作栏" inert={narrow && overlay}>
+            {nav.map(([path, name, Icon]) => (
+              <a
+                key={path}
+                href={'#' + path}
+                onClick={(event) => {
+                  if (location.hash === event.currentTarget.hash) window.scrollTo(0, 0)
+                }}
+                aria-current={path === active ? 'page' : undefined}
+              >
+                <Icon />
+                {name}
+                {path === 'home' && count > 0 && <b title={count + ' 件工作需要关注'}>{count}</b>}
+              </a>
+            ))}
+            <button ref={toggle} aria-expanded={shown} onClick={() => (shown ? hideChat() : openChat(chat))}>
+              <MessageCircle />
+              对话
+            </button>
+          </nav>
+          <div className="tools">
+            <Appearance />
+            {desk.practice && (
+              <a className="lab" href={practice ? '../' : './practice/'}>
+                <FlaskConical />
+                {practice ? '退出演练' : '协作演练'}
+              </a>
+            )}
+            <button className="primary" onClick={newTask}>
+              <Plus />
+              交代工作
+            </button>
+          </div>
         </div>
       </header>
       <div className="wrap office" data-side={shown}>
@@ -268,19 +293,6 @@ function App() {
           </OpenSharedWork.Provider>
         </aside>
       </div>
-      <nav className="dock" aria-label="个人工作栏" inert={narrow && overlay}>
-        {nav.map(([path, name, Icon]) => (
-          <a key={path} href={'#' + path} aria-current={path === active ? 'page' : undefined}>
-            <Icon />
-            {name}
-            {path === 'home' && count > 0 && <b title={count + ' 件工作需要关注'}>{count}</b>}
-          </a>
-        ))}
-        <button ref={toggle} aria-expanded={shown} onClick={() => (shown ? hideChat() : openChat(chat))}>
-          <MessageCircle />
-          对话
-        </button>
-      </nav>
       {editor && (
         <EditorDialog
           editor={editor}
