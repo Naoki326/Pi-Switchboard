@@ -13,7 +13,7 @@ const modes = [
   ['events', '动态', Activity],
   ['archive', '归档', Archive],
 ] as const
-const labels = { work: '工作', events: '动态', archive: '归档' }
+const pickerHints = { work: '查看工作、动态和归档', events: '查看协作动态', archive: '查看已归档的工作' }
 export function shelfLink(mode: Shelf, projectId: number | null) {
   const key = projectId ?? 'none'
   return mode === 'events' ? '#events/' + key : '#project/' + key + (mode === 'archive' ? '/archive' : '')
@@ -99,12 +99,10 @@ export function ChooseProject({ desk, mode, register }: { desk: Desk; mode: Shel
     <section className="project-picker">
       <header className="line">
         <div className="flex">
-          <h1>{labels[mode]}</h1>
+          <h1>项目</h1>
           {!!groups.length && (
             <p role="status">
-              {term
-                ? `找到 ${matches.length} 项，共 ${groups.length} 项`
-                : `选择项目，查看${mode === 'events' ? '协作动态' : mode === 'archive' ? '已归档的工作' : '工作列表'}。`}
+              {term ? `找到 ${matches.length} 项，共 ${groups.length} 项` : `选择项目，${pickerHints[mode]}。`}
             </p>
           )}
         </div>

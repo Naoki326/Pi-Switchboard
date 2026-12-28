@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
-import { Activity, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Layers, Plus, Users } from 'lucide-react'
+import { FolderOpen, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users } from 'lucide-react'
 import type { Desk } from '../src/model.ts'
 import './app.css'
 import { Appearance } from './appearance.tsx'
@@ -17,8 +17,7 @@ type Props = { desk: Desk; edit: (editor: Editor) => void }
 const readRoute = () => location.hash.slice(1).split('/')
 const nav = [
   ['home', '我的一天', Sun],
-  ['desk', '工作', Layers],
-  ['events', '动态', Activity],
+  ['desk', '项目', FolderOpen],
   ['agents', '团队', Users],
 ] as const
 
@@ -109,13 +108,9 @@ function App() {
   const tasks = desk?.tasks ?? []
   const scoped = view === 'project' || view === 'events'
   const id = Number(scoped ? sub : key)
-  const isWork = !!id && ['home', 'desk', 'project', 'archive', 'events'].includes(view)
-  const active =
-    view === 'agents' || view === 'events'
-      ? view
-      : view === 'desk' || view === 'project' || view === 'archive' || isWork
-        ? 'desk'
-        : 'home'
+  const projectView = scoped || view === 'desk' || view === 'archive'
+  const isWork = !!id && (projectView || view === 'home')
+  const active = view === 'agents' ? 'agents' : projectView || isWork ? 'desk' : 'home'
   const mode: Shelf =
     view === 'events' ? 'events' : view === 'archive' || (view === 'project' && sub === 'archive') ? 'archive' : 'work'
   const selected = scoped && !!key
@@ -125,7 +120,7 @@ function App() {
   const project = desk?.projects.find((p) => p.id === projectId)
   const projectTasks = tasks.filter((t) => t.projectId === projectId)
   const list = prioritized(projectTasks.filter((t) => !t.archivedAt))
-  const index = !isWork && (active === 'desk' || active === 'events')
+  const index = projectView && !isWork
   const filterKey = mode + ':' + key
   function openSharedWork(taskId: number, created: boolean) {
     cover(false)

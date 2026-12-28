@@ -2,7 +2,11 @@
 
 [产品定义](../README.md) · [协作模型与实现对照](collaboration.md#实现对照) · [架构依据](architecture.md)
 
-## 当前交付 · 浅色与深色工作空间
+## 当前交付 · 项目
+
+[统一项目入口 #36](https://github.com/Naoki326/Pi-Switchboard/issues/36) 将桌面与手机主导航里的「工作」「动态」合为「项目」。先选项目，再在其中切换工作、动态和归档。原有链接仍然有效。
+
+## 浅色与深色工作空间
 
 [双主题工作空间 #31](https://github.com/Naoki326/Pi-Switchboard/issues/31) 提供跟随系统、浅色和深色外观（#32）。聊天可以翻阅历史再回到最新消息（#33），工作与动态可按目录查找项目（#34），「我的一天」能按事项类型直接定位（#35）。[界面与验证记录](evidence/light/README.md)。
 
