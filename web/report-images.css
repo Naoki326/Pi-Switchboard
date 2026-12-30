@@ -1,0 +1,25 @@
+.report button.report-thumb {
+  display: flex; flex-direction: column; align-items: stretch;
+  width: min(100%, 32rem); margin: 6px 0; padding: 0; overflow: hidden; cursor: zoom-in;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--soft); color: var(--ink);
+  font: inherit; text-align: left; white-space: normal;
+}
+.report .report-thumb img { display: block; width: 100%; max-height: 22rem; object-fit: contain; }
+.report .report-thumb span { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; font-size: 13px; overflow-wrap: anywhere; }
+.report .report-thumb svg { flex: none; }
+.report button.report-thumb:hover { border-color: var(--blue); }
+.report td .report-thumb { width: clamp(102px, 21vw, 260px); }
+.report td .report-thumb img { max-height: 12rem; }
+.report td .report-thumb span { display: none; }
+@media (max-width: 640px) {
+  .delivery .report table:has(.report-thumb) :is(th, td) { min-width: 0; padding: 6px; overflow-wrap: anywhere; }
+  .delivery .report table:has(.report-thumb) :is(th, td):first-child { min-width: 3.2em; }
+  .delivery .report table:has(.report-thumb) td .report-thumb { width: 100%; margin: 0; }
+  .delivery .report table:has(.report-thumb) td:has(.report-thumb) { width: 40%; }
+}
+dialog.report-zoom { width: 96vw; max-width: 96vw; max-height: 95dvh; padding: 0; overflow: hidden; }
+dialog.report-zoom header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; padding: 8px 14px; }
+.report-zoom strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.report-zoom > div { max-height: calc(95dvh - 64px); overflow: auto; background: #10151e; }
+.report-zoom img { display: block; width: 100%; max-height: calc(95dvh - 64px); object-fit: contain; cursor: zoom-in; }
+.report-zoom img[data-original=true] { width: auto; margin: auto; max-height: none; max-width: none; cursor: zoom-out; }

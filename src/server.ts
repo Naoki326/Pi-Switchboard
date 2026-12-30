@@ -14,6 +14,7 @@ import { mountEvents } from './events.ts'
 import { mountCapabilities } from './capabilities.ts'
 import { mountMail } from './mail.ts'
 import { mountBoard, sharedContext } from './board.ts'
+import { mountReportImages } from './report-image.ts'
 import { browse, projectRoot } from './project.ts'
 
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
@@ -645,6 +646,7 @@ app.post('/api/board/:id/answer', (req, res) => {
   if (job) void execute(job)
   res.json({ id: job?.id ?? null })
 })
+mountReportImages(app, db, dir)
 app.get('/api/runs/:id/report', (req, res) => {
   const run = db.prepare('SELECT output, evidence, file, revision FROM runs WHERE id=?').get(req.params.id)
   if (!run) return res.sendStatus(404)

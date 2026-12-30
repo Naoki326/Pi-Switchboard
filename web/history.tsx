@@ -7,11 +7,18 @@ import { api } from './forms.tsx'
 import { time } from './work.ts'
 import { MindMapView } from './MindMapView.tsx'
 import { embeddedMap, reportMap, type Topic } from './mindmap.ts'
+import { raster, reportPictures, ReportImage } from './ReportImages.tsx'
 import './history.css'
 
-export function Formatted({ text, runId }: { text: string; runId?: string }) {
+export function Formatted({ text, runId, files }: { text: string; runId?: string; files?: string[] }) {
+  const pictures = useMemo(() => reportPictures(files), [files])
   const components = useMemo<Components>(() => ({
-    img: ({ alt }) => <span>{alt}</span>,
+    img: ({ src, alt }) => {
+      const path = typeof src === 'string' ? src : ''
+      const file = pictures.file(path)
+      if (runId && file) return <ReportImage key={runId + ':' + file} runId={runId} file={file} alt={alt ?? ''}/>
+      return <span>{alt}{runId && path && !/^(?:[a-z]+:|\/)/i.test(path) && '（此版未附图：' + path + '）'}</span>
+    },
     a: ({ children }) => <span>{children}</span>,
     pre: ({ node, children }) => {
       const code = node?.children[0]
@@ -21,8 +28,8 @@ export function Formatted({ text, runId }: { text: string; runId?: string }) {
       }
       return <pre>{children}</pre>
     },
-  }), [runId])
-  return <Markdown remarkPlugins={[remarkGfm]} skipHtml components={components}>
+  }), [runId, pictures])
+  return <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[pictures.plugin]} skipHtml components={components}>
       {text}
     </Markdown>
 }
@@ -146,19 +153,26 @@ function Evidence({ data, live }: { data: ReportData; live: boolean }) {
   </div>
 }
 
-function CodeChanges({ changes }: { changes: Revision }) {
+function FileChange({ runId, file, diff }: { runId: string; file: string; diff: string }) {
+  const [open, setOpen] = useState(false)
+  const image = raster.test(file) && !/^deleted file mode /m.test(diff)
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary><code>{file}</code></summary>
+    {open && (image ? <div className="report"><ReportImage runId={runId} file={file} alt=""/></div> :
+      <pre>{diff.split('\n').map((line, index) =>
+        <span key={index} className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : undefined}>{line}{'\n'}</span>
+      )}</pre>)}
+  </details>
+}
+
+function CodeChanges({ changes, runId }: { changes: Revision; runId: string }) {
   const { base, tree, files, patch } = changes
   const diffs = patch.split(/^(?=diff --git )/m)
   return <div className="delivery-code">
     <h3>代码变更 · {files.length} 个文件</h3>
     <small>初始源码 <code>{base.slice(0, 12)}</code> · 本版 <code>{tree.slice(0, 12)}</code></small>
     {files.length === 0 && <p>与初始源码相同。</p>}
-    {files.map((file, i) => <details key={file}>
-      <summary><code>{file}</code></summary>
-      <pre>{diffs[i].split('\n').map((line, index) =>
-        <span key={index} className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : undefined}>{line}{'\n'}</span>
-      )}</pre>
-    </details>)}
+    {files.map((file, i) => <FileChange key={file} file={file} diff={diffs[i]} runId={runId}/>)}
     {files.length > 0 && <a download={tree + '.patch'} href={'data:text/plain;charset=utf-8,' + encodeURIComponent(patch)}>下载完整补丁</a>}
   </div>
 }
@@ -182,8 +196,8 @@ export function Report({ run, data, asked }: { run: RunSummary; data: ReportData
     {tree && text ? <>
       <MindMapView root={tree} runId={run.id}/>
       <details><summary>查看原文</summary><pre>{text}</pre></details>
-    </> : <div className="report" ref={content}>{text ? <Formatted text={text} runId={live ? undefined : run.id}/> : <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>}</div>}
-    {data.changes && <CodeChanges changes={data.changes}/>}
+    </> : <div className="report" ref={content}>{text ? <Formatted text={text} runId={live ? undefined : run.id} files={data.changes?.files}/> : <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>}</div>}
+    {data.changes && <CodeChanges changes={data.changes} runId={run.id}/>}
     {run.revision && run.access === 'develop' && !live && !data.events.some(e => e.tool === 'bash') && <p>本次没有命令记录。</p>}
     {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
     <details className="delivery-origin">
