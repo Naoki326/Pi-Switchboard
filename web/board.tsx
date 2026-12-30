@@ -28,6 +28,7 @@ import { ReviewOpinion } from './ReviewOpinion.tsx'
 import { Report } from './Artifact.tsx'
 import type { Chat } from './mail.tsx'
 import { Responsibility } from './responsibility.tsx'
+import { Dependencies } from './Dependencies.tsx'
 import { TaskFamily } from './TaskFamily.tsx'
 import { WorkPlan } from './WorkPlan.tsx'
 import { DeliveryBasis, Inquiry } from './Overall.tsx'
@@ -419,6 +420,7 @@ export function Board({
           {delivery && correspondence}
           <WorkPlan {...props} key={task.id} />
           {!task.parentTaskId && <TaskFamily {...props} />}
+          <Dependencies key={task.id} {...props} />
         </section>
         <section className="blackboard" aria-label="任务黑板" ref={blackboard}>
           <div className="line">
@@ -586,7 +588,7 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
         {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} {entry.developmentProjectId ? `，在工作台项目 #${entry.developmentProjectId} 的新隔离副本开发和执行命令` : entry.developmentProjectId === null ? '，需先核对登记项目及开发授权' : <>与原工作范围{source.cwd !== (desk.projects.find(p => p.id === task.projectId)?.path ?? null) && `（${source.cwd ?? '独立工作'}，不是当前归属）`}</>}
         {source.access === 'develop' && `，可在${(source.revision ?? task.startFrom?.tree)?.slice(0, 12) || '原副本'} 中继续修改和执行命令`}
         {consultants.length > 0 && `，可与 ${consultants.map((a) => a.name).join('、')} 协作`}。
-        {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}</> : source.agentDeleted ? '提问成员已删除。答复将留在黑板，可以另行委派。' : '负责人已变更。答复将留在黑板，请由当前负责人安排下一步。'}
+        {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}</> : source.agentDeleted ? '提问成员已删除。答复将留在黑板，可以另行委派。' : task.dependencies?.some(p => p.withdrawn && p.attempts?.includes(source.id)) ? '原接续已撤下。答复将留在黑板，请由当前负责人重新安排。' : '负责人已变更。答复将留在黑板，请由当前负责人安排下一步。'}
       </small>
       {error && <div role="alert">{error}</div>}
       <div className="line">

@@ -110,6 +110,10 @@
 .task-family { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
 .task-relative { display: block; overflow-wrap: anywhere; padding-block: 8px; }
 .task-relative small { display: block; color: var(--muted); }
+.dependencies { display: grid; gap: 10px; overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr); }
+.dependencies .line { flex-wrap: wrap; }
+.dependencies a, .dependencies summary { color: var(--blue); cursor: pointer; }
+.dependencies button { min-height: 42px; white-space: normal; }
 .work-meta .cut { min-width: 0; flex: 0 1 auto; }
 .work-meta > :not(.cut) { flex: none; }
 .work-meta { flex-wrap: nowrap; }
