@@ -1,18 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { createElement, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ChevronRight, FileText, CircleAlert, Network } from 'lucide-react'
-import Markdown, { type Components } from 'react-markdown'
+import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Activity, Revision, Run, RunSummary } from '../src/model.ts'
 import { api } from './forms.tsx'
 import { time } from './work.ts'
 import { MindMapView } from './MindMapView.tsx'
-import { embeddedMap, reportMap, type Topic } from './mindmap.ts'
+import { embeddedMap } from './mindmap.ts'
+import { resultStyle } from './artifact.ts'
+import { EmbeddedVisual } from './ArtifactVisual.tsx'
 import { raster, reportPictures, ReportImage } from './ReportImages.tsx'
 import './history.css'
 
-export function Formatted({ text, runId, files }: { text: string; runId?: string; files?: string[] }) {
+export const Formatted = memo(function Formatted({ text, runId, files }: { text: string; runId?: string; files?: string[] }) {
   const pictures = useMemo(() => reportPictures(files), [files])
   const components = useMemo<Components>(() => ({
+    ...Object.fromEntries(['h1','h2','h3','h4','h5','h6','p','tr','li'].map(tag => [tag,
+      ({ node, ...props }: ExtraProps) => createElement(tag, { ...props, 'data-source-line': node?.position?.start.line }),
+    ])),
+    td: ({ node, children, ...props }) => <td {...props} className={typeof children === 'string' ? resultStyle(children) : undefined}>{children}</td>,
     img: ({ src, alt }) => {
       const path = typeof src === 'string' ? src : ''
       const file = pictures.file(path)
@@ -22,6 +28,10 @@ export function Formatted({ text, runId, files }: { text: string; runId?: string
     a: ({ children }) => <span>{children}</span>,
     pre: ({ node, children }) => {
       const code = node?.children[0]
+      if (runId && code?.type === 'element' && String(code.properties.className) === 'language-artifact') {
+        const source = code.children[0]
+        if (source?.type === 'text') return <EmbeddedVisual text={source.value}/>
+      }
       if (runId && code?.type === 'element' && String(code.properties.className) === 'language-mindmap') {
         const source = code.children[0]
         if (source?.type === 'text') return <EmbeddedTree text={source.value} runId={runId}/>
@@ -32,7 +42,7 @@ export function Formatted({ text, runId, files }: { text: string; runId?: string
   return <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[pictures.plugin]} skipHtml components={components}>
       {text}
     </Markdown>
-}
+})
 
 function EmbeddedTree({ text, runId }: { text: string; runId: string }) {
   const tree = useMemo(() => embeddedMap(text, '思维导图'), [text])
@@ -100,14 +110,15 @@ function fileExcerpt(event: Activity) {
 function ToolResult({ event, live }: { event: Activity; live: boolean }) {
   const [open, setOpen] = useState(false)
   const file = fileExcerpt(event)
-  const status = event.failed ? '失败' : !event.endedAt ? live ? '执行中' : '未结束' : file?.range ?? '完成'
+  const failed = event.failed || (event.exitCode != null && event.exitCode !== 0)
+  const status = failed ? '失败' : !event.endedAt ? live ? '执行中' : '未结束' : file?.range ?? '完成'
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>
       <ChevronRight className="delivery-arrow" aria-hidden="true"/>
-      {event.failed ? <CircleAlert className="delivery-failure" aria-hidden="true"/> : file && <FileText aria-hidden="true"/>}
+      {failed ? <CircleAlert className="delivery-failure" aria-hidden="true"/> : file && <FileText aria-hidden="true"/>}
       <span>{tools.get(event.tool) ?? event.tool}</span>
       {event.tool === 'bash' ? <code>{event.detail}</code> : event.path && <code>{event.path}</code>}
-      <small className={event.failed ? 'delivery-failure' : ''}>{event.exitCode != null ? `退出码 ${event.exitCode}` : status}{file?.truncated && ' · 已截断'}</small>
+      <small className={failed ? 'delivery-failure' : ''}>{event.exitCode != null ? `退出码 ${event.exitCode}` : status}{file?.truncated && ' · 已截断'}</small>
     </summary>
     {open && <div className="delivery-result">
       {event.detail && event.tool !== 'bash' && <p>{event.detail}</p>}
@@ -120,9 +131,15 @@ function ToolResult({ event, live }: { event: Activity; live: boolean }) {
   </details>
 }
 
-function Evidence({ data, live }: { data: ReportData; live: boolean }) {
+export function Evidence({ data, live }: { data: ReportData; live: boolean }) {
   const { events, output } = data
   const reads = events.filter(hasFileText)
+  const commands = events.filter(e => e.tool === 'bash')
+  const failed = commands.filter(e => e.failed || (e.exitCode != null && e.exitCode !== 0))
+  const checks = commands.filter(e => /\b(?:test|check|build|lint|tsc|pytest|vitest|e2e)\b/i.test(e.detail))
+  const selected = new Set([...failed.slice(0, 3), ...checks.slice(-3)])
+  const visible = commands.filter(e => selected.has(e))
+  const hiddenFailures = failed.filter(e => !selected.has(e))
   const featured = reads.find(e => output.includes(e.path)) ?? reads[0]
   const failures: Activity[] = []
   const progress: Activity[] = []
@@ -133,74 +150,77 @@ function Evidence({ data, live }: { data: ReportData; live: boolean }) {
     else if (collaboration.has(event.tool)) exchanges.push(event)
     else progress.push(event)
   }
+  const logCount = events.length - commands.length
   const row = (event: Activity) => <ToolResult key={event.id} event={event} live={live}/>
   return <div className="delivery-evidence">
-    <h3>核对依据</h3>
-    <div className="timeline">{events.filter(e => e.tool === 'bash').map(row)}</div>
-    {(featured || failures.length > 0) && <div className="timeline">
-      {featured && row(featured)}
-      {failures.map(row)}
-    </div>}
-    {progress.length > 0 && <details>
-      <summary>调查过程{reads.length > 1 && ` · 另有 ${reads.length - 1} 次文件读取`}<small>{progress.length} 项</small></summary>
-      <div className="timeline">{progress.map(row)}</div>
+    {commands.length > 0 && <>
+      {visible.length > 0 && <h3>命令记录 <small>本次执行 · 展开核对输出</small></h3>}
+      <div className="timeline">{visible.map(row)}</div>
+      {commands.length > visible.length && <details>
+        <summary>按顺序查看全部命令 · {commands.length}{hiddenFailures.length > 0 && <small className="delivery-failure">另有 {hiddenFailures.length} 条异常</small>}</summary>
+        <div className="timeline">{commands.map(row)}</div>
+      </details>}
+    </>}
+    {(logCount > 0 || data.evidence) && <details className="art-log" open={live}>
+      <summary>执行记录与依据{logCount > 0 && <small>{logCount} 项</small>}
+        {failures.length > 0 && <small className="delivery-failure">{failures.length} 项异常</small>}
+      </summary>
+      {(featured || failures.length > 0) && <div className="timeline">
+        {featured && row(featured)}
+        {failures.map(row)}
+      </div>}
+      {progress.length > 0 && <details>
+        <summary>调查过程{reads.length > 1 && ` · 另有 ${reads.length - 1} 次文件读取`}<small>{progress.length} 项</small></summary>
+        <div className="timeline">{progress.map(row)}</div>
+      </details>}
+      {exchanges.length > 0 && <details>
+        <summary>黑板与咨询<small>{exchanges.length} 项</small></summary>
+        <div className="timeline">{exchanges.map(row)}</div>
+      </details>}
+      {data.evidence && <details><summary>旧版模拟证据</summary><pre>{data.evidence}</pre></details>}
     </details>}
-    {exchanges.length > 0 && <details>
-      <summary>黑板与咨询<small>{exchanges.length} 项</small></summary>
-      <div className="timeline">{exchanges.map(row)}</div>
-    </details>}
-    {data.evidence && <details><summary>旧版模拟证据</summary><pre>{data.evidence}</pre></details>}
   </div>
 }
 
-function FileChange({ runId, file, diff }: { runId: string; file: string; diff: string }) {
-  const [open, setOpen] = useState(false)
-  const image = raster.test(file) && !/^deleted file mode /m.test(diff)
-  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+export function Download({ text, name, children }: { text: string; name: string; children: ReactNode }) {
+  const [url, set] = useState('')
+  useEffect(() => {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+    set(url)
+    return () => URL.revokeObjectURL(url)
+  }, [text])
+  return <a href={url || undefined} download={name}>{children}</a>
+}
+
+function FileDiff({ file, diff, runId }: { file: string; runId: string; diff?: string }) {
+  const [open, toggle] = useState(false)
+  return <details onToggle={e => toggle(e.currentTarget.open)}>
     <summary><code>{file}</code></summary>
-    {open && (image ? <div className="report"><ReportImage runId={runId} file={file} alt=""/></div> :
-      <pre>{diff.split('\n').map((line, index) =>
-        <span key={index} className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : undefined}>{line}{'\n'}</span>
-      )}</pre>)}
+    {open && (raster.test(file) && !/^deleted file mode /m.test(diff ?? '') ? <div className="report"><ReportImage runId={runId} file={file} alt=""/></div> : diff ? <pre>{diff.split('\n').map((line, index) =>
+      <span key={index} className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : line.startsWith('@@') ? 'hunk' : undefined}>{line}{'\n'}</span>
+    )}</pre> : <p>无法对应到单文件差异，请核对完整补丁。</p>)}
   </details>
 }
 
-function CodeChanges({ changes, runId }: { changes: Revision; runId: string }) {
+export function CodeChanges({ changes, compact, inspect, runId }: { runId: string; changes: Revision; compact: boolean; inspect: boolean }) {
   const { base, tree, files, patch } = changes
-  const diffs = patch.split(/^(?=diff --git )/m)
+  // snapshot() runs name-only and binary diff with the same --no-renames ordering.
+  const diffs = useMemo(() => patch.split(/^(?=diff --git )/m), [patch])
+  const limit = compact ? 5 : 12
+  const rows = files.map((file, i) => <FileDiff key={file} file={file} runId={runId}
+    diff={diffs.length === files.length && diffs[i]?.startsWith('diff --git ') ? diffs[i] : undefined}/>)
   return <div className="delivery-code">
-    <h3>代码变更 · {files.length} 个文件</h3>
-    <small>初始源码 <code>{base.slice(0, 12)}</code> · 本版 <code>{tree.slice(0, 12)}</code></small>
+    <h3>{inspect ? '送审版本' : '代码变更'} · {files.length} 个文件</h3>
+    <small>初始源码 <code>{base.slice(0, 12)}</code> → 本版 <code>{tree.slice(0, 12)}</code></small>
     {files.length === 0 && <p>与初始源码相同。</p>}
-    {files.map((file, i) => <FileChange key={file} file={file} diff={diffs[i]} runId={runId}/>)}
-    {files.length > 0 && <a download={tree + '.patch'} href={'data:text/plain;charset=utf-8,' + encodeURIComponent(patch)}>下载完整补丁</a>}
+    {rows.slice(0, limit)}
+    {rows.length > limit && <details><summary>其余 {rows.length - limit} 个文件</summary>{rows.slice(limit)}</details>}
+    {patch && <Download text={patch} name={tree + '.patch'}>下载完整补丁</Download>}
   </div>
 }
 
-export function Report({ run, data, asked }: { run: RunSummary; data: ReportData; asked: boolean }) {
-  const content = useRef<HTMLDivElement>(null)
-  const [map, show] = useState<Topic>()
-  const live = run.status === 'running'
-  const title = asked ? '提问时的说明' : run.status !== 'succeeded' || run.nextStep ? '阶段说明' : run.assignment ? '调查回报' : run.parentRunId ? '复核意见' : run.revision && run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
-  const text = data.output || (run.status !== 'succeeded' && data.events.findLast(e => e.tool === 'note')?.result)
-  const subject = run.executor + ' · ' + title
-  const tree = useMemo(() => !live && text ? embeddedMap(text, subject) : undefined, [live, text, subject])
-  return <section className="delivery" key={run.id}>
-    <div className="mm-entry">
-      <h3>{title}</h3>
-      {!live && text && text.trim() && <button onClick={() => show(tree ?? reportMap(content.current!, text, subject))}>
-        <Network/>{tree ? '全屏思维导图' : '思维导图'}
-      </button>}
-    </div>
-    {map && <MindMapView root={map} runId={run.id} close={() => show(undefined)}/>}
-    {tree && text ? <>
-      <MindMapView root={tree} runId={run.id}/>
-      <details><summary>查看原文</summary><pre>{text}</pre></details>
-    </> : <div className="report" ref={content}>{text ? <Formatted text={text} runId={live ? undefined : run.id} files={data.changes?.files}/> : <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>}</div>}
-    {data.changes && <CodeChanges changes={data.changes} runId={run.id}/>}
-    {run.revision && run.access === 'develop' && !live && !data.events.some(e => e.tool === 'bash') && <p>本次没有命令记录。</p>}
-    {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
-    <details className="delivery-origin">
+export function Origin({ data, run }: { data: ReportData; run: RunSummary }) {
+  return <details className="delivery-origin">
       <summary>执行环境与私有会话</summary>
       <dl>
         <dt>执行者</dt><dd>{run.executor}</dd>
@@ -215,5 +235,4 @@ export function Report({ run, data, asked }: { run: RunSummary; data: ReportData
         <dt>Session</dt><dd>{data.available ? '私有文件已保存' : '会话文件暂不可用'}<br/>{run.sessionId}</dd>
       </dl>
     </details>
-  </section>
 }

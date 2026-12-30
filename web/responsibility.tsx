@@ -38,10 +38,12 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
       <small><UsersRound /> 持续参与</small>
       {participants.map(a => <span key={a.id}><Avatar id={a.id} size={23} />{a.name}</span>)}
     </div>}
-    {transfer?.note && <div className="handover-note">交接说明 · {transfer.note}</div>}
+    {transfer?.note && (transfer.note.length > 200
+      ? <details className="handover-note"><summary>交接说明</summary>{transfer.note}</details>
+      : <div className="handover-note">交接说明 · {transfer.note}</div>)}
     <Rounds task={task} />
     {editable && owner && !deleted && transfer && !pending && !live && <div className="line kickoff">
-      <small className="flex">{delivered ? '可复核下方成果，或再推进一轮。' : '启动前选择可协作的同事。需要你决定时会暂停。'}</small>
+      <small className="flex">{delivered ? '可复核本次成果，或再推进一轮。' : '启动前选择可协作的同事。需要你决定时会暂停。'}</small>
       <button className={delivered ? '' : 'primary'} onClick={() => advance(owner, transfer.id)}><Play />请{task.owner}推进</button>
     </div>}
     {editing && <TeamDialog desk={desk} task={task} refresh={refresh} takeback={editing === 'takeback'} close={() => edit(undefined)} />}

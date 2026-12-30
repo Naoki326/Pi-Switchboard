@@ -13,7 +13,7 @@ import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
 import { mountCapabilities } from './capabilities.ts'
 import { mountMail } from './mail.ts'
-import { mountBoard, sharedContext } from './board.ts'
+import { canReview, mountBoard, sharedContext } from './board.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { mountReportImages } from './report-image.ts'
 import { browse, projectRoot } from './project.ts'
@@ -403,19 +403,27 @@ app.post('/api/tasks/:id/project', (req, res) => {
   res.json({ projectId: id })
 })
 app.post('/api/tasks/:id/reject', (req, res) => {
-  const { runId, revision, reason } = req.body ?? {}
+  const { runId, revision, reason, requestId = null } = req.body ?? {}
   const taskId = Number(req.params.id)
   openTask(taskId)
   if (typeof reason !== 'string' || !reason.trim()) return res.status(400).send('请填写退回原因')
-  const now = new Date().toISOString()
-  transaction(() => {
-    const row = db.prepare(`UPDATE runs SET rejectedAt=? WHERE id=? AND taskId=? AND revision=? AND rejectedAt IS NULL
-      AND id IN (SELECT id FROM deliveries) RETURNING executor`).get(now, runId, taskId, revision)
-    if (!row) throw Error('请选择尚未退回的代码交付')
-    db.prepare(`INSERT INTO board(taskId,runId,kind,author,text,createdAt) VALUES (?,?,'decision','我',?,?)`)
-      .run(taskId, runId, `退回 ${row.executor} 的版本 ${revision}：${reason.trim()}`, now)
+  if (typeof revision !== 'string' || !revision || typeof runId !== 'string' ||
+      (requestId !== null && (typeof requestId !== 'string' || !requestId))) return res.status(400).send('请选择代码交付')
+  const rejectedAt = transaction(() => {
+    const row = db.prepare(`SELECT executor,rejectedAt FROM deliveries WHERE id=? AND taskId=?
+      AND revision=? AND agentId IS NOT NULL`).get(runId, taskId, revision)
+    if (!row) throw Error('请选择本任务的代码交付')
+    const text = `退回 ${row.executor} 的版本 ${revision}：${reason.trim()}`
+    if (requestId && row.rejectedAt && db.prepare(`SELECT 1 FROM board WHERE taskId=? AND requestId=?
+      AND runId=? AND kind='decision' AND text=?`).get(taskId, requestId, runId, text)) return row.rejectedAt
+    if (row.rejectedAt || !canReview(db, taskId)) throw Error('当前不能退回，请核对工作状态和代码版本')
+    const now = new Date().toISOString()
+    db.prepare('UPDATE runs SET rejectedAt=? WHERE id=?').run(now, runId)
+    db.prepare(`INSERT INTO board(taskId,runId,kind,author,text,createdAt,requestId) VALUES (?,?,'decision','我',?,?,?)`)
+      .run(taskId, runId, text, now, requestId)
+    return now
   })
-  res.json({ rejectedAt: now })
+  res.json({ rejectedAt })
 })
 app.post('/api/tasks/:id/accept', (req, res) => {
   const runId = req.body?.runId
@@ -496,7 +504,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   }
   if (question) {
     const original = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND
-      (id IN (SELECT id FROM deliveries) OR (revision IS NOT NULL AND status IN ('failed','stopped')))`).get(taskId, source)
+      agentId IS NOT NULL AND (id IN (SELECT id FROM deliveries) OR (revision IS NOT NULL AND status IN ('failed','stopped')))`).get(taskId, source)
     if (!original) throw Error('请选择本任务的原成果')
     prompt += '\n已有成果：' + original.output + '\n补充要求：' + question
   }
@@ -615,11 +623,37 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   const taskId = Number(req.params.id)
   const { requestId, agentId, question = null, collaborate = true, consultantIds } = req.body ?? {}
   if (typeof requestId !== 'string' || !requestId) return res.sendStatus(400)
-  const previous = db.prepare('SELECT id FROM runs WHERE taskId=? AND requestId=?').get(taskId, requestId)
-  if (previous) return res.json(previous)
+  const previous = db.prepare(`SELECT id,agentId,question,sourceRunId,json_extract(choice,'$.id') AS presetId
+    FROM runs WHERE taskId=? AND requestId=?`).get(taskId, requestId)
+  if (previous) {
+    if ((question !== null || previous.question !== null) && (previous.question !== question ||
+        previous.sourceRunId !== req.body.sourceRunId || previous.agentId !== agentId ||
+        (req.body.presetId != null && previous.presetId !== req.body.presetId))) {
+      return res.status(409).send('本次请求已经提交，补充内容或执行者不同')
+    }
+    return res.json({ id: previous.id })
+  }
   const task = openTask(taskId)
   if (question !== null && (typeof question !== 'string' || !question.trim())) {
     return res.status(400).send('请填写补充要求')
+  }
+  if (question !== null && !canReview(db, taskId)) return res.status(409).send('当前不能补充，请核对工作状态')
+  // An opinion is a direct follow-up, not authorization for autonomous owner execution.
+  const review = req.body.review
+  let prior: Revision | undefined
+  if (review !== undefined) {
+    const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
+    if (!review || !question || req.body.transferId != null || review.ownerChangeId !== (change?.id ?? null) ||
+        review.projectId !== task.projectId) return res.status(409).send('请重新核对负责人、项目和补充要求')
+    const source = db.prepare(`SELECT revision,access FROM deliveries WHERE id=? AND taskId=? AND agentId IS NOT NULL`)
+      .get(req.body.sourceRunId ?? null, taskId)
+    if (!source || source.revision !== review.revision) return res.status(409).send('请重新核对所读成果版本')
+    if (source.revision || source.access === 'develop') {
+      prior = revisionFor(req.body.sourceRunId)
+      if (!task.path || !prior || (source.revision && prior.tree !== source.revision)) {
+        return res.status(409).send('无法确认原代码树，未启动补充')
+      }
+    }
   }
   const transfer = req.body.transferId != null ? teams.read(taskId).teamChanges.find(c => c.id === req.body.transferId) : undefined
   const presetId = 'presetId' in req.body ? req.body.presetId : (transfer ? transfer.presetId : task.agentId === agentId ? task.presetId as string | null : null)
@@ -635,7 +669,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
     if (id === agent.id) throw Error('请选择可咨询的其他成员')
     return member(id)
   })
-  const job = schedule({ task, agent, consultants, collaborate, question, requestId, transferId: req.body.transferId,
+  const job = schedule({ task, agent, consultants, collaborate, question, requestId, prior, transferId: req.body.transferId,
     autonomous: req.body.transferId != null && req.body.autonomous !== false,
     source: question ? req.body.sourceRunId ?? null : null })
   void execute(job)

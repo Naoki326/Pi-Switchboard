@@ -60,7 +60,9 @@ test('成果插图、表格里的路径和图片链接读取各自的快照，�
   } finally { db.close() }
   for (const { run, width, png } of versions) {
     await page.goto(entry + '#desk/' + id + '/' + run)
-    const report = page.locator('.delivery .report').first()
+    await page.getByRole('button', { name: '打开阅览器' }).click()
+    const reader = page.getByRole('dialog', { name: '成果阅览器' })
+    const report = reader.locator('.art-body .report')
     await report.getByText('行走', { exact: true }).waitFor({ timeout: 5000 })
     const images = report.locator('img')
     assert.equal(await images.count(), 4)
@@ -75,7 +77,9 @@ test('成果插图、表格里的路径和图片链接读取各自的快照，�
     await preview.waitFor()
     await page.keyboard.press('Escape')
     await preview.waitFor({ state: 'hidden' })
-    const changes = page.locator('.delivery-code')
+    await page.keyboard.press('Escape')
+    await reader.waitFor({ state: 'hidden' })
+    const changes = page.locator('.art-site .delivery-code')
     await changes.locator('summary').getByText(file).click()
     await changes.locator('img').evaluate((img: HTMLImageElement) => img.decode())
     const get = (path: string) => fetch(app.url + '/api/runs/' + run + '/image?path=' + encodeURIComponent(path))

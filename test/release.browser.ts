@@ -130,7 +130,7 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
   await fresh.close()
   assert.equal(await note.inputValue(), '未发布的留言')
   await button('验收任务').waitFor()
-  await button('退回').waitFor()
+  await button('提出意见').waitFor()
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
   await page.getByLabel('切换执行记录').selectOption('latest')

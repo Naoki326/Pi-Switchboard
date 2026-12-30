@@ -267,8 +267,8 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
               </span>
               <span className="today-preview">
                 <Markdown allowedElements={['strong', 'em', 'code']} unwrapDisallowed skipHtml>
-                  {run.output.trim().split(/\n\s*\n/, 1)[0] ||
-                    task.board.findLast((e) => e.runId === run.id && e.kind === 'note')?.text ||
+                  {/^(?:[\[{]|```(?:json|artifact|mindmap))/i.test(run.output.trim()) ? '打开工作查看完整成果' : run.output.trim().split(/\n\s*\n/, 1)[0] ||
+                    task.board.findLast((e) => e.runId === run.id && e.kind === 'note' && e.agentId)?.text ||
                     '本次没有返回文字说明。'}
                 </Markdown>
               </span>

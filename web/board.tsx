@@ -1,9 +1,10 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
-  Check,
   CheckCheck,
   ChevronDown,
   CircleHelp,
@@ -19,7 +20,9 @@ import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { isReleaseCommand } from '../src/release-command.ts'
 import { api, Assignment, type Editor, initialAssignment, Modal } from './forms.tsx'
 import { releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
-import { Formatted, Report, useReport } from './history.tsx'
+import { Formatted, useReport } from './history.tsx'
+import { ReviewOpinion } from './ReviewOpinion.tsx'
+import { Report } from './Artifact.tsx'
 import type { Chat } from './mail.tsx'
 import { Responsibility } from './responsibility.tsx'
 import { Avatar } from './avatar.tsx'
@@ -43,7 +46,7 @@ import './board.css'
 
 type Context = { desk: Desk; refresh: () => Promise<void> }
 type Work = Context & { task: Task }
-type Intent = { action: 'accept' | 'reject' | 'more' | 'retry' | 'release'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
+type Intent = { action: 'accept' | 'more' | 'retry' | 'release'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
 const drafts = new Map<string, string>()
 function useDraft(key: string) {
   const [value, set] = useState(() => drafts.get(key) ?? '')
@@ -75,15 +78,21 @@ export function Board({
 }) {
   const [intent, show] = useState<Intent>()
   const [receipts, record] = useState<Record<string, Receipt>>({})
+  const [review, evaluateRun] = useState<RunSummary>()
+  const [materials, showMaterials] = useState(false)
   const blackboard = useRef<HTMLElement>(null)
   const [error, fail] = useState('')
   const [busy, setBusy] = useState(false)
   const project = desk.projects.find((p) => p.id === task.projectId)
   const { phase, description } = summarize(task)
   const [last] = task.runs
-  const run = runId ? task.runs.find((r) => r.id === runId) : (task.runs.find((r) => r.id === task.acceptedRunId) ?? last)
+  // Polling may insert a later run while the reader is open on the unversioned route.
+  const [pinned, pin] = useState<string>()
+  useEffect(() => { pin(undefined) }, [runId])
+  const version = runId ?? pinned
+  const run = version ? task.runs.find((r) => r.id === version) : (task.runs.find((r) => r.id === task.acceptedRunId) ?? last)
   const report = useReport(run)
-  if (runId && !run)
+  if (version && !run)
     return (
       <p className="notice">
         没有找到指定的调查记录。<a href={taskLink(task)}>返回这件工作</a>
@@ -96,6 +105,8 @@ export function Board({
   const delivery = run && deliveries(task).includes(run)
   const canReview = delivery && canAct && report.data
   const canRelease = delivery && !releaseBlock(run, receipts[run.id])
+  // A long brief must not precede a decision, an answer or the stop control.
+  const focused = !!(delivery || live || questions.length || task.acceptedAt)
   const related = task.consultations.filter(m => m.runId === run?.id ||
     task.reviews.some(r => r.parentRunId === run?.id && r.id === m.runId) || questions.some(e => e.runId === m.runId))
   const posts = changes(task).map((change) => ({ task, change }))
@@ -114,6 +125,64 @@ export function Board({
       setBusy(false)
     }
   }
+  const archive = (
+    <button className="archive-work" disabled={busy}
+      onClick={() => void send(`/tasks/${task.id}/archive`, { archived: !task.archivedAt })}>
+      {task.archivedAt ? <><ArchiveRestore />移出归档</> : <><Archive />归档工作</>}
+    </button>
+  )
+  const responsibility = <Responsibility {...props} advance={(agentId, transferId) => show({ action: 'advance', transferId, agentId })} />
+  const connections = run && <>
+    {run.question && (
+      <div className="connection">
+        {run.sourceRunId && (
+          <a href={taskLink(task, run.sourceRunId)}>
+            <CornerDownRight />
+            基于{attempt(task, run.sourceRunId)}成果
+          </a>
+        )}
+        {delivery
+          ? <details><summary>补充要求</summary><p>{run.question}</p></details> : <p>{run.question}</p>}
+      </div>
+    )}
+    {run.resumedFrom && <div className="connection">
+      <a href={taskLink(task, run.resumedFrom)}>收到{attempt(task, run.resumedFrom)}推进的反馈后自动继续</a>
+    </div>}
+    {reply && (
+      <div className="connection">
+        <a href={taskLink(task, reply.runId!)}>依据你的答复继续</a>
+        <p>{reply.answer}</p>
+      </div>
+    )}
+    {asked?.answer && !questions.includes(asked) && (
+      <div className="connection">
+        {asked.text}
+        <p>我答复：{asked.answer}</p>
+        {asked.continuationId && <a href={taskLink(task, asked.continuationId)}>查看答复后的执行</a>}
+      </div>
+    )}
+  </>
+  const correspondence = related.length > 0 && (
+    <details className="correspondence" open={!delivery || questions.length > 0}>
+      <summary>相关咨询 · {related.length} 封</summary>
+      {related.map((m) => (
+        <button key={m.id} onClick={() => openChat({ kind: 'thread', id: m.id })}>
+          <Mail />
+          {m.fromName} 向 {m.toName} 咨询 · {mailStatus[m.status]}
+          <span className="end">查看原信</span>
+        </button>
+      ))}
+    </details>
+  )
+  const author = run && <span className="run-author">
+    <strong className="cut">{run.executor}</strong>
+    {run.presetName && run.presetId !== 'base' && <small className="cut" title={run.presetName}>
+      <span>预设 · </span>{run.presetName}
+    </small>}
+  </span>
+  const reviewFirst = delivery && canAct
+  const prompts = questions.toSorted((a, b) => Number(!!a.answer) - Number(!!b.answer))
+    .map(q => <Question key={q.id} {...props} entry={q} live={!!live} answerFirst />)
   return (
     <article className="workspace">
       <div className="line switcher">
@@ -139,71 +208,46 @@ export function Board({
       </div>
       <div className="paper panel">
         <section>
-          <header className="brief">
-            <div className="line">
-              <span title={project?.path}>
-                {project?.name || '独立工作'}　/　#{task.id}
-              </span>
+          <header className={focused ? 'brief focused' : 'brief'}>
+            <div className="line work-meta">
+              <span className="cut" title={project?.path}>{project?.name || '独立工作'}</span>
+              <span>#{task.id}</span>
               {task.priority !== '普通' && <small>{task.priority}优先级</small>}
-              <span className="phase end" data-phase={phase}>
-                {phase}
-              </span>
+              <span className="phase" data-phase={phase}>{phase}</span>
+              {!task.acceptedAt && archive}
             </div>
             <h1>{task.goal}</h1>
             {task.workflowStatus && <a href={'#capabilities/workflows/' + task.id}>
               {task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试' : '查看工作流进度'}
             </a>}
-            {task.context && <p>{task.context}</p>}
-            <div className="line owner">
-              <span>
-                {task.creator} 提出于 {time(task.createdAt)}
-              </span>
-              <button
-                className="quiet end"
-                disabled={busy}
-                onClick={() => void send(`/tasks/${task.id}/archive`, { archived: !task.archivedAt })}
-              >
-                {task.archivedAt ? '移出归档' : '归档工作'}
+            {!focused && <>
+              {task.context && <p>{task.context}</p>}
+              <div className="line owner">{task.creator} 提出于 {time(task.createdAt)}</div>
+              {task.criteria && <div className="criteria"><CheckCheck /><span>验收要求</span><div>{task.criteria}</div></div>}
+              {responsibility}
+            </>}
+            <div className="line brief-links">
+              {focused && <button onClick={() => showMaterials(true)}>
+                <FileText />{task.context ? '背景与验收要求' : '目标与验收要求'}
+              </button>}
+              <button className="discussion-link" onClick={() => blackboard.current?.scrollIntoView()}>
+                讨论与决定 · {task.board.length}<ChevronDown />
               </button>
             </div>
-            {task.criteria && (
-              <div className="criteria">
-                <CheckCheck />
-                <span>验收要求</span>
-                <div>{task.criteria}</div>
-              </div>
-            )}
-            <Responsibility {...props} advance={(agentId, transferId) => show({ action: 'advance', transferId, agentId })} />
-            <button className="discussion-link" onClick={() => blackboard.current?.scrollIntoView()}>
-              共同讨论与决定 · {task.board.length}
-              <ChevronDown />
-            </button>
           </header>
           {error && <div role="alert">{error}</div>}
           {task.acceptedAt && (
             <div className="verdict line">
-              <CheckCheck />
-              已验收
-              {task.acceptedRunId && (
-                <a href={taskLink(task, task.acceptedRunId)}>{attempt(task, task.acceptedRunId)}成果</a>
-              )}
-              <small>{time(task.acceptedAt)}</small>
+              <div>
+                <div className="line"><CheckCheck />已验收
+                  {task.acceptedRunId && <a href={taskLink(task, task.acceptedRunId)}>{attempt(task, task.acceptedRunId)}成果</a>}
+                  <small>{time(task.acceptedAt)}</small>
+                </div>
+                <p>{task.archivedAt ? '已归档，可在' : '尚未归档，仍在'}「{project?.name || '独立工作'}」的{task.archivedAt ? '归档页' : '已验收分组'}。</p>
+              </div>
+              {archive}
             </div>
           )}
-          {related.length > 0 && (
-            <div className="correspondence">
-              {related.map((m) => (
-                <button key={m.id} onClick={() => openChat({ kind: 'thread', id: m.id })}>
-                  <Mail />
-                  {m.fromName} 向 {m.toName} 咨询 · {mailStatus[m.status]}
-                  <span className="end">查看原信</span>
-                </button>
-              ))}
-            </div>
-          )}
-          {questions.map((q) => (
-            <Question key={q.id} {...props} entry={q} live={!!live} />
-          ))}
           {live && (
             <div className="line progress">
               <strong className="flex">{description}</strong>
@@ -214,6 +258,9 @@ export function Board({
               </button>
             </div>
           )}
+          {!reviewFirst && prompts}
+          {focused && !delivery && responsibility}
+          {!delivery && correspondence}
           {canAct && !delivery && (!asked || !mayResume(task, run!)) && (
             <div className="setup">
               {!run && !task.ownerAgentId && (
@@ -238,17 +285,14 @@ export function Board({
                 {run.agentId && !run.agentDeleted ? (
                   <button
                     className="contact"
-                    title="独立对话，不携带工作内容"
+                    title={`${run.executor} · 独立对话，不携带工作内容`}
                     onClick={() => openChat({ kind: 'person', id: run.agentId! })}
                   >
                     <Avatar id={run.agentId} size={32} />
-                    <strong>{run.executor}</strong>
+                    {author}
                     <MessageSquare />
                   </button>
-                ) : (
-                  <strong>{run.executor}</strong>
-                )}
-                {run.presetName && run.presetId !== 'base' && <small>预设 · {run.presetName}</small>}
+                ) : author}
                 <span className={'pill ' + run.status}>
                   {!run.agentId ? '旧版样本' : runLabel(task, run)}
                 </span>
@@ -274,34 +318,8 @@ export function Board({
                   当前查看较早记录，查看最新进展 <ArrowRight />
                 </a>
               )}
-              {run.question && (
-                <div className="connection">
-                  {run.sourceRunId && (
-                    <a href={taskLink(task, run.sourceRunId)}>
-                      <CornerDownRight />
-                      基于{attempt(task, run.sourceRunId)}成果
-                    </a>
-                  )}
-                  <p>{run.question}</p>
-                </div>
-              )}
-              {run.resumedFrom && <div className="connection">
-                <a href={taskLink(task, run.resumedFrom)}>收到{attempt(task, run.resumedFrom)}推进的反馈后自动继续</a>
-              </div>}
-              {reply && (
-                <div className="connection">
-                  <a href={taskLink(task, reply.runId!)}>依据你的答复继续</a>
-                  <p>{reply.answer}</p>
-                </div>
-              )}
-              {asked?.answer && !questions.includes(asked) && (
-                <div className="connection">
-                  {asked.text}
-                  <p>我答复：{asked.answer}</p>
-                  {asked.continuationId && <a href={taskLink(task, asked.continuationId)}>查看答复后的执行</a>}
-                </div>
-              )}
-              {(!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
+              {!delivery && connections}
+              {!delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
               {run.error && <div role="alert">{run.error}</div>}
               {run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
               <ReleaseStatus run={run} receipt={receipts[run.id]} />
@@ -310,10 +328,20 @@ export function Board({
                   报告加载失败，请重新获取执行记录。<button onClick={report.reload}>重新加载</button>
                 </div>
               ) : report.data ? (
-                <Report key={run.id} run={run} data={report.data} asked={!!asked} />
+                <Report key={run.id} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
+                  onAccept={delivery && canAct && !run.rejectedAt ? () => show({ action: 'accept', run }) : undefined}
+                  onRead={open => {
+                    if (!runId && (open || run.id === (task.acceptedRunId ?? last?.id))) pin(open ? run.id : undefined)
+                  }}
+                  onReview={delivery && !task.acceptedAt ? target => {
+                    if (!runId) pin(run.id)
+                    evaluateRun(target)
+                  } : undefined} />
               ) : (
                 <small>正在读取本次调查…</small>
               )}
+              {delivery && connections}
+              {delivery && <Reviews task={task} run={run} />}
               {!delivery && run.revision && canAct && ['stopped','failed'].includes(run.status) &&
                 <button onClick={() => show({ action: 'more', run })}>基于此版继续</button>}
               {(canReview || canRelease) && (
@@ -324,20 +352,14 @@ export function Board({
                   {canRelease && <button className="release-action" onClick={() => show({ action: 'release', run })}>
                     <Rocket />{run.release?.status === 'succeeded' ? '再次上线此版本' : run.release ? '重试上线此版本' : '上线此版本'}
                   </button>}
-                  {canReview && <>
-                    <button onClick={() => show({ action: 'more', run })}>要求补充</button>
-                    {!run.rejectedAt && <>
-                      {run.revision && <button onClick={() => show({ action: 'reject', run })}>退回</button>}
-                      <button className="primary" onClick={() => show({ action: 'accept', run })}>
-                        <Check />
-                        验收任务
-                      </button>
-                    </>}
-                  </>}
+                  {canReview && <button onClick={() => show({ action: 'more', run })}>要求补充</button>}
                 </footer>
               )}
             </section>
           )}
+          {reviewFirst && prompts}
+          {delivery && responsibility}
+          {delivery && correspondence}
           {canAct && !project && (
             <div className="link-project line">
               <small>需要查文件？关联后，这件工作和黑板会移入项目。</small>
@@ -378,6 +400,15 @@ export function Board({
           <Stream entries={posts} openChat={openChat} />
         </section>
       </div>
+      {materials && <Modal title="工作目标与验收要求" close={() => showMaterials(false)}>
+        <div className="brief-materials">
+          <h3>{task.goal}</h3>
+          <small>{task.creator} 提出于 {time(task.createdAt)}</small>
+          <h3>验收要求</h3><p>{task.criteria || '未填写'}</p>
+          {task.context && <><h3>工作背景</h3><p>{task.context}</p></>}
+        </div>
+      </Modal>}
+      {review && <ReviewOpinion {...props} run={review} close={() => evaluateRun(undefined)} />}
       {intent && <Action {...props} intent={intent} close={() => show(undefined)}
         receipt={'run' in intent ? receipts[intent.run.id] : undefined}
         released={(id, receipt) => record(all => ({ ...all, [id]: receipt }))} />}
@@ -404,7 +435,9 @@ function Review({ review }: { review: RunSummary }) {
   </details>
 }
 
-export function Question({ entry, task, refresh, desk, live }: Work & { entry: BoardEntry; live: boolean }) {
+export function Question({ entry, task, refresh, desk, live, answerFirst }: Work & {
+  entry: BoardEntry; live: boolean; answerFirst?: boolean
+}) {
   const [text, write] = useDraft('answer:' + entry.id)
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
@@ -431,18 +464,17 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
       setBusy(false)
     }
   }
+  const references = <>
+    {basis && <blockquote><Formatted text={basis.text} /></blockquote>}
+    <Reviews task={task} run={source} />
+  </>
   return (
     <section className="question">
       <h2 className="line">
         <CircleHelp />
         {entry.author} {entry.answer ? '已收到答复，尚未继续' : '等你答复'}
       </h2>
-      {basis && (
-        <blockquote>
-          <Formatted text={basis.text} />
-        </blockquote>
-      )}
-      <Reviews task={task} run={source} />
+      {!answerFirst && references}
       <p>{entry.text}</p>
       {entry.answer ? (
         <p>你的答复：{entry.answer}</p>
@@ -480,6 +512,7 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
           {entry.answer ? '按答复继续' : '答复并继续'}
         </button>}
       </div>
+      {answerFirst && references}
       {expanded &&
         (report.data ? (
           <Report run={source} data={report.data} asked />
@@ -507,13 +540,13 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const [error, fail] = useState('')
   const request = useRef('')
   const accept = intent.action === 'accept'
-  const reject = intent.action === 'reject'
   const more = intent.action === 'more'
+  const unavailable = more && (!!task.acceptedAt || !!activeRuns(task).length || waiting(task).some(q => !q.answer))
   const release = intent.action === 'release' || (more && isReleaseCommand(question)) ? intent.run : undefined
   const target = release && task.runs.find(r => r.id === release.id && r.revision === release.revision)
   const blocked = target ? releaseBlock(target, receipt) : '此版本不可上线，请重新查看成果。'
   const disabled = release ? !!blocked :
-    (!accept && !reject && !desk.agents.some(a => a.id === assignment.agentId)) || ((more || reject) && !question.trim())
+    unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
   async function submit() {
     if (busy || disabled) return
     setBusy(true)
@@ -528,9 +561,8 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         released(release.id, { releaseId, previous: target?.release?.id })
         if (more) ask('')
         void refresh()
-      } else if (accept || reject) {
-        await api(`/tasks/${task.id}/${intent.action}`, { runId: run!.id, revision: run!.revision, reason: question })
-        if (reject) ask('')
+      } else if (accept) {
+        await api(`/tasks/${task.id}/accept`, { runId: run!.id, revision: run!.revision })
         await refresh()
       } else {
         request.current ||= crypto.randomUUID()
@@ -552,7 +584,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
     }
   }
   return (
-    <Modal title={release ? '上线此版本' : accept ? '验收任务' : reject ? '退回成果' : more ? '要求补充' : advance ? '由负责人推进' : '安排工作'} close={busy ? () => {} : close}>
+    <Modal title={release ? '上线此版本' : accept ? '验收任务' : more ? '要求补充' : advance ? '由负责人推进' : '安排工作'} close={busy ? () => {} : close}>
       <form
         className="action"
         onChange={() => {
@@ -567,14 +599,16 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         {run && intent.action !== 'release' && (
           <div className="notice">
             {attempt(task, run.id)}
-            {more || accept || reject ? '成果' : '执行'} · {run.executor} · {time(run.startedAt)}
+            {more || accept ? '成果' : '执行'} · {run.executor} · {time(run.startedAt)}
             {run.revision && <p>代码版本 <code>{run.revision}</code></p>}
           </div>
         )}
-        {reject ? <label>退回原因<textarea required data-initial-focus value={question} onChange={e => ask(e.target.value)} />
-          <small>记录到黑板，不启动模型。之后可基于此版本要求补充。</small></label> : accept ? (
+        {accept ? (
           <>
-            <p>验收要求：{task.criteria || '未填写'}</p>
+            <div className="brief-materials">
+              <h3>验收要求</h3><p>{task.criteria || '未填写'}</p>
+              {task.context && <details><summary>工作背景</summary><p>{task.context}</p></details>}
+            </div>
             <p>以这次成果结束工作？验收后保留全部记录，不再委派。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
           </>
         ) : (
@@ -609,8 +643,9 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
           <button type="button" disabled={busy} onClick={close}>
             取消
           </button>
+          {unavailable && <small>工作状态已变化，请返回核对。</small>}
           <button className="primary" disabled={busy || disabled}>
-            {release ? busy ? '正在提交上线请求…' : '确认上线' : accept ? '确认验收' : reject ? '确认退回' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
+            {release ? busy ? '正在提交上线请求…' : '确认上线' : accept ? '确认验收' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
           </button>
         </footer>
       </form>

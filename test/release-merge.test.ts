@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { prepareMerge } from '../src/release-merge.ts'
@@ -155,6 +156,27 @@ test('拒绝同段、二进制、新增和删除冲突，不写入宿主或暂�
   assert.equal(text('a'), 'local')
   assert.ok(!fs.existsSync(join(project, 'b')))
   assert.deepEqual(fs.readdirSync(stage), [])
+})
+
+test('宿主复核过的合并结果只适用于指定交付、文件和当前内容，不改原始交付', async t => {
+  const { dir, write, revision, stage, text, prepare } = fixture(t)
+  const rev = revision({ a: 'old' }, { a: 'delivery' })
+  write({ a: 'local' })
+  await assert.rejects(prepare(rev), /合并冲突/)
+  const key = createHash('sha256').update('a\0local').digest('hex')
+  const folder = join(dir, 'resolutions', rev.base, rev.tree)
+  fs.mkdirSync(folder, { recursive: true })
+  fs.writeFileSync(join(folder, key), 'local + delivery')
+  await assert.rejects(prepare(revision({ a: 'old' }, { a: 'other' })), /合并冲突/)
+  write({ a: 'local edited' })
+  await assert.rejects(prepare(rev), /合并冲突/)
+  write({ a: 'local' })
+  const plan = await prepare(rev)
+  assert.equal(text('a', stage), 'local + delivery')
+  await plan.apply()
+  assert.equal(text('a'), 'local + delivery')
+  await plan.rollback()
+  assert.equal(text('a'), 'local')
 })
 
 test('apply 复查完整预检快照，包括新增、删除和未参与合并的文件', async t => {

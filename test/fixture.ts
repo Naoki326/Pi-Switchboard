@@ -42,9 +42,9 @@ export async function waitRun(app: Awaited<ReturnType<typeof serve>>, id: string
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-')), options?: { unknownTool: boolean }) {
+export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-')), options?: { unknownTool?: boolean; preload?: URL }) {
   const lab = await simulator(dir, options?.unknownTool)
-  const app = await serve(dir, lab.agentDir, true).catch(async error => {
+  const app = await serve(dir, lab.agentDir, true, false, undefined, options?.preload).catch(async error => {
     await lab.close()
     throw error
   })
@@ -53,10 +53,10 @@ export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-
   }}
 }
 
-export async function serve(dir: string, agentDir: string, lab = false, practice = false, proxy?: string) {
+export async function serve(dir: string, agentDir: string, lab = false, practice = false, proxy?: string, preload?: URL) {
   const proc = fork(new URL('../src/server.ts', import.meta.url), {
     env: { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, SWITCHBOARD_PRACTICE: practice ? '1' : '', SWITCHBOARD_LAB: lab ? '1' : '', PI_CODING_AGENT_DIR: agentDir, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: dir, TMP: dir,
-      HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: '0', SWITCHBOARD_DIR: dir }, execArgv: [],
+      HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: '0', SWITCHBOARD_DIR: dir }, execArgv: preload ? ['--import', preload.href] : [],
   })
   const exit = once(proc, 'exit')
   const url = await Promise.race([

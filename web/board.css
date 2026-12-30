@@ -72,10 +72,6 @@
 .owner b {
   color: var(--ink);
 }
-.owner button.quiet {
-  padding: 4px 0;
-  font-size: 12px;
-}
 .criteria {
   margin-top: 17px;
   padding: 13px 0 0;
@@ -99,7 +95,7 @@
   margin-top: 3px;
   color: var(--green);
 }
-.discussion-link,
+.brief-links button,
 .contact {
   font-size: 13px;
   color: var(--blue);
@@ -107,9 +103,44 @@
   padding: 0;
   background: none;
 }
-.discussion-link {
-  margin-top: 14px;
+.work-meta .cut { min-width: 0; flex: 0 1 auto; }
+.work-meta > :not(.cut) { flex: none; }
+.work-meta { flex-wrap: nowrap; }
+.archive-work {
+  margin-left: auto;
+  font-size: 14px;
+  color: var(--body);
+  font-weight: 600;
+  min-height: 42px;
 }
+.brief.focused h1 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 8px 0 2px;
+}
+.brief .brief-links { gap: 0 24px; }
+.brief-links button { min-height: 44px; font-size: 14px; font-weight: 550; }
+.brief-links .discussion-link { color: var(--muted); }
+.brief-materials { color: var(--body); line-height: 1.8; }
+.brief-materials :is(h3,p) { white-space: pre-wrap; }
+.brief-materials h3 { color: var(--ink); margin-bottom: 6px; }
+.brief-materials h3:not(:first-child) { margin-top: 18px; }
+.brief-materials summary { padding-block: 9px; color: var(--blue); }
+dialog:has(.brief-materials) > header {
+  position: sticky;
+  top: -1px;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: 0 -24px var(--surface);
+}
+.brief.focused ~ .reading { margin-top: 8px; padding-top: 16px; }
+.brief.focused ~ .reading .runhead { margin-bottom: 12px; }
+.verdict + .reading { border-top: 0; }
+.verdict p { color: var(--body); margin-top: 4px; font-size: 14px; }
+.verdict .archive-work { color: var(--green); border-color: currentColor; }
+.verdict > div { flex: 1 1 20em; }
 .contact {
   text-align: left;
   color: var(--ink);
@@ -162,6 +193,8 @@
   margin: 7px 0 17px;
   color: var(--muted);
 }
+.correspondence summary { font-size: 14px; color: var(--muted); }
+.correspondence[open] summary { margin-bottom: 8px; }
 .correspondence button {
   display: flex;
   gap: 8px;
@@ -249,9 +282,14 @@
 .runhead {
   margin-bottom: 18px;
 }
-.runhead strong {
-  font-size: 16px;
+.run-author {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
 }
+.run-author strong { font-size: 16px; }
+.run-author small { font-weight: 400; }
 .pill {
   font-size: 13px;
   color: var(--muted);
@@ -285,6 +323,7 @@
   display: block;
   margin-bottom: 15px;
 }
+.report-pictures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px,100%),1fr)); gap: 10px; }
 .release-status,
 .release-notice {
   padding: 14px 16px;
@@ -512,14 +551,11 @@
   .question {
     padding: 14px;
   }
-  .judgment small {
-    flex-basis: 100%;
-  }
 }
 @media (max-width: 760px) {
   .switcher {
     font-size: 13px;
-    padding: 14px 0;
+    padding: 11px 0;
   }
   .switcher .cut {
     display: none;
@@ -530,12 +566,6 @@
   .brief h1 {
     font-size: 22px;
     margin: 10px 0;
-  }
-  .brief .owner {
-    gap: 5px 9px;
-  }
-  .brief .owner span {
-    font-size: 11px;
   }
   .criteria {
     margin-top: 8px;
@@ -589,11 +619,16 @@
   .reading {
     padding-top: 14px;
   }
-  .runhead {
-    gap: 7px;
-  }
+  .runhead { gap: 6px; flex-wrap: nowrap; }
+  .runhead .contact { flex-shrink: 1; gap: 4px; min-height: 40px; }
+  .runhead .pill { flex: none; }
+  .run-author { display: grid; grid-template-columns: minmax(0,1fr); gap: 0; line-height: 1.35; }
+  .run-author small span { display: none; }
+
   .runhead select {
-    max-width: 50%;
+    min-height: 40px;
+    max-width: 43%;
+    min-width: 7.5em;
     padding-inline: 5px;
   }
   .judgment {
@@ -606,7 +641,29 @@
     flex-basis: 100%;
     min-height: 44px;
   }
+  .workspace .paper { padding-top: 12px; }
+  .brief .work-meta { gap: 6px; }
+  .archive-work { min-height: 44px; padding: 7px 9px; gap: 4px; }
+  .brief.focused h1 { font-size: 21px; line-height: 1.36; }
+  .brief .brief-links { justify-content: space-between; gap: 4px; }
+  .brief-links button { gap: 4px; font-size: 13px; }
+  .brief.focused ~ .reading { margin-top: 4px; padding-top: 10px; }
+  .brief.focused ~ .reading .runhead { margin-bottom: 8px; }
+
+  .verdict { padding: 12px; gap: 8px; margin-top: 6px; }
+  .verdict .archive-work { margin-left: 0; }
   .composer textarea {
     min-height: 72px;
   }
+}
+
+@media (max-width: 370px) {
+  .runhead .contact svg.lucide, .discussion-link svg { display: none; }
+  .runhead .contact { justify-content: start; }
+  .brief .work-meta { gap: 4px; }
+  .work-meta .phase { padding-inline: 7px; }
+  .work-meta .archive-work { padding-inline: 6px; }
+  .brief.focused ~ .reading { padding-top: 6px; }
+  .brief.focused h1 { font-size: 20px; margin-top: 5px; }
+  .brief.focused ~ .reading .runhead { margin-bottom: 4px; }
 }

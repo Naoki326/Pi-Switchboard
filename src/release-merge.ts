@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Revision } from './model.ts'
@@ -163,6 +164,15 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
     }
   }
 
+  // Host-reviewed integrations live outside the checkout and worker sandbox.
+  // Bind to both trees, file path and exact local bytes (absent != empty).
+  // A later edit must go through normal merge/conflict detection again.
+  function reviewed(name: string, local?: File) {
+    const key = createHash('sha256').update(name)
+    if (local) key.update('\0').update(local.data)
+    return read(dir, `resolutions/${ancestor || revision.base}/${revision.tree}/${key.digest('hex')}`)?.data
+  }
+
   const original = await snapshot()
   const merged = new Map(original)
   const changes: Change[] = []
@@ -178,13 +188,14 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
         throw Error(`删除冲突：${name}`)
       }
     } else {
-      let data = theirs
+      const resolved = reviewed(name, before)
+      let data = resolved ?? theirs
       let mode = windows ? 0o666 : newMode === '100755' ? 0o755 : 0o644
       if (!before) {
         if (base) throw Error(`删除冲突：${name}`)
       } else {
-        if (!base && !before.data.equals(theirs)) throw Error(`新增冲突：${name}`)
-        if (base && !before.data.equals(base) && !before.data.equals(theirs)) {
+        if (!resolved && !base && !before.data.equals(theirs)) throw Error(`新增冲突：${name}`)
+        if (!resolved && base && !before.data.equals(base) && !before.data.equals(theirs)) {
           data = base.equals(theirs) ? before.data : await mergeText(name, before.data, base, theirs)
         }
         if (windows || oldMode === newMode || !base) mode = before.mode

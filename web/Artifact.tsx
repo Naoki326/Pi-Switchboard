@@ -1,0 +1,272 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { BookOpen, Check, Maximize, MessageSquarePlus, Minimize, Network, X } from 'lucide-react'
+import type { RunSummary, Task } from '../src/model.ts'
+import { attempt, deliveries, runLabel, time } from './work.ts'
+import { CodeChanges, Download, Evidence, Formatted, Origin, useReport, type ReportData } from './history.tsx'
+import { clip, passage, readArtifact, resultStyle, type Artifact, type Excerpt, type TeamProposal } from './artifact.ts'
+import { ArtifactVisual } from './ArtifactVisual.tsx'
+import { MindMapView } from './MindMapView.tsx'
+import { embeddedMap, reportMap, type Topic } from './mindmap.ts'
+import { raster, ReportImage } from './ReportImages.tsx'
+import './artifact.css'
+
+type Source = { run: RunSummary; data: ReportData }
+type Context = {
+  task?: Task
+  onRead?: (open: boolean) => void
+  onReview?: (run: RunSummary) => void
+}
+type Destination = 'top' | 'changes' | 'evidence' | 'body' | 'raw' | number
+
+function Profiles({ proposal, compact }: { proposal: TeamProposal; compact: boolean }) {
+  return <div className="art-team">
+    {proposal.members.slice(0, compact ? 4 : undefined).map((person, i) =>
+      <section key={i} data-target={'person' + i}>
+        <h3><span>{String(i + 1).padStart(2, '0')}</span>{compact ? clip(person.name, 48) : person.name}</h3>
+        <p>{compact ? clip(person.role, 80) : person.role}</p>
+        <p><b>首项任务</b>{compact ? clip(person.firstAssignment, 120) : person.firstAssignment}</p>
+        {!compact && <details><summary>工作说明</summary><p>{person.instructions}</p></details>}
+      </section>)}
+    {compact && proposal.members.length > 4 && <small>另有 {proposal.members.length - 4} 位成员，打开阅览器查看全部分工。</small>}
+    <section data-target="coordination"><h3>协作方式</h3><p>{compact ? clip(proposal.coordination) : proposal.coordination}</p></section>
+  </div>
+}
+
+function Passage({ item, previous, compact }: { item: Excerpt; previous?: Excerpt; compact: boolean }) {
+  const { cells, text } = item
+  if (!cells) return <span>{passage(text, compact ? 148 : 320)}</span>
+  const header = previous?.cells?.columns !== cells.columns || previous.label !== item.label
+  const gridTemplateColumns = cells.columns.map(c => `minmax(0,${Math.max(3, c.length)}fr)`).join(' ')
+  return <span className="art-cells" style={{ gridTemplateColumns }}>
+    {header && cells.columns.map((column, i) => <span className="art-field" key={i}>{column}</span>)}
+    {cells.values.map((value, i) => <span key={i} className={resultStyle(value)}>{value}</span>)}
+  </span>
+}
+
+function Summary({ artifact, text, run, compact, go, files }: {
+  files?: string[]
+  artifact: Artifact; text: string; run: RunSummary; compact: boolean; go: (where: Destination, trigger: HTMLButtonElement) => void
+}) {
+  const live = run.status === 'running'
+  const tree = useMemo(() => artifact.kind === 'map' ? embeddedMap(text, '思维导图') : undefined, [artifact.kind, text])
+  if (!text.trim()) return <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>
+  if (artifact.kind === 'team') return <Profiles proposal={artifact.proposal} compact={compact}/>
+  if (artifact.kind === 'visual') return <ArtifactVisual visual={artifact.visual}/>
+  if (tree) return compact ? <p className="art-lead">{clip(tree.name)} · {tree.children.length} 个主分支</p> : <MindMapView root={tree} runId={run.id}/>
+  if (artifact.kind === 'markdown') {
+    if (artifact.short) return <div className="report"><Formatted text={text} runId={live ? undefined : run.id} files={files}/></div>
+    if (artifact.excerpts.length) return <div className="art-excerpts report">
+      {artifact.excerpts.map((item, i, all) => <button key={item.line} disabled={live}
+        aria-label={item.cells ? `${item.label} · ${item.text} · 原文 L${item.line}` : undefined}
+        className={all[i - 1]?.label === item.label ? 'art-follow' : undefined} onClick={e => go(item.line, e.currentTarget)}>
+        <span>{item.label}</span><Passage item={item} previous={all[i - 1]} compact={compact}/>
+        <small><span>原文 </span>L{item.line}</small>
+      </button>)}
+    </div>
+  }
+  return <pre className="art-plain">{clip(text, compact ? 240 : 600)}</pre>
+}
+
+function useSource({ data, run }: Source) {
+  const text = data.output || (run.status !== 'succeeded' && data.events.findLast(e => e.tool === 'note')?.result) || ''
+  const artifact = useMemo(() => readArtifact(text), [text])
+  return { text, artifact }
+}
+function Records({ run, data, compact }: Source & { compact: boolean }) {
+  const live = run.status === 'running'
+  return <>
+    {data.changes && <div data-target="changes"><CodeChanges runId={run.id} changes={data.changes} compact={compact} inspect={run.access === 'inspect'}/></div>}
+    <div data-target="evidence">
+      {!live && run.access === 'develop' && !data.events.some(e => e.tool === 'bash') && <p className="art-note">本次没有命令记录。</p>}
+      {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
+      <Origin data={data} run={run}/>
+    </div>
+  </>
+}
+
+function OpinionButton({ onClick }: { onClick: () => void }) {
+  return <button className="primary" onClick={onClick}><MessageSquarePlus/>提出意见</button>
+}
+
+export function Report({ run, data, asked, task, onReview, onRead, onAccept }: Source & Context & { asked: boolean; onAccept?: () => void }) {
+  const [start, setStart] = useState<Destination>()
+  function open(target: Destination, trigger: HTMLButtonElement) {
+    // Touch and Safari don't always focus the button before showModal().
+    trigger.focus({ preventScroll: true })
+    onRead?.(true)
+    setStart(target)
+  }
+  const { artifact, text } = useSource({ run, data })
+  const live = run.status === 'running'
+  const title = asked ? '提问时的说明' : run.status !== 'succeeded' || run.nextStep ? '阶段说明' : run.assignment ? '调查回报' : run.parentRunId ? '复核意见' : run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
+  return <section className="delivery art-site">
+    <div className="art-entry" data-review={!!onAccept}>
+      <h3>{artifact.kind === 'team' ? `团队分工 · ${artifact.proposal.members.length} 人` : title}</h3>
+      {!live && <div className="line">
+        <button className={onReview ? undefined : 'primary'} onClick={e => open('top', e.currentTarget)}><BookOpen/>打开阅览器</button>
+        {onReview && <OpinionButton onClick={() => onReview(run)}/>}
+        {onAccept && <button className="art-accept" onClick={onAccept}><Check/>验收任务</button>}
+      </div>}
+    </div>
+    <Summary artifact={artifact} text={text} run={run} compact go={open} files={data.changes?.files}/>
+    {artifact.kind === 'markdown' && !artifact.short && data.changes && <div className="report report-pictures">
+      {data.changes.files.filter(file => raster.test(file) && text.includes(file))
+        .sort((a,b) => text.indexOf(a) - text.indexOf(b))
+        .map(file => <ReportImage key={file} file={file} runId={run.id} alt=""/>)}
+    </div>}
+    {text && !live && <div className="art-links">
+      {artifact.kind === 'markdown' && !artifact.short && <button onClick={e => open('body', e.currentTarget)}>阅读全文</button>}
+      <button onClick={e => open('raw', e.currentTarget)}>查看原文</button>
+      <Download text={text} name={run.id + '.txt'}>下载原文</Download>
+    </div>}
+    <Records run={run} data={data} compact/>
+    {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} close={() => { setStart(undefined); onRead?.(false) }}/>}
+  </section>
+}
+
+function Reader({ run, data, title, start, task, onReview, close }: Source & Context & {
+  title: string; start: Destination; close: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [full, expand] = useState(false)
+  const [selected, select] = useState(run.id)
+  const [against, compare] = useState('')
+  const versions = task ? deliveries(task) : []
+  const primary = versions.find(v => v.id === selected) ?? run
+  const other = versions.find(v => v.id === against && v.id !== primary.id)
+  const current = useReport(primary.id === run.id ? undefined : primary)
+  const previous = useReport(other?.id === run.id ? undefined : other)
+  const mainData = primary.id === run.id ? data : current.data
+  const otherData = other?.id === run.id ? data : previous.data
+  const options = (list: RunSummary[]) => list.map(v => <option key={v.id} value={v.id}>
+    {attempt(task!, v.id)} · {v.executor}{v.revision && ` · ${v.revision.slice(0, 8)}`}{v.rejectedAt ? ' · 已退回' : ''}
+  </option>)
+  useLayoutEffect(() => {
+    const node = dialog.current!, y = window.scrollY, route = location.hash
+    const focus = document.activeElement
+    node.showModal()
+    return () => {
+      node.close()
+      if (route === location.hash && focus instanceof HTMLElement && focus.isConnected) {
+        focus.focus({ preventScroll: true })
+        window.scrollTo(0, y)
+      }
+    }
+  }, [])
+  return createPortal(<dialog aria-label="成果阅览器" className={'art-reader delivery' + (full ? ' art-full' : '')} ref={dialog}
+    onCancel={e => { if (e.target === e.currentTarget) { e.preventDefault(); close() } }}>
+    <div className="art-toolbar">
+      <strong>{task ? `#${task.id} · 成果阅览` : title}</strong>
+      {versions.length > 1 && <div className="art-versions">
+        <select value={primary.id} aria-label="正在阅读的版本" onChange={e => { select(e.target.value); compare('') }}>{options(versions)}</select>
+        <select value={other?.id ?? ''} aria-label="对照版本" onChange={e => compare(e.target.value)}>
+          <option value="">对照版本…</option>{options(versions.filter(v => v.id !== primary.id))}
+        </select>
+      </div>}
+      <button className="quiet" aria-label={full ? '退出全屏' : '全屏阅读'} title={full ? '退出全屏' : '全屏阅读'} onClick={() => expand(!full)}>{full ? <Minimize/> : <Maximize/>}</button>
+      <button className="quiet" aria-label="关闭阅览器" onClick={close}><X/></button>
+    </div>
+    <div className={'art-pages' + (other ? ' art-compare' : '')}>
+      {mainData ? <ReadingPage key={primary.id} task={task} run={primary} data={mainData} start={primary.id === run.id ? start : 'top'} compare={!!other}/>
+        : <Loading {...current}/>}
+      {other && (otherData ? <ReadingPage key={other.id} task={task} run={other} data={otherData} start="top" compare secondary/>
+        : <Loading {...previous}/>)}
+    </div>
+    {task && onReview && mainData && primary.id === selected && versions.includes(primary) && <div className="art-actions">
+      <small>正在阅读 · {attempt(task, primary.id)} · {primary.executor}</small>
+      <OpinionButton onClick={() => onReview(primary)}/>
+    </div>}
+  </dialog>, document.body)
+}
+
+function Loading({ error, reload }: ReturnType<typeof useReport>) {
+  return <div className="art-loading">{error ? <p role="alert">报告加载失败。<button onClick={reload}>重新加载</button></p> : '正在读取成果…'}</div>
+}
+
+export function ReadingPage({ run, data, task, start, compare, secondary }: Source & {
+  task?: Task; start: Destination; compare: boolean; secondary?: boolean
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const raw = useRef<HTMLDetailsElement>(null)
+  const [map, show] = useState<Topic>()
+  const { artifact, text } = useSource({ run, data })
+  const long = artifact.kind === 'markdown' && !artifact.short
+  const subject = task?.goal ?? run.executor
+  const label = secondary ? '对照' : '正在阅读'
+  const collaborators = task?.reviews.filter(r => r.parentRunId === run.id || (run.resumedFrom && r.parentRunId === run.resumedFrom)) ?? []
+  const navigate = (target: Destination | string) => {
+    if (target === 'raw' && raw.current) raw.current.open = true
+    const selector = typeof target === 'number' ? `[data-source-line="${target}"]` : `[data-target="${target}"]`
+    const element = root.current?.querySelector<HTMLElement>(selector)
+    if (!element) return
+    root.current?.querySelector('[data-located]')?.removeAttribute('data-located')
+    if (typeof target === 'number') element.setAttribute('data-located', '')
+    element.scrollIntoView({ block: 'start', inline: 'nearest' })
+  }
+  useLayoutEffect(() => {
+    // Wait for the parent dialog to enter the top layer before locating a passage.
+    if (start === 'top') return
+    const frame = requestAnimationFrame(() => navigate(start))
+    return () => cancelAnimationFrame(frame)
+  }, [start])
+  function openMap() {
+    const region = content.current!
+    const body = region.querySelector<HTMLElement>(':scope > .report') ?? region
+    show(embeddedMap(text, subject) ?? reportMap(body, text, subject))
+  }
+  const links: { title: string; key: string | number; nested?: boolean }[] = [{ title: '提要', key: 'top' }]
+  if (artifact.kind === 'team') {
+    artifact.proposal.members.forEach((p, i) => links.push({ title: p.name, key: 'person' + i }))
+    links.push({ title: '协作方式', key: 'coordination' })
+  }
+  if (data.changes) links.push({ title: run.access === 'inspect' ? '送审版本' : '代码变更', key: 'changes' })
+  links.push({ title: data.events.length || data.evidence ? '核对依据' : '执行环境', key: 'evidence' })
+  if (collaborators.length) links.push({ title: '分工与复核', key: 'team' })
+  if (long) {
+    links.push({ title: '完整正文', key: 'body' })
+    artifact.headings.forEach(h => links.push({ title: h.title, key: h.line, nested: h.depth > 2 }))
+  }
+  if (text) links.push({ title: '查看原文', key: 'raw' })
+  return <div className="art-page" ref={root} role="region" aria-label={label}>
+    <nav aria-label="阅读目录" className="art-index">
+      <strong>目录</strong>
+      {links.map(link => <button key={link.key} className={link.nested ? 'art-indent' : ''} onClick={() => navigate(link.key)}>{clip(link.title, 50)}</button>)}
+    </nav>
+    <div className="art-jump">
+      <select aria-label="跳转到章节" value="" onChange={e => navigate(links[Number(e.target.value)].key)}>
+        <option value="" disabled>{compare && task ? `${label} · ${attempt(task, run.id)} · 目录` : '目录 · 跳转到章节'}</option>
+        {links.map((link, i) => <option key={link.key} value={i}>{clip(link.title, 60)}</option>)}
+      </select>
+    </div>
+    <div className="art-column">
+      <div className="art-meta" data-target="top">{compare && label + ' · '}{task && attempt(task, run.id) + ' · '}{run.executor} · {time(run.startedAt)}
+        {task && ` · ${task.acceptedAt && task.acceptedRunId === run.id ? '已验收' : runLabel(task, run)}`}
+      </div>
+      {task && !compare && <h2 title={task.goal}>{clip(task.goal, 72)}</h2>}
+      {run.revision && <small>代码版本 {run.revision}</small>}
+      <div className="art-summary" ref={long ? undefined : content}>
+        <Summary artifact={artifact} text={text} run={run} compact={false} go={navigate} files={data.changes?.files}/>
+      </div>
+      {text && <div className="art-links">
+        <button onClick={openMap}><Network/>思维导图</button>
+        <button onClick={() => navigate('raw')}>查看原文</button>
+        <Download text={text} name={run.id + '.txt'}>下载原文</Download>
+      </div>}
+      <Records run={run} data={data} compact={false}/>
+      {task && collaborators.length > 0 && <section data-target="team" className="art-team">
+        <h3>分工与复核</h3>
+        {collaborators.map(r => <section key={r.id}>
+          <b>{r.executor}</b> · {r.access === 'develop' ? '开发' : r.assignment ? '调查' : '复核'} · {runLabel(task, r)}
+          {r.assignment && <p>{r.assignment}</p>}
+        </section>)}
+      </section>}
+      {long && <div data-target="body" className="art-body">
+        <small>完整正文</small><div ref={content} className="report"><Formatted text={text} runId={run.id} files={data.changes?.files}/></div>
+      </div>}
+      {text && <details ref={raw} className="art-raw" data-target="raw"><summary>查看原文</summary><pre>{text}</pre></details>}
+      {map && <MindMapView root={map} runId={run.id} close={() => show(undefined)}/>}
+    </div>
+  </div>
+}

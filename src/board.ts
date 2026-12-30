@@ -2,6 +2,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { BoardEntry } from './model.ts'
 
+// Recheck at write time: the reader may have been open through several desk polls.
+export function canReview(db: DatabaseSync, taskId: number) {
+  return !!db.prepare(`SELECT 1 FROM tasks t WHERE t.id=? AND t.acceptedAt IS NULL
+    AND NOT EXISTS (SELECT 1 FROM board WHERE taskId=t.id AND kind='question' AND answer IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=t.id)
+    AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=t.id AND status='running')`).get(taskId)
+}
+
 export function mountBoard(app: Express, db: DatabaseSync) {
   if (db.prepare('PRAGMA user_version').get()?.user_version === 4) {
     db.exec(`BEGIN;
@@ -21,15 +29,22 @@ export function mountBoard(app: Express, db: DatabaseSync) {
   const list = db.prepare(`SELECT b.id, b.taskId, b.kind, b.author, b.agentId, b.runId, b.text, b.createdAt,
     b.answer, b.answeredAt, r.id AS continuationId FROM board b LEFT JOIN runs r ON r.replyTo=b.id
     WHERE b.taskId=? ORDER BY b.id`)
-  const insert = db.prepare(`INSERT INTO board(taskId, requestId, kind, author, text, createdAt)
-    VALUES (?,?,?,'我',?,?) ON CONFLICT(taskId,requestId) DO NOTHING`)
+  const insert = db.prepare(`INSERT INTO board(taskId, requestId, kind, author, text, createdAt, runId)
+    VALUES (?,?,?,'我',?,?,?) ON CONFLICT(taskId,requestId) DO NOTHING`)
   app.post('/api/tasks/:id/board', (req, res) => {
-    const { kind, text, requestId } = req.body ?? {}
+    const { kind, text, requestId, artifactRunId = null } = req.body ?? {}
     if (!['note', 'decision'].includes(kind) || typeof text !== 'string' || !text.trim() ||
         typeof requestId !== 'string' || !requestId) return res.status(400).send('请填写发言或决定')
-    const { changes } = insert.run(req.params.id, requestId, kind, text.trim(), new Date().toISOString())
-    const row = db.prepare('SELECT id,kind,text FROM board WHERE taskId=? AND requestId=?').get(req.params.id, requestId)!
-    if (row.kind !== kind || row.text !== text.trim()) return res.status(409).send('这次发言已经提交，内容不同')
+    if (artifactRunId !== null) {
+      if (kind !== 'note' || typeof artifactRunId !== 'string') return res.status(400).send('请选择本任务的交付成果')
+      // A versioned note must point to an actual delivery of this task, not a review or question.
+      const allowed = canReview(db, Number(req.params.id)) && db.prepare(
+        'SELECT 1 FROM deliveries WHERE id=? AND taskId=? AND agentId IS NOT NULL').get(artifactRunId, req.params.id)
+      if (!allowed) return res.status(409).send('当前不能反馈，请重新核对本任务的交付成果')
+    }
+    const { changes } = insert.run(req.params.id, requestId, kind, text.trim(), new Date().toISOString(), artifactRunId)
+    const row = db.prepare('SELECT id,kind,text,runId FROM board WHERE taskId=? AND requestId=?').get(req.params.id, requestId)!
+    if (row.kind !== kind || row.text !== text.trim() || row.runId !== artifactRunId) return res.status(409).send('这次发言已经提交，内容不同')
     res.status(changes ? 201 : 200).json({ id: row.id })
   })
   return (taskId: number) => list.all(taskId) as unknown as BoardEntry[]
