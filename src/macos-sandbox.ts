@@ -106,15 +106,29 @@ export async function macosSandbox(work: string, tools: string) {
           // Rescan after delivery: a fork concurrent with one sample may be
           // visible only in the next. Never fall back to ancestry or group kill.
           let empty = false
+          let failures = 0
           for (let pass = 0; pass < 8; pass++) {
-            const members = identity.members(child.pid)
+            let members: number[]
+            try { members = identity.members(child.pid) }
+            catch (cause) {
+              // A failed scan proves neither membership nor absence. Keep the
+              // same-sandbox reaper alive; never reuse PIDs from an old scan.
+              empty = false
+              if (++failures < 3) continue
+              throw Error('沙盒进程回收未能确认：身份扫描失败', { cause })
+            }
             if (empty && !members.length) return
             empty = members.length === 0
             if (!empty) control.write(members.join('\n') + '\n')
           }
           throw Error('沙盒进程回收未能确认')
-        } catch (error) { failure = error }
-        finally { control.end() }
+        } catch (error) {
+          failure = error
+          // A survivor may hold the output pipes indefinitely. Report the
+          // failed cleanup rather than waiting for EOF or claiming success.
+          child.stdout.destroy()
+          child.stderr.destroy()
+        } finally { control.end() }
       }
       createInterface({ input: control }).on('error', reject).on('line', line => {
         if (stopping || !child.pid) return
@@ -131,7 +145,7 @@ export async function macosSandbox(work: string, tools: string) {
       })
       signal?.addEventListener('abort', stop, { once: true })
       const timer = setTimeout(() => {
-        failure = Error(timeout ? `timeout:${timeout}` : '沙盒命令超时（5 秒）')
+        failure ??= Error(timeout ? `timeout:${timeout}` : '沙盒命令超时（5 秒）')
         stop()
       }, (timeout || 5) * 1000)
       child.on('error', reject)

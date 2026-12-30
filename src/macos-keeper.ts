@@ -38,6 +38,11 @@ export function serveWorkspaces(open: (...args: Open) => Promise<Workspace>) {
         try {
           return await box.command(req.script, control.signal, req.timeout,
             req.stream ? chunk => send({ seq, chunk }) : undefined)
+        } catch (error) {
+          // The caller already has the original abort reason (possibly not
+          // serializable). Only acknowledge that exact cancellation as such.
+          if (control.signal.aborted && error === control.signal.reason) return
+          throw error
         } finally { commands.delete(seq) }
       }
       case 'snapshot': return box.snapshot()
@@ -51,6 +56,7 @@ export function serveWorkspaces(open: (...args: Open) => Promise<Workspace>) {
       case 'mkdirParent': return box.mkdirParent(...req.args)
       case 'list': return box.list(...req.args)
       case 'grep': return box.grep(...req.args)
+      default: throw Error(`未知工作区操作：${String(req satisfies never)}`)
     }
   }
   process.on('message', (req: Request) => {
@@ -96,8 +102,8 @@ function keeper() {
             pending.set(seq, reply => {
               if (reply.chunk) return stream?.(reply.chunk)
               pending.delete(seq)
-              if (signal?.aborted) reject(signal.reason)
-              else if (reply.error) reject(reply.error)
+              if (reply.error) reject(reply.error)
+              else if (signal?.aborted) reject(signal.reason)
               else resolve(reply.result as T)
             })
             signal?.addEventListener('abort', abort, { once: true })
