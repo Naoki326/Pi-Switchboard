@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import type { Duplex } from 'node:stream'
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
+import { nodeProbe, offlineNode } from './macos-node.ts'
 import { commandIdentity } from './macos-sandbox-members.ts'
 
 const profile = `
@@ -60,9 +61,16 @@ export async function macosSandbox(work: string, tools: string) {
   if (cwd === '/' || bin === '/' || workPath.startsWith(toolPath) || toolPath.startsWith(workPath)) {
     throw Error('沙盒初始化失败：共享工具与可写副本目录重叠')
   }
-  // A workspace grants only its Node executable, not the other files in its bin directory.
+  // Probe with just Node; only locked projects get npm and that lock's dependencies.
   const nodeRuntime = (await lstat(bin).catch(initFailure)).isFile()
   const path = nodeRuntime ? dirname(bin) : bin
+  let config: { params: string[]; profile: string; env: NodeJS.ProcessEnv } = {
+    params: [], profile: '', env: {
+      HOME: cwd, TMPDIR: cwd, PATH: `/bin:/usr/bin:${path}`,
+      // A bare Node runtime cannot stat host ancestors for realpath.
+      NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks',
+    },
+  }
   type Options = {
     args?: string[]; input?: string | Buffer; signal?: AbortSignal
     timeout?: number; stream?: (data: Buffer) => void; binary?: Buffer[]
@@ -72,17 +80,12 @@ export async function macosSandbox(work: string, tools: string) {
       signal?.throwIfAborted()
       const identity = commandIdentity()
       const child = spawn('/usr/bin/sandbox-exec', [
-        ...identity.params,
-        '-D', `WORK=${cwd}`, '-D', `TOOLS=${bin}`, '-D', `PAGE=${join(cwd, 'page.sock')}`, '-p', profile,
+        ...identity.params, ...config.params,
+        '-D', `WORK=${cwd}`, '-D', `TOOLS=${bin}`, '-D', `PAGE=${join(cwd, 'page.sock')}`, '-p', profile + config.profile,
         '/bin/bash', '--noprofile', '--norc', '-c', supervise, 'supervisor', script, 'work', ...args,
       ], {
         cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-        env: {
-          PWD: cwd, HOME: cwd, TMPDIR: cwd, PATH: `/bin:/usr/bin:${path}`, LANG: 'en_US.UTF-8',
-          // Node realpath walks denied ancestors. Keep module lookup inside the clone
-          // instead of opening host parent metadata in the Seatbelt profile.
-          NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks',
-        },
+        env: { PWD: cwd, LANG: 'en_US.UTF-8', ...config.env },
       })
       const output: Buffer[] = []
       const emit = (data: Buffer) => { if (stream) stream(data); else output.push(data) }
@@ -145,8 +148,9 @@ export async function macosSandbox(work: string, tools: string) {
     })
   }
   // Check profile loading and shell startup before accepting a project command.
-  const probe = await command(nodeRuntime ? `node -e 'process.stdout.write("ready")'` : 'printf ready').catch(initFailure)
-  if (probe.code !== 0 || probe.text !== 'ready') initFailure(probe.text || `沙盒退出 ${probe.code}`)
+  const probe = await command(nodeRuntime ? nodeProbe : 'printf ready').catch(initFailure)
+  if (probe.code !== 0 || !/^ready([a-f0-9]{64})?$/.test(probe.text)) initFailure(probe.text || `沙盒退出 ${probe.code}`)
+  if (probe.text !== 'ready') config = await offlineNode(cwd, bin, probe.text.slice(5)).catch(initFailure)
 
   async function file(script: string, path: string, input?: string | Buffer, pattern?: string) {
     const stdout: Buffer[] = []

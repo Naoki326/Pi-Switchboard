@@ -11,7 +11,7 @@ import { openWorkspace } from '../src/development.ts'
 
 const target = { skip: process.platform !== 'win32' }
 
-test('开发在当前源码的独立副本构建，不继承宿主数据；补充从选定版本开始', target, async t => {
+test('开发在当前源码的独立副本构建，不继承宿主数据；补充从选定版本开始', { skip: target.skip && process.platform !== 'darwin' }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'development-'))
   const path = 'src/model.ts'
   const original = await readFile(path, 'utf8')
@@ -28,6 +28,7 @@ test('开发在当前源码的独立副本构建，不继承宿主数据；补�
   assert.deepEqual(v1.files, [path])
   const second = await openWorkspace(dir, crypto.randomUUID(), process.cwd(), v1)
   t.after(() => second.close())
+  t.after(() => rm(dir, { recursive: true, force: true }))
   assert.match(await second.read(path), /Example = number/)
   await second.write('src/extra.ts', 'export const example = 1\n')
   const v2 = await second.snapshot()
