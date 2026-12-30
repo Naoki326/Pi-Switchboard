@@ -65,11 +65,14 @@ function observe(run: Awaited<ReturnType<typeof linuxRuntime>>['run'], tag: stri
       const [prefix, suffix, upper, lower] = process.argv.slice(1)
       const exists = fs.existsSync
       const host = fs.readlinkSync('/proc/self/ns/mnt')
-      let processes = 0, mounts = 0
+      let processes = 0, mounts = 0, blocked
       for (const pid of fs.readdirSync('/proc').filter(p => /^\\d+$/.test(p))) {
         try {
           const path = '/proc/' + pid
-          if (fs.readFileSync(path + '/cmdline').includes(prefix + suffix)) processes++
+          if (fs.readFileSync(path + '/cmdline').includes(prefix + suffix)) {
+            processes++
+            if (fs.readFileSync(path + '/wchan', 'utf8') === 'wait_for_partner') blocked = path
+          }
           if (fs.readlinkSync(path + '/ns/mnt') === host) continue
           if (fs.readFileSync(path + '/mountinfo').includes(upper + '/')) mounts++
         } catch (e) {
@@ -77,20 +80,54 @@ function observe(run: Awaited<ReturnType<typeof linuxRuntime>>['run'], tag: stri
           if (!['ENOENT', 'ESRCH', 'EACCES', 'EINVAL'].includes(e.code)) throw e
         }
       }
-      console.log(JSON.stringify({ processes, mounts, upper: exists(upper), lower: exists(lower) }))`,
+      console.log(JSON.stringify({ processes, mounts, upper: exists(upper), lower: exists(lower), blocked }))`,
     tag.slice(0, 8), tag.slice(8), upper, lower)
     return JSON.parse(stdout)
   }
-  return { upper, lower, state }
+  async function assertActive() {
+    const before = await state()
+    assert.ok(before.processes >= 3 && before.mounts >= 3 && before.upper && before.lower, JSON.stringify(before))
+  }
+  async function waitForFifo() {
+    const deadline = Date.now() + 5000
+    do {
+      const { blocked, mounts } = await state()
+      if (blocked && mounts) {
+        // On regression only, open the other end in this exact mount so teardown can finish.
+        return () => run('/bin/bash', '-c', 'exec 3<>"$1"', 'release', `${blocked}/root/work/${tag}`)
+      }
+      await delay(50)
+    } while (Date.now() < deadline)
+    assert.fail('文件工具没有在 FIFO 上等待对端')
+  }
+  return { upper, lower, state, assertActive, waitForFifo }
 }
+
+test('关闭能停止已挂载且在无对端 FIFO 上阻塞的文件读取和写入', async t => {
+  const { open, run } = await fixture(t)
+  for (const operation of ['read', 'write']) {
+    const ws = await open()
+    const fifo = crypto.randomUUID()
+    const mount = await ws.command(`mkfifo ${fifo} && grep ' /work ' /proc/self/mountinfo`)
+    const probe = observe(run, fifo, mount.text)
+    const pending = operation === 'read' ? ws.readFile(fifo) : ws.write(fifo, Buffer.alloc(1024 * 1024))
+    const stopped = assert.rejects(pending, /aborted/)
+    const unblock = await probe.waitForFifo()
+    const closed = Promise.all([ws.close(), stopped])
+    const done = await Promise.race([closed.then(() => true), delay(5000, false, { ref: false })])
+    if (!done) await unblock()
+    await closed
+    assert.ok(done, '关闭仍在等文件工具')
+    assert.deepEqual(await probe.state(), { processes: 0, mounts: 0, upper: false, lower: false })
+  }
+})
 
 test('直接关闭停止活跃命令并释放挂载，共享基线保留到同源执行保存并关闭', async t => {
   const { open, run } = await fixture(t)
   const [a, b] = await Promise.all([open(), open()])
   const active = writing(a)
   const probe = observe(run, active.tag, await active.ready)
-  const before = await probe.state()
-  assert.ok(before.processes >= 3 && before.mounts >= 3 && before.upper && before.lower, JSON.stringify(before))
+  await probe.assertActive()
   for (const root of [probe.upper, probe.lower]) {
     await assert.rejects(run('/usr/bin/flock', '--exclusive', '--nonblock', root, '/usr/bin/true'), { code: 1 })
   }
@@ -139,25 +176,28 @@ test('取消排队的命令不等前一挂载、不补执行；取消写入后�
   assert.deepEqual(await probe.state(), { processes: 0, mounts: 0, upper: false, lower: false })
 })
 
-test('创建者在写入时崩溃：回收进程、挂载与两层目录，不跟随外部链接，可重新接续', async t => {
+async function crashOwner(t: TestContext, fifo?: string) {
   const { open, run, dir, project, selected, history } = await fixture(t)
-  const tag = crypto.randomUUID()
+  const tag = fifo ?? crypto.randomUUID()
   const owner = spawn(process.execPath, ['--input-type=module', '-e', `
     import { openWorkspace } from './src/development.ts'
-    const [dir, project, revision, target, script] = process.argv.slice(1)
+    const [dir, project, revision, target, script, fifo] = process.argv.slice(1)
     const ws = await openWorkspace(dir, crypto.randomUUID(), project, JSON.parse(revision))
     await ws.command('ln -s "' + target + '" external')
     process.stdin.resume().on('end', () => { throw Error('owner crash') })
-    await ws.command(script, undefined, undefined, chunk => process.stdout.write(chunk))
-  `, dir, project, JSON.stringify(selected), history, writer(tag)])
+    if (fifo) {
+      const mount = await ws.command('mkfifo ' + fifo + " && grep ' /work ' /proc/self/mountinfo")
+      process.stdout.write(mount.text)
+      await ws.write(fifo, Buffer.alloc(1024 * 1024))
+    } else await ws.command(script, undefined, undefined, chunk => process.stdout.write(chunk))
+  `, dir, project, JSON.stringify(selected), history, writer(tag), fifo ?? ''])
   t.after(() => { owner.stdin.end() })
   let error = ''
   owner.stderr.on('data', data => { error += data })
   const exit = once(owner, 'close')
   const [line] = await Promise.race([once(owner.stdout, 'data'), exit.then(() => { throw Error(error) })])
   const probe = observe(run, tag, line.toString())
-  const before = await probe.state()
-  assert.ok(before.processes >= 3 && before.mounts >= 3 && before.upper && before.lower, JSON.stringify(before))
+  const unblock = fifo ? await probe.waitForFifo() : await probe.assertActive()
   assert.equal((await run('/usr/bin/cat', probe.upper + '/work/external/source')).stdout, 'base')
   owner.stdin.end()
   assert.equal((await exit)[0], 1)
@@ -169,10 +209,14 @@ test('创建者在写入时崩溃：回收进程、挂载与两层目录，不�
     await delay(50)
     state = await probe.state()
   }
+  if (unblock && state.blocked) await unblock()
   assert.deepEqual(state, gone)
   assert.equal(await readFile(join(project, 'source'), 'utf8'), 'base')
   assert.equal(await (await open()).read('source'), 'base')
-})
+}
+
+test('创建者在写入时崩溃：回收进程、挂载与两层目录，不跟随外部链接，可重新接续', t => crashOwner(t))
+test('创建者在文件工具等待 FIFO 对端时崩溃，回收进程、挂载与两层目录', t => crashOwner(t, crypto.randomUUID()))
 
 test('正常结束和命令失败都不留下后台写入者与挂载', async t => {
   const { open, run } = await fixture(t)

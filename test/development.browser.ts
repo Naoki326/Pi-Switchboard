@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { privateHistory } from './version-fixture.ts'
 
 test('OverlayFS 网页交付：并行分工、复核、重启后从非最新版本补充并验收', async t => {
   const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trimEnd()
@@ -48,8 +49,7 @@ test('OverlayFS 网页交付：并行分工、复核、重启后从非最新版�
   }
   const report = (r: RunSummary) => app.request(`/runs/${r.id}/report`)
   const { changes } = await report(first)
-  const repo = '--git-dir=' + join(app.dir, 'development', changes.root)
-  const history = (...args: string[]) => git(repo, ...args)
+  const { history, blob } = privateHistory(app.dir, changes.root)
   assert.equal(history('rev-parse', `${first.deliveryCommit}^1^{tree}`), developer.revision)
   assert.match(history('show', `${developer.revision}:web/today.tsx`), /<h1>今日工作安排<\/h1>/)
   assert.match(review.output, /复核实验/)
@@ -58,7 +58,7 @@ test('OverlayFS 网页交付：并行分工、复核、重启后从非最新版�
   mkdirSync(out, { recursive: true })
   const shot = 'evidence/today.png'
   const previews: string[] = []
-  async function checkDelivery(run: RunSummary, name: string, files: string[]) {
+  async function checkDelivery(run: RunSummary, files: string[]) {
     const { changes, events } = await report(run)
     assert.deepEqual(changes.files, files)
     assert.equal(history('diff', '--name-only', changes.base, changes.tree), files.join('\n'))
@@ -70,8 +70,12 @@ test('OverlayFS 网页交付：并行分工、复核、重启后从非最新版�
       assert.equal(run.sourceRunId, first.id)
       assert.equal(history('rev-parse', `${run.deliveryCommit}^`), first.deliveryCommit)
     }
-    if (name === 'later') return
+    return { events, commit: run.deliveryCommit }
+  }
+  async function checkPreview(run: RunSummary, name: string) {
+    const { events, commit } = await checkDelivery(run, [shot, 'web/today.tsx'])
     const build = events.find((e: Activity) => e.tool === 'bash' && e.detail.includes('npm run build'))
+    assert.ok(build)
     assert.equal(build.exitCode, 0, build.result)
     assert.match(build.result, /dist\/app.js/)
     assert.match(build.result, /overlayfs lo .* 今日工作安排/)
@@ -79,12 +83,11 @@ test('OverlayFS 网页交付：并行分工、复核、重启后从非最新版�
     const response = await fetch(`${app.url}/api/runs/${run.id}/image?path=${shot}`)
     assert.equal(response.headers.get('content-type'), 'image/png')
     const png = Buffer.from(await response.arrayBuffer())
-    assert.deepEqual(png, execFileSync('git', [repo, 'show', `${run.deliveryCommit}:${shot}`]))
+    assert.deepEqual(png, blob(commit, shot))
     writeFileSync(`${out}/${name}.png`, png)
     await page.locator('.art-site img[alt="今日工作安排"]').evaluate((img: HTMLImageElement) => img.decode())
   }
-  const files = [shot, 'web/today.tsx']
-  await checkDelivery(first, 'first', files)
+  await checkPreview(first, 'first')
   async function supplement(question: string) {
     await button('提出意见').click()
     await dialog.getByLabel('你的意见').fill(question)
@@ -95,7 +98,7 @@ test('OverlayFS 网页交付：并行分工、复核、重启后从非最新版�
     return waitRun(app, id, r => r.status === 'succeeded', 90000)
   }
   const later = await supplement('另做候选，标记新版')
-  await checkDelivery(later, 'later', [shot, 'later.txt', 'web/today.tsx'])
+  await checkDelivery(later, [shot, 'later.txt', 'web/today.tsx'])
   const beforeRestart = app.url
   await page.goto('about:blank')
   await app.close()
@@ -107,7 +110,7 @@ test('OverlayFS 网页交付：并行分工、复核、重启后从非最新版�
   await selector.selectOption(first.id)
   await page.locator('.art-site img[alt="今日工作安排"]').waitFor()
   const more = await supplement('沿用首版，补充空状态说明')
-  await checkDelivery(more, 'accepted', files)
+  await checkPreview(more, 'accepted')
   assert.match(history('show', `${more.revision}:web/today.tsx`), /今日暂无待办，可以交代新工作/)
   assert.notDeepEqual(readFileSync(`${out}/first.png`), readFileSync(`${out}/accepted.png`))
   await button('验收任务').click()

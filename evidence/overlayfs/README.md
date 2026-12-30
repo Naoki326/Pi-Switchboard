@@ -35,6 +35,8 @@ node --test test/workspace-contract.test.ts
 npm run e2e:development
 ```
 
-[共用行为](../../test/workspace-contract.test.ts)覆盖同源并发、实际读写与接续、只读依赖、私有文件和环境隔离、真实宿主回环服务拒连、挂载与隔离失败不回退。命令子进程读取 `/proc/net/{dev,route,ipv6_route}`，断言仅有 `lo` 且 IPv4/IPv6 无非回环路由，不向外网发包。单独复现主流程可用 `node --test --test-name-pattern='OverlayFS 网页交付' test/development.browser.ts`。结果在 `.scratch/screens/overlayfs/`，提交、时间和端口随运行而变；用 `git hash-object first.png accepted.png` 在证据目录核对 `pngBlob`。
+审查修复后在 Windows + WSL 2 复跑，[共用行为](../../test/workspace-contract.test.ts) **12/12**、网页开发 **7/7** 通过，均无跳过。新增用例从活跃邻居的挂载记录取得实际修改层路径，先从 Linux 宿主读到标记，再验证另一副本的文件工具和命令子进程均不能读写它，最后由邻居读回原值。上方截图和执行记录仍是原轮次的证据。
+
+共用行为还覆盖同源并发、实际读写与接续、只读依赖、私有文件和环境隔离、真实宿主回环服务拒连、挂载与隔离失败不回退。命令子进程读取 `/proc/net/{dev,route,ipv6_route}`，断言仅有 `lo` 且 IPv4/IPv6 无非回环路由，不向外网发包。单独复现主流程可用 `node --test --test-name-pattern='OverlayFS 网页交付' test/development.browser.ts`。结果在 `.scratch/screens/overlayfs/`，提交、时间和端口随运行而变；用 `git hash-object first.png accepted.png` 在证据目录核对 `pngBlob`。
 
 [卷占用对照](storage.md) · [停止和异常回收](cleanup.md) · [版本与删除语义](versions.md) · [原生 Linux（#80，未验证）](linux.md)。本次不替代原生 Linux 或 macOS 验收。

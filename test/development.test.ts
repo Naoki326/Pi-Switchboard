@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { launch, prepare, waitRun } from './fixture.ts'
-import { historyFixture, pixel } from './version-fixture.ts'
+import { historyFixture, pixel, privateHistory } from './version-fixture.ts'
 import type { Activity, Task } from '../src/model.ts'
 
 const target = { skip: process.platform !== 'win32' && process.platform !== 'linux' }
@@ -71,8 +71,7 @@ test('默认委派开发，下一轮复核开发者版本，负责人继续修�
   assert.match(final.deliveryCommit ?? '', /^[a-f0-9]{40}$/)
   assert.equal(review.deliveryCommit, undefined)
   assert.equal(implementation.deliveryCommit, undefined)
-  const store = join(app.dir, 'development', report.changes.root)
-  const history = (...args: string[]) => execFileSync('git', ['--git-dir=' + store, ...args], { encoding: 'utf8' }).trim()
+  const { history } = privateHistory(app.dir, report.changes.root)
   assert.equal(history('for-each-ref', '--format=%(refname) %(objectname)', 'refs/deliveries'),
     `refs/deliveries/${final.id} ${final.deliveryCommit}`)
   assert.equal(history('rev-parse', `${final.deliveryCommit}^{tree}`), final.revision)
@@ -146,6 +145,35 @@ test('历史版本接续：直接委派、分工、复核、答复、补充与�
   assert.equal(await readFile(join(app.project, 'src/start.ts'), 'utf8'), 'changed on host')
 })
 
+test('只读 bash 检查点后工作台中断，重试不重复提交同一版本', target, async t => {
+  let checking = false, requests = 0
+  const app = await launch(undefined, { beforeReply: async () => {
+    // Hold the response after bash returned its result and saved the checkpoint.
+    if (checking && ++requests === 2) await new Promise(() => {})
+  } })
+  t.after(app.close)
+  const { projectId, agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '历史交付回环', projectId })
+  const first = await app.request('/tasks/1/runs', { agentId, requestId: 'first' })
+  const chosen = await waitRun(app, first.id, r => r.status === 'succeeded', 90000)
+  assert.ok(chosen.deliveryCommit)
+  checking = true
+  const follow = await app.request('/tasks/1/runs', { agentId, requestId: 'check', question: '只读', sourceRunId: first.id })
+  await waitRun(app, follow.id, r => r.status === 'running' && requests === 2, 90000)
+  const report = await app.request(`/runs/${follow.id}/report`)
+  assert.equal(report.events[0].result.trim(), 'chosen')
+  await app.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  await waitRun(next, follow.id, r => r.status === 'interrupted' && r.promptDeliveryState === 'received')
+  const retry = await next.request(`/runs/${follow.id}/retry`, { requestId: 'retry' })
+  const done = await waitRun(next, retry.id, r => r.status === 'succeeded', 90000)
+  assert.equal(done.revision, chosen.revision)
+  assert.equal(done.deliveryCommit, undefined)
+  const { history } = privateHistory(app.dir, report.changes.root)
+  assert.equal(history('for-each-ref', '--format=%(objectname)', 'refs/deliveries'), chosen.deliveryCommit)
+})
+
 test('工作台重启后补充非最新交付，私有提交沿用所选父版本，无改动不产生空提交', target, async t => {
   const app = await launch()
   t.after(app.close)
@@ -170,8 +198,7 @@ test('工作台重启后补充非最新交付，私有提交沿用所选父版�
     return { ...run, changes, read: events[0].result }
   }
   const chosen = await deliver(app)
-  const store = join(app.dir, 'development', chosen.changes.root)
-  const history = (...args: string[]) => git('--git-dir=' + store, ...args)
+  const { history } = privateHistory(app.dir, chosen.changes.root)
   const ref = (id: string) => `refs/deliveries/${id}`
   assert.equal(history('rev-parse', ref(chosen.id)), chosen.deliveryCommit)
   assert.equal(history('rev-parse', `${chosen.deliveryCommit}^1^{tree}`), chosen.changes.base)

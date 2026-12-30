@@ -3,6 +3,8 @@ import { once } from 'node:events'
 
 type Start = (args: string[]) => ChildProcessWithoutNullStreams
 
+const subdirectories = ['work', 'index', 'overlay']
+
 // One Linux keeper per workspace, also keeping WSL alive between tool calls.
 // Its only input is the lifetime of the parent's pipe. Never discover or adopt
 // directories: install the trap only after exclusive creation and pin the cwd.
@@ -28,7 +30,7 @@ const keeper = `
   }
   check_root
   trap cleanup EXIT
-  for name in work index overlay; do
+  for name in ${subdirectories.join(' ')}; do
     /usr/bin/mkdir -m 700 -- "$name"
     owned+=("$name")
   done
@@ -38,6 +40,7 @@ const keeper = `
 
 export async function openWorkspaceDirectory(start: Start) {
   const temp = '/var/tmp/switchboard.' + crypto.randomUUID()
+  const [work, index, overlay] = subdirectories.map(name => `${temp}/${name}`)
   const child = start(['/bin/bash', '-p', '-c', keeper, 'workspace', temp])
   let error = ''
   child.stderr.on('data', chunk => { error += chunk })
@@ -54,7 +57,7 @@ export async function openWorkspaceDirectory(start: Start) {
   // Even after the parent disappears, both keepers wait for in-flight users.
   const lock = (args: string[]) => ['/usr/bin/flock', '--shared', '--close', temp + '/', ...args]
   return {
-    temp, lock,
+    temp, lock, work, index, overlay,
     start: (args: string[]) => start(lock(args)),
     close() {
       child.stdin.end()
@@ -77,7 +80,7 @@ export async function acquireBaseline(key: string, prepare: () => Promise<Direct
     throw error
   })
   return {
-    lower: directory.temp + '/work', lock: directory.lock,
+    lower: directory.work, lock: directory.lock,
     async release() {
       if (--shared.users === 0) {
         baselines.delete(key)

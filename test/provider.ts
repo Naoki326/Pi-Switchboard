@@ -518,6 +518,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   if (history.includes('工作目标：历史交付回环')) {
+    if (prompt.includes('接续执行')) return stop('只读核对已完成')
     if (result) return stop(text(result.content))
     const command = prompt.includes('补充要求：新版') ? 'printf latest > version.txt && touch later.txt'
       : prompt.includes('补充要求：摘录') ? 'cat version.txt && cp version.txt excerpt.txt'

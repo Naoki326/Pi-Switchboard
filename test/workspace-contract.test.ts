@@ -37,6 +37,9 @@ test('本地起点和所选快照都在 OverlayFS 上工作，同一执行的并
     ])
     assert.equal(written.code, 0, written.text)
     assert.equal(await ws.read('source'), 'changed')
+    const payload = Buffer.alloc(1024 * 1024 + 3, Buffer.from([0, 255, 10, 13, 1]))
+    await ws.write('extra', payload)
+    assert.deepEqual(await ws.readFile('extra'), payload)
     assert.deepEqual((await ws.snapshot()).files, ['extra', 'source'])
   }
 })
@@ -266,6 +269,30 @@ test('并行接续不同项目和同一项目的两个版本，不读取活动�
   assert.deepEqual(await Promise.all([read(a), read(a, a.second), read(b)]), ['one', 'one v2', 'two'])
 })
 
+test('文件工具与命令子进程不能读写活跃邻居的真实修改层文件', async t => {
+  const { project, open } = await savedSource(t)
+  const { run } = await linuxRuntime(project)
+  const [ws, neighbor] = await Promise.all([open(), open()])
+  const marker = crypto.randomUUID()
+  await neighbor.write(marker, 'neighbor only')
+  const mount = await neighbor.command("grep ' /work ' /proc/self/mountinfo")
+  const upper = mount.text.match(/upperdir=([^, ]+)/)![1].replace(/^\/oldroot/, '')
+  const file = `${upper}/${marker}`
+  assert.equal((await run('/usr/bin/cat', file)).stdout, 'neighbor only')
+  const link = await ws.command(`ln -s '${file}' link`)
+  assert.equal(link.code, 0, link.text)
+  await assert.rejects(ws.read('link'), /No such file/)
+  await assert.rejects(ws.write('link', 'tool'), /ENOENT/)
+  const child = await ws.command(`node -e '
+    const fs = require("node:fs"), assert = require("node:assert/strict")
+    const path = process.argv[1]
+    assert.throws(() => fs.readFileSync(path), {code: "ENOENT"})
+    assert.throws(() => fs.writeFileSync(path, "command"), {code: "ENOENT"})
+  ' '${file}' && echo isolated`)
+  assert.deepEqual(child, { code: 0, text: 'isolated\n' })
+  assert.equal(await neighbor.read(marker), 'neighbor only')
+})
+
 test('文件工具与命令子进程不能访问宿主文件、私有历史或真实 Linux 回环服务', async t => {
   const { project, history, open } = await savedSource(t)
   const { start, run, history: root } = await linuxRuntime(project)
@@ -306,32 +333,40 @@ test('文件工具与命令子进程不能访问宿主文件、私有历史或�
   assert.equal(await readFile(join(project, 'source.txt'), 'utf8'), 'original\n')
 })
 
+async function withSpawnFault(t: TestContext, change: (file: string, args: string[]) => [string, string[]],
+  check: () => Promise<void>, options?: { times: number }) {
+  const launch = spawn
+  const fault = t.mock.method(childProcess, 'spawn', (file: string, args: string[], opts: SpawnOptions) => {
+    const [program, params] = change(file, [...args])
+    return launch(program, params, opts)
+  }, options)
+  syncBuiltinESMExports()
+  try { await check() }
+  finally {
+    fault.mock.restore()
+    syncBuiltinESMExports()
+  }
+}
+
 test('真实挂载失败和隔离启动失败分别报告，不执行项目命令', async t => {
   const { open } = await savedSource(t)
   const ws = await open()
   const { run } = await linuxRuntime(process.cwd())
   const other = (await run('/usr/bin/mktemp', '-d', '/dev/shm/workspace.XXXXXXXX')).stdout.trim()
   t.after(() => run('/usr/bin/rmdir', other))
-  const launch = spawn
   const marker = crypto.randomUUID()
   // Fault at the OS boundary: bwrap still performs the real mount. OverlayFS
   // requires upper and workdir on one volume; a missing bind fails separately.
   for (const storage of [true, false]) {
-    const fault = t.mock.method(childProcess, 'spawn', (file: string, args: string[], options: SpawnOptions) => {
-      const params = [...args]
+    await withSpawnFault(t, (file, params) => {
       if (storage) params[params.indexOf('--overlay') + 2] = other
       else params.splice(params.indexOf('/usr/bin/bwrap') + 1, 0, '--ro-bind', other + '/missing', '/missing')
-      return launch(file, params, options)
-    })
-    syncBuiltinESMExports()
-    try {
+      return [file, params]
+    }, async () => {
       const failure = storage ? /存储.*OverlayFS.*bwrap:/ : /隔离.*missing/
       await assert.rejects(ws.command(`touch ${marker}`), failure)
       await assert.rejects(ws.read('source.txt'), failure)
-    } finally {
-      fault.mock.restore()
-      syncBuiltinESMExports()
-    }
+    })
     assert.equal((await ws.command(`test ! -e ${marker}`)).code, 0)
     assert.equal(existsSync(marker), false)
   }
@@ -340,16 +375,8 @@ test('真实挂载失败和隔离启动失败分别报告，不执行项目命�
 
 // Fail one OS launch, not the workspace API. Any fallback can still run.
 async function withoutLauncher(t: TestContext, project: string, operation: () => Promise<unknown>) {
-  const launch = spawn
   const missing = join(project, 'missing-launcher')
-  const fault = t.mock.method(childProcess, 'spawn', () => launch(missing), { times: 1 })
-  syncBuiltinESMExports()
-  try {
-    await assert.rejects(operation, /隔离.*missing-launcher.*ENOENT/)
-  } finally {
-    fault.mock.restore()
-    syncBuiltinESMExports()
-  }
+  await withSpawnFault(t, () => [missing, []], () => assert.rejects(operation, /隔离.*missing-launcher.*ENOENT/), { times: 1 })
 }
 
 test('无法建立隔离时，打开副本报告启动失败原因', async t => {

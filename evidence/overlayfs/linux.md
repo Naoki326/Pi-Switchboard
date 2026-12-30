@@ -92,7 +92,7 @@ node --test --test-reporter=tap --test-concurrency=1 \
   2>&1 | tee "$R/workspace.tap"
 ```
 
-核对 [工作区契约](../../test/workspace-contract.test.ts)的三份同源内容及差异、删除/改名/二进制、原项目和索引、只读依赖、凭据/历史/回环服务隔离及启动失败不执行。[回收用例](../../test/overlay-cleanup.test.ts)要先确实观察到写入者和挂载，再看直接关闭、排队取消、超时、创建失败、命令异常及创建者崩溃后的进程和挂载归零、写入停止；同源另一份仍能保存，最后关闭才释放基线，历史可重开。仅 `ls /var/tmp` 或宿主 `findmnt` 为空不能证明私有挂载已释放。
+当前三份测试共 22 项，包含相邻副本实际路径读写和无对端 FIFO 回收。FIFO 用例需能从 `/proc/<pid>/wchan` 观察到 `wait_for_partner`。核对 [工作区契约](../../test/workspace-contract.test.ts)的三份同源内容及差异、删除/改名/二进制、原项目和索引、只读依赖、凭据/历史/回环服务隔离及启动失败不执行。[回收用例](../../test/overlay-cleanup.test.ts)要先确实观察到写入者和挂载，再看直接关闭、排队取消、超时、创建失败、命令异常及创建者崩溃后的进程和挂载归零、写入停止；同源另一份仍能保存，最后关闭才释放基线，历史可重开。仅 `ls /var/tmp` 或宿主 `findmnt` 为空不能证明私有挂载已释放。
 
 ## AC 1–4：回环工作台与独立证据
 
@@ -217,7 +217,7 @@ unset TMPDIR
 
 提交 `31140a947c0a1bddab05f317349eba6b4346b959`。本机内核 `6.18.33.1-microsoft-standard-WSL2`，原生环境排除检查命中 WSL；Ubuntu x86_64、UID 0、Linux Node 25.9.0、Git 2.53.0、Bubblewrap 0.11.1。独立导出的源码和测试夹具在 `/mnt/c`（9p），临时层 `/var/tmp` 在 `/dev/sdd` ext4，`/dev/shm` 为 tmpfs。WSL 内直接使用 Linux Node、Linux Git 和已有运行时；回环测试在私有挂载命名空间只读挂入锁文件对应的 Linux `node_modules`。未改全局运行时。
 
-- 上述三份工作区与回收测试：19/19，通过，0 跳过。
+- 该提交的三份工作区与回收测试：19/19，通过，0 跳过。
 - `node --test --test-reporter=tap --test-concurrency=1 --test-name-pattern='并行三次分工|历史版本接续|工作台重启后' test/parallel-workspaces.test.ts test/development.test.ts`：仅所选 3/3 通过，0 跳过。未跑该文件其余用例、WSL 浏览器或磁盘对照。
 
 这仅表明在 WSL 内走到了 `process.platform === 'linux'` 的直启路径，不能证明原生内核、普通用户的命名空间、浏览器或卷实测结果。

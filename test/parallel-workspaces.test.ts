@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Task } from '../src/model.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
+import { privateHistory } from './version-fixture.ts'
 
 test('同一 Agent 并行三次分工，从同一快照分别覆盖或保留同一文件', async t => {
   const app = await launch()
@@ -38,9 +38,8 @@ test('同一 Agent 并行三次分工，从同一快照分别覆盖或保留同�
   assert.equal(final.revision, task.runs.at(-1)!.revision)
   // The owner hands back the unchanged intermediate snapshot for the first time.
   const { changes } = await app.request(`/runs/${final.id}/report`)
-  const store = join(app.dir, 'development', changes.root)
+  const { history } = privateHistory(app.dir, changes.root)
   assert.ok(final.deliveryCommit)
-  const parent = execFileSync('git', ['--git-dir=' + store, 'rev-parse', `${final.deliveryCommit}^1^{tree}`], { encoding: 'utf8' })
-  assert.equal(parent.trim(), changes.base)
+  assert.equal(history('rev-parse', `${final.deliveryCommit}^1^{tree}`), changes.base)
   await assert.rejects(readFile(join(app.project, 'parallel.txt')), { code: 'ENOENT' })
 })

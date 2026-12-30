@@ -175,6 +175,9 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
     const { investigate } = await import('./pi.ts')
     let workspace: Workspace | undefined
     function save(result: Revision) {
+      // files is cumulative. An unchanged checkpoint must retain the selected
+      // commit even if execution is interrupted before the final snapshot.
+      if (prior?.commit && prior.tree === result.tree) result.commit = prior.commit
       transaction(() => {
         db.prepare('INSERT OR REPLACE INTO revisions(runId,data) VALUES (?,?)').run(id, JSON.stringify(result))
         db.prepare('UPDATE runs SET revision=? WHERE id=?').run(result.files.length ? result.tree : null, id)
@@ -217,9 +220,6 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
           }
           const output = handback ?? workspace
           const result = access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot()
-          // files is cumulative. Keep the selected commit for later continuations
-          // without creating another delivery commit for the very same tree.
-          if (prior?.commit && prior.tree === result.tree) result.commit = prior.commit
           save(result)
           if (overall && status === 'succeeded') await overall.verifyDelivery(output, result.tree)
           const delivery = access === 'develop' && result.files.length && status === 'succeeded' &&
