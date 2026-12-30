@@ -267,14 +267,22 @@ app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
   }
   const fields = [name.trim(), role.trim(), provider, model]
   const agent = req.params.id
-    ? db.prepare('UPDATE agents SET name=?, role=?, provider=?, model=? WHERE id=? RETURNING *')
+    ? db.prepare('UPDATE agents SET name=?, role=?, provider=?, model=? WHERE id=? AND deletedAt IS NULL RETURNING id,name,role,provider,model')
         .get(...fields, String(req.params.id))
-    : db.prepare('INSERT INTO agents(name,role,provider,model) VALUES (?,?,?,?) RETURNING *').get(...fields)
+    : db.prepare('INSERT INTO agents(name,role,provider,model) VALUES (?,?,?,?) RETURNING id,name,role,provider,model').get(...fields)
   if (!agent) return res.sendStatus(404)
   res.json(agent)
 })
 
+app.post('/api/agents/:id/delete', (req, res) => {
+  const { changes } = db.prepare('UPDATE agents SET deletedAt=? WHERE id=? AND deletedAt IS NULL')
+    .run(new Date().toISOString(), req.params.id)
+  if (!changes) return res.status(404).send('找不到这位成员')
+  res.json({ deleted: true })
+})
+
 function listTasks(summary: boolean) {
+  const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
   const tasks = db.prepare(`SELECT t.*,json_extract(w.state,'$.status') AS workflowStatus FROM tasks t
     LEFT JOIN workflow_tasks w ON w.taskId=t.id ORDER BY t.id DESC`).all()
   const fields = summary
@@ -286,7 +294,7 @@ function listTasks(summary: boolean) {
   return tasks.map(task => {
     const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
-      return { ...run, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      return { ...run, agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
@@ -308,7 +316,7 @@ app.get('/api/desk', (_, res) => {
     practice: practice ? 'available' : undefined,
     tasks: listTasks(true),
     projects: db.prepare('SELECT * FROM projects ORDER BY id DESC').all(),
-    agents: db.prepare('SELECT * FROM agents ORDER BY id').all().map(row => withPresets(db, row as unknown as Agent)),
+    agents: db.prepare('SELECT * FROM active_agents ORDER BY id').all().map(row => withPresets(db, row as unknown as Agent)),
   })
 })
 function createTask(input: { goal: string; projectId?: number | null; agentId?: number | null; presetId?: string; context?: string; criteria?: string; priority?: string }, creator: string) {
@@ -316,7 +324,10 @@ function createTask(input: { goal: string; projectId?: number | null; agentId?: 
   if (typeof goal !== 'string' || !goal.trim()) throw Error('请填写工作目标')
   const { projectId = null, agentId = null, context = '', criteria = '', priority = '普通' } = input
   if (typeof context !== 'string' || typeof criteria !== 'string' || !['普通','高','低'].includes(priority)) throw Error('请检查任务信息')
-  if (input.presetId != null) performer(db, teams.member(agentId!), input.presetId)
+  if (agentId !== null || input.presetId != null) {
+    const agent = teams.member(agentId!)
+    if (input.presetId != null) performer(db, agent, input.presetId)
+  }
   const record = db.prepare(`INSERT INTO tasks(goal,creator,owner,createdAt,projectId,agentId,context,criteria,priority,presetId)
     VALUES (?, ?, '我', ?, ?, ?, ?, ?, ?, ?)`)
     .run(goal.trim(), creator, new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority, input.presetId ?? null)
@@ -324,7 +335,7 @@ function createTask(input: { goal: string; projectId?: number | null; agentId?: 
 }
 app.post('/api/tasks', (req, res) => res.status(201).json({ id: createTask(req.body, '我') }))
 const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId, text, previous, scope, presetId) => {
-  const consultants = db.prepare('SELECT id FROM agents WHERE id<>? ORDER BY id').all(agentId).map(row => member(Number(row.id)))
+  const consultants = db.prepare('SELECT id FROM active_agents WHERE id<>? ORDER BY id').all(agentId).map(row => member(Number(row.id)))
   const job = schedule({ task: openTask(taskId), agent: performer(db, teams.member(agentId), presetId), consultants, collaborate: true,
     scope, question: null, requestId: crypto.randomUUID(), source: previous })
   if (previous) {
@@ -433,6 +444,11 @@ function openTask(taskId: number) {
 
 function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo, scope = task.path as string | null,
   transferId = null, review, autonomous = false, assignment, resumedFrom, develop = !review && !assignment, prior }: Dispatch): Job {
+  // 复核、分工和继续执行会沿用旧快照，不能据此重新唤醒已删除的成员。
+  if (review || assignment || replyTo || resumedFrom) {
+    teams.member(agent.id)
+    consultants = consultants.filter(a => teams.active(a.id))
+  }
   const taskId = Number(task.id)
   const cwd = typeof scope === 'string' ? projectRoot(scope) : null
   if (cwd !== scope) throw Error('项目目录指向已变化，请核对路径')
@@ -586,7 +602,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   const presetId = 'presetId' in req.body ? req.body.presetId : (transfer ? transfer.presetId : task.agentId === agentId ? task.presetId as string | null : null)
   const agent = performer(db, teams.member(agentId ?? null), presetId)
   const ids = consultantIds ?? (collaborate
-    ? db.prepare('SELECT id FROM agents WHERE id<>? ORDER BY id').all(agent.id).map(row => Number(row.id))
+    ? db.prepare('SELECT id FROM active_agents WHERE id<>? ORDER BY id').all(agent.id).map(row => Number(row.id))
     : [])
   if (typeof collaborate !== 'boolean' || !Array.isArray(ids) ||
       !ids.every(Number.isSafeInteger) || (!collaborate && ids.length)) {

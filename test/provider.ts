@@ -331,6 +331,7 @@ export async function simulator(dir: string, unknownTool = false) {
   const log = join(dir, 'requests.jsonl')
   appendFileSync(log, '')
   const server = createServer(async (req, res) => {
+    if (req.method === 'HEAD' && req.url === '/') return res.writeHead(204).end()
     try {
       const body = await json(req)
       appendFileSync(log, JSON.stringify(body) + '\n')

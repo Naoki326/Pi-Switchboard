@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BookOpen, Check, Cpu, FileText, Plug, Plus, Puzzle, Radio, SlidersHorizontal, Trash2, Workflow, Wrench } from 'lucide-react'
 import type { Capabilities, PiSettings, Skill, Service } from '../src/capabilities.ts'
+import { NetworkPanel } from './network.tsx'
 import { Workflows } from './workflows.tsx'
 import { Events } from './events.tsx'
 import type { Desk, Model } from '../src/model.ts'
@@ -16,22 +17,31 @@ const modelId = ({ provider, model }: Model) => JSON.stringify({ provider, model
 
 export function CapabilitiesPage({ desk, tab, focus }: { desk: Desk; tab?: string; focus?: string }) {
   const [data, setData] = useState<Capabilities>()
+  const [models, list] = useState<Model[]>()
+  const [modelError, setModelError] = useState('')
+  useEffect(() => { api('/models').then(list).catch(e => setModelError(String(e))) }, [])
   const section = tabs.find(([name]) => name === tab)?.[0] ?? 'settings'
   const [editor, edit] = useState<Editor>()
   const [message, notify] = useState('')
+  const [networkStatus, setNetworkStatus] = useState<{ saved?: boolean; error?: string }>({})
   const [error, fail] = useState('')
   const [busy, saving] = useState(false)
   useEffect(() => { api('/capabilities').then(setData).catch(e => fail(String(e))) }, [])
   async function save(change: object, status: string) {
     saving(true)
+    const network = 'section' in change && change.section === 'network'
+    setNetworkStatus({})
     fail('')
     notify('')
     try {
       setData(await api('/capabilities', { ...change, revision: data!.revision }))
       edit(undefined)
-      notify(status)
-    } catch (e) { fail(String(e)) }
-    finally { saving(false) }
+      if (network) setNetworkStatus({ saved: true })
+      else notify(status)
+    } catch (e) {
+      if (network) setNetworkStatus({ error: String(e) })
+      else fail(String(e))
+    } finally { saving(false) }
   }
   function open(next?: Editor) {
     edit(next)
@@ -52,8 +62,13 @@ export function CapabilitiesPage({ desk, tab, focus }: { desk: Desk; tab?: strin
     {!editor && error && <div role="alert">{error}</div>}
     {message && <div className="cap-saved" role="status"><Check/>{message}</div>}
     <div hidden={section !== 'settings'}>
-      <Runtime settings={data.settings} busy={busy} changed={() => notify('')}
+      <Runtime models={models} error={modelError} settings={data.settings} busy={busy} changed={() => notify('')}
         save={settings => save({ section: 'settings', settings }, '运行设置已保存')} />
+      <NetworkPanel key={JSON.stringify(data.network)} network={data.network} revision={data.revision}
+        models={models} preferred={data.settings.defaultModel} busy={busy}
+        changed={() => setNetworkStatus({})} save={network => save({ section: 'network', network }, '')} />
+      {networkStatus.error && <div role="alert">{networkStatus.error}</div>}
+      {networkStatus.saved && <div className="cap-saved" role="status"><Check/>网络代理已保存</div>}
     </div>
     {section === 'workflows' && <Workflows desk={desk} focus={focus}/>}
     {section === 'events' && <Events desk={desk}/>}
@@ -85,13 +100,11 @@ export function CapabilitiesPage({ desk, tab, focus }: { desk: Desk; tab?: strin
   </section>
 }
 
-function Runtime({ settings, save, changed, busy }: {
-  settings: PiSettings; save: (v: PiSettings) => void; changed: () => void; busy: boolean
+function Runtime({ settings, save, changed, busy, models, error }: {
+  models?: Model[]; error: string; settings: PiSettings; save: (v: PiSettings) => void; changed: () => void; busy: boolean
 }) {
   const [draft, set] = useState(settings)
-  const [models, list] = useState<Model[]>()
-  const [error, fail] = useState('')
-  useEffect(() => { api('/models').then(list).catch(e => fail(String(e))) }, [])
+
   function update(patch: Partial<PiSettings>) { changed(); set({ ...draft, ...patch }) }
   const current = draft.defaultModel ? modelId(draft.defaultModel) : ''
   const dirty = JSON.stringify(settings) !== JSON.stringify(draft)

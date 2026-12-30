@@ -11,7 +11,15 @@ export function taskTeam(db: DatabaseSync) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('team_changes') WHERE name='presetId'").get()) {
     db.exec('ALTER TABLE team_changes ADD COLUMN presetId TEXT')
   }
-  const find = db.prepare('SELECT * FROM agents WHERE id=?')
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='deletedAt'").get()) {
+    db.exec(`BEGIN;
+      ALTER TABLE agents ADD COLUMN deletedAt TEXT;
+      CREATE VIEW active_agents AS SELECT id,name,role,provider,model FROM agents WHERE deletedAt IS NULL;
+      COMMIT;`)
+  }
+  const find = db.prepare('SELECT * FROM active_agents WHERE id=?')
+  const active = (id: number) => !!find.get(id)
+  const identity = db.prepare('SELECT name FROM agents WHERE id=?')
   function member(id: number): Agent {
     const agent = find.get(id)
     if (!agent) throw Error('找不到这位成员')
@@ -28,8 +36,8 @@ export function taskTeam(db: DatabaseSync) {
       if (change.kind === 'leave') participants.delete(change.agentId!)
     }
     return {
-      ownerAgentId, owner: ownerAgentId === null ? '我' : member(ownerAgentId).name,
-      participantIds: [...participants], teamChanges,
+      ownerAgentId, owner: ownerAgentId === null ? '我' : String(identity.get(ownerAgentId)!.name),
+      participantIds: [...participants].filter(active), teamChanges,
     }
   }
   const insert = db.prepare(`INSERT INTO team_changes(taskId,kind,agentId,name,note,createdAt,presetId)
@@ -50,5 +58,5 @@ export function taskTeam(db: DatabaseSync) {
     for (const id of next) if (!before.participantIds.includes(id)) add('join', id)
     return read(taskId)
   }
-  return { read, update, member }
+  return { read, update, member, active }
 }

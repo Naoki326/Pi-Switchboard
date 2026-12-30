@@ -91,7 +91,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       const targets = s.kind === 'branch' ? [s.yes, s.no] : [s.next]
       if (targets.some(target => target && !ids.has(target))) throw Error('跳转目标必须是后续步骤或结束')
       if (s.kind === 'agent') {
-        const agent = db.prepare('SELECT * FROM agents WHERE id=?').get(s.agentId)
+        const agent = db.prepare('SELECT * FROM active_agents WHERE id=?').get(s.agentId)
         if (!agent) throw Error('请选择执行成员')
         if (s.presetId) performer(db, agent as unknown as Agent, s.presetId)
       }

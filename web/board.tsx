@@ -229,7 +229,7 @@ export function Board({
           {run && !(asked && questions.includes(asked) && task.runs.length === 1) && (
             <section className="reading">
               <div className="line runhead">
-                {run.agentId ? (
+                {run.agentId && !run.agentDeleted ? (
                   <button
                     className="contact"
                     title="独立对话，不携带工作内容"
@@ -396,6 +396,7 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
   const [error, fail] = useState('')
   const source = task.runs.find((r) => r.id === entry.runId)!
   const resumeAllowed = mayResume(task, source)
+  const consultants = source.consultants.filter(a => desk.agents.some(member => member.id === a.id))
   const basis = task.board.findLast((e) => e.runId === source.id && e.kind === 'note' && e.id < entry.id)
   const [expanded, expand] = useState(false)
   const report = useReport(expanded ? source : undefined)
@@ -444,8 +445,8 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
       <small>
         {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} 与原工作范围
         {source.access === 'develop' && `，可在版本 ${source.revision?.slice(0, 12)} 中继续修改和执行命令`}
-        {source.consultants.length > 0 && `，可与 ${source.consultants.map((a) => a.name).join('、')} 协作`}。
-        {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}</> : '负责人已变更。答复将留在黑板，请由当前负责人安排下一步。'}
+        {consultants.length > 0 && `，可与 ${consultants.map((a) => a.name).join('、')} 协作`}。
+        {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}</> : source.agentDeleted ? '提问成员已删除。答复将留在黑板，可以另行委派。' : '负责人已变更。答复将留在黑板，请由当前负责人安排下一步。'}
       </small>
       {error && <div role="alert">{error}</div>}
       <div className="line">
@@ -480,9 +481,11 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
 function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent; close: () => void }) {
   const run = 'run' in intent ? intent.run : undefined
   const advance = intent.action === 'advance'
-  const [assignment, set] = useState(() => advance
-    ? initialAssignment(intent.agentId, task.teamChanges.find(c => c.id === intent.transferId)?.presetId)
-    : initialAssignment(run?.agentId ?? task.agentId, run ? run.presetId : task.presetId))
+  const [assignment, set] = useState(() => {
+    if (advance) return initialAssignment(intent.agentId, task.teamChanges.find(c => c.id === intent.transferId)?.presetId)
+    const id = run?.agentId ?? task.agentId
+    return desk.agents.some(a => a.id === id) ? initialAssignment(id, run ? run.presetId : task.presetId) : initialAssignment(null)
+  })
   const [question, ask] = useDraft(intent.action + ':' + run?.id)
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
@@ -573,7 +576,7 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
           <button type="button" disabled={busy} onClick={close}>
             取消
           </button>
-          <button className="primary" disabled={busy || (!accept && !reject && !assignment.agentId) || ((more || reject) && !question.trim())}>
+          <button className="primary" disabled={busy || (!accept && !reject && !desk.agents.some(a => a.id === assignment.agentId)) || ((more || reject) && !question.trim())}>
             {accept ? '确认验收' : reject ? '确认退回' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
           </button>
         </footer>

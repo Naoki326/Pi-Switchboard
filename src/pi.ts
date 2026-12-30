@@ -2,10 +2,11 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
-  defineTool, type ToolDefinition, createAgentSession, ModelRuntime, SessionManager,
+  defineTool, type ToolDefinition, createAgentSession, SessionManager,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
-import { sessionPreferences } from './capabilities.ts'
+import { sessionPreferences, networkConfig } from './capabilities.ts'
+import { sessionRuntime } from './network.ts'
 import { mcpTools } from './mcp.ts'
 import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
@@ -78,7 +79,7 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
       '先读项目约定。使用相对路径。Linux 命令断网，工作目录 /work，匹配的依赖预装在 /node_modules。没有原仓库的 Git 元数据、凭据或发布权限。不要提交、合并或部署。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
   const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags)
-  const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false })
+  const modelRuntime = await sessionRuntime(networkConfig(dir))
   try {
     const model = modelRuntime.getModel(agent.provider, agent.model)
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')

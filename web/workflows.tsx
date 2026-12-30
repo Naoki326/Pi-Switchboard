@@ -25,7 +25,7 @@ function describe(step: Step, desk: Desk) {
   if (step.kind === 'confirm') return '人工确认 · ' + step.text
   const agent = desk.agents.find(a => a.id === step.agentId)
   const preset = agent && selected(agent, step.presetId)
-  return [agent?.name ?? '选择成员', preset?.name ?? (step.presetId && step.presetId !== 'base' ? '预设已删除' : ''), step.text].filter(Boolean).join(' · ')
+  return [agent?.name ?? (step.agentId ? '成员已删除' : '选择成员'), preset?.name ?? (step.presetId && step.presetId !== 'base' ? '预设已删除' : ''), step.text].filter(Boolean).join(' · ')
 }
 function issue(step: Step, index: number, steps: Step[]) {
   const targets = step.kind === 'branch' ? [step.yes, step.no] : [step.next]
@@ -56,6 +56,7 @@ function StepFields({ step, later, index, desk, change }: {
     </> : <>
       {step.kind === 'agent' && <label>执行成员<select aria-label="执行成员" value={step.agentId || ''} onChange={e => change({ ...step, agentId: Number(e.target.value), presetId: undefined })}>
         <option value="">{desk.agents.length ? '选择成员' : '请先在团队中添加成员'}</option>
+        {!!step.agentId && !desk.agents.some(a => a.id === step.agentId) && <option disabled value={step.agentId}>成员已删除，请重新选择</option>}
         {desk.agents.map(a => <option key={a.id} value={a.id}>{a.name}{!a.presets?.length && ' · ' + a.provider + ' / ' + a.model}</option>)}
       </select></label>}
       {step.kind === 'agent' && <PresetPicker agent={desk.agents.find(a => a.id === step.agentId)} value={step.presetId}

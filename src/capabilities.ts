@@ -5,6 +5,7 @@ import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsM
 import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
 import { discard, inspectExtension, install, loadResources, localExtensions, switches, toolSelection, type InstalledExtension } from './extensions.ts'
 import type { Options } from './choices.ts'
+import { networkView, parseNetwork, testNetwork, type NetworkView } from './network.ts'
 import { mcpTools } from './mcp.ts'
 import type { Express } from 'express'
 import { Type, type Static } from 'typebox'
@@ -24,12 +25,17 @@ export type Skill = {
 }
 export type Service = { name: string; transport: 'http' | 'stdio'; enabled: boolean; readOnly: string[] }
 type Profile = { settings: PiSettings; skills: Skill[]; disabled: string[]; extensions: InstalledExtension[] }
-export type Capabilities = Profile & { services: Service[]; revision: string; piVersion: string }
+export type Capabilities = Profile & { network: NetworkView; services: Service[]; revision: string; piVersion: string }
 export type DiscoveredService = Awaited<ReturnType<ReturnType<typeof mcpTools>['inspect']>>
 
 const defaults: PiSettings = { defaultModel: null, thinking: 'auto', instructions: '', retry: false, compaction: false }
 const profile = 'capabilities.json'
 const mcp = 'mcp.json'
+const networkFile = 'network.json'
+
+export function networkConfig(dir: string) {
+  return existsSync(join(dir, networkFile)) ? parseNetwork(read(dir, networkFile)) : { mode: 'system' as const }
+}
 
 function read(dir: string, file: string) {
   const path = join(dir, file)
@@ -116,13 +122,19 @@ function current(dir: string) {
   const document = read(dir, mcp)
   const servers = new Map(Object.entries(document.mcpServers ?? {}))
   const services = Array.from(servers, ([name, config]) => service(name, config))
-  const revision = createHash('sha256').update(JSON.stringify([config, document])).digest('hex')
-  const view: Capabilities = { ...config, services, revision, piVersion: VERSION }
-  return { view, document, servers, config }
+  const network = networkConfig(dir)
+  const revision = createHash('sha256').update(JSON.stringify([config, document, network])).digest('hex')
+  const view: Capabilities = { ...config, network: networkView(network), services, revision, piVersion: VERSION }
+  return { view, document, servers, config, network }
 }
 
 export function mountCapabilities(app: Express, dir: string) {
   app.get('/api/capabilities', (_, res) => res.json(current(dir).view))
+  app.post('/api/capabilities/network/test', async (req, res) => {
+    const { view, network } = current(dir)
+    if (req.body?.revision !== view.revision) return res.status(409).send('配置已更新，请刷新页面后重试')
+    res.json(await testNetwork(parseNetwork(req.body.network, network), req.body.target))
+  })
   app.post('/api/capabilities/local', (req, res) => {
     if (req.body?.section === 'extensions') return res.json(localExtensions(dir))
     if (req.body?.section !== 'skills') throw Error('请选择要扫描的能力')
@@ -153,10 +165,12 @@ export function mountCapabilities(app: Express, dir: string) {
     res.json(req.query.defaults ? { models, defaultModel: preferences(dir).settings.defaultModel } : models)
   })
   app.post('/api/capabilities', (req, res) => {
-    const { view, servers, document, config } = current(dir)
+    const { view, servers, document, config, network } = current(dir)
     const { revision, section, action, name, enabled, settings, markdown, connection, readOnly } = req.body ?? {}
     if (revision !== view.revision) return res.status(409).send('配置已更新，请刷新页面后重试')
-    if (section === 'settings') {
+    if (section === 'network') {
+      save(dir, networkFile, parseNetwork(req.body.network, network))
+    } else if (section === 'settings') {
       if (!Value.Check(settingsSchema, settings)) throw Error('请检查 Pi 运行设置')
       save(dir, profile, { ...config, settings })
     } else if (section === 'tools') {

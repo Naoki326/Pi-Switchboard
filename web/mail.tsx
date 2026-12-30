@@ -409,7 +409,7 @@ function Thread({
 }: Pick<Props, 'desk' | 'refresh' | 'select'> & {
   current: Mail
   index: ReturnType<typeof indexMail>
-  reply: (m: Mail) => void
+  reply?: (m: Mail) => void
 }) {
   const [sharing, share] = useState<Mail>()
   const path = [current]
@@ -460,7 +460,7 @@ function Thread({
               )}
               {m.answer && (
                 <div className="mail-tools">
-                  {m.taskId === null && <button onClick={() => reply(m)}><Reply /> 追问</button>}
+                  {m.taskId === null && reply && <button onClick={() => reply(m)}><Reply /> 追问</button>}
                   <button onClick={() => share(m)}><Quote /> 带到工作</button>
                 </div>
               )}
@@ -556,7 +556,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   const topic = current && (index.roots.get(current.replyTo ?? current.id) ?? current)
   const pending = current && actions[current.id]
   const action = pending?.command === (current?.status === 'queued' ? 'wake' : 'stop') ? pending : undefined
-  const topics = index.topics.filter(([m]) => m.taskId === null && m.agentId === agent?.id)
+  const topics = index.topics.filter(([m]) => m.taskId === null && m.agentId === (agent?.id ?? current?.agentId))
   return (
     <div className="mail-panel" ref={panel}>
       {offline && <div role="alert">对话未同步，正在重连。</div>}
@@ -593,7 +593,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                 <small className="mail-cut">{topic ? `话题 · ${topic.question}` : '独立对话 · 新话题'}</small>
               )}
             </div>
-            {current && !taskMail && (
+            {current && !taskMail && agent && (
               <button onClick={() => select({ kind: 'person', id: current.agentId })}>
                 <Plus />
                 另起话题
@@ -601,6 +601,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
             )}
           </div>
           <ReadingPane key={key} current={current}>
+            {current && !taskMail && !agent && <p className="mail-scope"><LockKeyhole /> 成员已删除，对话仅供查看。</p>}
             {!taskMail && agent && (
               <p className="mail-scope"><LockKeyhole /> 不读取项目或其他话题，不自动公开。</p>
             )}
@@ -611,7 +612,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                 current={current}
                 index={index}
                 select={select}
-                reply={reply}
+                reply={agent ? reply : undefined}
               />
             )}
             {chat.kind === 'person' && agent && (
@@ -645,7 +646,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               send={(wake) => void send(agent.id, wake)}
             />
           )}
-          {current?.status === 'queued' && !taskMail && (
+          {current?.status === 'queued' && !taskMail && agent && (
             <div className="mail-pending">
               <strong>{action && !action.error ? '正在请求唤醒…' : '已投递，尚未唤醒。'}</strong>
               <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} />

@@ -40,7 +40,7 @@ export function performer(db: DatabaseSync, agent: Agent, presetId?: string | nu
 
 export function mountProfiles(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T) {
   function current(id: number): MemberProfile {
-    const agent = db.prepare('SELECT provider,model FROM agents WHERE id=?').get(id)
+    const agent = db.prepare('SELECT provider,model FROM active_agents WHERE id=?').get(id)
     if (!agent) throw Error('找不到这位成员')
     const value = { model: { provider: String(agent.provider), model: String(agent.model) }, ...read(db, id) }
     return { ...value, revision: createHash('sha256').update(JSON.stringify(value)).digest('hex') }

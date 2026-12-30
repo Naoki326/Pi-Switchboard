@@ -1,12 +1,12 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
-import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks } from 'lucide-react'
+import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks, Trash2 } from 'lucide-react'
 import type { Approval, Desk } from '../src/model.ts'
 import './app.css'
 import { ProfileEditor } from './profiles.tsx'
 import { CapabilitiesPage } from './capabilities.tsx'
 import { Appearance } from './appearance.tsx'
-import { api, EditorDialog, type Editor } from './forms.tsx'
+import { api, EditorDialog, Modal, type Editor } from './forms.tsx'
 import { Conversations, type Chat, useMail } from './mail.tsx'
 import { attentionCount, Today } from './today.tsx'
 import { OpenSharedWork } from './share.tsx'
@@ -308,11 +308,43 @@ function App() {
   )
 }
 
+function DeleteAgent({ agent, close, refresh }: {
+  agent: Desk['agents'][number]; close: () => void; refresh: () => Promise<void>
+}) {
+  const [busy, saving] = useState(false)
+  const [error, fail] = useState('')
+  async function remove() {
+    saving(true)
+    try {
+      await api(`/agents/${agent.id}/delete`, {})
+      await refresh()
+      if (location.hash === '#agents/' + agent.id) location.hash = 'agents'
+      close()
+    } catch (e) {
+      fail(String(e))
+      saving(false)
+    }
+  }
+  return <Modal title="删除 Agent" close={busy ? () => {} : close}>
+    <div className="sb-editor">
+      <p>确定删除「{agent.name}」？删除后，该成员将从团队中移除，不能再接收委派或新消息。</p>
+      <small>历史工作、执行记录、对话和署名都会保留。已启动的执行不会被停止。该成员负责的工作需手动接回或转交，引用该成员的工作流需重新选择成员。</small>
+      {error && <div role="alert">{error}</div>}
+      <footer className="sb-actions">
+        <button data-initial-focus disabled={busy} onClick={close}>取消</button>
+        <button className="danger" disabled={busy} onClick={() => void remove()}>确认删除</button>
+      </footer>
+    </div>
+  </Modal>
+}
+
 function Team({ desk, edit, id, openChat, refresh }: Props & { id: number; openChat: (chat: Chat) => void; refresh: () => Promise<void> }) {
   const [profile, configure] = useState<number>()
+  const [deleting, confirmDelete] = useState<Desk['agents'][number]>()
   const member = desk.agents.find(a => a.id === profile)
   return (
     <section className="team">
+      {deleting && <DeleteAgent agent={deleting} close={() => confirmDelete(undefined)} refresh={refresh}/>}
       {member && <ProfileEditor agent={member} refresh={refresh} close={() => configure(undefined)}/>}
       <div className="line page-head">
         <h1 className="flex">团队</h1>
@@ -358,6 +390,7 @@ function Team({ desk, edit, id, openChat, refresh }: Props & { id: number; openC
                 {desk.practice !== 'active' && <>
                   <button onClick={() => edit({ kind: 'agent', agent: a })}>编辑 Agent</button>
                   <button className="profile-entry" onClick={() => configure(a.id)}><Blocks/>能力与预设</button>
+                  <button className="danger" onClick={() => confirmDelete(a)}><Trash2/>删除 Agent</button>
                 </>}
               </div>
               <p>{a.role}</p>

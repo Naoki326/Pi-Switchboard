@@ -2,14 +2,15 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import {
-  createAgentSession, ModelRuntime, SessionManager,
+  createAgentSession, SessionManager,
 } from '@earendil-works/pi-coding-agent'
 import type { Agent, Revision, RunSummary } from './model.ts'
 import type { Choice, Performer } from './choices.ts'
 import { performer } from './profiles.ts'
 import { developmentTools } from './pi.ts'
 import { openWorkspace, type Workspace } from './development.ts'
-import { sessionPreferences } from './capabilities.ts'
+import { sessionPreferences, networkConfig } from './capabilities.ts'
+import { sessionRuntime } from './network.ts'
 import { mcpTools } from './mcp.ts'
 
 export interface Mail {
@@ -54,7 +55,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, prompt: string
   const saved: Choice | undefined = choice ? JSON.parse(String(choice)) : undefined
   const mcp = mcpTools(dir, mail.toName + ' · 邮件 #' + mail.id, signal, saved?.options.flags)
   let workspace: Workspace | undefined
-  const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false })
+  const modelRuntime = await sessionRuntime(networkConfig(dir))
   try {
     signal.throwIfAborted()
     const model = modelRuntime.getModel(mail.provider, mail.model)
@@ -110,6 +111,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
   const jobs = new Map<number, { controller: AbortController; done: Promise<void> }>()
 
   function deliver(key: string, to: Performer, question: string, replyTo: number | null, source?: Address) {
+    if (source && !db.prepare('SELECT 1 FROM active_agents WHERE id=?').get(to.id)) throw Error('找不到收件人')
     const row = db.prepare(`INSERT INTO mail(requestId, replyTo, taskId, runId, fromId, fromName,
       agentId, toName, role, provider, model, question, status, createdAt, choice)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?) ON CONFLICT(requestId) DO NOTHING RETURNING id`)
@@ -166,7 +168,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
       !Number.isSafeInteger(agentId) || (replyTo !== null && !Number.isSafeInteger(replyTo))) {
       return res.status(400).send('请选择收件人并填写问题')
     }
-    const to = db.prepare('SELECT * FROM agents WHERE id=?').get(agentId)
+    const to = db.prepare('SELECT * FROM active_agents WHERE id=?').get(agentId)
     if (!to) return res.status(400).send('找不到收件人')
     if (replyTo !== null) {
       const prior = find(replyTo)
@@ -188,6 +190,9 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
     const mail = find(Number(req.params.id))
     if (!mail) return res.sendStatus(404)
     if (mail.runId !== null) return res.status(409).send('任务咨询由原执行唤醒')
+    if (mail.status === 'queued' && !db.prepare('SELECT 1 FROM active_agents WHERE id=?').get(mail.agentId)) {
+      return res.status(400).send('找不到收件人')
+    }
     void wake(mail)
     res.json(find(mail.id))
   })

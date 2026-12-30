@@ -1,0 +1,75 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { Agent, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import type { Model } from './model.ts'
+
+export type Network = { mode: 'system' } | { mode: 'direct' } | { mode: 'custom'; url: string; noProxy: string }
+export type NetworkView = { mode: Network['mode']; address?: string; noProxy?: string; authenticated?: boolean }
+
+export function parseNetwork(input: Partial<Network> | null, saved?: Network): Network {
+  if (input?.mode === 'direct' || input?.mode === 'system') return { mode: input.mode }
+  if (input?.mode !== 'custom') throw Error('请选择网络代理方式')
+  const address = input.url ?? (saved?.mode === 'custom' ? saved.url : undefined)
+  if (typeof address !== 'string' || !URL.canParse(address) || typeof input.noProxy !== 'string') throw Error('请填写有效的 HTTP 或 HTTPS 代理地址')
+  const url = new URL(address)
+  if (!['http:', 'https:'].includes(url.protocol) || url.pathname !== '/' || url.search || url.hash) {
+    throw Error('请使用 HTTP 或 HTTPS 代理地址，不含路径、查询或片段')
+  }
+  return { mode: 'custom', url: url.href, noProxy: input.noProxy.trim() }
+}
+
+export function networkView(config: Network): NetworkView {
+  if (config.mode !== 'custom') return { mode: config.mode }
+  const url = new URL(config.url)
+  return { mode: 'custom', address: url.origin, authenticated: !!(url.username || url.password), noProxy: config.noProxy }
+}
+
+// Pi 的 OAuth 刷新也使用全局 fetch。只路由模型调用的异步上下文，不切换进程环境或其他会话的代理。
+const route = new AsyncLocalStorage<Dispatcher>()
+setGlobalDispatcher(getGlobalDispatcher().compose(next => (options, handler) => {
+  const dispatcher = route.getStore()
+  return dispatcher ? dispatcher.dispatch(options, handler) : next(options, handler)
+}))
+
+function connection(config: Network) {
+  if (config.mode === 'direct') return new Agent()
+  if (config.mode === 'system') return new EnvHttpProxyAgent()
+  return new EnvHttpProxyAgent({ httpProxy: config.url, httpsProxy: config.url, noProxy: config.noProxy })
+}
+
+export async function sessionRuntime(config: Network) {
+  const runtime = await ModelRuntime.create({ allowModelNetwork: false })
+  const dispatcher = connection(config)
+  const auth = runtime.getAuth.bind(runtime)
+  runtime.getAuth = (target, options) => route.run(dispatcher, () =>
+    typeof target === 'string' ? auth(target, options) : auth(target, options))
+  const stream = runtime.streamSimple.bind(runtime)
+  runtime.streamSimple = (model, context, options) => route.run(dispatcher, () => {
+    // Codex 的自动 WebSocket 连接不使用 HTTP 请求选项。固定走同一条 SSE 通道。
+    const env = config.mode === 'system' || model.api !== 'bedrock-converse-stream' ? options?.env : { ...options?.env, ...(config.mode === 'direct'
+      ? { NO_PROXY: '*' } : { HTTP_PROXY: config.url, HTTPS_PROXY: config.url, NO_PROXY: config.noProxy }) }
+    return stream(model, context, { ...options, env, transport: 'sse' })
+  })
+  const dispose = runtime.dispose.bind(runtime)
+  runtime.dispose = async () => { try { await dispose() } finally { await dispatcher.destroy() } }
+  return runtime
+}
+
+export async function testNetwork(config: Network, target: Model) {
+  const runtime = await ModelRuntime.create({ allowModelNetwork: false })
+  try {
+    const model = runtime.getModel(target?.provider, target?.model)
+    if (!model?.baseUrl || !URL.canParse(model.baseUrl)) throw Error('请选择有服务地址的测试模型')
+    const url = new URL(model.baseUrl)
+    if (!['http:', 'https:'].includes(url.protocol)) throw Error('此模型没有 HTTP 服务地址')
+    const dispatcher = connection(config)
+    const start = Date.now()
+    try {
+      const response = await route.run(dispatcher, () => fetch(url.origin, {
+        method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10000),
+      })).catch(() => { throw Error('连接失败，请检查代理、网络和服务地址') })
+      if (response.status === 407) throw Error('代理认证失败')
+      return { host: url.host, status: response.status, ms: Date.now() - start }
+    } finally { await dispatcher.destroy() }
+  } finally { await runtime.dispose() }
+}

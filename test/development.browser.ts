@@ -3,7 +3,7 @@ import test from 'node:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { launch, prepare, waitRun } from './fixture.ts'
+import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 test('模拟模型从网页开发本仓库，关页后修复并构建，退回、补充并验收指定代码版本', async t => {
   const app = await launch()
@@ -141,6 +141,29 @@ test('能力页：默认模型、运行指令和技能保存后生效，手机�
   assert.equal(await field('思考强度').inputValue(), 'high')
   assert.equal(await page.getByRole('switch', { name: '自动压缩上下文' }).isChecked(), true)
   await page.screenshot({ path: '.scratch/screens/capabilities.png', fullPage: true })
+  await button('自定义代理').click()
+  await field('代理地址').fill('http://user:secret-marker@127.0.0.1:1')
+  await button('测试连接').click()
+  await page.getByText(/返回 HTTP 204/).waitFor()
+  await field('不使用代理的地址').fill('')
+  await button('测试连接').click()
+  await page.getByText(/连接失败/).waitFor()
+  await field('不使用代理的地址').fill('127.0.0.1')
+  await button('保存代理').click()
+  await page.getByText('网络代理已保存').waitFor()
+  await page.reload()
+  await page.getByText(/已保存：http:\/\/127.0.0.1:1/).waitFor()
+  assert.equal(await field('代理地址').inputValue(), '')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await button('保存代理').scrollIntoViewIfNeeded()
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await page.screenshot({ path: '.scratch/screens/network-mobile.png' })
+  await button('直连').click()
+  await button('保存代理').click()
+  await page.getByText('网络代理已保存').waitFor()
+  assert.equal((await app.request('/capabilities')).network.mode, 'direct')
+  assert.deepEqual(calls(app.dir), [])
+  await page.setViewportSize({ width: 1280, height: 900 })
   await link('团队').click()
   await button('添加成员').click()
   await page.getByRole('option', { name: 'lab / scout', exact: true }).waitFor({ state: 'attached' })

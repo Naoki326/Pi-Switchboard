@@ -40,6 +40,17 @@
 .cap-runtime .panel > p, .cap-list > p { margin-top: 6px; }
 .cap-fields { display: grid; align-items: start; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; margin: 18px 0; }
 .cap-fields select { width: 100%; }
+.cap-network { margin-top: 24px; font-size: 14px; }
+.cap-network > p { margin: 7px 0; overflow-wrap: anywhere; }
+.network-modes { display: flex; gap: 4px; margin: 16px 0 12px; padding: 4px; background: var(--tint); border-radius: 10px; }
+.network-modes button { flex: 1; background: transparent; border: 0; padding: 8px 2px; font-size: 14px; }
+.network-modes button[aria-pressed=true] { background: var(--blue); color: white; }
+.cap-network .cap-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.cap-network label, .cap-network input, .network-test select { min-width: 0; width: 100%; }
+.network-test { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.network-test label { flex: 1 1 210px; }
+.cap-network footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+.cap-network p[role=status] { color: var(--blue); }
 .cap-runtime textarea { margin-top: 12px; font-size: 14px; }
 .cap-runtime footer, .cap-item, .cap-list > header {
   display: flex;

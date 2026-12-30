@@ -119,6 +119,7 @@ export interface Run extends RunSummary {
 }
 
 export interface RunSummary {
+  agentDeleted?: boolean
   presetId?: string | null
   presetName?: string | null
   access: 'develop' | 'inspect' | null

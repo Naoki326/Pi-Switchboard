@@ -32,7 +32,7 @@ export function waitingForTeam(task: Task, run: RunSummary) {
 
 export const transferFor = (task: Task) => task.teamChanges.findLast(c => c.kind === 'transfer')
 export function mayResume(task: Task, run: RunSummary) {
-  return !run.transferId || run.transferId === transferFor(task)?.id
+  return !run.agentDeleted && (!run.transferId || run.transferId === transferFor(task)?.id)
 }
 export const waiting = (task: Task) =>
   task.acceptedAt ? [] : task.board.filter(e => e.kind === 'question' && !e.continuationId &&

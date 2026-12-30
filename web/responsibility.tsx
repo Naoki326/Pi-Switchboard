@@ -18,17 +18,19 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
   const pending = waiting(task).length > 0
   const current = task.runs.find(r => r.transferId === transfer?.id)
   const delivered = current && deliveries(task).includes(current)
-  const editable = !task.acceptedAt && desk.agents.length > 0
+  const deleted = owner !== null && !desk.agents.some(a => a.id === owner)
+  const editable = !task.acceptedAt && (desk.agents.length > 0 || deleted)
   return <section className="responsibility" aria-label="工作责任">
     <div className="line">
       {owner ? <Avatar id={owner} size={38} /> : <i><UserRound /></i>}
       <div className="flex">
         <strong>{task.owner}负责</strong>
-        {owner && !current && !task.acceptedAt && <small>已交接，尚未启动推进</small>}
+        {deleted && !task.acceptedAt && <small>该成员已删除，请接回或转交工作</small>}
+        {owner && !deleted && !current && !task.acceptedAt && <small>已交接，尚未启动推进</small>}
         {!owner && !task.acceptedAt && <small>{transfer ? '已接回，下一步由你安排' : '可以委派调查，也可以交给同事负责'}</small>}
       </div>
       {editable && <div className="line team-actions">
-        <button onClick={() => edit('team')}><ArrowRightLeft />转交与参与</button>
+        {desk.agents.length > 0 && <button onClick={() => edit('team')}><ArrowRightLeft />转交与参与</button>}
         {owner && <button onClick={() => edit('takeback')}><CornerUpLeft />接回工作</button>}
       </div>}
     </div>
@@ -38,7 +40,7 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
     </div>}
     {transfer?.note && <div className="handover-note">交接说明 · {transfer.note}</div>}
     <Rounds task={task} />
-    {editable && owner && transfer && !pending && !live && <div className="line kickoff">
+    {editable && owner && !deleted && transfer && !pending && !live && <div className="line kickoff">
       <small className="flex">{delivered ? '可复核下方成果，或再推进一轮。' : '启动前选择可协作的同事。需要你决定时会暂停。'}</small>
       <button className={delivered ? '' : 'primary'} onClick={() => advance(owner, transfer.id)}><Play />请{task.owner}推进</button>
     </div>}
@@ -109,6 +111,7 @@ function TeamDialog({ desk, task, refresh, takeback, close }: Props & { takeback
         {takeback ? <p>从 {initial.owner} 手中接回，由你决定下一步。保留参与者、讨论和全部执行记录。</p> : <>
           <label>负责人<select aria-label="负责人" value={owner ?? ''} onChange={e => { select(Number(e.target.value) || null); pick(undefined) }}>
             <option value="">我</option>
+            {owner && !desk.agents.some(a => a.id === owner) && <option disabled value={owner}>原负责人已删除，请重新选择</option>}
             {desk.agents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.role}</option>)}
           </select></label>
           {change && <PresetPicker agent={desk.agents.find(a => a.id === owner)} value={preset} change={pick}/>}
