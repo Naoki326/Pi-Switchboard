@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import type { Mail } from '../src/mail.ts'
 import { addressedRelease } from '../src/release-command.ts'
+import { releaseLabels, workReference } from '../src/mail-work.ts'
 import type { Agent, Desk, Model } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import { selected } from '../src/choices.ts'
@@ -12,7 +13,7 @@ import { Avatar } from './avatar.tsx'
 import { api } from './forms.tsx'
 import { Formatted } from './history.tsx'
 import { Share } from './share.tsx'
-import { mailStatus, taskLink, time } from './work.ts'
+import { mailStatus, summarize, taskLink, time } from './work.ts'
 import './mail.css'
 
 export type Chat = { kind: 'people' } | { kind: 'person'; id: number } | { kind: 'thread'; id: number }
@@ -267,10 +268,13 @@ function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail
   )
 }
 
-function Activation({ model, prior, lab }: { model: Model; prior: boolean; lab: boolean }) {
+type WorkRef = ReturnType<typeof workReference>
+
+function Activation({ model, prior, lab, work }: { model: Model; prior: boolean; lab: boolean; work: WorkRef }) {
+  if (work.lookup) return <small className="mail-cost"><strong>只查工作台记录，不调用模型，不执行上线。</strong></small>
   return (
     <small className="mail-cost">
-      唤醒将本次问题{prior && '及本分支的历史问答'}发给 {model.provider} / {model.model}，
+      唤醒将本次问题{prior && '及本分支的历史问答'}{!!work.ids.length && '、工作 #' + work.ids.join('、#') + ' 的状态摘要'}发给 {model.provider} / {model.model}，
       <strong>{lab ? '模拟演练，不产生实际费用。' : '可能产生费用。'}</strong>
     </small>
   )
@@ -284,12 +288,14 @@ function Composer({
   agent,
   prior,
   lab,
+  work,
   draft,
   write,
   send,
 }: {
   agent: Agent
   prior?: Mail
+  work: WorkRef
   lab: boolean
   draft: Draft
   write: (draft: Draft) => void
@@ -325,7 +331,7 @@ function Composer({
       </div>
       <div className="mail-hint">
         <small>仅投递不调用模型，不会自动回复。</small>
-        {command ? <ReleaseHint command={command}/> : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} />}
+        {command ? <ReleaseHint command={command}/> : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} work={work} />}
       </div>
       {draft.error && <div role="alert">{draft.error}</div>}
       <div className="mail-send">
@@ -333,7 +339,7 @@ function Composer({
           <Send /> 仅投递
         </button>
         <button type="button" onClick={() => send(true)} disabled={disabled}>
-          <Zap /> {command ? '确认上线' : '投递并唤醒'}
+          <Zap /> {command ? '确认上线' : work.lookup ? '发送并查询' : '投递并唤醒'}
         </button>
       </div>
     </form>
@@ -426,6 +432,8 @@ function Thread({
   }
   path.reverse()
   const task = desk.tasks.find((t) => t.id === current.taskId)
+  const refs = current.taskId === null
+    ? workReference(current.question, path.at(-2), id => index.byId.get(id)).ids : []
   return (
     <>
       {current.taskId !== null && (
@@ -459,9 +467,18 @@ function Thread({
                 <strong>{m.toName}</strong>
                 <small role="status" data-state={m.status}>{mailStatus[m.status]}</small>
               </div>
-              {m.answer && <div className="mail-answer"><Formatted text={m.answer} /></div>}
+              {m.answer && <div className="mail-answer">{m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}</div>}
+              {m === current && refs.map(id => {
+                const work = desk.tasks.find(t => t.id === id)
+                if (!work) return null
+                const latest = work.runs.flatMap(r => r.release ? [r.release] : []).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+                return <a key={id} className="mail-work" href={taskLink(work)}>
+                  <strong>工作 #{id} · {work.goal} <ArrowUpRight /></strong>
+                  <small>当前：{summarize(work).phase} · {latest ? releaseLabels[latest.status] + ' ' + latest.revision.slice(0, 8) : '没有上线记录'}</small>
+                </a>
+              })}
               {m.error && <div role="alert">{m.error}</div>}
-              {m.status !== 'queued' && (
+              {m.status === 'succeeded' && !m.sessionId ? <small className="mail-model">工作台回执 · 未调用模型</small> : m.status !== 'queued' && (
                 <small className="mail-model">{m.presetName && m.presetId !== 'base' && m.presetName + ' · '}{m.provider} / {m.model}{desk.lab && ' · 模拟演练'}</small>
               )}
               {m.answer && (
@@ -562,6 +579,9 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   const topic = current && (index.roots.get(current.replyTo ?? current.id) ?? current)
   const pending = current && actions[current.id]
   const release = current && addressedRelease(current.question)
+  const work = current?.status === 'queued'
+    ? workReference(current.question, current.replyTo === null ? undefined : index.byId.get(current.replyTo), id => index.byId.get(id))
+    : workReference(draft.text, current, id => index.byId.get(id))
   const action = pending?.command === (current?.status === 'queued' ? 'wake' : 'stop') ? pending : undefined
   const topics = index.topics.filter(([m]) => m.taskId === null && m.agentId === (agent?.id ?? current?.agentId))
   return (
@@ -610,7 +630,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
           <ReadingPane key={key} current={current}>
             {current && !taskMail && !agent && <p className="mail-scope"><LockKeyhole /> 成员已删除，对话仅供查看。</p>}
             {!taskMail && agent && (
-              <p className="mail-scope"><LockKeyhole /> 不读取项目或其他话题，不自动公开。</p>
+              <p className="mail-scope"><LockKeyhole /> 可用 #编号 查工作，不读取项目文件或其他话题。</p>
             )}
             {current && (
               <Thread
@@ -647,6 +667,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               key={`composer:${key}`}
               agent={agent}
               prior={current}
+              work={work}
               lab={desk.lab}
               draft={draft}
               write={write}
@@ -656,10 +677,10 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
           {current?.status === 'queued' && !taskMail && agent && (
             <div className="mail-pending">
               <strong>{action && !action.error ? '正在请求唤醒…' : '已投递，尚未唤醒。'}</strong>
-              {release ? <ReleaseHint command={release}/> : <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} />}
+              {release ? <ReleaseHint command={release}/> : <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} work={work} />}
               {action?.error && <div role="alert">{action.error}</div>}
               <button disabled={!!action && !action.error} onClick={() => act(current, 'wake')}>
-                <Zap /> {release ? '确认上线' : '唤醒并请求回复'}
+                <Zap /> {release ? '确认上线' : work.lookup ? '查询工作记录' : '唤醒并请求回复'}
               </button>
             </div>
           )}
