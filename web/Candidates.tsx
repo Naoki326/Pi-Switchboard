@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { Desk, Task } from '../src/model.ts'
+import { isAdopted, sameRequirements } from '../src/adoption-state.ts'
 import { api } from './forms.tsx'
 import { time } from './work.ts'
 
@@ -11,9 +12,8 @@ export function Candidates({ task, desk, refresh }: { task: Task; desk: Desk; re
   const versions = task.candidates ?? []
   const current = versions.find(c => c.id === selected) ?? versions[0]
   if (current && current.id !== selected) select(current.id)
-  const { reviews, requirements, reviewIds } = task.overall!
-  const chosen = reviews.filter(r => reviewIds.includes(r.id) && !r.needsReview && r.paths.length &&
-    (r.decision === 'full' || r.decision === 'part'))
+  const { reviews, items, reviewIds } = task.overall!
+  const chosen = reviews.filter(r => reviewIds.includes(r.id) && isAdopted(r) && r.paths.length)
   const included = current?.tree ? current.inputs.flatMap(i => i.reviewIds) : []
   const missing = chosen.filter(r => !included.includes(r.id))
   const path = `/tasks/${task.id}/candidates`
@@ -69,7 +69,7 @@ export function Candidates({ task, desk, refresh }: { task: Task; desk: Desk; re
         <strong>{current.verification.code ? '联调失败 · 请安排修正、重新采用并复验' : '联调通过'}</strong>
         <pre>{current.verification.command}{'\n'}{current.verification.output}</pre>
       </div> : current.tree && <strong>尚未联调</strong>}
-      {JSON.stringify(current.requirements) !== JSON.stringify(requirements) && <strong>要求已变化，请按现行要求重新核对。</strong>}
+      {!sameRequirements(items, current.items) && <strong>要求已变化，请按现行要求重新核对。</strong>}
       {current.tree && !task.acceptedAt && !task.canceledAt && <form onSubmit={e => {
         e.preventDefault(); void deliver(Number(new FormData(e.currentTarget).get('agent')))
       }}>

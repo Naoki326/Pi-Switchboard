@@ -38,7 +38,7 @@ export function TaskFamily({ desk, task, refresh }: { desk: Desk; task: Task; re
       <small>{child.archivedAt && '已归档 · '}{child.owner} 负责 · {familyProgress(child, task)}</small>
     </a>)}
     {task.overall && task.projectId && <Candidates key={task.id} task={task} desk={desk} refresh={refresh} />}
-    {task.overall && <Overall task={task} children={children} refresh={refresh} />}
+    {task.overall && <Overall task={task} desk={desk} children={children} refresh={refresh} />}
     <button onClick={() => { fail(''); create(true) }}>新建子任务</button>
     {creating && <Modal title="新建子任务" close={() => create(false)}>
       <form className="sb-editor" onSubmit={e => { e.preventDefault(); void submit(new FormData(e.currentTarget)) }}>

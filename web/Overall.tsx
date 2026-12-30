@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ChildReview, Desk, OverallDelivery, RunSummary, Task } from '../src/model.ts'
 import { api, Modal } from './forms.tsx'
 import { attempt, deliveries, taskLink, time } from './work.ts'
+import { isAdopted } from '../src/adoption-state.ts'
 import './overall.css'
 
 const labels = { full: '全部采用', part: '部分采用', supplement: '要求补充', replace: '另作安排' }
@@ -50,7 +51,9 @@ export function DeliveryBasis({ task, desk, basis }: { task: Task; desk: Desk; b
       {candidate.verification && <p>{candidate.verification.command}{'\n'}{candidate.verification.output}</p>}
     </div>}
     {basis.gaps.map((gap, i) => <strong key={i}>缺口：{gap}</strong>)}
-    {basis.checks.map((check, i) => check.evidence && <p key={i}>{check.requirement}：{check.evidence}</p>)}
+    {basis.checks.map((check, i) => check.evidence && <p key={i}>{check.requirement}：{check.evidence}
+      {!task.overall?.items.some(item => item.id === check.requirementId) && <strong> · 要求版本已变化或待核实，需重核</strong>}
+    </p>)}
     {basis.checks.flatMap(c => c.documents ?? []).map((doc, i) => doc.verifiedTree &&
       <p key={i}>已核实 {doc.path} · {doc.verifiedTree}：{doc.excerpt}</p>)}
     {basis.reviewIds.map(id => {
@@ -62,8 +65,8 @@ export function DeliveryBasis({ task, desk, basis }: { task: Task; desk: Desk; b
   </section>
 }
 
-export function Overall({ task, children, refresh }: { task: Task; children: Task[]; refresh: () => Promise<void> }) {
-  const { requirements, reviewIds, reviews } = task.overall!
+export function Overall({ task, children, desk, refresh }: { task: Task; children: Task[]; desk: Desk; refresh: () => Promise<void> }) {
+  const { items, reviewIds, reviews } = task.overall!
   const [target, choose] = useState<Task>()
   const [decision, set] = useState('full')
   const [error, fail] = useState('')
@@ -78,7 +81,7 @@ export function Overall({ task, children, refresh }: { task: Task; children: Tas
     } catch (e) { fail(String(e)) } finally { saving(false) }
   }
   function entry(r: ChildReview) {
-    const child = children.find(c => c.id === r.childTaskId)
+    const child = desk.tasks.find(c => c.id === r.childTaskId)
     return child && <ReviewEntry key={r.id} child={child} review={r} />
   }
   const previous = reviews.filter(r => !reviewIds.includes(r.id))
@@ -86,13 +89,13 @@ export function Overall({ task, children, refresh }: { task: Task; children: Tas
   return <section className="overall" aria-label="整体依据">
     <h2>整体依据</h2>
     <small>采用只说明选用了哪些内容，不代表集成、验收或上线。</small>
-    {requirements.map(item => {
-      const selected = reviews.filter(r => reviewIds.includes(r.id) && r.requirement === item)
-      const checks = latest?.checks.filter(c => c.requirement === item) ?? []
-      const covered = selected.some(r => !r.needsReview && (r.decision === 'full' || r.decision === 'part')) ||
+    {items.map(({ id, text: item }) => {
+      const selected = reviews.filter(r => reviewIds.includes(r.id) && r.requirementId === id)
+      const checks = latest?.checks.filter(c => c.requirementId === id) ?? []
+      const covered = selected.some(isAdopted) ||
         checks.some(check => check.evidence && !check.gap)
       const missing = latest?.gaps.filter(g => g.startsWith(item + '：')) ?? []
-      return <div key={item}>
+      return <div key={id}>
         <strong>{item}{!covered && ' · 缺口：待提供依据'}</strong>
         {checks.map((c, i) => c.evidence && <p key={i}>交付依据：{c.evidence}</p>)}
         {missing.map((gap, i) => <small key={i}>该次交付缺口：{gap}</small>)}
@@ -111,12 +114,15 @@ export function Overall({ task, children, refresh }: { task: Task; children: Tas
       <form className="sb-editor" onSubmit={e => {
         e.preventDefault()
         const { paths, ...data } = Object.fromEntries(new FormData(e.currentTarget))
-        void send(`${task.id}/child-review`, { ...data, paths: paths ? String(paths).split('\n').filter(Boolean) : [] })
+        const requirement = items.find(item => item.id === data.requirementId)?.text
+        void send(`${task.id}/child-review`, { ...data, requirement, paths: paths ? String(paths).split('\n').filter(Boolean) : [] })
       }}>
         <label>指定交付<select name="runId">{deliveries(target).map(run => <option key={run.id} value={run.id}>
           {attempt(target, run.id)} · {run.executor} · {time(run.startedAt)} {run.revision}
         </option>)}</select></label>
-        <label>对应要求<select name="requirement">{requirements.map(r => <option key={r}>{r}</option>)}</select></label>
+        <label>对应要求<select name="requirementId">{items.map(r => <option key={r.id} value={r.id}>
+          {items.some(i => i.id !== r.id && i.text === r.text) ? `${r.text} · ${r.id}` : r.text}
+        </option>)}</select></label>
         <label>处理方式<select name="decision" value={decision} onChange={e => set(e.target.value)}>
           {Object.entries(labels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select></label>

@@ -4,21 +4,23 @@ import type { Workspace } from './development.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 import type { mountCandidates } from './candidates.ts'
 import { candidateRevision, revisionFor } from './versions.ts'
-import type { Candidate, ChildReview, OverallCheck, OverallDelivery, ReviewInput } from './model.ts'
+import type { Candidate, ChildReview, OverallCheck, OverallDelivery, RequirementVersion, ReviewInput } from './model.ts'
+import type { requirements as taskRequirements } from './requirements.ts'
+import { sameRequirements } from './adoption-state.ts'
 
-function currentReviews(reviews: ChildReview[]) {
-  const latest = new Map<string, ChildReview>()
-  for (const r of reviews) latest.set(`${r.childTaskId}:${r.requirement}`, r)
-  return [...latest.values()]
+function resolveRequirement(items: RequirementVersion[], input: { requirement: string; requirementId?: string }) {
+  const matches = items.filter(i => i.text === input.requirement && (input.requirementId === undefined || input.requirementId === i.id))
+  if (matches.length !== 1) throw Error('请核对现行要求及其编号，重新选择对应要求')
+  return matches[0].id
 }
 
-const reviewQuery = `SELECT r.*, CASE
+const reviewQuery = `SELECT r.*, c.parentTaskId IS p.id AS attached, CASE
   WHEN c.parentTaskId IS NOT p.id THEN '已脱离父任务'
   WHEN d.rejectedAt IS NOT NULL THEN '原交付已退回'
   WHEN c.cycle<>r.childCycle THEN '子任务已重开'
   WHEN p.cycle<>r.cycle THEN '父任务已重开'
   ELSE (SELECT '待补充：' || later.evidence FROM child_reviews later WHERE later.parentTaskId=r.parentTaskId
-    AND later.runId=r.runId AND later.requirement=r.requirement AND later.id>r.id AND later.decision='supplement'
+    AND later.runId=r.runId AND later.requirementId=r.requirementId AND later.id>r.id AND later.decision='supplement'
     ORDER BY later.id LIMIT 1)
   END AS needsReview FROM child_reviews r JOIN tasks c ON c.id=r.childTaskId JOIN tasks p ON p.id=r.parentTaskId
   JOIN runs d ON d.id=r.runId LEFT JOIN projects project ON project.id=p.projectId
@@ -28,13 +30,7 @@ function decodeReview(row: Record<string, unknown>): ChildReview {
   return { ...row, paths: JSON.parse(String(row.paths)) } as ChildReview
 }
 
-// Integration consumes these explicit selections, never the most recent child run.
-export function activeAdoptions(db: DatabaseSync, parentTaskId: number) {
-  const history = db.prepare(reviewQuery).all(parentTaskId).map(decodeReview)
-  return currentReviews(history).filter(r => !r.needsReview && (r.decision === 'full' || r.decision === 'part'))
-}
-
-export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: number) => { goal: string; criteria: string }) {
+export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnType<typeof taskRequirements>['current']) {
   db.exec(`CREATE TABLE IF NOT EXISTS child_reviews (
     id INTEGER PRIMARY KEY, parentTaskId INTEGER NOT NULL REFERENCES tasks, cycle INTEGER NOT NULL,
     childTaskId INTEGER NOT NULL REFERENCES tasks, childCycle INTEGER NOT NULL,
@@ -49,6 +45,9 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
   CREATE TABLE IF NOT EXISTS separate_acceptance (
     taskId INTEGER NOT NULL REFERENCES tasks, cycle INTEGER NOT NULL, PRIMARY KEY(taskId,cycle)
   ) STRICT;`)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('child_reviews') WHERE name='requirementId'").get()) {
+    db.exec('ALTER TABLE child_reviews ADD COLUMN requirementId TEXT')
+  }
   const parent = db.prepare(`SELECT t.*, (SELECT agentId FROM team_changes WHERE taskId=t.id AND kind='transfer'
     ORDER BY id DESC LIMIT 1) AS ownerId FROM tasks t WHERE id=?`)
   const children = db.prepare(`SELECT c.* FROM tasks c JOIN tasks p ON p.id=c.parentTaskId
@@ -59,15 +58,21 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
   function requirements(id: number) {
     const task = current(id)
     // Explicit user decisions are evidence to check, not edits inferred from the latest discussion.
-    const decisions = db.prepare(`SELECT text FROM board WHERE taskId=? AND kind='decision' AND requestId IS NOT NULL
+    const decisions = db.prepare(`SELECT id,text FROM board WHERE taskId=? AND kind='decision' AND requestId IS NOT NULL
       AND runId IS NULL AND acceptanceId IS NULL ORDER BY id`).all(id)
-    return [...new Set([String(task.goal), ...String(task.criteria).split('\n').map(s => s.trim()).filter(Boolean),
-      ...decisions.map(d => String(d.text))])]
+    return [...task.requirements.filter(i => i.text).map(i => ({ id: `${i.key}@${i.decision}`, text: i.text })),
+      ...decisions.map(d => ({ id: `board:${d.id}`, text: String(d.text) }))]
   }
   function read(id: number) {
-    const reviews = history.all(id).map(decodeReview)
-    const current = currentReviews(reviews.filter(r => r.needsReview !== '已脱离父任务'))
-    return { requirements: requirements(id), reviews, reviewIds: current.map(r => r.id) }
+    const items = requirements(id)
+    const latest = new Map<string, number>()
+    const reviews = history.all(id).map(({ attached, ...row }) => {
+      const r = decodeReview(row)
+      if (!items.some(i => i.id === r.requirementId)) r.needsReview ??= '原要求已变化或版本待核实'
+      else if (attached) latest.set(`${r.childTaskId}:${r.requirementId}`, r.id)
+      return r
+    })
+    return { items, requirements: items.map(i => i.text), reviews, reviewIds: [...latest.values()] }
   }
   function record(id: number, input: ReviewInput, reviewerRunId: string | null = null) {
     const task = parent.get(id)
@@ -79,15 +84,16 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
       WHERE p.id=? AND c.projectId IS p.projectId AND d.cwd IS project.path AND d.id=? AND d.agentId IS NOT NULL`).get(id, runId)
     if (!source) throw Error('请选择本项目下的子任务交付')
     const adopt = decision === 'full' || decision === 'part'
-    if (!requirements(id).includes(requirement) || (!adopt && decision !== 'replace' && decision !== 'supplement') ||
+    const requirementId = resolveRequirement(requirements(id), input)
+    if ((!adopt && decision !== 'replace' && decision !== 'supplement') ||
         typeof evidence !== 'string' || !evidence.trim() || typeof content !== 'string' || typeof purpose !== 'string' ||
         (adopt && (!content.trim() || !purpose.trim() || source.rejectedAt))) throw Error('请核对要求、所用内容、用途和依据，不能采用已退回的交付')
     const files = source.revision && adopt ? revisionFor(db, runId, Number(source.childTaskId))!.files : []
     const paths = decision === 'full' ? files : input.paths ?? []
     if (!Array.isArray(paths) || paths.some(path => !files.includes(path))) throw Error('请选择该交付实际变更的文件')
     const result = db.prepare(`INSERT INTO child_reviews(parentTaskId,cycle,childTaskId,childCycle,runId,revision,
-      requirement,decision,content,purpose,evidence,paths,reviewer,reviewerRunId,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(id, task.cycle, source.childTaskId, source.cycle, runId, source.revision, requirement, decision,
+      requirementId,requirement,decision,content,purpose,evidence,paths,reviewer,reviewerRunId,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, task.cycle, source.childTaskId, source.cycle, runId, source.revision, requirementId, requirement, decision,
         content.trim(), purpose.trim(), evidence.trim(), JSON.stringify(paths), reviewer ? reviewer.executor : '我', reviewerRunId, new Date().toISOString())
     return Number(result.lastInsertRowid)
   }
@@ -150,7 +156,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
       const history = read(id).reviews
       const updated = history.find(r => r.id === reviewId)!
       for (const prior of history) {
-        if (prior.childTaskId === updated.childTaskId && prior.requirement === updated.requirement) pinned.delete(prior.id)
+        if (prior.childTaskId === updated.childTaskId && prior.requirementId === updated.requirementId) pinned.delete(prior.id)
       }
       pinned.add(reviewId)
       checks = []
@@ -181,12 +187,12 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
       }
     }
     function snapshot(final = false): OverallDelivery {
-      const { requirements, reviews } = read(id)
+      const { items, requirements, reviews } = read(id)
       const reviewIds = [...pinned]
       const selected = reviews.filter(r => pinned.has(r.id))
-      const gaps = requirements.flatMap(requirement => {
-        const own = checks.filter(c => c.requirement === requirement)
-        const sources = selected.filter(r => r.requirement === requirement && r.decision !== 'replace')
+      const gaps = items.flatMap(({ id: key, text: requirement }) => {
+        const own = checks.filter(c => c.requirementId === key)
+        const sources = selected.filter(r => r.requirementId === key && r.decision !== 'replace')
         const missing = [...own.flatMap(c => c.gap ? [c.gap] : []), ...sources.flatMap(r =>
           pending.has(r.id) ? [`子任务 #${r.childTaskId} 要求补充，待复核`] :
             r.decision === 'supplement' ? [r.evidence] : r.needsReview ? [r.needsReview] : [])]
@@ -203,27 +209,28 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
         if (!sources.length && !own.length) missing.push('待提供依据')
         return missing.map(reason => `${requirement}：${reason}`)
       })
+      if (selected.some(r => !items.some(i => i.id === r.requirementId))) gaps.push('原采用对应的要求已变化，需重新复核')
       if (selected.length !== reviewIds.length) gaps.push('来源已移出当前项目，需复核')
       if (!candidate && (attempted || new Set(selected.filter(r => r.paths.length).map(r => r.runId)).size > 1)) {
         gaps.push('尚未交回联调通过的整体候选')
       }
       if (candidate) {
         if (candidate.verification?.code !== 0 || candidate.problem) gaps.push('候选联调尚未通过，请修正并复验')
-        if (candidate.cycle !== parent.get(id)?.cycle || JSON.stringify(candidate.requirements) !== JSON.stringify(requirements)) {
+        if (candidate.cycle !== parent.get(id)?.cycle || !sameRequirements(items, candidate.items)) {
           gaps.push('要求或验收周期已变化，请重新联调')
         }
         if (candidate.reviewIds.some(key => !pinned.has(key)) || pinned.size !== candidate.reviewIds.length) {
           gaps.push('复核选择已变化，需重新集成')
         }
       }
-      return { requirements, reviewIds, checks, gaps, candidateId: candidate?.id }
+      return { items, requirements, reviewIds, checks, gaps, candidateId: candidate?.id }
     }
     async function integrate(command: string, signal: AbortSignal, journal: ActionJournal) {
       ensureOwner()
       attempted = true
       // A corrected adoption or changed requirement needs its own verification, even with the same command.
-      const { requirements, reviewIds } = read(id)
-      const finish = journal.begin('integrate_candidate', fingerprint(['integrate_candidate', command, requirements, reviewIds]))
+      const { items, reviewIds } = read(id)
+      const finish = journal.begin('integrate_candidate', fingerprint(['integrate_candidate', command, items, reviewIds]))
       const result = await integration.integrate(id, command, signal).catch(error => {
         finish('failed')
         throw error
@@ -237,15 +244,17 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
       ensureOwner()
       if (candidateId !== undefined && locked && locked.id !== candidateId) throw Error('本次交回已指定候选，不可换版')
       const current = requirements(id)
-      if (items.some(c => !current.includes(c.requirement) || (!c.evidence?.trim() && !c.gap?.trim()))) {
+      if (items.some(c => !c.evidence?.trim() && !c.gap?.trim())) {
         throw Error('请按现行要求逐项说明验证依据或缺口')
       }
+      const verified = items.map(c => ({ ...c, requirementId: resolveRequirement(current, c),
+        documents: c.documents?.map(({ path, excerpt }) => ({ path, excerpt })) }))
       if (candidateId !== undefined && !locked) {
         candidate = candidateRevision(db, id, candidateId, projectId!).candidate
         pinned.clear()
         for (const key of candidate.reviewIds) pinned.add(key)
       }
-      checks = items.map(c => ({ ...c, documents: c.documents?.map(({ path, excerpt }) => ({ path, excerpt })) }))
+      checks = verified
       return snapshot()
     }
     function finish() {

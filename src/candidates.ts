@@ -2,7 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Candidate, Revision } from './model.ts'
 import { openWorkspace } from './development.ts'
-import { activeAdoptions } from './adoptions.ts'
+import type { mountAdoptions } from './adoptions.ts'
+import { isAdopted } from './adoption-state.ts'
 import { compose, type CandidateInput } from './candidate-git.ts'
 import { candidateRevision, codeDelivery, initialRevision } from './versions.ts'
 
@@ -42,7 +43,7 @@ function orderedInputs(inputs: Map<string, Input>, candidate: (id: string) => Ca
   return [...ordered]
 }
 
-export function mountCandidates(app: Express, db: DatabaseSync, dir: string, basis: (id: number) => { requirements: string[]; reviewIds: number[] }) {
+export function mountCandidates(app: Express, db: DatabaseSync, dir: string, basis: ReturnType<typeof mountAdoptions>['read']) {
   db.exec(`CREATE TABLE IF NOT EXISTS candidates (
     id TEXT PRIMARY KEY, taskId INTEGER NOT NULL REFERENCES tasks, projectId INTEGER NOT NULL REFERENCES projects,
     cwd TEXT NOT NULL, summary TEXT NOT NULL, patch TEXT
@@ -67,8 +68,9 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
       WHERE tasks.id=? AND acceptedAt IS NULL AND canceledAt IS NULL`).get(id)
     if (!task?.projectId) throw Error('请选择进行中的项目工作')
     const inputs = new Map<string, Input>()
-    for (const r of activeAdoptions(db, id)) {
-      if (!r.revision || !r.paths.length) continue
+    const { items, requirements, reviewIds, reviews } = basis(id)
+    for (const r of reviews) {
+      if (!reviewIds.includes(r.id) || !isAdopted(r) || !r.revision || !r.paths.length) continue
       const { runId } = r
       const revision = codeDelivery(db, Number(task.projectId), { taskId: r.childTaskId, runId, tree: r.revision })
       const existing = inputs.get(runId)
@@ -82,9 +84,8 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
       inputs.set(runId, { runId, revision, paths, predecessor, startCandidateId, taskId: r.childTaskId, reviewIds: [...existing?.reviewIds ?? [], r.id] })
     }
     if (!inputs.size) throw Error('尚未采用子交付的变更文件')
-    const { requirements, reviewIds } = basis(id)
     const candidate: Candidate = { id: crypto.randomUUID(), cycle: Number(task.cycle), createdAt: new Date().toISOString(),
-      requirements, reviewIds, inputs: [] }
+      items, requirements, reviewIds, inputs: [] }
     let ordered = [...inputs.values()]
     let result: Revision | undefined
     try {

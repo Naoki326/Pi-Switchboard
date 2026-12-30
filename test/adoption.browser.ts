@@ -68,6 +68,24 @@ test('本人负责时选取指定部分，未覆盖的承诺仍有缺口；只�
   assert.equal(await page.locator('nav b').count(), 0)
 })
 
+test('要求改回同名仍需重核，历史整体依据和验收不变', async t => {
+  const { app, root, id, page, desk, review, task, advance, child } = await investigation(t, 1360)
+  await child('乙', '有缓存断网实验')
+  const first = await advance()
+  let decision = 0
+  for (const text of ['只评估热启动', '断网能否启动']) {
+    const change = await app.request(root + '/requirements', { key: `${id}:0`, decision, text })
+    decision = change.decision
+  }
+  await page.goto(desk + '/' + first.id)
+  assert.match(await review.innerText(), /断网能否启动.*缺口/)
+  const basis = page.getByRole('region', { name: '本次交付依据' })
+  assert.match(await basis.innerText(), /断网能否启动.*重核/)
+  await app.request(root + '/accept', { runId: first.id })
+  assert.equal((await task()).acceptances[0].runId, first.id)
+  assert.deepEqual((await task()).runs[0].overall, first.overall)
+})
+
 test('本人复核后委派汇总，仍欠的要求与用户决定列在阶段交付中，后续改选不改写它', async t => {
   const { app, a, page, task, desk, lead, root } = await investigation(t, 320)
   const { request } = app

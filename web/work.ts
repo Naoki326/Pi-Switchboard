@@ -1,4 +1,5 @@
 import type { RunSummary, Task } from '../src/model.ts'
+import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
 export { awaitingTeam }
 
@@ -112,7 +113,7 @@ export function familyProgress(task: Task, parent?: Task) {
   const { phase, description } = summarize(task)
   if (phase === '待复核' && parent) {
     const current = parent.overall?.reviews.filter(r => r.childTaskId === task.id && parent.overall!.reviewIds.includes(r.id)) ?? []
-    const adopted = current.filter(r => !r.needsReview && (r.decision === 'full' || r.decision === 'part'))
+    const adopted = current.filter(isAdopted)
     const status = adopted.some(r => r.runId === task.runs[0].id) ? '父任务已采用' : adopted.length ? '父任务已采用早期交付，新版待核对'
       : current.some(r => r.decision === 'supplement') ? '已要求补充' : current.some(r => r.needsReview) ? '依据待重核'
       : current.length ? '已另作安排' : `已交回，待${parent.owner}核对`

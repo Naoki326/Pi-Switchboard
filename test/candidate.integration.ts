@@ -62,7 +62,7 @@ fs.writeFileSync('temporary', 'not part of candidate')
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', ['-c','user.name=Lab','-c','user.email=test@localhost',...args], { cwd, encoding: 'utf8' })
 }
-async function lab(t: TestContext) {
+async function lab(t: TestContext, criteria = '') {
   const app = await launch()
   t.after(app.close)
   const { request, project, dir } = app
@@ -89,7 +89,7 @@ async function lab(t: TestContext) {
     await (await fetch('http://127.0.0.1:' + (service.address() as { port: number }).port)).text()]
   const before = await state()
   const goal = '核实组合行为'
-  const { id } = await request('/tasks', { projectId, goal })
+  const { id } = await request('/tasks', { projectId, goal, criteria })
   const root = `/tasks/${id}`
   async function run(taskId: number, source?: string) {
     const r = await request(`/tasks/${taskId}/runs`, { requestId: crypto.randomUUID(), agentId,
@@ -110,6 +110,32 @@ async function lab(t: TestContext) {
 }
 
 function start(r: RunSummary): CodeStart { return { taskId: r.taskId, runId: r.id, tree: r.revision! } }
+
+test('取消、改写再改回原文不复活旧采用；新候选只含仍有效的文件，旧树和依据不变', async t => {
+  const { app, root, id, child, adopt, combine, show, agentId } = await lab(t, '附加样本')
+  const a = await child('a')
+  const base = await adopt(a, ['a'])
+  const input = { runId: a.id, requirement: '附加样本', decision: 'part', paths: ['excluded'], content: '附加数据', purpose: '对照', evidence: a.output }
+  const old = await app.request(root + '/child-review', input)
+  const original = await combine('test -f excluded')
+  assert.ok(original.files.includes('excluded'))
+  let decision = 0
+  for (const text of ['', '新样本', '附加样本']) {
+    ;({ decision } = await app.request(root + '/requirements', { key: `${id}:1`, decision, text }))
+    const next = await combine()
+    assert.deepEqual(next.files, ['a'])
+    assert.deepEqual(next.reviewIds, [base.id])
+  }
+  const task = (await app.request('/tasks') as Task[]).find(task => task.id === id)!
+  assert.match(task.overall!.reviews.find(r => r.id === old.id)!.needsReview!, /要求/)
+  assert.deepEqual(task.candidates!.find(c => c.id === original.id)!.reviewIds, [base.id, old.id])
+  assert.ok(show(original, 'excluded'))
+  const delivery = await app.request(root + '/runs', { agentId, candidateId: original.id, requestId: 'old' })
+  const report = await waitRun(app, delivery.id, r => r.status === 'succeeded', 45000)
+  assert.match(report.overall!.gaps.join('；'), /要求/)
+  const fresh = await app.request(root + '/child-review', input)
+  assert.deepEqual((await combine()).reviewIds, [base.id, fresh.id])
+})
 
 test('乙从甲接续，即使先采用乙也必须核实前置文件，再从共同起点仅应用一次', async t => {
   const { app, child, adopt, combine, show } = await lab(t)

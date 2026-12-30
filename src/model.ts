@@ -83,8 +83,11 @@ export interface Acceptance {
   conclusion: '通过'
 }
 
+export interface RequirementVersion { id: string; text: string }
+
 export interface ReviewInput {
   runId: string
+  requirementId?: string
   requirement: string
   decision: 'full' | 'part' | 'supplement' | 'replace'
   paths?: string[]
@@ -94,6 +97,7 @@ export interface ReviewInput {
 }
 
 export interface OverallCheck {
+  requirementId?: string
   requirement: string
   evidence?: string
   gap?: string
@@ -101,6 +105,7 @@ export interface OverallCheck {
 }
 
 export interface OverallDelivery {
+  items: RequirementVersion[]
   candidateId?: string
   requirements: string[]
   reviewIds: number[]
@@ -123,6 +128,7 @@ export interface ChildReview extends ReviewInput {
 }
 
 export interface Candidate {
+  items: RequirementVersion[]
   id: string
   cycle: number
   createdAt: string
@@ -141,7 +147,7 @@ export interface Task {
   requirements?: import('./requirements.ts').Requirement[]
   plans?: import('./work-plan.ts').PlanSummary[]
   planOrigin?: { sourceId: number; promotedRun: string | null; executor: string | null }
-  overall?: { requirements: string[]; reviews: ChildReview[]; reviewIds: number[] }
+  overall?: { items: RequirementVersion[]; requirements: string[]; reviews: ChildReview[]; reviewIds: number[] }
   separateAcceptance?: boolean
   dependencies?: import('./dependencies.ts').Dependency[]
   questionRefs?: Pick<BoardEntry, 'id' | 'taskId' | 'text' | 'answer' | 'runId'>[]

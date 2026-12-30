@@ -5,6 +5,7 @@ import type { mountAdoptions } from './adoptions.ts'
 
 export type OverallSession = NonNullable<ReturnType<ReturnType<typeof mountAdoptions>['session']>>
 const text = Type.String({ pattern: '\\S' })
+const requirementId = Type.Optional(Type.String({ description: 'read_children 返回的 items 对应要求版本 id，同名时必填' }))
 const result = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }], details: undefined })
 
 export function adoptionTools(session: OverallSession, signal: AbortSignal, journal: ActionJournal): ToolDefinition[] {
@@ -17,7 +18,7 @@ export function adoptionTools(session: OverallSession, signal: AbortSignal, jour
     defineTool({
       name: 'review_child', label: '记录子任务复核',
       description: '按要求复核指定交付。full 全部采用、part 部分采用，均需说明所用内容 content 和用途 purpose；supplement 待补充，replace 另作安排，均留依据 evidence。同一子项同一要求再次记录替换当前选择，不改变历史。',
-      parameters: Type.Object({ runId: text, requirement: text, decision: Type.Union([
+      parameters: Type.Object({ runId: text, requirement: text, requirementId, decision: Type.Union([
         Type.Literal('full'), Type.Literal('part'), Type.Literal('supplement'), Type.Literal('replace'),
       ]), content: Type.Optional(text), purpose: Type.Optional(text), evidence: text,
         paths: Type.Optional(Type.Array(text, { description: '部分采用指定文件时列出交付中实际变更的相对路径。仅采用结论时省略。' })) }),
@@ -45,7 +46,7 @@ export function adoptionTools(session: OverallSession, signal: AbortSignal, jour
       name: 'conclude_overall', label: '核对整体依据',
       description: '交付前对照 requirements 原文，补上父任务自行验证的证据 evidence，未落实处填 gap。返回仍有的缺口。',
       parameters: Type.Object({ candidateId: Type.Optional(Type.String({ description: '交回整体候选时填写 integrate_candidate 返回的 id。固定交回该版及其采用记录，不交回当前执行副本里的临时修改。' })),
-        checks: Type.Array(Type.Object({ requirement: text, evidence: Type.Optional(text), gap: Type.Optional(text),
+        checks: Type.Array(Type.Object({ requirement: text, requirementId, evidence: Type.Optional(text), gap: Type.Optional(text),
         documents: Type.Optional(Type.Array(Type.Object({ path: text, excerpt: text }), {
           description: '涉及项目文档时列出最终交付中的文档相对路径和应包含的原文，将从交付快照核对。',
         })) })) }),
