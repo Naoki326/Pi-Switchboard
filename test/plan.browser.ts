@@ -204,7 +204,11 @@ test('核对具体交付后改变一项：沿来源更新相关工作，保留�
   await page.getByLabel('新要求').fill('甲区样本倒序')
   await button('记录变更').click()
   await plan.getByText(/甲区样本倒序.*已记录.*待核对/).waitFor()
-  const updated = (await tasks()).find(task => task.id === a.id)!
+  const changed = await tasks()
+  const overall = changed.find(task => task.id === id)!.overall!
+  assert.ok(overall.requirements.includes('甲区样本倒序'))
+  assert.ok(!overall.requirements.includes('甲区专有数据'))
+  const updated = changed.find(task => task.id === a.id)!
   assert.equal(updated.runs.length, 1)
   assert.match(updated.criteria, /分别列出来源/)
   assert.doesNotMatch(updated.criteria, /甲区专有数据/)

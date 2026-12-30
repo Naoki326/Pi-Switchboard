@@ -1,0 +1,218 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Express } from 'express'
+import type { Workspace } from './development.ts'
+import { revisionFor } from './versions.ts'
+import type { ChildReview, OverallCheck, OverallDelivery, ReviewInput } from './model.ts'
+
+function currentReviews(reviews: ChildReview[]) {
+  const latest = new Map<string, ChildReview>()
+  for (const r of reviews) latest.set(`${r.childTaskId}:${r.requirement}`, r)
+  return [...latest.values()]
+}
+
+const reviewQuery = `SELECT r.*, CASE
+  WHEN d.rejectedAt IS NOT NULL THEN '原交付已退回'
+  WHEN c.cycle<>r.childCycle THEN '子任务已重开'
+  WHEN p.cycle<>r.cycle THEN '父任务已重开'
+  WHEN d.cwd IS NOT project.path THEN '来源项目已变化'
+  ELSE (SELECT '待补充：' || later.evidence FROM child_reviews later WHERE later.parentTaskId=r.parentTaskId
+    AND later.runId=r.runId AND later.requirement=r.requirement AND later.id>r.id AND later.decision='supplement'
+    ORDER BY later.id LIMIT 1)
+  END AS needsReview FROM child_reviews r JOIN tasks c ON c.id=r.childTaskId JOIN tasks p ON p.id=r.parentTaskId
+  JOIN runs d ON d.id=r.runId LEFT JOIN projects project ON project.id=p.projectId
+  WHERE p.id=? AND c.parentTaskId=p.id AND c.projectId IS p.projectId ORDER BY r.id`
+
+function decodeReview(row: Record<string, unknown>): ChildReview {
+  return { ...row, paths: JSON.parse(String(row.paths)) } as ChildReview
+}
+
+// Integration consumes these explicit selections, never the most recent child run.
+export function activeAdoptions(db: DatabaseSync, parentTaskId: number) {
+  const history = db.prepare(reviewQuery).all(parentTaskId).map(decodeReview)
+  return currentReviews(history).filter(r => !r.needsReview && (r.decision === 'full' || r.decision === 'part'))
+}
+
+export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: number) => { goal: string; criteria: string }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS child_reviews (
+    id INTEGER PRIMARY KEY, parentTaskId INTEGER NOT NULL REFERENCES tasks, cycle INTEGER NOT NULL,
+    childTaskId INTEGER NOT NULL REFERENCES tasks, childCycle INTEGER NOT NULL,
+    runId TEXT NOT NULL REFERENCES runs, revision TEXT, requirement TEXT NOT NULL,
+    decision TEXT NOT NULL, content TEXT NOT NULL, purpose TEXT NOT NULL, evidence TEXT NOT NULL, paths TEXT NOT NULL,
+    reviewer TEXT NOT NULL, reviewerRunId TEXT REFERENCES runs, createdAt TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS reviews_by_parent ON child_reviews(parentTaskId);
+  CREATE TABLE IF NOT EXISTS overall_deliveries (
+    runId TEXT PRIMARY KEY REFERENCES runs, basis TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS separate_acceptance (
+    taskId INTEGER NOT NULL REFERENCES tasks, cycle INTEGER NOT NULL, PRIMARY KEY(taskId,cycle)
+  ) STRICT;`)
+  const parent = db.prepare(`SELECT t.*, (SELECT agentId FROM team_changes WHERE taskId=t.id AND kind='transfer'
+    ORDER BY id DESC LIMIT 1) AS ownerId FROM tasks t WHERE id=?`)
+  const children = db.prepare(`SELECT c.* FROM tasks c JOIN tasks p ON p.id=c.parentTaskId
+    WHERE p.id=? AND c.projectId IS p.projectId ORDER BY c.id`)
+  const history = db.prepare(reviewQuery)
+  const saved = db.prepare('SELECT basis FROM overall_deliveries WHERE runId=?')
+  const separate = db.prepare('SELECT 1 FROM separate_acceptance WHERE taskId=? AND cycle=?')
+  function requirements(id: number) {
+    const task = current(id)
+    // Explicit user decisions are evidence to check, not edits inferred from the latest discussion.
+    const decisions = db.prepare(`SELECT text FROM board WHERE taskId=? AND kind='decision' AND requestId IS NOT NULL
+      AND runId IS NULL AND acceptanceId IS NULL ORDER BY id`).all(id)
+    return [...new Set([String(task.goal), ...String(task.criteria).split('\n').map(s => s.trim()).filter(Boolean),
+      ...decisions.map(d => String(d.text))])]
+  }
+  function read(id: number) {
+    const reviews = history.all(id).map(decodeReview)
+    const current = currentReviews(reviews)
+    return { requirements: requirements(id), reviews, reviewIds: current.map(r => r.id) }
+  }
+  function record(id: number, input: ReviewInput, reviewerRunId: string | null = null) {
+    const task = parent.get(id)
+    const reviewer = reviewerRunId && db.prepare('SELECT executor,agentId FROM runs WHERE id=? AND taskId=?').get(reviewerRunId, id)
+    if (!task || task.ownerId !== (reviewer ? reviewer.agentId : null) || task.acceptedAt || task.canceledAt) throw Error('请由当前父任务负责人复核')
+    const { runId, requirement, decision, content = '', purpose = '', evidence } = input
+    const source = db.prepare(`SELECT d.id,d.revision,c.id AS childTaskId,c.cycle,d.rejectedAt FROM deliveries d
+      JOIN tasks c ON c.id=d.taskId JOIN tasks p ON p.id=c.parentTaskId LEFT JOIN projects project ON project.id=p.projectId
+      WHERE p.id=? AND c.projectId IS p.projectId AND d.cwd IS project.path AND d.id=? AND d.agentId IS NOT NULL`).get(id, runId)
+    if (!source) throw Error('请选择本项目下的子任务交付')
+    const adopt = decision === 'full' || decision === 'part'
+    if (!requirements(id).includes(requirement) || (!adopt && decision !== 'replace' && decision !== 'supplement') ||
+        typeof evidence !== 'string' || !evidence.trim() || typeof content !== 'string' || typeof purpose !== 'string' ||
+        (adopt && (!content.trim() || !purpose.trim() || source.rejectedAt))) throw Error('请核对要求、所用内容、用途和依据，不能采用已退回的交付')
+    const files = source.revision && adopt ? revisionFor(db, runId, Number(source.childTaskId))!.files : []
+    const paths = decision === 'full' ? files : input.paths ?? []
+    if (!Array.isArray(paths) || paths.some(path => !files.includes(path))) throw Error('请选择该交付实际变更的文件')
+    const result = db.prepare(`INSERT INTO child_reviews(parentTaskId,cycle,childTaskId,childCycle,runId,revision,
+      requirement,decision,content,purpose,evidence,paths,reviewer,reviewerRunId,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, task.cycle, source.childTaskId, source.cycle, runId, source.revision, requirement, decision,
+        content.trim(), purpose.trim(), evidence.trim(), JSON.stringify(paths), reviewer ? reviewer.executor : '我', reviewerRunId, new Date().toISOString())
+    return Number(result.lastInsertRowid)
+  }
+  app.post('/api/tasks/:id/child-review', (req, res) => {
+    res.json({ id: record(Number(req.params.id), req.body) })
+  })
+  app.post('/api/tasks/:id/separate-acceptance', (req, res) => {
+    const id = Number(req.params.id)
+    const { cycle, required } = req.body
+    const child = parent.get(id)
+    if (!child?.parentTaskId || child.cycle !== cycle || child.acceptedAt || typeof required !== 'boolean') {
+      throw Error('请核对子任务及验收周期')
+    }
+    db.prepare(required ? 'INSERT OR IGNORE INTO separate_acceptance VALUES (?,?)' :
+      'DELETE FROM separate_acceptance WHERE taskId=? AND cycle=?').run(id, cycle)
+    res.json({ required })
+  })
+  function summary(id: number, cycle: number, child: boolean) {
+    if (child) return { separateAcceptance: !!separate.get(id, cycle) }
+    return children.get(id) ? { overall: read(id) } : {}
+  }
+  function basis(runId: string) {
+    const row = saved.get(runId)
+    return row ? JSON.parse(String(row.basis)) as OverallDelivery : undefined
+  }
+  function session(id: number, runId: string, transferId: number | null, projectId: number | null, source: string | null,
+    startRevision: (child: number, source: string, question: string, signal: AbortSignal, agentId?: number) => Promise<string>) {
+    if (!children.get(id)) return
+    const original = source ? basis(source) : undefined
+    const initial = read(id)
+    const pinned = new Set(original?.reviewIds ?? initial.reviewIds)
+    const adopted = initial.reviews.filter(r => pinned.has(r.id))
+    const pending = new Set<number>()
+    let checks: OverallCheck[] = []
+    function ensureOwner() {
+      const change = db.prepare(`SELECT id FROM team_changes WHERE taskId=? AND kind='transfer' ORDER BY id DESC LIMIT 1`).get(id)
+      if (change?.id !== transferId || parent.get(id)?.projectId !== projectId) throw Error('负责人或项目已变化，请重新安排')
+    }
+    function reports() {
+      ensureOwner()
+      const selection = read(id)
+      const list = db.prepare(`SELECT d.id,d.executor,d.cycle,d.output,d.evidence,d.revision,d.rejectedAt,
+        (SELECT json_extract(data,'$.files') FROM revisions WHERE runId=d.id) AS files FROM deliveries d
+        JOIN runs r ON r.id=d.id WHERE d.taskId=? AND d.agentId IS NOT NULL AND d.cwd IS (SELECT path FROM projects WHERE id=?)
+        ORDER BY r.rowid DESC`)
+      return { ...selection, original: original && { ...original, reviews: selection.reviews.filter(r => original.reviewIds.includes(r.id)) },
+        children: children.all(id).map(({ id, cycle, acceptedRunId }) => {
+          const { goal, criteria } = current(Number(id))
+          return { id, goal, criteria, cycle, acceptedRunId, separateAcceptance: !!separate.get(id, cycle),
+            deliveries: list.all(id, projectId).map(d => ({ ...d, files: d.files && JSON.parse(String(d.files)) })) }
+        }) }
+    }
+    function review(input: ReviewInput) {
+      ensureOwner()
+      const reviewId = record(id, input, runId)
+      const history = read(id).reviews
+      const updated = history.find(r => r.id === reviewId)!
+      for (const prior of history) {
+        if (prior.childTaskId === updated.childTaskId && prior.requirement === updated.requirement) pinned.delete(prior.id)
+      }
+      pinned.add(reviewId)
+      checks = []
+      return reviewId
+    }
+    async function revise(childRunId: string, issue: string, signal: AbortSignal, agentId?: number) {
+      ensureOwner()
+      const child = db.prepare(`SELECT c.id FROM deliveries d JOIN tasks c ON c.id=d.taskId
+        WHERE d.id=? AND d.agentId IS NOT NULL AND c.parentTaskId=? AND c.projectId IS ?
+        AND d.cwd IS (SELECT path FROM projects WHERE id=?)`).get(childRunId, id, projectId, projectId)
+      if (!child) throw Error('请选择同一项目内的子任务交付')
+      // Only forward the relevant issue. The child receives its own exact report and code via schedule().
+      for (const r of history.all(id).map(decodeReview)) {
+        if (pinned.has(r.id) && r.runId === childRunId) pending.add(r.id)
+      }
+      const question = `父任务 #${id}${source ? ` 原交付 ${source}` : ''}：${issue}`
+      const next = await startRevision(Number(child.id), childRunId, question, signal, agentId)
+      signal.throwIfAborted()
+      ensureOwner()
+      const delivery = db.prepare(`SELECT d.id,d.output,d.evidence,d.revision FROM deliveries d JOIN tasks c ON c.id=d.taskId
+        WHERE d.id=? AND c.parentTaskId=? AND c.projectId IS ?`).get(next, id, projectId)
+      if (!delivery) throw Error('未取得修订交付，请核对子任务进展和缺口')
+      return delivery
+    }
+    async function verifyDocuments(workspace: Workspace, tree: string) {
+      for (const check of checks) for (const doc of check.documents ?? []) {
+        if (await workspace.contains(tree, doc.path, doc.excerpt)) doc.verifiedTree = tree
+      }
+    }
+    function snapshot(final = false): OverallDelivery {
+      const { requirements, reviews } = read(id)
+      const reviewIds = [...pinned]
+      const selected = reviews.filter(r => pinned.has(r.id))
+      const gaps = requirements.flatMap(requirement => {
+        const own = checks.filter(c => c.requirement === requirement)
+        const sources = selected.filter(r => r.requirement === requirement && r.decision !== 'replace')
+        const missing = [...own.flatMap(c => c.gap ? [c.gap] : []), ...sources.flatMap(r =>
+          pending.has(r.id) ? [`子任务 #${r.childTaskId} 要求补充，待复核`] :
+            r.decision === 'supplement' ? [r.evidence] : r.needsReview ? [r.needsReview] : [])]
+        const documents = own.flatMap(c => c.documents ?? [])
+        const paths = sources.flatMap(r => r.paths)
+        for (const path of new Set(paths)) {
+          if (/^(GLOSSARY\.md|docs\/.*\.md)$/i.test(path) && !documents.some(d => d.path === path)) {
+            missing.push(`待核对项目文档 ${path}`)
+          }
+        }
+        if (final) for (const doc of documents) {
+          if (!doc.verifiedTree) missing.push(`交付版本未核实 ${doc.path} 的指定内容`)
+        }
+        if (!sources.length && !own.length) missing.push('待提供依据')
+        return missing.map(reason => `${requirement}：${reason}`)
+      })
+      if (selected.length !== reviewIds.length) gaps.push('来源已移出当前项目，需复核')
+      return { requirements, reviewIds, checks, gaps }
+    }
+    function conclude(items: OverallCheck[]) {
+      ensureOwner()
+      const current = requirements(id)
+      if (items.some(c => !current.includes(c.requirement) || (!c.evidence?.trim() && !c.gap?.trim()))) {
+        throw Error('请按现行要求逐项说明验证依据或缺口')
+      }
+      checks = items.map(c => ({ ...c, documents: c.documents?.map(({ path, excerpt }) => ({ path, excerpt })) }))
+      return snapshot()
+    }
+    function finish() {
+      db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(runId, JSON.stringify(snapshot(true)))
+    }
+    return { adopted, reports, review, revise, conclude, verifyDocuments, finish }
+  }
+  return { summary, session, basis }
+}

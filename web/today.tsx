@@ -73,7 +73,8 @@ function brief(tasks: Task[]) {
     if (task.workflowStatus === 'approval' || task.workflowStatus === 'failed') {
       workflows.push(task)
     } else if (parents.has(task)) {
-      // 子项成果与内部阻塞在整体进展中展示，仍可进现场单独验收。
+      const selected = task.separateAcceptance && deliveries(task).find(r => r.cycle === task.cycle && !r.rejectedAt)
+      if (selected) review.push({ task, run: selected })
       continue
     } else if (!run || (run.status === 'succeeded' && !run.agentId)) {
       if (grouped) continue
@@ -276,12 +277,12 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
           </h2>
           {review.map(({ task, run }) => (
             <a key={run.id} className="today-review" href={taskLink(task, run.id)}>
-              <strong>{task.goal}</strong>
+              <strong>{parents.has(task) && `${parents.get(task)!.goal} › 单独验收：`}{task.goal}</strong>
               <ProjectName desk={desk} task={task} />
               <span className="today-byline">
                 {run.agentId !== null && <Avatar id={run.agentId} size={32} />}
                 <span>
-                  {run.executor} 提交了{attempt(task, run.id)}成果
+                  {run.executor} 提交了{attempt(task, run.id)}成果{run.overall?.gaps.length ? ' · 阶段成果，仍有缺口' : ''}
                 </span>
                 {run.endedAt && (
                   <time dateTime={run.endedAt} title={time(run.endedAt)}>

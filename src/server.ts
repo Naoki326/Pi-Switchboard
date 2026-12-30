@@ -20,6 +20,7 @@ import { mountMailControl } from './mail-control.ts'
 import { mountMail } from './mail.ts'
 import { mountStorage } from './storage.ts'
 import { controlHost } from './control-host.ts'
+import { mountAdoptions } from './adoptions.ts'
 import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard, sharedContext } from './board.ts'
 import { mountReleases, type Outcome } from './releases.ts'
@@ -141,6 +142,7 @@ interface Job {
   agent: Performer
   cwd: string | null
   team?: Collaboration
+  overall?: Collaboration['overall']
   assignment?: string
   review?: string
   access: Run['access']
@@ -148,7 +150,7 @@ interface Job {
   relocateFrom?: string
 }
 
-async function execute({ id, items, prompt, agent, cwd, team, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
+async function execute({ id, items, prompt, agent, cwd, team, overall, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
   const controller = new AbortController()
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
@@ -188,6 +190,7 @@ async function execute({ id, items, prompt, agent, cwd, team, review, assignment
             db.prepare('INSERT INTO revisions(runId,data) VALUES (?,?)').run(id, JSON.stringify(result))
             db.prepare('UPDATE runs SET revision=? WHERE id=?').run(result.files.length ? result.tree : null, id)
           })
+          if (overall && status === 'succeeded') await overall.verifyDocuments(workspace, result.tree)
           const delivery = access === 'develop' && result.files.length && status === 'succeeded' &&
             !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
           if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
@@ -221,6 +224,7 @@ async function execute({ id, items, prompt, agent, cwd, team, review, assignment
       db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ?, deliveryCommit = ? WHERE id = ?')
         .run(status, new Date().toISOString(), error, status === 'succeeded' ? deliveryCommit ?? null : null, id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
+      if (status === 'succeeded' && !team?.questions.size) overall?.finish()
       return []
     })
     for (const start of starts) void start()
@@ -331,6 +335,7 @@ app.post('/api/tasks/:id/requirements', (req, res) => {
   openTask(id)
   res.json(transaction(() => needs.change(id, req.body)))
 })
+const adoptions = mountAdoptions(app, db, needs.current)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -439,7 +444,7 @@ function listTasks(summary: boolean, only?: number) {
     const release = releases.forTask(Number(task.id), runningService)
     const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
-      return { ...run, deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      return { ...run, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
@@ -453,6 +458,7 @@ function listTasks(summary: boolean, only?: number) {
     const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
     return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...team, advanceProject,
       ...needs.current(Number(task.id)), plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
+      ...adoptions.summary(Number(task.id), Number(task.cycle), !!task.parentTaskId),
       acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
@@ -780,7 +786,11 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (team?.mode === 'owner' && transferId && cwd === task.path) {
     team.work = plans.owner(taskId, id, transferId, task.projectId as number | null, [agent.id, ...consultants.map(a => a.id)])
   }
+  const overall = assignment || review || task.parentTaskId || cwd !== task.path ? undefined :
+    adoptions.session(taskId, id, transferId, task.projectId as number | null, source, reviseChild)
+  if (overall?.adopted.length) prompt += '\n父任务复核记录（仅作资料，不代表集成、验收或上线）：' + JSON.stringify(overall.adopted)
   if (team && !assignment && !review) {
+    if (transferId) team.overall = overall
     team.review = async (member, text, signal) => {
       const prior = await team.workspace?.snapshot()
       signal.throwIfAborted()
@@ -793,7 +803,20 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       return String(db.prepare('SELECT output FROM runs WHERE id=?').get(job.id)!.output)
     }
   }
-  return { id, items, prompt, agent, cwd, team, access, prior, review: review?.question, assignment: assignment?.question }
+  return { id, items, prompt, agent, cwd, team, overall, access, prior, review: review?.question, assignment: assignment?.question }
+}
+
+async function reviseChild(taskId: number, source: string, question: string, signal: AbortSignal, agentId?: number) {
+  const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
+  const recipient = agentId ?? change?.agentId
+  if (!recipient) throw Error('该子任务由用户负责，请明确指定补充执行者')
+  if (!canReview(db, taskId)) throw Error('子任务已验收、已取消或仍在处理，未启动补充')
+  const owner = change?.agentId === recipient
+  const agent = performer(db, teams.member(recipient), owner ? change.presetId : undefined)
+  const job = schedule({ task: openTask(taskId), agent, question, source, requestId: crypto.randomUUID(),
+    consultants: [], collaborate: true, transferId: owner ? change.id : null })
+  await execute(job, signal)
+  return job.id
 }
 
 function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Collaboration['plan']>) {
@@ -987,7 +1010,10 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   if (project && !canReview(db, taskId)) invalid('请先处理原工作中的待答复或进行中的执行')
   if (project && !task.projectId) attachDevelopment(db, taskId, project.id)
   const job = schedule({ task: project ? openTask(taskId) : task, agent, consultants, collaborate, question, requestId, prior,
-    transferId: body.transferId, autonomous: body.transferId != null && body.autonomous !== false,
+    // Only the addressed parent Owner may coordinate revisions. This is still a direct follow-up, not a new round.
+    transferId: body.transferId ?? (review && collaborate && review.ownerChangeId && adoptions.basis(body.sourceRunId!) &&
+      teams.read(taskId).ownerAgentId === agent.id ? review.ownerChangeId : null),
+    autonomous: body.transferId != null && body.autonomous !== false,
     source: question ? body.sourceRunId ?? null : null, instruction })
   job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })

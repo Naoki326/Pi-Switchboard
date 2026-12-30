@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Desk, Task } from '../src/model.ts'
 import { api, Modal } from './forms.tsx'
+import { Overall } from './Overall.tsx'
 import { familyProgress, taskLink } from './work.ts'
 
 export function TaskFamily({ desk, task, refresh }: { desk: Desk; task: Task; refresh: () => Promise<void> }) {
@@ -28,6 +29,7 @@ export function TaskFamily({ desk, task, refresh }: { desk: Desk; task: Task; re
       <strong>#{child.id} {child.goal}</strong>
       <small>{child.archivedAt && '已归档 · '}{child.owner} 负责 · {familyProgress(child, task)}</small>
     </a>)}
+    {task.overall && <Overall task={task} children={children} refresh={refresh} />}
     <button onClick={() => { fail(''); create(true) }}>新建子任务</button>
     {creating && <Modal title="新建子任务" close={() => create(false)}>
       <form className="sb-editor" onSubmit={e => { e.preventDefault(); void submit(new FormData(e.currentTarget)) }}>

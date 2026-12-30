@@ -30,6 +30,7 @@ import type { Chat } from './mail.tsx'
 import { Responsibility } from './responsibility.tsx'
 import { TaskFamily } from './TaskFamily.tsx'
 import { WorkPlan } from './WorkPlan.tsx'
+import { DeliveryBasis, Inquiry } from './Overall.tsx'
 import { Avatar } from './avatar.tsx'
 import {
   activeRuns,
@@ -389,6 +390,10 @@ export function Board({
               ) : (
                 <small>正在读取本次调查…</small>
               )}
+              {delivery && run.overall && <>
+                <DeliveryBasis task={task} desk={desk} basis={run.overall} />
+                {!run.agentDeleted && <Inquiry key={run.id} run={run} open={id => openChat({ kind: 'thread', id })} />}
+              </>}
               {delivery && connections}
               {delivery && <Reviews task={task} run={run} />}
               {!delivery && run.revision && project && run.cwd === project.path && canAct && ['stopped','failed'].includes(run.status) &&
@@ -722,6 +727,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
               <h3>验收要求</h3><p>{task.criteria || '未填写'}</p>
               {task.context && <details><summary>工作背景</summary><p>{task.context}</p></details>}
             </div>
+            {run?.overall && <DeliveryBasis task={task} desk={desk} basis={run.overall} />}
             <p>确认验收这次成果？验收后仍可讨论、重新打开或继续推进。新交付需要重新验收。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
           </>
         ) : (

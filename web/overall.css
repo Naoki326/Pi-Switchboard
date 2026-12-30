@@ -1,0 +1,5 @@
+.overall { overflow-wrap: anywhere; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 14px 0; }
+.overall > div { border-left: 2px solid var(--line); padding-left: 10px; }
+.overall a, .overall small, .overall label { display: block; margin-block: 5px; }
+.overall p { margin: 4px 0; white-space: pre-wrap; }
+.overall button { white-space: normal; max-width: 100%; }
