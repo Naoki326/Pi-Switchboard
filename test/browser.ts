@@ -127,8 +127,11 @@ test('多项目工作台：筛选、查看负载、定向中止、转给其他�
   assert.equal(await page.evaluate(() => document.body.scrollWidth > innerWidth), false)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.getByRole('link', { name: '团队' }).click()
-  await page.locator('.person').filter({ hasText: '林深' }).getByText('1 项调查中').waitFor()
+  const actor = page.getByRole('button', { name: '林深 · 执行中' })
+  await actor.waitFor()
   await capture('team')
+  await actor.click()
+  await page.getByRole('dialog', { name: '林深' }).getByText('执行中', { exact: true }).first().waitFor()
   await page.getByRole('link', { name: /追踪订单列表初始化过程/ }).click()
   await page.reload()
   await detail.getByText('读取文件').waitFor()
@@ -392,6 +395,12 @@ test('手机：单栏导航、建档、委派、状态变化后复核验收及�
   await fits()
   await tap('取消')
   await back('团队')
+  await tap('北辰 · 空闲')
+  await dialog.getByText('暂无进行中的工作').waitFor()
+  await fits()
+  await tap('关闭')
+  await back('成员管理')
+  assert.deepEqual(calls(app.dir), [])
   await page.locator('.person').getByText('北辰').waitFor()
   await tap('编辑 Agent')
   await fits()
@@ -1089,4 +1098,64 @@ test('统一入口的演练在独立进程执行，不共用正式任务、项�
   await page.getByRole('link', { name: '协作演练' }).waitFor()
   assert.equal(page.url(), next.url + '/')
   assert.deepEqual(await next.request('/desk'), original)
+})
+
+test('公会大厅：手机全员休息或同工位时可逐人点选，改名和删除同步，不唤醒或公布原信', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ hasTouch: true, isMobile: true, reducedMotion: 'reduce' })
+  page.setDefaultTimeout(10000)
+  const names = ['空山', '小溪', '明月', '松林', '长名'.repeat(20)]
+  const profile = { role: '设计', provider: 'lab', model: 'scout' }
+  for (const name of names) await app.request('/agents', { name, ...profile })
+  const question = '独立原信' + crypto.randomUUID()
+  for (const [index] of names.entries()) {
+    await app.request('/mail', { question, requestId: 'private-' + index, agentId: index + 1 })
+  }
+  const hall = page.getByRole('region', { name: '公会大厅' })
+  const dialog = page.getByRole('dialog')
+  await page.goto(app.url + '/#agents')
+  async function checkActors(state: string) {
+    for (const [width, height] of [[320, 568], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await page.locator('.companion[hidden]').waitFor({ state: 'attached' })
+      for (const [index, name] of names.entries()) {
+        const actor = hall.getByRole('button', { name: name + ' · ' + state, exact: true })
+        await actor.waitFor()
+        const box = await actor.boundingBox()
+        assert.ok(box && box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= width)
+        assert.ok(await actor.evaluate(el => {
+          const rect = el.getBoundingClientRect()
+          return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+        }), name + ' 的触控中心不应被导航、对话或其他成员遮挡')
+        await actor.tap()
+        await page.getByRole('dialog', { name, exact: true }).waitFor()
+        if (state === '执行中') {
+          const link = dialog.getByRole('link', { name: /正在回信/ })
+          assert.equal(await link.getAttribute('href'), '#mail/' + (index + 1))
+        }
+        assert.doesNotMatch(await page.locator('.guild').innerText(), /独立原信/)
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+        await dialog.getByRole('button', { name: '关闭' }).tap()
+      }
+    }
+  }
+  await checkActors('空闲')
+  await hall.getByRole('button', { name: '空山 · 空闲' }).tap()
+  // Simulate concurrent replies through the existing poll, without waking the agents.
+  const letters = await app.request('/mail')
+  for (const letter of letters) letter.status = 'running'
+  await page.route('**/api/mail', route => route.fulfill({ json: letters }))
+  await dialog.getByRole('link', { name: /正在回信/ }).waitFor()
+  await dialog.getByRole('button', { name: '关闭' }).tap()
+  await checkActors('执行中')
+  await hall.getByRole('button', { name: '空山 · 执行中' }).tap()
+  await app.request('/agents/1', { name: '改名', ...profile })
+  await page.getByRole('dialog', { name: '改名' }).waitFor()
+  await app.request('/agents/1/delete', {})
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await hall.getByRole('button').count(), 4)
+  assert.deepEqual(calls(app.dir), [])
 })

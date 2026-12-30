@@ -12,6 +12,9 @@ import { attentionCount, Today } from './today.tsx'
 import { OpenSharedWork } from './share.tsx'
 import { Board } from './board.tsx'
 import { Avatar } from './avatar.tsx'
+import type { Envelope } from './guild.ts'
+import { GuildHall } from './guild-hall.tsx'
+import { PixelHall } from './pixel-hall.tsx'
 import { ChooseWork, ProjectShelf, type Shelf, type Filter, shelfLink } from './projects.tsx'
 import { prioritized, runLabel, taskLink, time } from './work.ts'
 
@@ -64,6 +67,8 @@ function App() {
       cover(false)
     }
     compact.addEventListener('change', change)
+    // 首次渲染到订阅之间可能已经从桌面变为窄屏，不能留下挡住角色的对话栏。
+    resize(compact.matches)
     return () => compact.removeEventListener('change', change)
   }, [])
   useEffect(() => {
@@ -233,7 +238,9 @@ function App() {
           ) : active === 'capabilities' ? (
             practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : <CapabilitiesPage desk={desk} tab={key} focus={sub} />
           ) : active === 'agents' ? (
-            <Team desk={desk} refresh={refresh} edit={edit} id={id} openChat={openChat} />
+            <Team desk={desk} refresh={refresh} edit={edit} route={key} openChat={openChat}
+              letters={mail.offline ? [] : mail.letters?.filter(m => m.taskId === null && m.status === 'running')
+                .map(({ id, agentId, taskId, status }) => ({ id, agentId, taskId, status }))} />
           ) : index && !selected ? (
             <ChooseWork desk={desk} mode={mode} register={() => edit({ kind: 'project' })} />
           ) : index && (project || scope === null) ? (
@@ -338,7 +345,14 @@ function DeleteAgent({ agent, close, refresh }: {
   </Modal>
 }
 
-function Team({ desk, edit, id, openChat, refresh }: Props & { id: number; openChat: (chat: Chat) => void; refresh: () => Promise<void> }) {
+function Team({ desk, edit, route, openChat, refresh, letters }: Props & {
+  route?: string
+  openChat: (chat: Chat) => void
+  refresh: () => Promise<void>
+  letters?: Envelope[]
+}) {
+  const id = Number(route)
+  const hall = route !== 'manage' && !id
   const [profile, configure] = useState<number>()
   const [deleting, confirmDelete] = useState<Desk['agents'][number]>()
   const member = desk.agents.find(a => a.id === profile)
@@ -347,7 +361,8 @@ function Team({ desk, edit, id, openChat, refresh }: Props & { id: number; openC
       {deleting && <DeleteAgent agent={deleting} close={() => confirmDelete(undefined)} refresh={refresh}/>}
       {member && <ProfileEditor agent={member} refresh={refresh} close={() => configure(undefined)}/>}
       <div className="line page-head">
-        <h1 className="flex">团队</h1>
+        <h1 className="flex">{hall ? '团队' : '成员管理'}</h1>
+        {hall ? <a href="#agents/manage">成员管理</a> : <a href="#agents">公会大厅</a>}
         {desk.practice !== 'active' && (
           <button onClick={() => edit({ kind: 'agent' })}>
             <Plus />
@@ -356,7 +371,7 @@ function Team({ desk, edit, id, openChat, refresh }: Props & { id: number; openC
         )}
       </div>
       {!desk.agents.length && <p>添加成员后，点「能力与预设」调整个人能力，或为同一位成员创建多套工作预设。</p>}
-      {desk.agents
+      {hall ? <GuildHall desk={desk} letters={letters} Scene={PixelHall} openChat={openChat}/> : desk.agents
         .toSorted((a, b) => Number(b.id === id) - Number(a.id === id))
         .map((a) => {
           const jobs = desk.tasks

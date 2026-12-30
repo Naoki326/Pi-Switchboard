@@ -25,6 +25,7 @@ test('成员能力与多套预设：独立覆盖、恢复继承、复制和预�
   await request('/capabilities', { revision: caps.revision, section: 'mcp', name: 'device-debug', enabled: true, action: 'add',
     connection: { url: 'http://127.0.0.1:1' } })
   await page.goto(app.url + '/#agents')
+  await page.getByRole('link', { name: '成员管理', exact: true }).click()
   const dialog = page.getByRole('dialog')
   const pick = (label: string) => dialog.getByLabel('使用预设', { exact: true }).selectOption({ label })
   const close = () => dialog.waitFor({ state: 'hidden' })
@@ -102,6 +103,7 @@ test('成员能力与多套预设：独立覆盖、恢复继承、复制和预�
   await button('启动').waitFor()
   assert.equal((await request('/workflows')).definitions[0].steps[0].presetId, first.id)
   await page.goto(app.url + '/#agents')
+  await page.getByRole('link', { name: '成员管理', exact: true }).click()
   await button('单独聊聊').click()
   await field('使用预设').selectOption({ label: '日常检查' })
   await field('对话内容').fill('检查工具名单')
