@@ -101,18 +101,21 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
     CREATE TABLE pending_questions(taskId,kind,answer); CREATE TABLE pending_rounds(taskId);
     CREATE TABLE runs(id,taskId,status,revision,startedAt,rejectedAt,parentRunId,cycle); CREATE VIEW deliveries AS SELECT * FROM runs;
     INSERT INTO runs VALUES('r1',7,'succeeded','12345678',1,null,null,0),('r2',7,'succeeded','abcdef01',2,null,null,0);
-    CREATE TABLE releases(runId,revision,status,message); INSERT INTO releases VALUES('r1','12345678','succeeded','私有信息');`)
+    ALTER TABLE runs ADD COLUMN deliveryCommit TEXT;
+    UPDATE runs SET deliveryCommit='de12345678' WHERE id='r2';
+    CREATE TABLE releases(runId,revision,status,message,git); INSERT INTO releases VALUES('r1','12345678','succeeded','私有信息','{"commit":"aa12345678","pushed":true}');`)
   assert.match(workFact(db,7), /已验收[\s\S]*abcdef01[\s\S]*12345678 已上线[\s\S]*最新交付还没有成功上线记录/)
-  db.exec("INSERT INTO releases VALUES('r2','abcdef01','conflict','私有信息')")
+  assert.match(workFact(db,7), /私有交付提交：de12345678[\s\S]*正式集成 aa12345678 · 已推送/)
+  db.exec("INSERT INTO releases VALUES('r2','abcdef01','conflict','私有信息',null)")
   assert.match(workFact(db,7), /合并冲突，未上线[\s\S]*上次成功上线：12345678/)
-  db.exec("INSERT INTO releases VALUES('r2','abcdef01','succeeded','私有信息')")
+  db.exec("INSERT INTO releases VALUES('r2','abcdef01','succeeded','私有信息',null)")
   assert.match(workFact(db,7), /abcdef01 已上线/)
   assert.doesNotMatch(workFact(db,7), /合并冲突|私有信息/)
   db.exec(`UPDATE tasks SET acceptedAt=NULL,cycle=1; UPDATE runs SET status='failed' WHERE id='r2'`)
   assert.match(workFact(db,7), /进行中[\s\S]*abcdef01 已上线/)
-  db.exec(`INSERT INTO runs VALUES('r3',7,'failed',null,3,null,null,1)`)
+  db.exec(`INSERT INTO runs VALUES('r3',7,'failed',null,3,null,null,1,null)`)
   assert.match(workFact(db,7), /最近执行失败/)
-  db.exec(`INSERT INTO runs VALUES('review',7,'running',null,4,null,'r1',1)`)
+  db.exec(`INSERT INTO runs VALUES('review',7,'running',null,4,null,'r1',1,null)`)
   assert.match(workFact(db,7), /进行中/)
 })
 

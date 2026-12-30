@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import type { Mail } from '../src/mail.ts'
 import { isReleaseCommand, addressedRelease } from '../src/release-command.ts'
+import { followupQueue } from '../src/release-followup.ts'
 import { releaseStore } from '../src/releases.ts'
 
 function fixture() {
@@ -87,4 +88,57 @@ test('仅负责人收到直接指令可请求指定版，排队与结果分别�
   assert.equal(db.prepare('SELECT count(*) n FROM board WHERE taskId=5 AND runId=\'a\'').get()?.n,2)
   assert.equal(store.next(),undefined)
   db.close()
+})
+
+const operator = { repo: 'Naoki326/Pi-Switchboard', branch: 'master', stewardId: 5, steward: '周序' }
+const gitResult = { ...operator, state: 'pending' as const, commit: 'a'.repeat(40), base: 'b'.repeat(40), message: '待推送', pushed: false }
+test('公开操作绑定请求和指定版本，既不把工作编号当工单也不复用发包授权', t => {
+  const { db, store } = fixture()
+  t.after(() => db.close())
+  assert.throws(() => store.enqueue(5,'a','12345678','a',undefined,null,5), /未绑定/)
+  const enabled = releaseStore(db,'/board',() => operator)
+  const issue = (number?: number, tag?: string) => enabled.enqueue(5,'a','12345678','x',undefined,null,number,tag)
+  assert.throws(() => issue(-1),/正整数/)
+  assert.throws(() => issue(42,'v1.0'),/版本/)
+  const id = issue(42,'v1.0.0')
+  assert.equal(issue(42,'v1.0.0'),id)
+  assert.throws(() => issue(43,'v1.0.0'),/另一版本/)
+  assert.throws(() => issue(42),/另一版本/)
+  assert.deepEqual(JSON.parse(String(enabled.next()!.gitPlan)), { ...operator, issue:42, tag:'v1.0.0' })
+  enabled.update(String(id),'rolled_back','已恢复')
+  enabled.direct(mail)
+  assert.deepEqual(JSON.parse(String(enabled.next()!.gitPlan)),operator)
+  assert.equal(enabled.forTask(5)('a').release?.git,undefined)
+})
+test('确认上线后才执行一次，推送成功后发包失败可重试，重启不重放，回执归原话题', async t => {
+  const { db } = fixture()
+  t.after(() => db.close())
+  db.exec('ALTER TABLE board ADD COLUMN agentId INTEGER')
+  const store = releaseStore(db,'/board',() => operator)
+  const id = String(store.enqueue(5,'a','12345678','x',3,null,undefined,'v1.0.0'))
+  const history: boolean[] = []
+  const queue = () => followupQueue(db,'/board',() => operator, fn => fn(),async (_, job, pushed) => {
+    history.push(job.pushed)
+    assert.equal(job.taskId,5)
+    if (!job.pushed) { pushed(); throw Error('发包中断') }
+    return '源码包已发布'
+  })
+  const q = queue()
+  await q.pump(); assert.deepEqual(history,[])
+  store.update(id,'succeeded','已上线',{ ...gitResult,tag:'v1.0.0' })
+  await Promise.all([q.pump(),q.pump()])
+  const last = () => store.forTask(5)('a').release!
+  assert.equal(last().status,'succeeded')
+  assert.equal(last().git.pushed,true)
+  assert.equal(last().git.state,'failed')
+  assert.match(String(db.prepare('SELECT answer FROM mail').get()?.answer), /已推送.*发包中断/)
+  const restarted = queue()
+  await restarted.pump(); assert.deepEqual(history,[false])
+  restarted.retry(id)
+  assert.throws(() => restarted.retry(id))
+  await restarted.pump()
+  assert.deepEqual(history,[false,true])
+  assert.equal(last().git.state,'pushed')
+  assert.equal(db.prepare('SELECT agentId FROM board ORDER BY rowid DESC LIMIT 1').get()!.agentId,5)
+  assert.throws(() => restarted.retry(id))
 })

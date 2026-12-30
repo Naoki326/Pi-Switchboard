@@ -242,7 +242,7 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
     fs.writeFileSync(path, file.data, { flag: 'wx', mode: file.mode })
   }
 
-  return transaction(project, changes, async () => {
+  const journal = transaction(project, changes, async () => {
     directory(project)
     await checkIgnored()
     const now = await snapshot()
@@ -250,6 +250,7 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
       if (!equal(original.get(name), now.get(name))) throw Error(`预检后源码已变化：${name}`)
     }
   })
+  return { ...journal, original, merged }
 }
 
 // Keep the undo journal in the caller's process, never in the staged source.

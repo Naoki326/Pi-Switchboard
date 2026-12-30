@@ -993,7 +993,7 @@ const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
 if (probation) {
   process.once('message', (outcome: Outcome | 'abort') => {
     if (outcome === 'abort') process.exit(1)
-    transaction(() => releases.update(probation, outcome.status, outcome.message))
+    transaction(() => releases.update(probation, outcome.status, outcome.message, outcome.git))
     paused = false
     process.send?.('committed')
   })

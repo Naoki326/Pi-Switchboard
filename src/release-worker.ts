@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { MergeConflict, prepareMerge } from './release-merge.ts'
 import { openWorkspace } from './development.ts'
+import { prepareIntegration } from './release-git.ts'
 import { checkStage } from './release-check.ts'
 import type { Outcome, ReleaseJob } from './releases.ts'
 
@@ -79,7 +80,7 @@ async function verify(url: string, snapshot: string, gateway: boolean) {
   if (gateway) await checkGateway()
 }
 
-async function start(job: ReleaseJob, outcome: Outcome, snapshot?: string) {
+async function start(job: ReleaseJob, outcome: Outcome, snapshot?: string, integrate?: () => Promise<void>) {
   const server = fork('src/server.ts', [], { detached: true, execArgv: [], stdio: ['ignore','inherit','inherit','ipc'],
     env: { ...process.env, PORT: String(job.port), SWITCHBOARD_DIR: dir, SWITCHBOARD_RELEASE: job.id } })
   const exit = once(server, 'exit')
@@ -91,6 +92,7 @@ async function start(job: ReleaseJob, outcome: Outcome, snapshot?: string) {
     const url = await message()
     if (url !== 'http://127.0.0.1:' + job.port) throw Error('启动端口不匹配')
     if (snapshot) await verify(url, snapshot, job.port === 4317)
+    await integrate?.()
     const ack = message()
     server.send(outcome)
     if (await ack !== 'committed') throw Error('没有收到切换回执')
@@ -125,6 +127,7 @@ async function publish(job: ReleaseJob) {
     } finally { await box.close() }
   })
   if (!merge) return
+  const integration = job.git && await prepareIntegration(project,work,merge.original,merge.merged,job,job.git)
   await checkStage(stage,work)
   if (job.port === 4317) await checkGateway()
   const disconnected = once(process, 'disconnect')
@@ -151,17 +154,20 @@ async function publish(job: ReleaseJob) {
         catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err }
       }
       await writeFile(join(backup, 'files.json'), JSON.stringify(merge.files))
+      await integration?.check()
       applied = true
       await merge.apply()
       await rename(dist,join(backup,'dist')); moved = true
       await rename(join(work,'dist'),dist); replaced = true
     })
     launched = true
-    await start(job, { status:'succeeded', message: '已上线。构建、隔离浏览器、正式服务和数据核对通过。' +
-      (job.port === 4317 ? '统一入口登录保护正常，未代登录。https://bs.pc/switchboard/' : '') }, snapshot)
+    await start(job, { status:'succeeded', git: integration?.result, message: '已上线。构建、隔离浏览器、正式服务和数据核对通过。' +
+      (job.port === 4317 ? '统一入口登录保护正常，未代登录。https://bs.pc/switchboard/' : '') +
+      (integration ? ' 正式集成 ' + integration.result.commit.slice(0,12) + '，等待推送。' : '') }, snapshot, integration?.install)
   } catch (err) {
     console.error(err)
     await exclusive(async () => {
+      await integration?.rollback()
       if (replaced) await rename(dist,join(work,'failed-dist'))
       if (moved) await rename(join(backup,'dist'),dist)
       if (applied) await merge.rollback()

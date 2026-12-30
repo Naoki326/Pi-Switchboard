@@ -107,8 +107,8 @@ export function workFact(db: DatabaseSync, id: number) {
     EXISTS(SELECT 1 FROM pending_questions WHERE taskId=t.id) AS waiting
     FROM tasks t LEFT JOIN projects p ON p.id=t.projectId WHERE t.id=?`).get(id)
   if (!task) return `工作台找不到工作 #${id}。`
-  const delivery = db.prepare(`SELECT revision,rejectedAt FROM deliveries WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(id)
-  const releases = `SELECT a.revision,a.status FROM releases a JOIN runs r ON r.id=a.runId WHERE r.taskId=?`
+  const delivery = db.prepare(`SELECT revision,rejectedAt,deliveryCommit FROM deliveries WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(id)
+  const releases = `SELECT a.revision,a.status,a.git FROM releases a JOIN runs r ON r.id=a.runId WHERE r.taskId=?`
   const last = db.prepare(releases + ' ORDER BY a.rowid DESC LIMIT 1').get(id)
   const success = db.prepare(releases + " AND a.status='succeeded' ORDER BY a.rowid DESC LIMIT 1").get(id)
   const version = (value: unknown) => String(value).slice(0, 12)
@@ -118,9 +118,15 @@ export function workFact(db: DatabaseSync, id: number) {
   const project = task.project && /[\\/]/.test(String(task.project)) ? '登记项目' : task.project
   const lines = [`工作 #${id} · ${task.goal}`, `${project ?? '独立工作'} · 负责人：${task.owner ?? '我'} · ${phase}${task.archivedAt ? ' · 已归档' : ''}`]
   if (delivery?.revision) lines.push('最新交付版本：' + version(delivery.revision))
+  if (delivery?.deliveryCommit) lines.push('私有交付提交：' + version(delivery.deliveryCommit))
   if (!last) lines.push('工作台没有上线记录。')
   else {
     lines.push(`最近一次发布：${version(last.revision)} ${releaseLabels[last.status as Release['status']]}。`)
+    if (success?.git) {
+      const git = JSON.parse(String(success.git))
+      lines.push('正式集成 ' + version(git.commit) + ' · ' + (git.pushed ? '已推送' : '尚未确认推送') +
+        (git.state === 'failed' ? ' · Git 后续操作失败' : ''))
+    }
     if (success && last.status !== 'succeeded') lines.push(`上次成功上线：${version(success.revision)}。`)
     if (delivery?.revision && delivery.revision !== last.revision && delivery.revision !== success?.revision) {
       const published = db.prepare(releases + " AND a.status='succeeded' AND a.revision=?").get(id, delivery.revision)
@@ -150,7 +156,7 @@ const verbs: [RegExp, WorkAction][] = [
   [/按答复继续/, 'resume'], [/答复|回答|回复/, 'answer'], [/验收/, 'accept'], [/补充|返工|修改成果/, 'supplement'],
   [/复核|复审/, 'review'], [/分工|委派|派给|分给/, 'delegate'], [/继续|接着做/, 'resume'], [/启动|推进|开工|开始执行/, 'start'],
 ]
-const statusWords = /进度|进展|状态|情况|怎么样|到哪|如何了|谁(?:在)?负责|负责人是谁|待决|待答复|有什么问题|在等|交付|成果|发布|上线|部署|做完|完成了|做好了|处理完|卡在哪|还要我|需要我|查工作|找工作|查找|搜索|找一下|哪些工作|工作列表/
+const statusWords = /进度|进展|状态|情况|怎么样|到哪|如何了|谁(?:在)?负责|负责人是谁|待决|待答复|有什么问题|在等|交付|成果|发布|上线|部署|做完|完成了|做好了|处理完|卡在哪|还要我|需要我|提交了吗|推送|合并了吗|发包|查工作|找工作|查找|搜索|找一下|哪些工作|工作列表/
 // Same subject as src/workbench-project.ts (kept here because that module is
 // not browser-safe). Control verbs have no development meaning of their own.
 const workbench = /工作台|(?:pi[- ]?)?switchboard/i
