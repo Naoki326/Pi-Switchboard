@@ -444,9 +444,10 @@ function scheduleRepair(taskId: number, source: string, transferId: number, prio
   return { name: agent.name, start: () => { void execute(job) } }
 }
 const practice = process.env.SWITCHBOARD_PRACTICE === '1' && process.env.SWITCHBOARD_LAB !== '1'
+let closePractice: (() => Promise<void>) | undefined
 if (practice) {
   const { mountPractice } = await import('./practice.ts')
-  mountPractice(app, dir)
+  closePractice = mountPractice(app, dir)
 }
 app.get('/api/folders', (req, res) => {
   res.json(browse(String(req.query.path ?? '')))
@@ -1365,9 +1366,10 @@ if (probation) {
     process.send?.('committed')
   })
   process.on('disconnect', () => { if (paused) process.exit(1) })
-} else process.on('disconnect', () => {
-  if (active.size || mail.active() || practice) process.exit()
+} else process.on('disconnect', async () => {
+  if (active.size || mail.active()) process.exit()
   server.close()
   server.closeAllConnections()
+  await closePractice?.()
 })
 }

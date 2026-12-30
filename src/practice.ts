@@ -49,4 +49,9 @@ export function mountPractice(app: Express, dir: string) {
   })
   app.get(/^\/practice$/, (_, res) => res.redirect('./practice/'))
   app.use('/practice', express.static('dist', { redirect: false }))
+  return async () => {
+    // start already cleans up and reports failures to the pending requests.
+    const lab = await workspace?.catch(() => undefined)
+    await lab?.close()
+  }
 }
