@@ -1,5 +1,6 @@
 import type { RunSummary, Task } from '../src/model.ts'
 
+export const historyPreviewSize = 5
 export const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
 export const taskLink = (task: Task, runId?: string) => `#desk/${task.id}` + (runId ? '/' + runId : '')
 export const attempt = (task: Task, id: string) => `第 ${task.runs.length - task.runs.findIndex((r) => r.id === id)} 次`

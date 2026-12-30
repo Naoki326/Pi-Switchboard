@@ -63,7 +63,6 @@
 .art-body > small { display: block; margin: 10px 0; letter-spacing: .16em; }
 .art-note { color: var(--muted); margin-top: 1em; font-size: 14px; }
 .art-site .delivery-evidence, .art-site .delivery-origin { font-size: 13px; }
-.art-site .delivery-evidence h3, .art-page .delivery-evidence h3 { margin-top: 16px; }
 .delivery .delivery-evidence small.delivery-failure { color: var(--red); }
 .delivery-code .hunk { color: var(--blue); }
 .delivery-code pre > span { display: block; width: max-content; min-width: 100%; padding-inline: 6px; }
@@ -124,7 +123,7 @@ dialog.art-reader.art-full[open] { width: 100%; height: 100dvh; border-radius: 0
 .art-column .report tr[data-located] td { background: var(--tint); }
 .art-column .report tbody tr:nth-child(even) { background: color-mix(in srgb, var(--soft) 52%, transparent); }
 .art-column .delivery-code { font-size: 14px; }
-.art-column .delivery-code h3, .art-column .delivery-evidence h3 { font-size: 17px; }
+.art-column .delivery-code h3 { font-size: 17px; }
 .art-meta { font-size: 14px; color: var(--muted); }
 .art-index { position: sticky; top: 0; max-height: 68dvh; overflow-y: auto; border-left: 1px solid var(--line); padding-left: 14px; }
 .art-index strong { color: var(--muted); display: block; margin: 0 8px 12px; font-size: 13px; }

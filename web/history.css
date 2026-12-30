@@ -41,7 +41,8 @@
 .delivery-code .added { background: color-mix(in srgb, #27ad78 18%, transparent); }
 .delivery-code .removed { background: color-mix(in srgb, var(--red) 15%, transparent); }
 .delivery .delivery-evidence { margin-top: 24px; font-size: 14px; }
-.delivery .delivery-evidence h3 { font-size: 14px; margin: 0 0 4px; }
+.delivery .command-history > button { min-height: 44px; flex-wrap: wrap; color: var(--blue); }
+.delivery .command-history > summary small { display: inline-block; }
 .delivery summary { padding-block: 10px; cursor: pointer; }
 .delivery summary::marker { color: var(--muted); font-size: .8em; }
 .delivery summary:hover, .delivery summary:focus-visible { color: var(--blue); }

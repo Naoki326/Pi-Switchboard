@@ -4,7 +4,7 @@ import Markdown, { type Components, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Activity, Revision, Run, RunSummary } from '../src/model.ts'
 import { api } from './forms.tsx'
-import { time } from './work.ts'
+import { historyPreviewSize, time } from './work.ts'
 import { MindMapView } from './MindMapView.tsx'
 import { embeddedMap } from './mindmap.ts'
 import { resultStyle } from './artifact.ts'
@@ -107,10 +107,14 @@ function fileExcerpt(event: Activity) {
   return { lines, first, range, truncated }
 }
 
+function failedActivity(event: Activity) {
+  return !!event.failed || (event.exitCode != null && event.exitCode !== 0)
+}
+
 function ToolResult({ event, live }: { event: Activity; live: boolean }) {
   const [open, setOpen] = useState(false)
   const file = fileExcerpt(event)
-  const failed = event.failed || (event.exitCode != null && event.exitCode !== 0)
+  const failed = failedActivity(event)
   const status = failed ? '失败' : !event.endedAt ? live ? '执行中' : '未结束' : file?.range ?? '完成'
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>
@@ -131,15 +135,30 @@ function ToolResult({ event, live }: { event: Activity; live: boolean }) {
   </details>
 }
 
+function CommandHistory({ commands, live }: { commands: Activity[]; live: boolean }) {
+  const [all, showAll] = useState(false)
+  const failed = commands.filter(failedActivity).length
+  const pending = commands.filter(e => !e.endedAt && !failedActivity(e)).length
+  // Activity arrives in execution order. Keep retries after the commands they replace.
+  const recent = commands.slice(-historyPreviewSize)
+  const earlierFailures = failed - recent.filter(failedActivity).length
+  return <details className="command-history">
+    <summary>命令记录<small>{commands.length} 条</small>
+      {failed > 0 && <small className="delivery-failure">{failed} 条异常</small>}
+      {pending > 0 && <small>{pending} 条{live ? '执行中' : '未结束'}</small>}
+    </summary>
+    {commands.length > historyPreviewSize && <button className="quiet" aria-expanded={all} onClick={() => showAll(!all)}>
+      {all ? `只看最近 ${historyPreviewSize} 条` : `展开全部 ${commands.length} 条`}
+      {!all && earlierFailures > 0 && <small className="delivery-failure">更早有 {earlierFailures} 条异常</small>}
+    </button>}
+    <div className="timeline">{(all ? commands : recent).map(event => <ToolResult key={event.id} event={event} live={live}/>)}</div>
+  </details>
+}
+
 export function Evidence({ data, live }: { data: ReportData; live: boolean }) {
   const { events, output } = data
   const reads = events.filter(hasFileText)
   const commands = events.filter(e => e.tool === 'bash')
-  const failed = commands.filter(e => e.failed || (e.exitCode != null && e.exitCode !== 0))
-  const checks = commands.filter(e => /\b(?:test|check|build|lint|tsc|pytest|vitest|e2e)\b/i.test(e.detail))
-  const selected = new Set([...failed.slice(0, 3), ...checks.slice(-3)])
-  const visible = commands.filter(e => selected.has(e))
-  const hiddenFailures = failed.filter(e => !selected.has(e))
   const featured = reads.find(e => output.includes(e.path)) ?? reads[0]
   const failures: Activity[] = []
   const progress: Activity[] = []
@@ -153,14 +172,7 @@ export function Evidence({ data, live }: { data: ReportData; live: boolean }) {
   const logCount = events.length - commands.length
   const row = (event: Activity) => <ToolResult key={event.id} event={event} live={live}/>
   return <div className="delivery-evidence">
-    {commands.length > 0 && <>
-      {visible.length > 0 && <h3>命令记录 <small>本次执行 · 展开核对输出</small></h3>}
-      <div className="timeline">{visible.map(row)}</div>
-      {commands.length > visible.length && <details>
-        <summary>按顺序查看全部命令 · {commands.length}{hiddenFailures.length > 0 && <small className="delivery-failure">另有 {hiddenFailures.length} 条异常</small>}</summary>
-        <div className="timeline">{commands.map(row)}</div>
-      </details>}
-    </>}
+    {commands.length > 0 && <CommandHistory commands={commands} live={live}/>}
     {(logCount > 0 || data.evidence) && <details className="art-log" open={live}>
       <summary>执行记录与依据{logCount > 0 && <small>{logCount} 项</small>}
         {failures.length > 0 && <small className="delivery-failure">{failures.length} 项异常</small>}

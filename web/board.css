@@ -472,7 +472,15 @@ dialog:has(.brief-materials) > header {
   padding: 17px 0 10px;
   font-size: 14px;
 }
-.post:not(:last-child):after {
+.posts .stream-toggle {
+  min-height: 44px;
+  margin-left: 31px;
+  color: var(--blue);
+}
+.stream-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.post:has(+ .post):after {
   content: '';
   position: absolute;
   left: 14px;

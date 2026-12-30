@@ -33,6 +33,7 @@ import {
   type Change,
   changes,
   deliveries,
+  historyPreviewSize,
   mailStatus,
   questionFor,
   statuses,
@@ -738,58 +739,72 @@ export function Stream({
   global?: boolean
 }) {
   const [category, filter] = useState('')
-  const items = entries.filter(({ change }) => !category || category === change.kind)
+  const [expanded, setExpanded] = useState(false)
+  const items = category ? entries.filter(({ change }) => category === change.kind) : entries
+
+  function renderPost({ task, change: c }: (typeof entries)[number]) {
+    const Icon = icons[c.kind]
+    const target = global
+      ? '#events/' + (task.projectId ?? 'none') + '/' + task.id + (c.runId ? '/' + c.runId : '')
+      : taskLink(task, c.runId)
+    const label = (
+      <>
+        <b>{c.who}</b> {c.action}
+      </>
+    )
+    return (
+      <section key={task.id + c.key} className="post" data-kind={c.kind}>
+        <i>
+          <Icon />
+        </i>
+        <div>
+          {global && (
+            <a className="origin" href={target}>
+              {task.goal}
+            </a>
+          )}
+          {c.mailId ? (
+            <button className="quiet" onClick={() => openChat({ kind: 'thread', id: c.mailId! })}>
+              {label}
+              <ArrowUpRight />
+            </button>
+          ) : c.runId ? (
+            <a href={target}>
+              {label}
+              <ArrowUpRight />
+            </a>
+          ) : (
+            <span>{label}</span>
+          )}
+          {c.text && <p>{c.text}</p>}
+          <time>{time(c.at)}</time>
+        </div>
+      </section>
+    )
+  }
+
   return (
     <>
       <div className="categories" aria-label="按动态筛选">
         {['', ...Object.keys(icons)].map((k) => (
-          <button className="quiet" aria-pressed={category === k} key={k} onClick={() => filter(k)}>
+          <button className="quiet" aria-pressed={category === k} key={k} onClick={() => {
+            filter(k)
+            setExpanded(false)
+          }}>
             {k || '全部'}
           </button>
         ))}
       </div>
       <div className="posts">
         {!items.length && <p>还没有{category || '协作动态'}记录</p>}
-        {items.map(({ task, change: c }) => {
-          const Icon = icons[c.kind]
-          const target = global
-            ? '#events/' + (task.projectId ?? 'none') + '/' + task.id + (c.runId ? '/' + c.runId : '')
-            : taskLink(task, c.runId)
-          const label = (
-            <>
-              <b>{c.who}</b> {c.action}
-            </>
-          )
-          return (
-            <section key={task.id + c.key} className="post" data-kind={c.kind}>
-              <i>
-                <Icon />
-              </i>
-              <div>
-                {global && (
-                  <a className="origin" href={target}>
-                    {task.goal}
-                  </a>
-                )}
-                {c.mailId ? (
-                  <button className="quiet" onClick={() => openChat({ kind: 'thread', id: c.mailId! })}>
-                    {label}
-                    <ArrowUpRight />
-                  </button>
-                ) : c.runId ? (
-                  <a href={target}>
-                    {label}
-                    <ArrowUpRight />
-                  </a>
-                ) : (
-                  <span>{label}</span>
-                )}
-                {c.text && <p>{c.text}</p>}
-                <time>{time(c.at)}</time>
-              </div>
-            </section>
-          )
-        })}
+        {items.slice(0, historyPreviewSize).map(renderPost)}
+        {items.length > historyPreviewSize && (
+          <button className="quiet stream-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? '收起' : `展开全部 ${items.length} 条`}
+            <ChevronDown />
+          </button>
+        )}
+        {expanded && items.slice(historyPreviewSize).map(renderPost)}
       </div>
     </>
   )
