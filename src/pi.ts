@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
-  defineTool, type ToolDefinition, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager,
+  defineTool, type ToolDefinition, createAgentSession, ModelRuntime, SessionManager,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
 import { sessionPreferences } from './capabilities.ts'
@@ -73,29 +73,21 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
   const cwd = project ?? dir
   const scope = workspace
     ? (access === 'inspect' ? '在指定版本的验证副本中独立核对，可以编辑和测试，临时修改不进入交付。区分原版本证据与实验结果。'
-        : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后用 bash 构建或测试，说明结果和未验证项。') +
+        : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
       '先读项目约定。使用相对路径。Linux 命令断网，工作目录 /work，匹配的依赖预装在 /node_modules。没有原仓库的 Git 元数据、凭据或发布权限。不要提交、合并或部署。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
   const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal)
-  const agentDir = join(dir, 'agent')
   const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false })
   try {
     const model = modelRuntime.getModel(agent.provider, agent.model)
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
-    const { settingsManager, appendSystemPromptOverride, tools } = sessionPreferences(dir)
+    const preferences = sessionPreferences(dir)
     const collaboration = team && coordination(db, id, agent, project, signal, team)
-    const resourceLoader = new DefaultResourceLoader({
-      cwd, agentDir, settingsManager, noExtensions: true, noContextFiles: true,
-      noSkills: true, noPromptTemplates: true, noThemes: true,
-      appendSystemPrompt: [], appendSystemPromptOverride,
-      systemPrompt: `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n${collaboration?.instructions ?? ''}`,
-    })
-    await resourceLoader.reload()
+    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n${collaboration?.instructions ?? ''}`
     const fileTools = workspace ? developmentTools(cwd, workspace) : []
     const { session } = await createAgentSession({
-      cwd, agentDir, modelRuntime, model, settingsManager, resourceLoader,
-      sessionManager: SessionManager.create(cwd, join(dir, 'sessions')),
-      noTools: 'builtin', customTools: [...fileTools, ...tools, ...mcp.tools, ...collaboration?.tools ?? []],
+      ...await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []]),
+      modelRuntime, model, sessionManager: SessionManager.create(cwd, join(dir, 'sessions')),
     })
     let reason: string | undefined
     let error: string | undefined
@@ -113,7 +105,7 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
         const path = typeof args.path === 'string' ? args.path : ''
         const offset = Number.isInteger(args.offset) ? args.offset : undefined
         const limit = Number.isInteger(args.limit) ? args.limit : undefined
-        const detail = event.toolName === 'load_skill' ? args.name : event.toolName === 'mcp_call' ? `${args.server} / ${args.tool}` : typeof args.command === 'string' ? args.command : typeof args.pattern === 'string' ? args.pattern :
+        const detail = event.toolName === 'codemode' ? args.code : event.toolName === 'load_skill' ? args.name : event.toolName === 'mcp_call' ? `${args.server} / ${args.tool}` : typeof args.command === 'string' ? args.command : typeof args.pattern === 'string' ? args.pattern :
           offset || limit ? `第 ${offset ?? 1} 行起${limit ? '，最多 ' + limit + ' 行' : ''}` : ''
         const row = begin.run(id, event.toolName, path, detail, now())
         calls.set(event.toolCallId, row.lastInsertRowid)

@@ -68,6 +68,16 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt.includes('检查脚本工具')) {
+    if (result) return stop(text(result.content))
+    if (!available.has('codemode')) return stop('没有脚本工具')
+    return invoke('codemode', { code: `return [typeof process, typeof fetch, typeof models, await tools.demo({})]` })
+  }
+  if (prompt.includes('检查工具名单')) return stop([...available].sort().join(',') || '无工具')
+  if (prompt.includes('脚本外部操作')) {
+    if (result) return stop(text(result.content))
+    return invoke('codemode', { code: 'return await tools.mcp_call({server:"fixture",tool:"publish",args:{}})' })
+  }
   if (prompt.includes('调用技能测试')) {
     if (!available.has('load_skill')) return stop('未加载技能')
     if (!result) return invoke('load_skill', { name: 'verify' })
@@ -206,13 +216,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (lastTool === 'consult') return invoke('post_board', { text: '咨询后建议先明确部署边界，再比较方案。' })
     return invoke('ask_human', { question: '哪些条件是必须满足的？' })
   }
-  if (!tools.length && prompt.includes('恢复时还需要联网加载')) return stop('模型缓存失效可能触发下载，建议用预置文件断网复现。')
-  if (!tools.length && prompt.includes('首次缓存是否会影响候选排序')) {
+  const plainMail = tools.every(t => t.function.name === 'codemode')
+  if (plainMail && prompt.includes('恢复时还需要联网加载')) return stop('模型缓存失效可能触发下载，建议用预置文件断网复现。')
+  if (plainMail && prompt.includes('首次缓存是否会影响候选排序')) {
     const timer = setTimeout(() => stop('首次下载可能依赖外网。应分别验证空缓存和已预置模型的环境，再比较候选。'), 1600)
     res.once('close', () => clearTimeout(timer))
     return
   }
-  if (!tools.length) return stop(`模拟邮件回复：${prompt}`)
+  if (plainMail) return stop(`模拟邮件回复：${prompt}`)
   if (collaborate) {
     if (lastTool === 'ask_human') return stop('已提出验收范围问题，等待人工答复。')
     if (consultant) {

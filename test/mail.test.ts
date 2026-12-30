@@ -27,7 +27,7 @@ async function finished(app: Awaited<ReturnType<typeof serve>>, id: number) {
   }
 }
 
-test('独立邮件离线收件，重启与重复投递不唤醒；追问只传原问答，不给工具或项目权限', async t => {
+test('独立邮件离线收件，重启与重复投递不唤醒；追问只传原问答，不带入项目和协作工具', async t => {
   const first = await launch()
   t.after(first.close)
   const { id: agentId } = await first.request('/agents', scout)
@@ -78,7 +78,7 @@ test('独立邮件离线收件，重启与重复投递不唤醒；追问只传�
   for (const line of readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')) {
     const request = JSON.parse(line)
     assert.equal(request.model, 'scout')
-    assert.deepEqual(request.tools ?? [], [])
+    assert.deepEqual(request.tools.map((t: { function: { name: string } }) => t.function.name), ['codemode'])
     assert.ok(!line.includes('订单看板'))
   }
   assert.deepEqual(await app.request('/tasks'), [])
@@ -154,7 +154,7 @@ test('同一执行重复咨询只调用一次，回复归原咨询，在隔离�
   assert.equal(mail.active(), 0)
   assert.equal(calls(dir).length, 1)
   const request = JSON.parse(readFileSync(join(dir, 'requests.jsonl'), 'utf8').split('\n')[0])
-  assert.deepEqual(request.tools.map((t: { function: { name: string } }) => t.function.name).sort(), ['bash', 'edit', 'grep', 'ls', 'read', 'write'])
+  assert.deepEqual(request.tools.map((t: { function: { name: string } }) => t.function.name).sort(), ['bash', 'codemode', 'edit', 'grep', 'ls', 'read', 'write'])
   assert.ok(!JSON.stringify(request.messages).includes(marker))
   const controller = new AbortController()
   const second = mail.consult({ ...input, runId: 'run-2', signal: controller.signal })

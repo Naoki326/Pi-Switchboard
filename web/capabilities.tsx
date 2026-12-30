@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { BookOpen, Check, Cpu, FileText, Plug, Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { BookOpen, Check, Cpu, FileText, Plug, Plus, Puzzle, SlidersHorizontal, Trash2, Wrench } from 'lucide-react'
 import type { Capabilities, PiSettings, Skill, Service } from '../src/capabilities.ts'
 import type { Model } from '../src/model.ts'
 import { api, Modal } from './forms.tsx'
+import { Builtins, Discover, Extensions, LocalSkills, Toggle } from './discovery.tsx'
 import './capabilities.css'
 
-const tabs = [['settings', '模型与运行', SlidersHorizontal], ['skills', '技能', BookOpen], ['mcp', 'MCP 服务', Plug]] as const
+const tabs = [['settings', '模型与运行', SlidersHorizontal], ['tools', '内置工具', Wrench],
+  ['skills', '技能', BookOpen], ['mcp', 'MCP 服务', Plug], ['extensions', '扩展', Puzzle]] as const
 type Section = typeof tabs[number][0]
 type Editor = { section: 'skills' | 'mcp'; item?: Skill | Service; remove?: boolean }
 const thinking = { auto: 'Pi 默认', off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' }
@@ -51,12 +53,14 @@ export function CapabilitiesPage() {
       <Runtime settings={data.settings} busy={busy} changed={() => notify('')}
         save={settings => save({ section: 'settings', settings }, '运行设置已保存')} />
     </div>
-    {section !== 'settings' && <section className="panel cap-list">
+    {section === 'tools' && <Builtins data={data} busy={busy} save={save}/>}
+    {section === 'extensions' && <Extensions data={data} busy={busy} save={save}/>}
+    {(section === 'skills' || section === 'mcp') && <section className="panel cap-list">
       <header><h2>{title} <small>{items.filter(item => item.enabled).length} / {items.length} 已启用</small></h2>
         <button className="primary" disabled={busy} onClick={() => open({ section })}><Plus/>{skills ? '添加技能' : '添加 MCP 服务'}</button>
       </header>
       <p>{skills ? '导入单文件 SKILL.md。成员先看到技能名称和说明，需要时再加载正文。' :
-        '成员按需连接已启用的服务。除明确允许的只读工具外，每次调用都需要你确认。'}</p>
+        '成员按需连接服务。「连接并发现」会启动本地命令或连接远端，仅列出工具，不调用。除允许的只读工具外，每次调用都需要确认。'}</p>
       {!items.length && <div className="cap-empty">{skills ? <BookOpen/> : <Plug/>}<strong>{skills ? '还没有技能' : '还没有 MCP 服务'}</strong>
         <span>{skills ? '把常用的工作方法整理成技能，供团队复用。' : '可接入 HTTP 或本地 stdio 服务。'}</span></div>}
       {items.map(item => <div className="cap-item" key={item.name}>
@@ -65,6 +69,7 @@ export function CapabilitiesPage() {
         <div className="cap-controls">
           <Toggle label={item.name} checked={item.enabled} busy={busy} update={enabled =>
             save({ section, name: item.name, action: 'edit', enabled }, `${item.name} 已${enabled ? '启用' : '停用'}`)} />
+          {!skills && item.enabled && <Discover key={data.revision} name={item.name} section="mcp" revision={data.revision}/>}
           <button disabled={busy} onClick={() => open({ section, item })}>编辑</button>
           <button className="quiet danger" aria-label={'移除 ' + item.name} disabled={busy} onClick={() => open({ section, item, remove: true })}><Trash2/></button>
         </div>
@@ -72,11 +77,6 @@ export function CapabilitiesPage() {
     </section>}
     {editor && <CapabilityEditor editor={editor} busy={busy} close={() => open()} save={save} error={error} fail={fail}/>}
   </section>
-}
-
-function Toggle({ label, checked, busy, update }: { label: string; checked: boolean; busy: boolean; update: (v: boolean) => void }) {
-  return <button type="button" role="switch" className="cap-switch" aria-label={label} aria-checked={checked}
-    disabled={busy} onClick={() => update(!checked)}><span/></button>
 }
 
 function Runtime({ settings, save, changed, busy }: {
@@ -128,6 +128,7 @@ function CapabilityEditor({ editor, busy, close, save, error, fail }: {
   const skills = section === 'skills'
   const title = skills ? '技能' : ' MCP 服务'
   const [markdown, setMarkdown] = useState(item && 'markdown' in item ? item.markdown : '')
+  const [enabled, enable] = useState(item?.enabled ?? true)
   const [replace, replacing] = useState(!item)
   const [transport, choose] = useState(item && 'transport' in item ? item.transport : 'http')
   function submit(form: FormData) {
@@ -154,6 +155,7 @@ function CapabilityEditor({ editor, busy, close, save, error, fail }: {
       <fieldset disabled={busy}>
         {remove ? <p>确定移除「{item!.name}」？工作台将删除这项配置，不影响已经启动的会话。</p> : <>
           {skills ? <>
+            <LocalSkills fail={fail} select={(value, active) => { setMarkdown(value); enable(active) }}/>
             <label>导入 SKILL.md<input type="file" accept=".md" onChange={async e => {
               const file = e.target.files?.[0]
               if (file) try { setMarkdown(await file.text()); fail('') } catch { fail('无法读取文件') }
@@ -180,7 +182,7 @@ function CapabilityEditor({ editor, busy, close, save, error, fail }: {
             <label>免确认的只读工具<input name="readOnly" defaultValue={item && 'readOnly' in item ? item.readOnly.join(', ') : ''} placeholder="以逗号分隔，留空则逐次确认"/></label>
             <small>只有服务也声明为只读的工具才免确认。</small>
           </>}
-          <label className="cap-check"><input type="checkbox" name="enabled" defaultChecked={item?.enabled ?? true}/>启用{title}</label>
+          <label className="cap-check"><input type="checkbox" name="enabled" checked={enabled} onChange={e => enable(e.target.checked)}/>启用{title}</label>
         </>}
       </fieldset>
       {error && <div role="alert">{error}</div>}

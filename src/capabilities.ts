@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { defineTool, parseFrontmatter, SettingsManager, type ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsManager, VERSION, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
+import { discard, inspectExtension, install, loadResources, localExtensions, switches, toolSelection, type InstalledExtension } from './extensions.ts'
+import { mcpTools } from './mcp.ts'
 import type { Express } from 'express'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
@@ -16,7 +18,9 @@ const settingsSchema = Type.Object({
 export type PiSettings = Static<typeof settingsSchema>
 export type Skill = { name: string; description: string; markdown: string; enabled: boolean }
 export type Service = { name: string; transport: 'http' | 'stdio'; enabled: boolean; readOnly: string[] }
-export type Capabilities = { settings: PiSettings; skills: Skill[]; services: Service[]; revision: string }
+type Profile = { settings: PiSettings; skills: Skill[]; disabled: string[]; extensions: InstalledExtension[] }
+export type Capabilities = Profile & { services: Service[]; revision: string; piVersion: string }
+export type DiscoveredService = Awaited<ReturnType<ReturnType<typeof mcpTools>['inspect']>>
 
 const defaults: PiSettings = { defaultModel: null, thinking: 'auto', instructions: '', retry: false, compaction: false }
 const profile = 'capabilities.json'
@@ -49,16 +53,18 @@ function skill(markdown: string, enabled: boolean): Skill {
   return { name: name.trim(), description: description.trim(), markdown, enabled }
 }
 
-function preferences(dir: string) {
+function preferences(dir: string): Profile {
   const data = read(dir, profile)
   const settings = data.settings ?? defaults
   if (!Value.Check(settingsSchema, settings)) throw Error('请检查 Pi 运行设置')
   const skills: Skill[] = (data.skills ?? []).map(({ markdown, enabled }: Skill) => skill(markdown, enabled))
-  return { settings, skills }
+  const disabled = data.disabled ?? []
+  if (!Array.isArray(disabled) || disabled.some(name => !switches.includes(name))) throw Error('请检查内置工具配置')
+  return { settings, skills, disabled, extensions: data.extensions ?? [] }
 }
 
 export function sessionPreferences(dir: string) {
-  const { settings, skills } = preferences(dir)
+  const { settings, skills, disabled, extensions } = preferences(dir)
   const { thinking, retry, compaction, instructions } = settings
   const settingsManager = SettingsManager.inMemory({
     defaultThinkingLevel: thinking === 'auto' ? undefined : thinking,
@@ -76,7 +82,11 @@ export function sessionPreferences(dir: string) {
       return { content: [{ type: 'text', text: parseFrontmatter(selected.markdown).body }], details: undefined }
     },
   })] : []
-  return { settingsManager, tools, appendSystemPromptOverride: () => instructions.trim() ? [instructions] : [] }
+  async function options(cwd: string, systemPrompt: string, custom: ToolDefinition[]) {
+    const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !disabled.includes('codemode'), systemPrompt, instructions)
+    return { cwd, agentDir: join(dir, 'agent'), resourceLoader, settingsManager, ...toolSelection([...custom, ...tools], disabled) }
+  }
+  return { settingsManager, tools, options }
 }
 
 function service(name: string, config: unknown): Service {
@@ -88,29 +98,71 @@ function service(name: string, config: unknown): Service {
 }
 
 function current(dir: string) {
-  const { settings, skills } = preferences(dir)
+  const config = preferences(dir)
   const document = read(dir, mcp)
   const servers = new Map(Object.entries(document.mcpServers ?? {}))
   const services = Array.from(servers, ([name, config]) => service(name, config))
-  const revision = createHash('sha256').update(JSON.stringify([settings, skills, document])).digest('hex')
-  const view: Capabilities = { settings, skills, services, revision }
-  return { view, document, servers }
+  const revision = createHash('sha256').update(JSON.stringify([config, document])).digest('hex')
+  const view: Capabilities = { ...config, services, revision, piVersion: VERSION }
+  return { view, document, servers, config }
 }
 
 export function mountCapabilities(app: Express, dir: string) {
   app.get('/api/capabilities', (_, res) => res.json(current(dir).view))
+  app.post('/api/capabilities/local', (req, res) => {
+    if (req.body?.section === 'extensions') return res.json(localExtensions(dir))
+    if (req.body?.section !== 'skills') throw Error('请选择要扫描的能力')
+    const { skills } = loadSkillsFromDir({ dir: join(getAgentDir(), 'skills'), source: 'user' })
+    if (req.body.index === undefined) return res.json(skills.map(({ name, description, disableModelInvocation }) =>
+      ({ name, description, enabled: !disableModelInvocation })))
+    const item = Number.isInteger(req.body.index) && skills[req.body.index]
+    if (!item || item.name !== req.body.name) throw Error('技能列表已变化，请重新扫描')
+    res.json({ markdown: readFileSync(item.filePath, 'utf8') })
+  })
+  app.post('/api/capabilities/discover', async (req, res) => {
+    const { view } = current(dir)
+    const { revision, section, name } = req.body ?? {}
+    if (revision !== view.revision) return res.status(409).send('配置已更新，请刷新页面后重试')
+    if (section === 'extensions') {
+      const item = view.extensions.find(e => e.name === name && e.enabled)
+      if (!item) throw Error('请先启用该扩展')
+      return res.json(await inspectExtension(dir, item))
+    }
+    if (section !== 'mcp' || !view.services.some(s => s.enabled && s.name === name)) throw Error('请先启用该 MCP 服务')
+    const controller = new AbortController()
+    res.on('close', () => controller.abort())
+    res.json(await mcpTools(dir, '能力检查', controller.signal).inspect(name))
+  })
   app.get('/api/models', async (req, res) => {
     const { catalog } = await import('./catalog.ts')
     const models = await catalog()
     res.json(req.query.defaults ? { models, defaultModel: preferences(dir).settings.defaultModel } : models)
   })
   app.post('/api/capabilities', (req, res) => {
-    const { view, servers, document } = current(dir)
+    const { view, servers, document, config } = current(dir)
     const { revision, section, action, name, enabled, settings, markdown, connection, readOnly } = req.body ?? {}
     if (revision !== view.revision) return res.status(409).send('配置已更新，请刷新页面后重试')
     if (section === 'settings') {
       if (!Value.Check(settingsSchema, settings)) throw Error('请检查 Pi 运行设置')
-      save(dir, profile, { settings, skills: view.skills })
+      save(dir, profile, { ...config, settings })
+    } else if (section === 'tools') {
+      if (!switches.includes(name) || typeof enabled !== 'boolean') throw Error('请选择内置工具及启用状态')
+      const disabled = config.disabled.filter(t => t !== name)
+      if (!enabled) disabled.push(name)
+      save(dir, profile, { ...config, disabled })
+    } else if (section === 'extensions') {
+      const entries = new Map(config.extensions.map(e => [e.name, e]))
+      const previous = entries.get(name)
+      if (action === 'install') {
+        const next = install(dir, req.body)
+        entries.set(next.name, next)
+      } else if (!previous) throw Error('未找到该扩展')
+      else if (action === 'remove') entries.delete(name)
+      else if (action === 'edit' && typeof enabled === 'boolean') entries.set(name, { ...previous, enabled })
+      else throw Error('请选择扩展操作')
+      const extensions = [...entries.values()]
+      save(dir, profile, { ...config, extensions })
+      if (previous) discard(dir, previous, extensions)
     } else {
       if (!['add', 'edit', 'remove'].includes(action) || (action !== 'remove' && typeof enabled !== 'boolean')) {
         throw Error('请指定操作和启用状态')
@@ -126,7 +178,7 @@ export function mountCapabilities(app: Express, dir: string) {
           if (skills.has(next.name)) throw Error('已有同名技能')
           skills.set(next.name, next)
         }
-        save(dir, profile, { settings: view.settings, skills: [...skills.values()] })
+        save(dir, profile, { ...config, skills: [...skills.values()] })
       } else if (section === 'mcp') {
         if (typeof name !== 'string' || !name) throw Error('请填写服务名称')
         if (action === 'add' ? servers.has(name) : !servers.has(name)) throw Error(action === 'add' ? '已有同名服务' : '找不到该服务')
