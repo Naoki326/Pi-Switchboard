@@ -1,0 +1,335 @@
+{
+  "environment": {
+    "started": "2026-12-30T14:42:01.765Z",
+    "kernel": "Linux 6.18.33.1-microsoft-standard-WSL2 x86_64 GNU/Linux",
+    "os": "Ubuntu 26.04 LTS",
+    "mount": "/var/tmp /dev/sdd[/var/tmp/storage76-2oxvZy] ext4 rw,relatime,discard,errors=remount-ro,data=ordered",
+    "node": "v25.9.0",
+    "bwrap": "bubblewrap 0.11.1",
+    "git": "git version 2.53.0",
+    "blockBytes": 4096
+  },
+  "assetBytes": 134217728,
+  "assetSha": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+  "gzipBytes": 134258711,
+  "tree": "c739325fc832082cefd24df4bf982455e1ca435d",
+  "concurrency": 4,
+  "pageBytes": 4096,
+  "buildBytes": 0,
+  "empty": {
+    "available": 1014082441216,
+    "bavail": 247578721,
+    "bfree": 261004589,
+    "projectBytes": 0,
+    "historyBytes": 0,
+    "tempBytes": 0,
+    "assetTreeBytes": 0,
+    "assets": []
+  },
+  "preparation": {
+    "before": {
+      "available": 1013948215296,
+      "bavail": 247545951,
+      "bfree": 260971819,
+      "projectBytes": 134225920,
+      "historyBytes": 0,
+      "tempBytes": 0,
+      "assetTreeBytes": 0,
+      "assets": []
+    },
+    "seed": {
+      "available": 1013679419392,
+      "bavail": 247480327,
+      "bfree": 260906195,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 134262784,
+      "assetTreeBytes": 134238208,
+      "assets": [
+        {
+          "ino": 13651,
+          "links": 1,
+          "blocks": 262144
+        }
+      ]
+    },
+    "ready": {
+      "available": 1013813678080,
+      "bavail": 247513105,
+      "bfree": 260938973,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 0,
+      "assetTreeBytes": 0,
+      "assets": []
+    }
+  },
+  "full": {
+    "before": {
+      "available": 1013813678080,
+      "bavail": 247513105,
+      "bfree": 260938973,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 0,
+      "assetTreeBytes": 0,
+      "assets": []
+    },
+    "views": [
+      {
+        "type": "ext2/ext3",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "27cdecaf2ab6a89991f311404164d66dbbe8babf4aac7d1794f1cdbec417f49e"
+      },
+      {
+        "type": "ext2/ext3",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "27cdecaf2ab6a89991f311404164d66dbbe8babf4aac7d1794f1cdbec417f49e"
+      },
+      {
+        "type": "ext2/ext3",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "27cdecaf2ab6a89991f311404164d66dbbe8babf4aac7d1794f1cdbec417f49e"
+      },
+      {
+        "type": "ext2/ext3",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "27cdecaf2ab6a89991f311404164d66dbbe8babf4aac7d1794f1cdbec417f49e"
+      }
+    ],
+    "one": {
+      "available": 1013679366144,
+      "bavail": 247480314,
+      "bfree": 260906182,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 134234112,
+      "assetTreeBytes": 134234112,
+      "assets": [
+        {
+          "ino": 13650,
+          "links": 1,
+          "blocks": 262144
+        }
+      ]
+    },
+    "many": {
+      "available": 1013276737536,
+      "bavail": 247382016,
+      "bfree": 260807884,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 536936448,
+      "assetTreeBytes": 536936448,
+      "assets": [
+        {
+          "ino": 13650,
+          "links": 1,
+          "blocks": 262144
+        },
+        {
+          "ino": 30113,
+          "links": 1,
+          "blocks": 262144
+        },
+        {
+          "ino": 29642,
+          "links": 1,
+          "blocks": 262144
+        },
+        {
+          "ino": 29808,
+          "links": 1,
+          "blocks": 262144
+        }
+      ]
+    },
+    "afterWrites": [
+      {
+        "type": "ext2/ext3",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "c55de61526ad4f1e9a2e358e8007858df1feff4a1a224ef2e8f8d1ad26d95a5d"
+      },
+      {
+        "type": "ext2/ext3",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "6d58005090fbcc5c345b5281fa12ae7603539483118c393b84731b0b82825fc4"
+      },
+      {
+        "type": "ext2/ext3",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "1db20a2081e0750f6437bf4aa860a9956a6f6889bcc8f041667681efec43121b"
+      },
+      {
+        "type": "ext2/ext3",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "0295533c374667e27b964c5ade737244c97fb03767d0bf0b94385e9d0b13d19c"
+      }
+    ],
+    "edited": {
+      "available": 1013276712960,
+      "bavail": 247382010,
+      "bfree": 260807878,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 536936448,
+      "assetTreeBytes": 536936448,
+      "assets": [
+        {
+          "ino": 13650,
+          "links": 1,
+          "blocks": 262144
+        },
+        {
+          "ino": 30113,
+          "links": 1,
+          "blocks": 262144
+        },
+        {
+          "ino": 29642,
+          "links": 1,
+          "blocks": 262144
+        },
+        {
+          "ino": 29808,
+          "links": 1,
+          "blocks": 262144
+        }
+      ]
+    },
+    "closed": {
+      "available": 1013813645312,
+      "bavail": 247513097,
+      "bfree": 260938965,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 0,
+      "assetTreeBytes": 0,
+      "assets": []
+    }
+  },
+  "overlay": {
+    "before": {
+      "available": 1013813645312,
+      "bavail": 247513097,
+      "bfree": 260938965,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 0,
+      "assetTreeBytes": 0,
+      "assets": []
+    },
+    "views": [
+      {
+        "type": "overlayfs",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "27cdecaf2ab6a89991f311404164d66dbbe8babf4aac7d1794f1cdbec417f49e"
+      },
+      {
+        "type": "overlayfs",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "27cdecaf2ab6a89991f311404164d66dbbe8babf4aac7d1794f1cdbec417f49e"
+      },
+      {
+        "type": "overlayfs",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "27cdecaf2ab6a89991f311404164d66dbbe8babf4aac7d1794f1cdbec417f49e"
+      },
+      {
+        "type": "overlayfs",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "27cdecaf2ab6a89991f311404164d66dbbe8babf4aac7d1794f1cdbec417f49e"
+      }
+    ],
+    "one": {
+      "available": 1013679374336,
+      "bavail": 247480316,
+      "bfree": 260906184,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 134262784,
+      "assetTreeBytes": 134238208,
+      "assets": [
+        {
+          "ino": 28819,
+          "links": 1,
+          "blocks": 262144
+        }
+      ]
+    },
+    "many": {
+      "available": 1013679435776,
+      "bavail": 247480331,
+      "bfree": 260906199,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 134336512,
+      "assetTreeBytes": 134238208,
+      "assets": [
+        {
+          "ino": 28819,
+          "links": 1,
+          "blocks": 262144
+        }
+      ]
+    },
+    "afterWrites": [
+      {
+        "type": "overlayfs",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "c55de61526ad4f1e9a2e358e8007858df1feff4a1a224ef2e8f8d1ad26d95a5d"
+      },
+      {
+        "type": "overlayfs",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "6d58005090fbcc5c345b5281fa12ae7603539483118c393b84731b0b82825fc4"
+      },
+      {
+        "type": "overlayfs",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "1db20a2081e0750f6437bf4aa860a9956a6f6889bcc8f041667681efec43121b"
+      },
+      {
+        "type": "overlayfs",
+        "asset": "9d6bab856560c6e0855a655ffe5942ea8f4208049782f3f894c430c5077a5ee2",
+        "page": "0295533c374667e27b964c5ade737244c97fb03767d0bf0b94385e9d0b13d19c"
+      }
+    ],
+    "edited": {
+      "available": 1013679386624,
+      "bavail": 247480319,
+      "bfree": 260906187,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 134352896,
+      "assetTreeBytes": 134238208,
+      "assets": [
+        {
+          "ino": 28819,
+          "links": 1,
+          "blocks": 262144
+        }
+      ]
+    },
+    "closed": {
+      "available": 1013813739520,
+      "bavail": 247513120,
+      "bfree": 260938988,
+      "projectBytes": 134225920,
+      "historyBytes": 134422528,
+      "tempBytes": 0,
+      "assetTreeBytes": 0,
+      "assets": []
+    }
+  },
+  "discarded": {
+    "available": 1014082371584,
+    "bavail": 247578704,
+    "bfree": 261004572,
+    "projectBytes": 0,
+    "historyBytes": 0,
+    "tempBytes": 0,
+    "assetTreeBytes": 0,
+    "assets": []
+  }
+}
