@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { cloneIds as readCloneIds } from './apfs-clone-ids.ts'
 import { openApfsStorage, prepareApfsStorage } from '../src/apfs-storage.ts'
 
 const run = (file, ...args) => execFileSync(file, args, {
@@ -53,19 +54,7 @@ async function independent(project, root) {
 
 // Same Darwin ATTR_CMNEXT_CLONEID query as #67. Capture before any edits.
 function cloneIds(path) {
-  const ids = run('/usr/bin/python3', '-I', '-S', '-c', `
-import ctypes, os, struct, sys
-lib = ctypes.CDLL(None, use_errno=True)
-attrs = struct.pack('HHIIIII', 5, 0, 0x80000000, 0, 0, 0, 0x100)
-for path in sys.argv[1:]:
-    buf = ctypes.create_string_buffer(32)
-    if lib.getattrlist(os.fsencode(path), attrs, buf, len(buf), 0x20):
-        raise OSError(ctypes.get_errno(), path)
-    mask, clone = struct.unpack_from('=IQ', buf.raw, 20)
-    assert mask & 0x100 and clone
-    print(clone)
-`, ...files.map(file => join(path, file))).split('\n')
-  assert.equal(ids.length, files.length)
+  const ids = readCloneIds(files.map(file => join(path, file)))
   return Object.fromEntries(files.map((file, index) => [file, ids[index]]))
 }
 

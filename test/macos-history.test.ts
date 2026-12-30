@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import type { Run, Task } from '../src/model.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
+import { assertDeliveryRef } from './delivery-ref.ts'
 
 const target = { skip: process.platform !== 'darwin', timeout: 45000 }
 
@@ -96,9 +97,7 @@ test('清理并重启后，从非最新交付补充：文件、差异及私有�
   assert.equal(more.changes.base, changes.base)
   assert.deepEqual(more.changes.files, [...files, 'note.txt'].sort())
   for (const job of [first, latest.job, more.job]) {
-    const ref = 'refs/deliveries/' + job.id
-    assert.equal(history('rev-parse', ref), job.deliveryCommit)
-    assert.equal(history('rev-parse', ref + '^{tree}'), job.revision)
+    assertDeliveryRef(history, job)
     t.diagnostic(`${job.id} tree=${job.revision} commit=${job.deliveryCommit}`)
   }
   assert.equal(history('rev-parse', first.deliveryCommit + '^^{tree}'), changes.base)
