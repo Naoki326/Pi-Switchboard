@@ -39,7 +39,7 @@ test('浏览只列出绝对子目录，项目以真实目录复用', () => {
   assert.throws(() => projectRoot(join(cwd, 'src', 'a.txt')), /目录/)
 })
 
-test('SDK 在独立副本读写、搜索和执行命令，工具不能访问副本以外的文件', { skip: process.platform !== 'win32' }, async t => {
+test('SDK 在独立副本读写、搜索和执行命令，工具不能访问副本以外的文件', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
   const { openWorkspace } = await import('../src/development.ts')
   const { developmentTools } = await import('../src/pi.ts')
   const store = join(dir, 'store')

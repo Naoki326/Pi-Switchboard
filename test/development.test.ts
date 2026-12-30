@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -42,8 +42,9 @@ test('开发在当前源码的独立副本构建，不继承宿主数据；补�
   assert.equal((await first.command('test ! -e late')).code, 0)
 })
 
-test('开发保留暂存区和未提交源码，不带入私有文件、正式数据库、服务与环境变量', target, async t => {
+test('开发保留暂存区和未提交源码，不带入私有文件、正式数据库、服务与环境变量', { skip: target.skip && process.platform !== 'darwin' }, async t => {
   const project = await mkdtemp(join(tmpdir(), 'dev-input-'))
+  t.after(() => rm(project, { recursive: true, force: true }))
   const dir = join(project, '.switchboard')
   await mkdir(dir)
   await writeFile(join(dir, 'board.sqlite'), 'private')
