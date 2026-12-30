@@ -1,5 +1,7 @@
 import { openApfsStorage } from './apfs-storage.ts'
 import { macosSandbox } from './macos-sandbox.ts'
+import { lifetime } from './macos-lifetime.ts'
+import { managedWorkspace, serveWorkspaces } from './macos-keeper.ts'
 import { sourceFiles } from './source-files.ts'
 import { checkoutRevision, commitDelivery, historyPath, snapshotRevision } from './versions.ts'
 import { linuxRuntime } from './linux-runtime.ts'
@@ -37,33 +39,46 @@ const shell = `
   process.stdin.resume().on('end', () => process.exit(130))
   cmd.on('exit', code => process.exit(code ?? 1))`
 
-export type Workspace = Awaited<ReturnType<typeof openWorkspace>>
+export type Workspace = Awaited<ReturnType<typeof openLocal>>
 
 // A conflict workspace starts from the exact local bytes observed by the
 // merger, not a later checkout. Overlay only after recording that baseline.
 type DraftFile = { data: Buffer; mode: number }
 export type MergeDraft = { original: Map<string, DraftFile>; changes: { name: string; after?: DraftFile }[] }
 
-export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft) {
+export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft): Promise<Workspace> {
+  if (process.platform !== 'darwin') return openLocal(dir, id, project, prior, draft)
+  if (draft) throw Error('macOS 工作区暂不支持合并冲突草稿，未导入当前项目')
+  return managedWorkspace(dir, id, project, prior)
+}
+
+// Only the trusted keeper runs this module as an IPC entry point.
+if (import.meta.main && process.platform === 'darwin' && process.send) serveWorkspaces(openLocal)
+
+async function openLocal(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft) {
   function local(path: string) {
     const name = relative(project, resolve(project, path))
     if (name === '..' || name.startsWith('..' + sep) || name.includes(':')) throw Error('路径超出开发工作区')
     return process.platform === 'darwin' ? './' + name : '/work/' + name.replaceAll('\\', '/')
   }
   if (process.platform === 'darwin') {
-    if (draft) throw Error('macOS 工作区暂不支持合并冲突草稿，未导入当前项目')
     const { work, git, base, snapshot, close } = await openApfsStorage(dir, id, project, prior)
     try {
       const sandbox = await macosSandbox(work, process.execPath)
+      const lease = lifetime(close)
+      const { track } = lease
+      const { pin, commit, contains } = historyTools(git, id, prior)
       return {
-        base, snapshot, close, command: sandbox.command, ...historyTools(git, id, prior),
-        read: async (path: string) => sandbox.read(local(path)),
-        readFile: async (path: string) => sandbox.readFile(local(path)),
-        write: async (path: string, data: string | Buffer) => sandbox.write(local(path), data),
-        access: async (path: string) => sandbox.access(local(path)),
-        mkdirParent: async (path: string) => sandbox.mkdirParent(local(path)),
-        list: async (path: string) => sandbox.list(local(path)),
-        grep: async (path: string, pattern: string) => sandbox.grep(local(path), pattern),
+        base, close: lease.close, snapshot: track(snapshot), pin: track(pin), commit: track(commit), contains: track(contains),
+        command: track((script: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) =>
+          sandbox.command(script, signal ? AbortSignal.any([lease.signal, signal]) : lease.signal, timeout, stream)),
+        read: track((path: string) => sandbox.read(local(path))),
+        readFile: track((path: string) => sandbox.readFile(local(path))),
+        write: track((path: string, data: string | Buffer) => sandbox.write(local(path), data)),
+        access: track((path: string) => sandbox.access(local(path))),
+        mkdirParent: track((path: string) => sandbox.mkdirParent(local(path))),
+        list: track((path: string) => sandbox.list(local(path))),
+        grep: track((path: string, pattern: string) => sandbox.grep(local(path), pattern)),
       }
     } catch (error) {
       await close()
