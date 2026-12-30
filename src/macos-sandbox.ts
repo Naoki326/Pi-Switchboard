@@ -1,7 +1,9 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import type { Duplex } from 'node:stream'
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
+import { commandIdentity } from './macos-sandbox-members.ts'
 
 const profile = `
 (version 1)
@@ -9,6 +11,8 @@ const profile = `
 (import "dyld-support.sb")
 (allow process-fork)
 (allow signal (target same-sandbox))
+(allow mach-lookup (global-name (param "POSITIVE")))
+(deny mach-lookup (global-name (param "NEGATIVE")))
 (allow sysctl-read (sysctl-name-prefix "hw.pagesize") (sysctl-name "hw.machine")
   (sysctl-name "kern.ostype") (sysctl-name "kern.osrelease") (sysctl-name "kern.version")
   (sysctl-name "kern.hostname") (sysctl-name "kern.osversion"))
@@ -21,29 +25,25 @@ const profile = `
 (allow process-exec file-read* file-write* file-map-executable (subpath (param "WORK")))
 `
 
-// The control socket is inherited only by this sandbox's reaper, never the script.
-// Seatbelt rechecks membership when signalling, even if a sampled PID was reused.
+// Keep the reaper alive through the last scan, even after the script exits.
+// The script never inherits the control socket. Seatbelt checks same-sandbox
+// again at signal delivery, including if a PID was reused between checks.
 const supervise = `
-/bin/bash --noprofile --norc -c '
-  while read -r pid; do
-    if [[ $pid =~ ^[1-9][0-9]*$ && $pid != $$ ]]; then kill -KILL "$pid"; fi
-  done
-' <&3 3<&- >/dev/null 2>&1 &
-exec /bin/bash --noprofile --norc -c "$@" 3<&-
+echo ready >&3
+read -r start <&3 && [[ $start == start ]] || exit 93
+exec 4<&0
+(
+  /bin/bash --noprofile --norc -c "$@" 3<&- 4<&-
+  echo "$?" >&3
+) <&4 &
+exec 4<&-
+while read -r pid <&3; do
+  if [[ $pid =~ ^[1-9][0-9]*$ && $pid -gt 1 && $pid != $$ ]]; then
+    kill -KILL "$pid" 2>/dev/null
+  fi
+done
+exit 0
 `
-
-// A snapshot finds live descendants across setsid(), not already reparented orphans.
-function tree(root: number) {
-  const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 1000 })
-  const children = new Map<number, number[]>()
-  for (const line of rows.trim().split('\n')) {
-    const [pid, parent] = line.trim().split(/\s+/).map(Number)
-    if (pid > 1) children.set(parent, [...children.get(parent) ?? [], pid])
-  }
-  const result = new Set([root])
-  for (const parent of result) for (const pid of children.get(parent) ?? []) result.add(pid)
-  return [...result].reverse()
-}
 
 function initFailure(cause: unknown): never {
   throw Error(`沙盒初始化失败：${cause instanceof Error ? cause.message : cause}`, { cause })
@@ -63,7 +63,9 @@ export async function macosSandbox(work: string, tools: string) {
   function command(script: string, args: string[] = [], input: string | Buffer = '', signal?: AbortSignal) {
     return new Promise<{ code: number; text: string }>((resolve, reject) => {
       signal?.throwIfAborted()
+      const identity = commandIdentity()
       const child = spawn('/usr/bin/sandbox-exec', [
+        ...identity.params,
         '-D', `WORK=${cwd}`, '-D', `TOOLS=${bin}`, '-D', `PAGE=${join(cwd, 'page.sock')}`, '-p', profile,
         '/bin/bash', '--noprofile', '--norc', '-c', supervise, 'supervisor', script, 'work', ...args,
       ], {
@@ -76,26 +78,56 @@ export async function macosSandbox(work: string, tools: string) {
       child.stdin.on('error', reject).end(input)
       const control = child.stdio[3] as Duplex
       control.on('error', reject)
+      let started = false
       let stopping = false
+      let status: number | undefined
+      let failure: unknown
       const stop = () => {
         if (stopping || !child.pid) return
         stopping = true
         try {
-          control.end(tree(child.pid).join('\n') + '\n')
-        } catch (error) { reject(error) }
+          if (!started) return
+          // Rescan after delivery: a fork concurrent with one sample may be
+          // visible only in the next. Never fall back to ancestry or group kill.
+          let empty = false
+          for (let pass = 0; pass < 8; pass++) {
+            const members = identity.members(child.pid)
+            if (empty && !members.length) return
+            empty = members.length === 0
+            if (!empty) control.write(members.join('\n') + '\n')
+          }
+          throw Error('沙盒进程回收未能确认')
+        } catch (error) { failure = error }
+        finally { control.end() }
       }
+      createInterface({ input: control }).on('error', reject).on('line', line => {
+        if (stopping || !child.pid) return
+        if (!started && line === 'ready') {
+          try {
+            if (identity.members(child.pid).length) throw Error('沙盒身份不唯一')
+            started = true
+            control.write('start\n')
+            return
+          } catch (error) { failure = error }
+        } else if (started && /^\d+$/.test(line)) status = Number(line)
+        else failure = Error('沙盒控制通道异常')
+        stop()
+      })
       signal?.addEventListener('abort', stop, { once: true })
       const timer = setTimeout(() => {
+        failure = Error('沙盒命令超时（5 秒）')
         stop()
-        reject(Error('沙盒命令超时（5 秒）'))
       }, 5000)
       child.on('error', reject)
-      child.on('exit', () => { if (!stopping) control.end() })
       child.on('close', code => {
         clearTimeout(timer)
         signal?.removeEventListener('abort', stop)
+        if (failure) return reject(failure)
+        const text = Buffer.concat(output).toString()
+        if (started && code !== 0) return reject(Error(text || '沙盒控制进程异常退出'))
         if (signal?.aborted) return reject(signal.reason)
-        resolve({ code: code ?? 1, text: Buffer.concat(output).toString() })
+        if (status === undefined) return reject(Error(text || '沙盒命令未返回退出码'))
+        resolve({ code: status, text })
       })
     })
   }
