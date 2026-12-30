@@ -57,6 +57,7 @@ interface Plan extends Dependency {
 
 type Effect = () => void
 interface Host {
+  current(id: number): { goal: string }
   commit<T>(write: (after: Effect[]) => T): T
   stop(id: string, after: Effect[]): boolean
   retry(id: string, after: Effect[]): string
@@ -129,6 +130,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       const parent = parents.get(plan.target)
       if (parent) participants.add(parent)
       for (const id of participants) {
+        if (task(id).projectId !== plan.projectId) continue
         if (!byTask.has(id)) byTask.set(id, [])
         byTask.get(id)!.push(plan)
       }
@@ -299,13 +301,13 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
         throw Error('原负责人已交接或已停止')
       }
       if (op === 'list') {
-        const family = db.prepare(`SELECT id,goal FROM tasks WHERE coalesce(parentTaskId,id)=? AND projectId IS ?`).all(owner.family,owner.projectId)
-        return { waits: list().get(id), tasks: family.map(t => ({ ...t, owner: task(Number(t.id)).executor ?? '我',
+        const family = db.prepare(`SELECT id FROM tasks WHERE coalesce(parentTaskId,id)=? AND projectId IS ?`).all(owner.family,owner.projectId)
+        return { waits: list().get(id), tasks: family.map(t => ({ ...t, goal: host.current(Number(t.id)).goal, owner: task(Number(t.id)).executor ?? '我',
           questions: db.prepare("SELECT id FROM board WHERE taskId=? AND kind='question'").all(t.id),
           runs: db.prepare(`SELECT id,executor,status,revision,endedAt FROM runs WHERE taskId=? AND parentRunId IS NULL
             AND cycle=(SELECT cycle FROM tasks WHERE id=?)`).all(t.id,t.id) })) }
       }
-      order.requestId = JSON.stringify([origin,op,planId,target,order.agentId,order.step,order.inputs])
+      order.requestId = JSON.stringify([origin,op,planId,target,order.agentId,order.step,order.action,order.inputs])
     }
     const result = host.commit(after => {
       if (op === 'reference') return reference(id,target,questionId)

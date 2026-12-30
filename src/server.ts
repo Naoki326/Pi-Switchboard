@@ -637,7 +637,7 @@ function commit<T>(write: (after: Effect[]) => T) {
   return result
 }
 const dependencies = mountDependencies(app, db, {
-  commit, stop: requestStop,
+  current: needs.current, commit, stop: requestStop,
   retry: (id, after) => retryRun(id, crypto.randomUUID(), after, undefined, true),
   dispatch(plan, start, evidence, after) {
     const task = openTask(plan.target)

@@ -559,10 +559,19 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('模拟模型发起了编辑和构建，请以真实命令结果为准。')
   }
 
+  const byGoal = prompt.match(/接续演练：等核验新样本再推进 #(\d+)/)
+  if (byGoal) {
+    if (!result) return invoke('task_dependencies', { op: 'list' })
+    if (calls.length > 1) return stop(text(result.content))
+    const source = JSON.parse(text(result.content)).tasks.find((t: { goal: string }) => t.goal === '核验新样本')
+    if (!source) return stop('未找到前置')
+    return invoke('task_dependencies', { op: 'arrange', target: Number(byGoal[1]), step: '复验', action: '核实原项目样本编号',
+      inputs: [{ source: source.id, kind: 'delivery' }] })
+  }
   const order = prompt.match(/接续演练：等 #(\d+) 再推进 #(\d+)/)
   if (order) {
-    if (calls.length >= 2) return stop(text(result?.content))
-    return invoke('task_dependencies', { op: 'arrange', target: Number(order[2]), step: '复验', action: '核实依据',
+    if (calls.length >= (prompt.includes('另做对照') ? 3 : 2)) return stop(text(result?.content))
+    return invoke('task_dependencies', { op: 'arrange', target: Number(order[2]), step: '复验', action: calls.length === 2 ? '独立对照' : '核实依据',
       inputs: [{ source: Number(order[1]), kind: 'delivery' }] })
   }
   if (prompt.includes('接续演练：延迟回报')) {

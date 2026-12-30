@@ -135,6 +135,36 @@ test('验收结束协调项的本轮安排，后续交回不能跨周期启动',
   assert.ok((await f.task(parent)).dependencies![0].withdrawn)
 })
 
+test('负责人按现行目标找到前置；移项目后只有原范围保留接续交接', async t => {
+  const f = await family(t)
+  const { source, target, parent, agentId } = f
+  await f.request(`/tasks/${source}/requirements`, { key: `${source}:0`, decision: 0, text: '核验新样本' })
+  const team = await f.transfer(parent, agentId)
+  await f.request(`/tasks/${parent}/board`, { text: `接续演练：等核验新样本再推进 #${target}`, kind: 'note', requestId: 'goal' })
+  await f.run(parent, { transferId: team.teamChanges.at(-1).id, collaborate: true })
+  const plan = (await f.task(target)).dependencies?.[0]
+  assert.equal(plan?.inputs[0].source, source)
+  const { id } = await f.request('/projects', { path: f.app.second })
+  await f.request(`/tasks/${target}/project`, { projectId: id, fromProjectId: null })
+  assert.ok((await f.task(parent)).dependencies![0].withdrawn)
+  assert.equal((await f.task(target)).dependencies, undefined)
+  await f.run(target)
+  assert.doesNotMatch(calls(f.app.dir).at(-1)!.input, /原项目样本编号/)
+})
+
+test('同轮同一步的不同动作各接续一次，重复声明仍去重', async t => {
+  const f = await family(t)
+  const { source, target, parent, agentId } = f
+  await f.request(`/tasks/${parent}/board`, { text: `接续演练：等 #${source} 再推进 #${target}，另做对照`, kind: 'note', requestId: 'both' })
+  const team = await f.transfer(parent, agentId)
+  await f.run(parent, { transferId: team.teamChanges.at(-1).id, collaborate: true })
+  await f.run(source)
+  const plans = (await f.task(target)).dependencies!
+  assert.deepEqual(plans.map(p => p.action).sort(), ['核实依据', '独立对照'])
+  assert.equal(new Set(plans.map(p => p.runId)).size, 2)
+  for (const plan of plans) await waitRun(f.app, plan.runId!, r => r.status === 'succeeded')
+})
+
 test('负责人两次声明同一步只接续一次；同一原问题引用两处，只记答复不派发', async t => {
   const f = await family(t)
   const { source, target, parent, agentId } = f
