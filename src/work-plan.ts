@@ -30,6 +30,7 @@ interface Host {
   requirements: ReturnType<typeof requirements>
   teams: ReturnType<typeof taskTeam>
   stop(id: string, after: Effect[]): boolean
+  withdrawFor(id: number, reason: string, after: Effect[], delegation: Plan): void
   transfer(id: number, input: Parameters<Host['teams']['update']>[1], after: Effect[]): ReturnType<Host['teams']['read']>
   commit<T>(write: (after: Effect[]) => T): T
   create(input: { goal: string; criteria: string; projectId: number | null; context: string }, creator: string, start?: CodeStart & { root: string }): number
@@ -72,11 +73,12 @@ export function workPlans(db: DatabaseSync, host: Host) {
     if (db.prepare(`SELECT 1 FROM work_plans p JOIN runs r ON p.promotedRun=r.id
       WHERE r.taskId=? AND r.assignment=? AND p.taskId IS NOT NULL AND p.retired IS NULL`).get(id, question)) throw Error('这项调查已提升，请在新工作中跟进剩余目标')
   }
-  function retire(row: Plan, run: string | null, action: string, target?: number, note?: string) {
+  function retire(row: Plan, run: string | null, action: string, after: Effect[], target?: number, note?: string) {
     const { taskId, planId, sourceId } = row
     const parent = taskId && db.prepare('SELECT parentTaskId FROM tasks WHERE id=?').get(taskId)!.parentTaskId
     const destination = target ? `剩余要求转交 #${target}` : `剩余要求归父任务 #${parent || sourceId} 负责人`
     if (taskId) {
+      host.withdrawFor(taskId, action, after, row)
       const remaining = requirements.read(taskId).filter(i => i.text && !i.proof)
       if (target) requirements.share(taskId, target, remaining.map(i => i.key))
       db.prepare('DELETE FROM requirement_links WHERE taskId=?').run(taskId)
@@ -84,9 +86,9 @@ export function workPlans(db: DatabaseSync, host: Host) {
     } else log(planId, run, [action, note, destination].filter(Boolean).join(' · '))
     db.prepare('UPDATE work_plans SET retired=? WHERE planId=?').run(action, planId)
   }
-  function withdraw(taskId: number, reason: string) {
+  function withdraw(taskId: number, reason: string, after: Effect[]) {
     const row = db.prepare('SELECT * FROM work_plans WHERE taskId=? AND retired IS NULL').get(taskId) as unknown as Plan | undefined
-    if (row) retire(row, null, reason)
+    if (row) retire(row, null, reason, after)
   }
   // Only the dispatch made by this plan and its own continuations belong to it.
   function stopDispatch(row: Plan, after: Effect[]) {
@@ -212,7 +214,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
                 AND t.projectId IS ? AND t.canceledAt IS NULL AND t.archivedAt IS NULL AND t.acceptedAt IS NULL AND p.retired IS NULL`)
                 .get(targetTaskId, child.parentTaskId, projectId))) throw Error('请选择同一父任务下仍在推进的另一项工作')
           stopDispatch(row, after)
-          retire(row, run, { merge: '合并', detach: '脱离', cancel: '撤销安排', archive: '归档' }[action], action === 'merge' ? targetTaskId : undefined, note)
+          retire(row, run, { merge: '合并', detach: '脱离', cancel: '撤销安排', archive: '归档' }[action], after, action === 'merge' ? targetTaskId : undefined, note)
           if (action === 'detach') db.prepare('UPDATE tasks SET parentTaskId=NULL WHERE id=?').run(row.taskId)
           if (action === 'archive') db.prepare('UPDATE tasks SET archivedAt=? WHERE id=?').run(new Date().toISOString(), row.taskId)
           return { planId, taskId: row.taskId, withdrawn: true }

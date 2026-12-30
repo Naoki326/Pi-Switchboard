@@ -244,6 +244,13 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     }
     return { withdrawn }
   }
+  function withdrawFor(id: number, reason: string, after: Effect[], delegation?: { sourceId: number; sourceTransfer: number; transferId: number | null }) {
+    return withdraw(p => {
+      if (delegation && (p.organizer !== delegation.sourceId || p.organizerTransfer !== delegation.sourceTransfer ||
+          (p.target === id && p.transfer !== delegation.transferId))) return false
+      return p.organizer === id || p.target === id || (!p.runId && p.inputs.some(i => i.source === id))
+    }, `#${id} ${reason}`, after)
+  }
   function requireActive(id: string) {
     if (db.prepare(`SELECT 1 FROM dependency_runs r JOIN task_dependencies p ON p.id=r.planId
       WHERE r.runId=? AND json_extract(p.plan,'$.withdrawn') IS NOT NULL`).get(id)) throw Error('原接续已撤下，请重新安排')
@@ -312,5 +319,5 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     return result
   }
   app.post('/api/tasks/:id/dependencies', (req,res) => res.json(manage(Number(req.params.id),req.body)))
-  return { list, reconcile, withdraw, requireActive, questions, context, manage }
+  return { list, reconcile, withdraw, withdrawFor, requireActive, questions, context, manage }
 }

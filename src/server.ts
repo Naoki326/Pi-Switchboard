@@ -360,7 +360,6 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
     COMMIT;`)
 }
 const needs = requirements(db)
-const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: requestStop, transfer: changeTeam, create: createTask, start: startRun })
 app.post('/api/tasks/:id/requirements', (req, res) => {
   const id = Number(req.params.id)
   openTask(id)
@@ -654,6 +653,8 @@ const dependencies = mountDependencies(app, db, {
     return job.id
   },
 })
+const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: requestStop, transfer: changeTeam,
+  create: createTask, start: startRun, withdrawFor: dependencies.withdrawFor })
 const candidates = mountCandidates(app, db, dir, adoptions.read)
 function invalid(message: string, status = 400): never {
   throw Object.assign(Error(message), { status })
@@ -676,23 +677,22 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
 app.post('/api/tasks/:id/team', (req, res) => {
   res.json(commit(after => changeTeam(Number(req.params.id), req.body ?? {}, after)))
 })
-function archive(id: number, archived: boolean) {
+function archive(id: number, archived: boolean, after: Effect[]) {
   if (typeof archived !== 'boolean') invalid('参数不完整')
   const { changes } = db.prepare('UPDATE tasks SET archivedAt = CASE WHEN ? THEN coalesce(archivedAt, ?) END WHERE id = ?')
     .run(Number(archived), new Date().toISOString(), id)
   if (!changes) invalid('没有这项任务', 404)
-  if (archived) plans.withdraw(id, '归档')
+  if (archived) plans.withdraw(id, '归档', after)
   return { archived }
 }
 app.post('/api/tasks/:id/archive', (req, res) => {
-  res.json(transaction(() => archive(Number(req.params.id), req.body?.archived)))
+  res.json(commit(after => archive(Number(req.params.id), req.body?.archived, after)))
 })
 function taskSummary(id: number) {
   return listTasks(true, id)[0] as unknown as Task | undefined
 }
 function recordCancellation(id: number, canceled: boolean) {
   const now = new Date().toISOString()
-  if (canceled) plans.withdraw(id, '取消工作')
   const canceledAt = canceled ? now : null
   db.prepare('UPDATE tasks SET canceledAt=? WHERE id=?').run(canceledAt, id)
   db.prepare(`INSERT INTO board(taskId,kind,author,text,createdAt) VALUES (?,'decision','我',?,?)`)
@@ -709,7 +709,8 @@ app.post('/api/tasks/:id/cancel', (req, res) => {
     if (!canCancelTask(task) || target.latestRunId !== req.body?.latestRunId || target.lastEntryId !== req.body?.lastEntryId) {
       invalid('工作状态或记录已变化，请刷新后核对需跟进的工作', 409)
     }
-    dependencies.withdraw(p => p.organizer === id || p.target === id || (!p.runId && p.inputs.some(i => i.source === id)), `#${id} 已取消`, after)
+    dependencies.withdrawFor(id, '已取消', after)
+    plans.withdraw(id, '取消工作', after)
     return recordCancellation(id, true)
   }))
 })
@@ -732,8 +733,7 @@ app.post('/api/tasks/:id/project', (req, res) => {
   const { changes } = commit(after => {
     const id = Number(req.params.id)
     const updated = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS ?').run(projectId, id, fromProjectId)
-    if (updated.changes && projectId !== fromProjectId) dependencies.withdraw(p =>
-      p.organizer === id || p.target === id || (!p.runId && p.inputs.some(i => i.source === id)), `#${id} 已改变项目`, after)
+    if (updated.changes && projectId !== fromProjectId) dependencies.withdrawFor(id, '已改变项目', after)
     return updated
   })
   if (!changes) return res.status(409).send('工作不存在或所属项目已变更，请刷新后重新选择')

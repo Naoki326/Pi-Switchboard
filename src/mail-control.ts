@@ -38,7 +38,7 @@ interface Host {
   commit: <T>(write: (after: Effect[]) => T) => T
   task: (id: number) => Task | undefined
   member: (id: number) => Agent
-  archive: (id: number, value: boolean) => unknown
+  archive: (id: number, value: boolean, after: Effect[]) => unknown
   transfer: (task: Task, ownerAgentId: number | null, note: string, after: Effect[]) => void
   stop: (runId: string, after: Effect[]) => boolean
   answer: (id: number, body: { text: string; resume: boolean }, after: Effect[]) => string | null
@@ -80,7 +80,7 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
     if (cmd.action === 'archive' || cmd.action === 'restore') {
       const archive = cmd.action === 'archive'
       if (!!task.archivedAt === archive) throw Error('归档状态已变化')
-      host.archive(id, archive)
+      host.archive(id, archive, after)
       return { message: archive ? '已归档，不改变验收和执行状态。' : '已恢复，未启动执行。' }
     }
     if (task.canceledAt) throw Error('工作已取消，请先重新开启')
