@@ -79,8 +79,7 @@ export function requirements(db: DatabaseSync) {
   }
   function share(from: number, to: number, keys?: string[]) {
     const available = read(from)
-    const selected = keys ?? available.slice(1).map(i => i.key)
-    for (const key of selected) {
+    for (const key of keys ?? []) {
       const item = available.find(i => i.key === key)
       if (!item) throw Error('请用 read_plan 核对可传递的要求编号')
       if (item.sourceId !== to) db.prepare('INSERT OR IGNORE INTO requirement_links VALUES (?,?,?,?)').run(to, item.sourceId, key, source.get(from)!.projectId)

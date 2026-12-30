@@ -81,7 +81,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
   if (brief.startsWith('工作目标：分配指定快照')) {
-    if (!result) return invoke('plan_work', { key: 'snapshot', goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
+    if (!result) return invoke('plan_work', { key: 'snapshot', requirementKeys: [], goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
       criteria: '读出功能模块', materials: 'https://example.invalid/spec', startFrom: JSON.parse(brief.split('\n')[1].slice(3)) })
     if (calls.length <= 2) return invoke('manage_work', { action: calls.length === 1 ? 'file' : 'start', planId: 1 })
     return stop(text(result.content))
@@ -101,15 +101,17 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
         if (calls.length === 1) return invoke('manage_work', { planId: 1, action: 'file' })
       } else {
         if (calls.length < 2) return invoke('plan_work', { key: 'stage' + calls.length, ownerAgentId: members[0].id,
-          goal: calls.length ? '仅建档分区' : '待建档分区', criteria: '对照两地样本' })
-        if (calls.length === 2) return invoke('manage_work', { planId: 2, action: 'file' })
+          goal: calls.length ? '仅建档分区' : '待建档分区', criteria: '对照两地样本', requirementKeys: ['1:1'] })
+        if (calls.length === 2) return invoke('manage_work', { planId: 2, action: 'adjust', requirementKeys: ['1:2'] })
+        if (calls.length === 3) return invoke('manage_work', { planId: 2, action: 'file' })
       }
       return stop(text(result?.content))
     }
     if (brief.includes('提升演练')) {
       const question = '抽样检查遗漏'
+      const requirementKeys = brief.includes('只调查') ? ['1:1', '1:2'] : []
       if (!prompt.includes('本轮回报')) {
-        if (!result) return invoke('plan_work', { key: 'first', goal: '样本分区 0', ownerAgentId: members[0].id, criteria: '核对样本编号', materials: sample })
+        if (!result) return invoke('plan_work', { key: 'first', requirementKeys, goal: '样本分区 0', ownerAgentId: members[0].id, criteria: '核对样本编号', materials: sample })
         if (calls.length <= 2) return invoke('manage_work', { action: calls.length === 1 ? 'file' : 'start', planId: 1 })
         if (calls.length === 3) return invoke('dispatch_team', { requests: [{ agentId: members[0].id, question }], nextStep: '提升剩余工作' })
         return stop(text(result.content))
@@ -118,7 +120,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       const first = turn.find(m => m.role === 'tool')!
       const investigation = JSON.parse(text(first.content)).investigations?.[0]
       if (!investigation) return stop('找不到调查')
-      if (calls.length === 1 || calls.length === 5) return invoke('plan_work', { key: 'promotion-' + calls.length,
+      if (calls.length === 1 || calls.length === 5) return invoke('plan_work', { key: 'promotion-' + calls.length, requirementKeys,
         goal: '继续调查样本遗漏', criteria: '按编号补证', ownerAgentId: members[1].id, related: brief.includes('关联提升'),
         promotion: { runId: investigation.id, quote: sample } })
       if (calls.length <= 4) return invoke('manage_work', { planId: 2, action: calls.length === 2 ? 'file' : 'start' })

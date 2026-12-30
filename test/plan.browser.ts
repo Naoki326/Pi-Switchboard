@@ -65,6 +65,9 @@ test('仅计划、只建档都不执行；归档恢复、转交再转回不能�
   assert.equal(before.length, 2)
   const child = before.find(task => task.parentTaskId === id)!
   assert.equal(child.runs.length, 0)
+  assert.match(child.criteria, /只调查/)
+  assert.match(child.criteria, /分别列出来源/)
+  assert.doesNotMatch(child.criteria, /甲区专有数据/)
   await page.reload()
   const history = page.getByRole('region', { name: '拆分安排' })
   assert.match(await history.innerText(), /待建档分区/)
@@ -172,6 +175,7 @@ for (const scenario of ['提升演练', '同级提升演练', '关联提升演�
   const report = await waitRun(app, next.runs[0].id, r => r.status === 'succeeded')
   assert.ok(report.output.includes(sample))
   assert.doesNotMatch(next.context, /未选内容/)
+  assert.doesNotMatch(next.criteria, /甲区专有数据|样本=/)
   if (id === root) {
     await page.getByRole('button', { name: '修改 只调查' }).click()
     await page.getByLabel('新要求').fill('仅核对现场编号')

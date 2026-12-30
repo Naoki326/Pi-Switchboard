@@ -9,7 +9,7 @@ const text = Type.String({ pattern: '\\S' })
 export const briefSchema = Type.Object({
   key: Type.String({ pattern: '\\S', description: '本工作内稳定的分工标识，同一安排重试沿用' }),
   goal: text, ownerAgentId: Type.Integer(), criteria: text,
-  requirementKeys: Type.Optional(Type.Array(Type.String(), { description: 'read_plan 中适用的要求编号，含用户限制。省略沿用核对条件；工作目标按需明确选择。' })),
+  requirementKeys: Type.Array(Type.String(), { description: '从 read_plan 明确选择与本分工相关的现行要求编号，必须包含适用的用户限制；没有相关项时传 []。' }),
   materials: Type.Optional(Type.String({ description: '明确选用的可共享材料、摘录或缺口，不转发私信和整块黑板' })),
   startFrom: Type.Optional(Type.Object({ taskId: Type.Integer(), runId: text, tree: text }, { description: '同项目指定交付的完整代码起点，独立复制，不传递原工作上下文' })),
   promotion: Type.Optional(Type.Object({ runId: text, quote: text }, { description: '提升 read_plan 中本工作的调查，摘录实际证据，goal 只写剩余目标' })),
@@ -198,7 +198,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
             if (note) db.prepare(`INSERT INTO board(taskId,author,kind,text,createdAt) VALUES (?,?,'note',?,?)`)
               .run(row.taskId, teams.read(sourceId).owner, `调整安排：${note}`, new Date().toISOString())
           } else {
-            if (input.requirementKeys) brief.requirementKeys = input.requirementKeys
+            if (input.requirementKeys) brief.requirementKeys = [...new Set([...(brief.requirementKeys ?? []), ...input.requirementKeys])]
             if (note) brief.materials = [brief.materials, note].filter(Boolean).join('\n')
           }
           brief.ownerAgentId = next
