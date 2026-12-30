@@ -18,7 +18,7 @@ export async function historyPath(dir: string, root: string) {
 
 // 没有改动的开发也有快照；只有无文件权限或尚未支持副本的旧执行可以没有。
 export function revisionFor(db: DatabaseSync, id: string, taskId: number): Revision | undefined {
-  const row = db.prepare(`SELECT r.access,r.revision,v.data,t.startRoot,t.startTree,r.cwd,s.cwd AS startPath FROM runs r
+  const row = db.prepare(`SELECT r.access,r.revision,r.deliveryCommit,v.data,t.startRoot,t.startTree,r.cwd,s.cwd AS startPath FROM runs r
     JOIN tasks t ON t.id=r.taskId LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN revisions v ON v.runId=r.id WHERE r.id=? AND r.taskId=?`).get(id, taskId)
   if (!row) throw Error('找不到本工作的执行记录')
   if (!row.data && !row.access && !row.revision) return
@@ -38,6 +38,7 @@ export function revisionFor(db: DatabaseSync, id: string, taskId: number): Revis
     WHERE a.id=? AND r.taskId=? AND r.cwd IS ? AND a.status='conflict'`).get(saved.root, taskId, row.cwd)) {
     throw Error('代码快照与工作历史库不匹配，不能接续')
   }
+  if (row.deliveryCommit) saved.commit = String(row.deliveryCommit)
   return saved
 }
 
@@ -106,6 +107,18 @@ export async function checkoutRevision(git: Git, prior: Revision) {
   } catch (error) {
     throw Error(`接续版本 ${prior.tree} 缺失、基准不匹配或无法检出`, { cause: error })
   }
+}
+
+// Delivery commits stay in the private history. Their parent is the actual
+// starting point of this iteration, not the host branch or an unrelated task.
+export async function commitDelivery(git: Git, taskId: number, id: string, revision: Revision, prior?: Revision) {
+  const commit = (tree: string, message: string, parent?: string) => git(
+    '-c', 'user.name=Switchboard', '-c', 'user.email=switchboard@localhost',
+    'commit-tree', tree, ...parent ? ['-p', parent] : [], '-m', message).then(s => s.trim())
+  const parent = prior?.commit ?? await commit(prior?.tree ?? revision.base, '工作 ' + taskId + ' · 开发起点')
+  const result = await commit(revision.tree, '工作 ' + taskId + ' · 交付 ' + id + '\n\nSwitchboard-Tree: ' + revision.tree, parent)
+  await git('update-ref', 'refs/deliveries/' + id, result)
+  return result
 }
 
 export async function snapshotRevision(git: Git, id: string, root: string, base: string): Promise<Revision> {

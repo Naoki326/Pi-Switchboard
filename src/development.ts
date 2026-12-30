@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { checkoutRevision, historyPath, snapshotRevision } from './versions.ts'
+import { checkoutRevision, commitDelivery, historyPath, snapshotRevision } from './versions.ts'
 import { linuxRuntime } from './linux-runtime.ts'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
@@ -144,6 +144,7 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     await run([...tools, '--', node, '-e', `const fs = require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0))`, local(path)], text)
   }
   const snapshot = () => snapshotRevision(git, id, root, base)
+  const commit = (taskId: number, revision: Revision) => commitDelivery(git, taskId, id, revision, prior)
   function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
     return new Promise<{ code: number; text: string }>((ok, fail) => {
       signal?.throwIfAborted()
@@ -178,5 +179,5 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
       'grep', pattern, local(path)])
     return output.replaceAll(/^\/work\//gm, '')
   }
-  return { base, read, readFile, write, command, snapshot, close, access, list, grep, mkdirParent }
+  return { base, read, readFile, write, command, snapshot, commit, close, access, list, grep, mkdirParent }
 }

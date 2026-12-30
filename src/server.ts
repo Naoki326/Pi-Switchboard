@@ -137,6 +137,7 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
   let status: Run['status'] = 'failed'
   let error = null
+  let deliveryCommit: string | undefined
   try {
     const { investigate } = await import('./pi.ts')
     let workspace: Workspace | undefined
@@ -161,13 +162,18 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
             db.prepare('INSERT INTO revisions(runId,data) VALUES (?,?)').run(id, JSON.stringify(result))
             db.prepare('UPDATE runs SET revision=? WHERE id=?').run(result.files.length ? result.tree : null, id)
           })
-          if (status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment &&
-              db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
+          const delivery = access === 'develop' && result.files.length && status === 'succeeded' &&
+            !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
+          if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
             db.prepare("UPDATE runs SET lastActivity='正在独立验证冲突处理结果' WHERE id=?").run(id)
             const { verifyRepair } = await import('./release-check.ts')
             await verifyRepair(dir, cwd!, result, signal)
             db.prepare("UPDATE runs SET output=output || ? WHERE id=?").run(
               '\n\n工作台复验：合并标记、类型检查、构建、专项回归和浏览器检查通过。尚未上线。', id)
+          }
+          if (delivery && !signal.aborted) {
+            const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
+            deliveryCommit = await workspace.commit(taskId, result)
           }
         } finally { await workspace.close() }
       }
@@ -186,8 +192,8 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
         const output = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
         post(db, id, 'note', `${access === 'develop' ? '开发' : assignment ? '调查' : '复核'}「${assignment ?? review}」\n${output}`)
       }
-      db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ? WHERE id = ?')
-        .run(status, new Date().toISOString(), error, id)
+      db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ?, deliveryCommit = ? WHERE id = ?')
+        .run(status, new Date().toISOString(), error, status === 'succeeded' ? deliveryCommit ?? null : null, id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
       return []
     })
@@ -274,6 +280,10 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 9) {
     ALTER TABLE tasks ADD COLUMN startRoot TEXT;
     PRAGMA user_version = 10;
     COMMIT;`)
+}
+// Desk polling must not parse every historical binary patch to show a Git SHA.
+if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='deliveryCommit'").get()) {
+  db.exec('ALTER TABLE runs ADD COLUMN deliveryCommit TEXT')
 }
 const acceptances = acceptanceHistory(db)
 mountProfiles(app, db, transaction)
@@ -368,7 +378,7 @@ function listTasks(summary: boolean, only?: number) {
     LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
-    ? 'id, taskId, cycle, choice, access, revision, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, cycle, choice, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
@@ -376,9 +386,9 @@ function listTasks(summary: boolean, only?: number) {
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
     const release = releases.forTask(Number(task.id))
-    const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, ...run }) => {
+    const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
-      return { ...run, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      return { ...run, deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })

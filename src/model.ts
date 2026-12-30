@@ -134,6 +134,7 @@ export interface Activity {
 }
 
 export interface Revision {
+  commit?: string
   root: string
   base: string
   tree: string
@@ -146,7 +147,24 @@ export interface Run extends RunSummary {
   available: boolean
 }
 
+export interface GitTarget {
+  repo: string
+  branch: string
+  steward: string
+}
+
+export interface GitRelease extends GitTarget {
+  commit: string
+  base: string
+  state: 'pending' | 'running' | 'pushed' | 'failed'
+  pushed: boolean
+  message: string
+  issue?: number
+  tag?: string
+}
+
 export interface Release {
+  git?: GitRelease
   id: string
   revision: string
   status: 'queued' | 'checking' | 'switching' | 'conflict' | 'succeeded' | 'failed' | 'rolled_back'
@@ -155,6 +173,8 @@ export interface Release {
 }
 
 export interface RunSummary {
+  deliveryCommit?: string
+  gitTarget?: GitTarget
   cycle: number
   releasable?: boolean
   release?: Release
