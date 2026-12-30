@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, ChevronDown, CornerDownRight, LockKeyhole, Plus, Quote,
-  Reply, Search, Send, Square, X, Zap,
+  Reply, Search, Send, Square, X,
 } from 'lucide-react'
 import type { Mail } from '../src/mail.ts'
 import { addressedRelease } from '../src/release-command.ts'
@@ -10,6 +10,7 @@ import type { Agent, Desk, Model } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import { selected } from '../src/choices.ts'
 import { Avatar } from './avatar.tsx'
+import { ApprovalRequest } from './ApprovalRequest.tsx'
 import { api } from './forms.tsx'
 import { Formatted } from './history.tsx'
 import { Share } from './share.tsx'
@@ -88,7 +89,7 @@ function SentAt({ iso, compact = false }: { iso: string; compact?: boolean }) {
     month: 'numeric', day: 'numeric',
   })
   const label = date.toDateString() === now.toDateString() ? clock : compact ? day : `${day} ${clock}`
-  return <time dateTime={iso} title={'投递于 ' + time(iso)}>{label}</time>
+  return <time dateTime={iso} title={'发送于 ' + time(iso)}>{label}</time>
 }
 
 function Portrait({ mail }: { mail: Mail }) {
@@ -114,7 +115,14 @@ function Match({ text, query }: { text: string; query: string }) {
   )
 }
 
-function Topics({ topics, select, query = '' }: Pick<Props, 'select'> & { topics: [Mail, Mail][]; query?: string }) {
+function MailState({ desk, mail }: { desk: Desk; mail: Mail }) {
+  const waiting = desk.approvals?.some(item => item.mailId === mail.id)
+  return <small role="status" data-state={waiting ? 'approval' : mail.status}>
+    {waiting ? '等待你确认' : mailStatus[mail.status]}
+  </small>
+}
+
+function Topics({ desk, topics, select, query = '' }: Pick<Props, 'select' | 'desk'> & { topics: [Mail, Mail][]; query?: string }) {
   return topics.map(([first, last]) => (
     <button type="button" className="mail-topic" key={last.id} onClick={() => select({ kind: 'thread', id: last.id })}>
       <Portrait mail={last} />
@@ -124,7 +132,7 @@ function Topics({ topics, select, query = '' }: Pick<Props, 'select'> & { topics
             {last.taskId !== null && <><Match text={last.fromName} query={query} /> → </>}
             <Match text={last.toName} query={query} />
           </strong>
-          <small>投递 <SentAt iso={last.createdAt} compact /></small>
+          <small>发送 <SentAt iso={last.createdAt} compact /></small>
         </span>
         {(last.answer || last !== first || last.taskId !== null) && (
           <span className="mail-cut mail-subject"><Match text={first.question} query={query} /></span>
@@ -136,7 +144,7 @@ function Topics({ topics, select, query = '' }: Pick<Props, 'select'> & { topics
               {!last.answer && '我：'}<Match text={last.answer ?? last.question} query={query} />
             </span>
           )}
-          <small data-state={last.status}>{mailStatus[last.status]}</small>
+          <MailState desk={desk} mail={last} />
         </span>
       </span>
     </button>
@@ -164,7 +172,7 @@ function Envelope() {
   )
 }
 
-type Draft = { text: string; presetId?: string; requestId?: string; sending?: boolean; error?: string }
+type Draft = { text: string; confirmTools?: boolean; presetId?: string; requestId?: string; sending?: boolean; error?: string }
 
 function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail' | 'select'> & {
   index: ReturnType<typeof indexMail>
@@ -245,7 +253,7 @@ function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail
             {query && mail.letters && <small>{topics.length} 封</small>}
           </div>
         )}
-        <Topics topics={topics} select={select} query={query} />
+        <Topics desk={desk} topics={topics} select={select} query={query} />
         {!topics.length && (
           <div className="mail-empty" role="status">
             {!mail.letters ? '正在读取对话…' : query ? (
@@ -274,14 +282,15 @@ function Activation({ model, prior, lab, work }: { model: Model; prior: boolean;
   if (work.lookup) return <small className="mail-cost"><strong>只查工作台记录，不调用模型，不执行上线。</strong></small>
   return (
     <small className="mail-cost">
-      唤醒将本次问题{prior && '及本分支的历史问答'}{!!work.ids.length && '、工作 #' + work.ids.join('、#') + ' 的状态摘要'}发给 {model.provider} / {model.model}，
+      将本次问题{prior && '及本分支的历史问答'}{!!work.ids.length && '、工作 #' + work.ids.join('、#') + ' 的状态摘要'}发给 {model.provider} / {model.model}，
       <strong>{lab ? '模拟演练，不产生实际费用。' : '可能产生费用。'}</strong>
+      {!!work.ids.length && '可按需读取上述工作的交办背景与验收要求。'}
     </small>
   )
 }
 
 function ReleaseHint({ command }: { command: NonNullable<ReturnType<typeof addressedRelease>> }) {
-  return <small className="mail-cost"><strong>唤醒即授权上线工作 #{command.taskId} {command.prefix ? `版本 ${command.prefix}` : '的最新可发布交付'}。</strong>{command.repair ? '如有文本冲突，将调用负责人模型处理，可能产生费用。新交付需另行确认上线。' : '不调用模型。'}进度和结果会写入该工作。</small>
+  return <small className="mail-cost"><strong>确认后将上线工作 #{command.taskId} {command.prefix ? `版本 ${command.prefix}` : '的最新可发布交付'}。</strong>{command.repair ? '如有文本冲突，将调用负责人模型处理，可能产生费用。新交付需另行确认上线。' : '不调用模型。'}进度和结果会写入该工作。</small>
 }
 
 function Composer({
@@ -299,7 +308,7 @@ function Composer({
   lab: boolean
   draft: Draft
   write: (draft: Draft) => void
-  send: (wake: boolean) => void
+  send: () => void
 }) {
   const disabled = draft.sending || !draft.text.trim()
   const command = addressedRelease(draft.text)
@@ -308,11 +317,11 @@ function Composer({
       className="mail-composer"
       onSubmit={(e) => {
         e.preventDefault()
-        send(false)
+        if (!disabled) send()
       }}
     >
       <PresetPicker agent={agent} value={draft.presetId} disabled={draft.sending}
-        change={presetId => write({ text: draft.text, presetId })}/>
+        change={presetId => write({ text: draft.text, presetId, confirmTools: draft.confirmTools })}/>
       <div className="mail-editor">
         {prior && (
           <small className="mail-cut mail-replying" title={prior.question}>
@@ -326,22 +335,16 @@ function Composer({
           value={draft.text}
           disabled={draft.sending}
           placeholder={prior ? '接着聊…' : `和${agent.name}聊点什么？`}
-          onChange={(e) => write({ text: e.target.value, presetId: draft.presetId })}
+          onChange={(e) => write({ text: e.target.value, presetId: draft.presetId, confirmTools: draft.confirmTools })}
         />
       </div>
       <div className="mail-hint">
-        <small>仅投递不调用模型，不会自动回复。</small>
         {command ? <ReleaseHint command={command}/> : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} work={work} />}
       </div>
       {draft.error && <div role="alert">{draft.error}</div>}
-      <div className="mail-send">
-        <button className="primary" type="submit" disabled={disabled}>
-          <Send /> 仅投递
-        </button>
-        <button type="button" onClick={() => send(true)} disabled={disabled}>
-          <Zap /> {command ? '确认上线' : work.lookup ? '发送并查询' : '投递并唤醒'}
-        </button>
-      </div>
+      <button className="primary mail-send" type="submit" disabled={disabled}>
+        <Send /> {command ? '确认上线' : '发送'}
+      </button>
     </form>
   )
 }
@@ -465,7 +468,7 @@ function Thread({
             <div className="mail-body">
               <div className="mail-meta">
                 <strong>{m.toName}</strong>
-                <small role="status" data-state={m.status}>{mailStatus[m.status]}</small>
+                <MailState desk={desk} mail={m} />
               </div>
               {m.answer && <div className="mail-answer">{m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}</div>}
               {m === current && refs.map(id => {
@@ -496,7 +499,7 @@ function Thread({
               <button key={child.id} className="mail-branch" onClick={() => select({ kind: 'thread', id: child.id })}>
                 <CornerDownRight />
                 <span className="mail-cut">其他追问：{child.question}</span>
-                <small data-state={child.status}>{mailStatus[child.status]}</small>
+                <MailState desk={desk} mail={child} />
               </button>
             ))}
         </section>
@@ -512,6 +515,8 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [actions, setActions] = useState<Record<number, Action | undefined>>({})
   const [receipt, setReceipt] = useState<Mail>()
+  const [savingTools, setSavingTools] = useState(false)
+  const [toolsError, setToolsError] = useState<{ topic: number; message: string }>()
   const key = chat.kind === 'people' ? 'people' : `${chat.kind}:${chat.id}`
   const view = useRef(0)
   const panel = useRef<HTMLDivElement>(null)
@@ -543,30 +548,31 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
       await api(`/mail/${m.id}/${command}`, {})
       update()
     } catch (e) {
-      update({ command, error: (command === 'wake' ? '已投递，未能确认唤醒。' : '未能确认停止。') + String(e) })
+      update({ command, error: (command === 'wake' ? '消息已保存，未能确认处理状态。' : '未能确认停止。') + String(e) })
     } finally {
       reload()
     }
   }
 
-  async function send(agentId: number, wake: boolean) {
+  async function send(agentId: number) {
     const origin = view.current
     const requestId = draft.requestId ?? crypto.randomUUID()
     write({ ...draft, requestId, sending: true })
     let sent: Mail
     try {
-      sent = await api('/mail', { requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: current?.id })
+      sent = await api('/mail', { requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: current?.id,
+        confirmTools: current ? undefined : draft.confirmTools })
     } catch (e) {
       write({ ...draft, requestId, error: String(e) })
       return
     }
     write({ text: '' })
-    // 投递成功即结束这份草稿。唤醒只操作回执，不再导航，也不因失败重投。
+    // 迟到的回执不能切走用户正在编辑的其他话题。
     if (origin === view.current) {
       setReceipt(sent)
       select({ kind: 'thread', id: sent.id })
     }
-    if (wake && sent.status === 'queued') void act(sent, 'wake')
+    if (sent.status === 'queued') void act(sent, 'wake')
     else reload()
   }
 
@@ -577,7 +583,22 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   )
   const taskMail = current && current.taskId !== null
   const topic = current && (index.roots.get(current.replyTo ?? current.id) ?? current)
+  async function chooseTools(confirmTools: boolean) {
+    if (!topic) return write({ ...draft, confirmTools })
+    setSavingTools(true)
+    setToolsError(undefined)
+    try {
+      await api('/mail/' + topic.id + '/tools', { confirmTools })
+      reload()
+      await refresh()
+    } catch (err) {
+      setToolsError({ topic: topic.id, message: String(err) })
+    } finally {
+      setSavingTools(false)
+    }
+  }
   const pending = current && actions[current.id]
+  const approvals = current ? desk.approvals?.filter(item => item.mailId === current.id) ?? [] : []
   const release = current && addressedRelease(current.question)
   const work = current?.status === 'queued'
     ? workReference(current.question, current.replyTo === null ? undefined : index.byId.get(current.replyTo), id => index.byId.get(id))
@@ -611,7 +632,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                     <option value="" disabled>最近话题</option>
                     {topics.map(([first, last]) => (
                       <option key={first.id} value={last.id}>
-                        #{first.id} · {first.question.slice(0, 32)}{first.question.length > 32 && '…'} · {mailStatus[last.status]}
+                        #{first.id} · {first.question.slice(0, 32)}{first.question.length > 32 && '…'} · {desk.approvals?.some(a => a.mailId === last.id) ? '等待你确认' : mailStatus[last.status]}
                       </option>
                     ))}
                   </select>
@@ -627,6 +648,18 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               </button>
             )}
           </div>
+          {!taskMail && agent && (
+            <label className="mail-permission" title="只影响本话题已启用的 MCP 工具，包括写入和对外发送；不授予上线权限">
+              本话题外部工具
+              <select aria-label="本话题外部工具" disabled={savingTools || draft.sending}
+                value={(topic ? topic.confirmTools : draft.confirmTools) ? 'ask' : 'all'}
+                onChange={e => void chooseTools(e.target.value === 'ask')}>
+                <option value="all">全部允许</option>
+                <option value="ask">逐次确认</option>
+              </select>
+            </label>
+          )}
+          {toolsError && topic?.id === toolsError.topic && <div role="alert">{toolsError.message}</div>}
           <ReadingPane key={key} current={current}>
             {current && !taskMail && !agent && <p className="mail-scope"><LockKeyhole /> 成员已删除，对话仅供查看。</p>}
             {!taskMail && agent && (
@@ -652,7 +685,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                 {topics.length > 0 && (
                   <>
                     <div className="mail-caption"><h3>最近话题</h3></div>
-                    <Topics topics={topics} select={select} />
+                    <Topics desk={desk} topics={topics} select={select} />
                   </>
                 )}
               </>
@@ -669,27 +702,28 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               prior={current}
               work={work}
               lab={desk.lab}
-              draft={draft}
+              draft={savingTools ? { ...draft, sending: true } : draft}
               write={write}
-              send={(wake) => void send(agent.id, wake)}
+              send={() => void send(agent.id)}
             />
           )}
           {current?.status === 'queued' && !taskMail && agent && (
             <div className="mail-pending">
-              <strong>{action && !action.error ? '正在请求唤醒…' : '已投递，尚未唤醒。'}</strong>
+              <strong>{action && !action.error ? '正在发送…' : '消息已保存，尚未处理。'}</strong>
               {release ? <ReleaseHint command={release}/> : <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} work={work} />}
               {action?.error && <div role="alert">{action.error}</div>}
-              <button disabled={!!action && !action.error} onClick={() => act(current, 'wake')}>
-                <Zap /> {release ? '确认上线' : work.lookup ? '查询工作记录' : '唤醒并请求回复'}
+              <button disabled={savingTools || (!!action && !action.error)} onClick={() => act(current, 'wake')}>
+                <Send /> {release ? '确认上线' : '继续发送'}
               </button>
             </div>
           )}
-          {current?.status === 'running' && !taskMail && (
+          {current && (approvals.length > 0 || (current.status === 'running' && !taskMail)) && (
             <div className="mail-pending">
+              {approvals.map(item => <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
               {action?.error && <div role="alert">{action.error}</div>}
-              <button disabled={!!action && !action.error} onClick={() => act(current, 'stop')}>
+              {!taskMail && <button disabled={!!action && !action.error} onClick={() => act(current, 'stop')}>
                 <Square /> 停止回复
-              </button>
+              </button>}
             </div>
           )}
         </>

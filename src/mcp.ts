@@ -34,7 +34,11 @@ async function approve(request: Approval, signal: AbortSignal) {
 
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: undefined })
 
-export function mcpTools(dir: string, source: string, signal: AbortSignal, flags: Record<string, boolean> = {}) {
+// Only direct mail supplies a topic policy. Task tools, including private
+// consultations, continue to use the server's read-only allowlist.
+type MailScope = { mailId: number; topicId?: number; allowAll?: () => boolean }
+
+export function mcpTools(dir: string, source: string, signal: AbortSignal, flags: Record<string, boolean> = {}, mail?: MailScope) {
   const file = join(dir, 'mcp.json')
   const config = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).mcpServers : {}
   const servers = new Map<string, ReturnType<typeof validateMcpServerConfig>>()
@@ -58,9 +62,11 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         : new StdioTransport({ ...entry.config, cwd: entry.config.cwd ?? dir, inheritEnv: false })
       await client.connect(transport)
     }
-    const tools = (await client.listTools({ signal: active })).map(tool => ({
+    const available = await client.listTools({ signal: active })
+    const allowAll = mail?.allowAll?.()
+    const tools = available.map(tool => ({
       name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
-      approval: !(Array.isArray(readOnly) && readOnly.includes(tool.name) && tool.annotations?.readOnlyHint === true),
+      approval: !allowAll && !(Array.isArray(readOnly) && readOnly.includes(tool.name) && tool.annotations?.readOnlyHint === true),
     }))
     return { client, tools }
   }
@@ -75,14 +81,14 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
     }),
     defineTool({
       name: 'mcp_call', label: '调用外部工具', executionMode: 'sequential',
-      description: '调用 mcp_list 中的工具。非只读调用等待人工逐次批准。只发送必要信息，不发送凭据。',
+      description: '调用 mcp_list 中的工具。工作台按当前授权决定是否等待人工确认。只发送必要信息，不发送凭据。',
       parameters: Type.Object({ server: Type.String(), tool: Type.String(), args: Type.Record(Type.String(), Type.Unknown()) }),
       async execute(_, { server, tool, args }, call) {
         const active = call ? AbortSignal.any([signal, call]) : signal
         const found = await discover(server, active)
         const selected = found.tools.find(t => t.name === tool)
         if (!selected) throw Error('该服务没有这个工具')
-        if (selected.approval) await approve({ id: crypto.randomUUID(), source, server, tool, args }, active)
+        if (selected.approval) await approve({ id: crypto.randomUUID(), source, mailId: mail?.mailId, topicId: mail?.topicId, server, tool, args }, active)
         active.throwIfAborted()
         const response = await found.client.callTool(tool, args, { signal: active })
         if (response.isError) throw Error(JSON.stringify(response.content))

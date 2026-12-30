@@ -6,6 +6,17 @@ import { DatabaseSync } from 'node:sqlite'
 import { workFact, workReference } from '../src/mail-work.ts'
 import type { Mail } from '../src/mail.ts'
 
+async function waitForReply(app: Awaited<ReturnType<typeof launch>>, id: number) {
+  const deadline = Date.now() + 20000
+  while (Date.now() < deadline) {
+    const mail: Mail = (await app.request('/mail')).find((m: Mail) => m.id === id)
+    if (mail.status === 'succeeded') return mail
+    assert.equal(mail.status, 'running', mail.error ?? '')
+    await delay(50)
+  }
+  throw Error('等待模拟回信超时')
+}
+
 test('独立私聊按工作编号查上线状态，无须链接、不唤醒模型或执行发布；原话题能追问', async t => {
   const app = await launch()
   t.after(app.close)
@@ -30,9 +41,8 @@ test('独立私聊按工作编号查上线状态，无须链接、不唤醒模�
   const task = (await app.request('/tasks')).find((item: { id: number }) => item.id === 7)
   assert.equal(task.runs.length, 0)
   assert.equal(task.board.length, 0)
-  await ask('根据这个工作的状态，下一步建议怎么做？', reply.id)
-  const deadline = Date.now() + 20000
-  while (!calls(app.dir).length && Date.now() < deadline) await delay(50)
+  const analysis = await ask('根据这个工作的状态，下一步建议怎么做？', reply.id)
+  await waitForReply(app, analysis.id)
   const input = calls(app.dir)[0].input
   assert.ok(input.includes(goal) && input.includes('工作台没有上线记录'))
   assert.ok(!input.includes(app.project) && !input.includes('其他工作'))
@@ -52,6 +62,33 @@ test('只引用当前分支用户的编号，换编号覆盖旧编号，不从�
   }
   assert.deepEqual(workReference('现在呢？', prior, () => undefined).ids, [7])
   assert.deepEqual(workReference('#6 呢？', prior, () => undefined).ids, [6])
+})
+
+test('私聊核对原始交办：工单范围不替换工作，工具只读所指工作，不带其他工作、黑板或文件', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId, projectId } = await prepare(app)
+  await app.request('/tasks', { goal: '其他工作', context: '无关交办内容' })
+  await app.request('/tasks', { goal: '团队复核', projectId, context: 'GitHub #39–43 是独立工作与转交', criteria: '按测试证据逐项确认' })
+  await app.request('/tasks/2/board', { kind: 'note', text: '黑板内部备注', requestId: crypto.randomUUID() })
+  const ask = async (question: string, replyTo?: number) => {
+    const mail = await app.request('/mail', { agentId, question, replyTo, requestId: crypto.randomUUID() })
+    await app.request('/mail/' + mail.id + '/wake', {})
+    return waitForReply(app, mail.id)
+  }
+  const first = await ask('#2 是哪个工作？')
+  const next = await ask('你提到的 #39-43 指的是issue吗', first.id)
+  const final = await ask('那你查一下啊', next.id)
+  assert.match(final.answer!, /GitHub #39–43 是独立工作与转交/)
+  assert.match(final.answer!, /按测试证据逐项确认/)
+  assert.doesNotMatch(final.answer!, /无关交办内容|黑板内部备注|订单看板/)
+  assert.doesNotMatch(calls(app.dir).at(-1)!.input, /找不到工作 #39/)
+  assert.match(final.answer!, /只能查看本分支用户指明的工作/)
+  const other = await ask('那你查一下啊')
+  assert.doesNotMatch(other.answer!, /GitHub #39/)
+  const ref = (q: string) => workReference(q, first, () => undefined).ids
+  for (const q of ['#39–43 指什么', 'GitHub #39', 'issue #39', '工单 #39', '你提到的 #39 是 issue 吗']) assert.deepEqual(ref(q), [2], q)
+  assert.deepEqual(ref('工作 #3 是从 issue 里分析的吗'), [3])
 })
 
 test('工作摘要区分交付与发布，后续失败不抹掉上次成功，私有错误不对外发送', t => {

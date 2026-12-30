@@ -121,7 +121,7 @@ function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'
   function message(m: Mail) {
     return (
       <button className="today-entry" key={m.id} onClick={() => openChat({ kind: 'thread', id: m.id })}>
-        <strong>{m.answer ? `${m.toName} 的回信` : `发给 ${m.toName} · 已投递，待唤醒`}</strong>
+        <strong>{m.answer ? `${m.toName} 的回信` : `发给 ${m.toName} · 待处理`}</strong>
         <span className="today-preview">{m.question}</span>
         {m.answer && <span className="today-preview today-reply">{m.answer}</span>}
         <ArrowUpRight />

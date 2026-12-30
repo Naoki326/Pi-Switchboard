@@ -1,7 +1,8 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
 import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks, Trash2 } from 'lucide-react'
-import type { Approval, Desk } from '../src/model.ts'
+import type { Desk } from '../src/model.ts'
+import { ApprovalRequest } from './ApprovalRequest.tsx'
 import './app.css'
 import { ProfileEditor } from './profiles.tsx'
 import { CapabilitiesPage } from './capabilities.tsx'
@@ -231,7 +232,8 @@ function App() {
       <div className="wrap office" data-side={shown}>
         <main inert={narrow && overlay}>
           {error && <div role="alert">{error}</div>}
-          {desk.approvals?.map(item => <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
+          {desk.approvals?.map(item => shown && chat.kind === 'thread' && item.mailId === chat.id
+            ? null : <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
           {practice ? <Practice desk={desk} refresh={refresh} /> : desk.lab && <p className="notice">隔离环境 · 模拟模型</p>}
           {active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask} />
@@ -435,31 +437,6 @@ function Team({ desk, edit, route, openChat, refresh, letters }: Props & {
         })}
     </section>
   )
-}
-
-function ApprovalRequest({ item, refresh }: { item: Approval; refresh: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false)
-  const [error, fail] = useState('')
-  async function answer(approved: boolean) {
-    setBusy(true)
-    try {
-      await api('/approvals/' + item.id, { approved })
-    } catch (error) {
-      fail(String(error))
-      setBusy(false)
-    }
-    await refresh()
-  }
-  return <section className="notice approval" aria-label="外部操作待确认">
-    <strong>外部操作待确认 · {item.server} / {item.tool}</strong>
-    <p>{item.source}</p>
-    <pre>{JSON.stringify(item.args, null, 2)}</pre>
-    <div className="line">
-      <button disabled={busy} onClick={() => answer(false)}>拒绝</button>
-      <button disabled={busy} onClick={() => answer(true)}>仅允许这一次</button>
-    </div>
-    {error && <div role="alert">{error}</div>}
-  </section>
 }
 
 function Practice({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> }) {

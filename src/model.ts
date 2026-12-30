@@ -21,6 +21,8 @@ export interface Agent extends Model {
 
 export interface Approval {
   id: string
+  mailId?: number
+  topicId?: number
   source: string
   server: string
   tool: string

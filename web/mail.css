@@ -164,6 +164,7 @@
 .mail-pair svg:last-child { position: absolute; bottom: 0; right: 0; box-shadow: 0 0 0 2px var(--surface) }
 .mail-panel [data-state='succeeded'] { color: var(--green); background: var(--green-bg) }
 .mail-panel [data-state='running'] { color: var(--blue); background: var(--tint); font-weight: 600 }
+.mail-panel [data-state='approval'] { color: var(--amber); background: var(--amber-bg); font-weight: 650 }
 .mail-panel :is([data-state='failed'], [data-state='interrupted']) { color: var(--red); background: var(--red-bg) }
 .mail-empty {
   display: grid;
@@ -196,6 +197,14 @@
   border-bottom: 1px solid var(--line);
 }
 .mail-heading button { flex: none; min-height: 44px }
+.mail-permission {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 3px 14px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted);
+}
+.mail-permission select {
+  width: auto; min-height: 36px; padding: 4px 8px; border-color: transparent; border-radius: 8px;
+  background: var(--tint); color: var(--blue); font-weight: 600; font-size: 14px;
+}
 .mail-panel .mail-heading .mail-back { width: 42px; margin-right: -6px; color: var(--ink) }
 .mail-back svg.lucide { width: 20px; height: 20px }
 .mail-identity { flex: 1; min-width: 0; position: relative }
@@ -340,20 +349,31 @@
   resize: none;
 }
 .mail-replying { color: var(--blue); margin: 8px 12px 0; line-height: 18px }
-.mail-hint { display: grid; gap: 2px; line-height: 1.5 }
+.mail-hint { line-height: 1.5 }
 .mail-cost strong { color: var(--ink) }
-.mail-send { display: grid; grid-template-columns: 1fr 1.15fr; gap: 10px }
-.mail-send button, .mail-pending button { padding-inline: 6px; min-height: 44px; font-weight: 600 }
-.mail-send button:not(.primary), .mail-pending button {
+.mail-send, .mail-pending button { padding-inline: 6px; min-height: 44px; font-weight: 600 }
+.mail-pending > button {
   color: var(--blue);
   border-color: transparent;
   background: var(--tint);
 }
-.mail-send button:not(.primary):hover:not(:disabled), .mail-pending button:hover:not(:disabled) {
+.mail-pending > button:hover:not(:disabled) {
   border-color: var(--blue);
   background: var(--tint);
 }
 .mail-pending { font-size: 13px }
+.mail-pending:has(.approval) { max-height: 68%; padding-block: 10px; gap: 6px }
+.mail-pending .approval {
+  display: grid; gap: 6px; min-width: 0; padding: 10px 12px;
+  background: var(--amber-bg); font-size: 13px;
+}
+.mail-pending .approval strong { color: var(--amber) }
+.mail-pending .approval pre {
+  margin: 0; padding: 7px; border-radius: 6px; background: var(--surface);
+  max-height: 15dvh; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.mail-pending .approval .line { display: grid; grid-template-columns: 1fr 1.6fr; gap: 6px }
+.mail-pending .approval .allow-topic { grid-column: 1 / -1 }
 .mail-panel > [role='alert'], .mail-body > [role='alert'],
 .mail-composer > [role='alert'], .mail-pending > [role='alert'] {
   padding: 8px 12px;
@@ -376,5 +396,4 @@
   .mail-heading { gap: 6px; padding-right: 4px }
   .mail-panel button.mail-topic { gap: 9px }
   .mail-question, .mail-answer { padding: 9px 11px }
-  .mail-send { gap: 8px }
 }

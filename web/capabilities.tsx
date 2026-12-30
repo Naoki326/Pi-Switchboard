@@ -200,7 +200,7 @@ function CapabilityEditor({ editor, busy, close, save, error, fail }: {
               <small>{transport === 'stdio' && '启动命令会在宿主机运行，不受项目副本隔离。'}仅添加可信服务。连接参数明文保存在本机 mcp.json，保存时不会连接。</small>
             </>}
             <label>免确认的只读工具<input name="readOnly" defaultValue={item && 'readOnly' in item ? item.readOnly.join(', ') : ''} placeholder="以逗号分隔，留空则逐次确认"/></label>
-            <small>只有服务也声明为只读的工具才免确认。</small>
+            <small>工作和逐次确认的私聊中，工具还需服务声明为只读才免确认。独立私聊默认全部允许。</small>
           </>}
           <label className="cap-check"><input type="checkbox" name="enabled" checked={enabled} onChange={e => enable(e.target.checked)}/>启用{title}</label>
         </>}

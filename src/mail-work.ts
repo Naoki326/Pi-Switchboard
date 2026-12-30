@@ -6,7 +6,22 @@ import type { Release } from './model.ts'
 // (or a neighbouring conversation) must never expand the next lookup.
 const reference = /(?<![\w/#＃])[#＃]\s*([0-9０-９]+)(?![\w])/g
 function numbers(question: string) {
-  return [...new Set(Array.from(question.matchAll(reference), m => Number(m[1].normalize('NFKC'))).filter(Number.isSafeInteger))]
+  const ids = new Set<number>()
+  for (const match of question.matchAll(reference)) {
+    const before = question.slice(0, match.index)
+    const after = question.slice(match.index + match[0].length)
+    // “#3 是从 issue 里分析的吗” selects work 3. “#39–43 指的是 issue 吗”
+    // asks about the same work, not a new permission to read work 39.
+    if (!/(?:工作|任务)\s*$/.test(before) && (
+      /(?:github|issues?|工单)\s*$/i.test(before) ||
+      /^\s*[-–—~～至]\s*[#＃]?[0-9０-９]/.test(after) ||
+      /[#＃]\s*[0-9０-９]+\s*[-–—~～至]\s*$/.test(before) ||
+      /^\s*(?:指的)?是\s*(?:github\s*)?(?:issues?|工单)/i.test(after)
+    )) continue
+    const id = Number(match[1].normalize('NFKC'))
+    if (Number.isSafeInteger(id)) ids.add(id)
+  }
+  return [...ids]
 }
 
 export function workReference(question: string, prior: Mail | undefined, find: (id: number) => Mail | undefined) {

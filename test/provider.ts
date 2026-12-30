@@ -130,10 +130,19 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop(text(result.content))
   }
 
+  if (prompt.includes('那你查一下啊')) {
+    if (!available.has('read_work_brief')) return stop('未收到工作材料读取工具')
+    if (!result) return invoke('read_work_brief', { taskId: 1 })
+    if (calls.length === 1) return invoke('read_work_brief', { taskId: 2 })
+    return stop(turn.filter(m => m.role === 'tool').map(m => text(m.content)).join('\n'))
+  }
   if (prompt.includes('外部操作测试')) {
     if (!result) return invoke('mcp_list', { server: 'fixture' })
     if (lastTool === 'mcp_list' && text(result.content).includes('publish')) {
       return invoke('mcp_call', { server: 'fixture', tool: 'lookup', args: {} })
+    }
+    if (prompt.includes('外部操作测试 B') && calls.length === 3 && text(result.content).includes('已模拟发布')) {
+      return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { message: '第二次请求' } })
     }
     if (text(result.content).includes('查到记录')) {
       return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { message: '模拟内容' } })

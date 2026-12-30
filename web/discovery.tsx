@@ -26,7 +26,7 @@ export function Builtins({ data, busy, save }: Props) {
   return <div className="cap-runtime">
     <section className="panel cap-list">
       <header><h2><CodeXml/>Codemode <small>Pi {data.piVersion} · 工作和对话</small></h2>{toggle('codemode')}</header>
-      <p>用 JavaScript 组合当前会话的工具，筛选结果再交给模型。脚本不能直接访问宿主机、网络或额外模型。调用 MCP 工具仍按原规则审批。</p>
+      <p>用 JavaScript 组合当前会话的工具，筛选结果再交给模型。脚本不能直接访问宿主机、网络或额外模型。MCP 调用沿用当前工作或私聊的工具授权。</p>
     </section>
     <section className="panel cap-list">
       <h2><FolderCode/>项目工具 <small>仅限项目副本</small></h2>

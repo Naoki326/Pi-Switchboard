@@ -46,7 +46,7 @@ export const statuses = {
   interrupted: '已中断',
 }
 export const mailStatus = {
-  queued: '已投递',
+  queued: '待处理',
   running: '正在回复',
   succeeded: '已回信',
   failed: '回复失败',
