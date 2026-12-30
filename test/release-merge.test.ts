@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { prepareMerge } from '../src/release-merge.ts'
+import { MergeConflict, prepareMerge } from '../src/release-merge.ts'
 import type { Revision } from '../src/model.ts'
 
 type Entries = Record<string, string | Buffer>
@@ -156,6 +156,28 @@ test('拒绝同段、二进制、新增和删除冲突，不写入宿主或暂�
   assert.equal(text('a'), 'local')
   assert.ok(!fs.existsSync(join(project, 'b')))
   assert.deepEqual(fs.readdirSync(stage), [])
+})
+
+test('合并草稿包含全部冲突的三方上下文和干净变更，不允许直接发布', async t => {
+  const { stage, revision, write, prepare, text } = fixture(t)
+  const base = { a: 'base\n', remove: 'old' }
+  const rev = revision(base, { a: 'delivery\n', extra: 'delivered', added: 'theirs\n' })
+  write({ ...base, a: 'local\n', added: 'ours\n', '.env': 'secret' })
+  let marked = ''
+  await assert.rejects(prepare(rev), error => {
+    assert.ok(error instanceof MergeConflict)
+    assert.deepEqual(error.paths, ['a', 'added'])
+    assert.ok(!error.draft.original.has('.env'))
+    const changes = new Map(error.draft.changes.map(c => [c.name,c.after?.data.toString()]))
+    assert.equal(changes.get('extra'), 'delivered')
+    assert.ok(changes.has('remove') && !changes.get('remove'))
+    marked = changes.get('a')!
+    assert.match(marked, /SWITCHBOARD_CURRENT\nlocal\n.*SWITCHBOARD_BASE\nbase\n.*\ndelivery\n.*SWITCHBOARD_DELIVERY/)
+    return true
+  })
+  assert.equal(text('a'), 'local\n')
+  assert.deepEqual(fs.readdirSync(stage), [])
+  await assert.rejects(prepare(revision(base, { a: marked })), /未解决的合并标记/)
 })
 
 test('宿主复核过的合并结果只适用于指定交付、文件和当前内容，不改原始交付', async t => {

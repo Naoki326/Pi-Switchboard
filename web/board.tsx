@@ -539,6 +539,10 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
   const request = useRef('')
+  const [repairId, setRepair] = useState<number>()
+  const transfer = task.teamChanges.findLast(c => c.kind === 'transfer')
+  const repairOwner = !task.acceptedAt && transfer?.agentId ? desk.agents.find(a => a.id === transfer.agentId) : undefined
+  const repairTransferId = repairOwner && repairId === transfer?.id ? repairId : undefined
   const accept = intent.action === 'accept'
   const more = intent.action === 'more'
   const unavailable = more && (!!task.acceptedAt || !!activeRuns(task).length || waiting(task).some(q => !q.answer))
@@ -556,7 +560,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
       if (release) {
         request.current ||= crypto.randomUUID()
         const { releaseId } = await api(`/tasks/${task.id}/release`, {
-          runId: release.id, revision: release.revision, requestId: request.current,
+          runId: release.id, revision: release.revision, requestId: request.current, repairTransferId,
         })
         released(release.id, { releaseId, previous: target?.release?.id })
         if (more) ask('')
@@ -629,7 +633,16 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
             ) : (
               !release && run?.question && <p>继续补充：{run.question}</p>
             )}
-            {release ? <ReleaseNotice taskId={task.id} run={target ?? release} blocked={blocked} /> : <>
+            {release ? <>
+              <ReleaseNotice taskId={task.id} run={target ?? release} blocked={blocked} />
+              {!blocked && repairOwner && <label className="repair-choice">
+                <input type="checkbox" checked={!!repairTransferId} disabled={busy}
+                  onChange={e => setRepair(e.target.checked ? transfer!.id : undefined)} />
+                <span>遇到文本冲突，交给{repairOwner.name}处理
+                  <small>仅冲突时调用负责人的模型，可能产生费用。隔离验证后交回新版本，由你另行确认上线。</small>
+                </span>
+              </label>}
+            </> : <>
               <small>{task.projectId ? '项目目录：' + desk.projects.find(p => p.id === task.projectId)?.path : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
               <Assignment revision={more ? run?.revision : advance ? deliveries(task)[0]?.revision : undefined}

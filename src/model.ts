@@ -121,7 +121,7 @@ export interface Run extends RunSummary {
 export interface Release {
   id: string
   revision: string
-  status: 'queued' | 'checking' | 'switching' | 'succeeded' | 'failed' | 'rolled_back'
+  status: 'queued' | 'checking' | 'switching' | 'conflict' | 'succeeded' | 'failed' | 'rolled_back'
   message: string
   updatedAt: string
 }

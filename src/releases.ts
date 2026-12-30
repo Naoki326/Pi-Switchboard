@@ -7,7 +7,7 @@ import type { Mail } from './mail.ts'
 import type { Release, Revision } from './model.ts'
 import { addressedRelease } from './release-command.ts'
 
-export type ReleaseJob = { id: string; revision: Revision; port: number }
+export type ReleaseJob = { id: string; revision: Revision; port: number; repair?: boolean }
 export type Outcome = { status: 'succeeded' | 'rolled_back' | 'failed'; message: string }
 const pending = "status IN ('queued','checking','switching')"
 
@@ -17,6 +17,10 @@ export function releaseStore(db: DatabaseSync, project: string | undefined) {
     revision TEXT NOT NULL, mailId INTEGER REFERENCES mail, status TEXT NOT NULL,
     message TEXT NOT NULL, updatedAt TEXT NOT NULL
   ) STRICT; CREATE INDEX IF NOT EXISTS releases_run ON releases(runId)`)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('releases') WHERE name='repairTransferId'").get()) {
+    db.exec('ALTER TABLE releases ADD COLUMN repairTransferId INTEGER REFERENCES team_changes')
+  }
+  const owner = db.prepare("SELECT id,agentId FROM team_changes WHERE taskId=? AND kind='transfer' ORDER BY id DESC LIMIT 1")
   const eligible = db.prepare(`SELECT d.id,d.revision FROM deliveries d JOIN tasks t ON d.taskId=t.id
     JOIN projects p ON t.projectId=p.id JOIN revisions v ON v.runId=d.id
     WHERE d.taskId=? AND p.path=? AND d.access='develop' AND d.revision IS NOT NULL
@@ -36,20 +40,27 @@ export function releaseStore(db: DatabaseSync, project: string | undefined) {
   function update(id: string, status: Release['status'], message: string) {
     const item = db.prepare(`UPDATE releases SET status=?,message=?,updatedAt=? WHERE id=? AND ${pending} RETURNING revision`)
       .get(status, message, new Date().toISOString(), id)
-    if (item && ['succeeded','failed','rolled_back'].includes(status)) note(id, `版本 ${String(item.revision).slice(0, 8)}：${message}`)
+    if (item && ['succeeded','failed','rolled_back','conflict'].includes(status)) note(id, `版本 ${String(item.revision).slice(0, 8)}：${message}`)
   }
-  function enqueue(taskId: number, runId: string, revision: string, requestId: string, mailId?: number) {
+  function enqueue(taskId: number, runId: string, revision: string, requestId: string, mailId?: number, repairTransferId: number | null = null) {
     if (!requestId?.trim() || !runId || !revision) throw Error('请指定工作、交付和版本')
     const prior = db.prepare(`SELECT a.*,r.taskId FROM releases a JOIN runs r ON a.runId=r.id WHERE a.requestId=?`).get(requestId)
     if (prior) {
-      if (prior.taskId !== taskId || prior.runId !== runId || prior.revision !== revision) throw Error('此请求已用于另一版本')
+      if (prior.taskId !== taskId || prior.runId !== runId || prior.revision !== revision || prior.repairTransferId !== repairTransferId) throw Error('此请求已用于另一版本')
       return prior.id
     }
     if (!versions(taskId).some(r => r.id === runId && r.revision === revision)) throw Error('请选择本工作台项目下未退回的正式代码交付')
     if (db.prepare(`SELECT id FROM releases WHERE revision=? AND ${pending}`).get(revision)) throw Error('此版本已在发布队列中')
+    if (repairTransferId !== null) {
+      const transfer = owner.get(taskId)
+      if (!transfer?.agentId || transfer.id !== repairTransferId) throw Error('负责人已变更，请重新确认冲突处理人')
+      if (db.prepare('SELECT acceptedAt FROM tasks WHERE id=?').get(taskId)?.acceptedAt) throw Error('已验收的工作不能启动冲突补充')
+    }
     const id = crypto.randomUUID()
     const message = `工作 #${taskId} 的版本 ${revision.slice(0, 8)} 已排队，等待空闲后合并、测试并上线。`
-    db.prepare(`INSERT INTO releases VALUES (?,?,?,?,?,'queued',?,?)`).run(id, requestId, runId, revision, mailId ?? null, message, new Date().toISOString())
+      + (repairTransferId ? '文本冲突时由负责人在副本处理，新版本需另行确认上线。' : '')
+    db.prepare(`INSERT INTO releases (id,requestId,runId,revision,mailId,status,message,updatedAt,repairTransferId)
+      VALUES (?,?,?,?,?,'queued',?,?,?)`).run(id, requestId, runId, revision, mailId ?? null, message, new Date().toISOString(), repairTransferId)
     note(id, message)
     return id
   }
@@ -60,12 +71,12 @@ export function releaseStore(db: DatabaseSync, project: string | undefined) {
     const command = addressedRelease(mail.question)
     if (!command) return false
     const { taskId, prefix } = command
-    const owner = db.prepare(`SELECT agentId FROM team_changes WHERE taskId=? AND kind='transfer' ORDER BY id DESC LIMIT 1`).get(taskId)
-    if (owner?.agentId !== mail.agentId) throw Error('请向这项工作的当前负责人发送上线指令，或从成果页选择版本')
+    const transfer = owner.get(taskId)
+    if (transfer?.agentId !== mail.agentId) throw Error('请向这项工作的当前负责人发送上线指令，或从成果页选择版本')
     const matches = versions(taskId).filter(r => !prefix || String(r.revision).startsWith(prefix))
     if (!matches.length || (prefix && new Set(matches.map(r => r.revision)).size !== 1)) throw Error('找不到唯一可发布版本，请从工作成果中选择')
     const target = matches[0]
-    enqueue(taskId, String(target.id), String(target.revision), 'mail:' + mail.id, mail.id)
+    enqueue(taskId, String(target.id), String(target.revision), 'mail:' + mail.id, mail.id, command.repair ? Number(transfer.id) : null)
     return true
   }
   function next() {
@@ -88,14 +99,15 @@ function practiceBusy(dir: string) {
 }
 
 export function mountReleases(app: Express, db: DatabaseSync, dir: string, transaction: <T>(write: () => T) => T,
-  busy: () => boolean, maintenance: () => boolean, pause: (value: boolean) => void) {
+  busy: () => boolean, maintenance: () => boolean, pause: (value: boolean) => void,
+  repair: (taskId: number, source: string, transferId: number, prior: Revision, paths: string[]) => { name: string; start: () => void }) {
   const project = dir === resolve('.switchboard') && process.env.SWITCHBOARD_PRACTICE !== '1' && process.env.SWITCHBOARD_LAB !== '1'
     ? realpathSync.native(process.cwd()) : undefined
   const store = releaseStore(db, project)
   app.post('/api/tasks/:id/release', (req, res) => {
     const { runId, revision, requestId } = req.body ?? {}
     if (typeof requestId !== 'string' || !requestId.trim()) return res.status(400).send('请提供发布请求编号')
-    const releaseId = transaction(() => store.enqueue(Number(req.params.id), runId, revision, 'user:' + requestId))
+    const releaseId = transaction(() => store.enqueue(Number(req.params.id), runId, revision, 'user:' + requestId, undefined, req.body.repairTransferId))
     res.status(202).json({ releaseId })
   })
   if (project) {
@@ -129,7 +141,7 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
           try { return fork(new URL('./release-worker.ts', import.meta.url), { detached: true, execArgv: [], stdio: ['ignore',log,log,'ipc'] }) }
           finally { closeSync(log) }
         })()
-        const job: ReleaseJob = { id, revision: { ...revision, patch: '' }, port: Number(process.env.PORT ?? 4317) }
+        const job: ReleaseJob = { id, revision: { ...revision, patch: '' }, port: Number(process.env.PORT ?? 4317), repair: !!next!.repairTransferId }
         current = { id, ready: false, grant() {
           if (!valid()) { child.disconnect(); return failed('切换前交付已失效或被退回。') }
           store.update(id, 'switching', '已通过隔离验证，正在备份、切换和核验服务。')
@@ -147,6 +159,24 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
             current.ready = true
             store.update(id, 'checking', '隔离验证通过，等待工作台空闲后切换。')
           } else if (typeof msg === 'string') failed(msg)
+          else if (msg && typeof msg === 'object' && 'conflict' in msg && Array.isArray(msg.conflict)) {
+            const paths = msg.conflict
+            const reason = '未上线，合并冲突：' + paths.join('、') + '。'
+            try {
+              const follow = transaction(() => {
+                if (!valid()) throw Error('交付已失效或被退回。')
+                const follow = next!.repairTransferId && 'prior' in msg
+                  ? repair(Number(next!.taskId), String(next!.runId), Number(next!.repairTransferId), msg.prior as Revision, paths)
+                  : undefined
+                store.update(id, 'conflict', reason + (follow
+                  ? '已交给' + follow.name + '在隔离副本处理，请查看本工作最新执行。新交付需另行确认上线。'
+                  : '可在工作页重试时授权负责人处理文本冲突。'))
+                return follow
+              })
+              current = undefined
+              if (follow) follow.start()
+            } catch (err) { failed(reason + '未能启动补充：' + String(err)) }
+          }
         })
         child.once('error', err => { if (current?.id === id) failed(err.message) })
         child.once('exit', () => { if (current?.id === id) failed('发布进程提前退出，请检查发布日志。') })

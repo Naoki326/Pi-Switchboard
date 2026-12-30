@@ -4,7 +4,7 @@ import { time } from './work.ts'
 
 const labels = {
   queued: '上线排队中', checking: '上线检查中', switching: '正在切换正式服务',
-  succeeded: '上线成功', failed: '上线失败', rolled_back: '上线已回滚',
+  conflict: '合并冲突 · 未上线', succeeded: '上线成功', failed: '上线失败', rolled_back: '上线已回滚',
 }
 
 export type Receipt = { releaseId: string; previous?: string }
@@ -28,7 +28,7 @@ export function ReleaseNotice({ taskId, run, blocked }: { taskId: number; run: R
       {run.release?.status === 'succeeded' && <p>此版本上次已上线成功。确定要再次上线吗？</p>}
       <p>正式入口：<code>https://bs.pc/switchboard/</code></p>
       <p>确认后将合并并验证此版本。通过后切换正式工作台，影响所有用户。切换期间可能短暂断开，页面会自动重连。</p>
-      <p>不调用模型，不会代你验收或改变归档状态。</p>
+      <p>正常上线不调用模型，不会代你验收或改变归档状态。</p>
     </>}
   </div>
 }

@@ -331,6 +331,18 @@ dialog:has(.brief-materials) > header {
   background: var(--tint);
   font-size: 14px;
 }
+.action .repair-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.action .repair-choice input { flex: none; width: 18px; height: 18px; margin-top: 2px; }
+.repair-choice small { display: block; margin-top: 5px; font-weight: normal; }
+.repair-choice:has(:checked) { background: var(--tint); border-color: var(--blue); }
 .release-status {
   margin-bottom: 18px;
 }

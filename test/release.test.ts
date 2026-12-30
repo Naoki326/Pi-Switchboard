@@ -8,12 +8,12 @@ import { releaseStore } from '../src/releases.ts'
 function fixture() {
   const db = new DatabaseSync(':memory:')
   db.exec(`CREATE TABLE projects(id,path); INSERT INTO projects VALUES (1,'/board'),(2,'/other');
-    CREATE TABLE tasks(id,projectId); INSERT INTO tasks VALUES(5,1),(6,2);
+    CREATE TABLE tasks(id,projectId,acceptedAt); INSERT INTO tasks VALUES(5,1,NULL),(6,2,NULL);
     CREATE TABLE runs(id TEXT PRIMARY KEY,taskId,revision,access,rejectedAt,startedAt);
     CREATE VIEW deliveries AS SELECT * FROM runs WHERE id<>'not-a-delivery';
     CREATE TABLE revisions(runId); CREATE TABLE board(taskId,runId,kind,author,text,createdAt);
     CREATE TABLE mail(id INTEGER PRIMARY KEY,status,answer); INSERT INTO mail VALUES(3,'queued',NULL);
-    CREATE TABLE team_changes(id,taskId,kind,agentId); INSERT INTO team_changes VALUES(1,5,'transfer',1);
+    CREATE TABLE team_changes(id INTEGER PRIMARY KEY,taskId,kind,agentId); INSERT INTO team_changes VALUES(1,5,'transfer',1);
     INSERT INTO runs VALUES ('a',5,'12345678','develop',NULL,1),('b',5,'23456789','develop',NULL,2),
       ('c',6,'34567890','develop',NULL,3),('d',5,'45678901','develop','today',4),
       ('not-a-delivery',5,'56789012','develop',NULL,5),('review',5,'67890123','inspect',NULL,6);
@@ -30,6 +30,26 @@ test('只识别用户单独发出的明确命令，不从提问、否定、引�
     assert.ok(!isReleaseCommand(text) && !addressedRelease(text))
   }
   assert.deepEqual(addressedRelease('上线 #5 12345678'), { taskId: 5, prefix: '12345678' })
+})
+
+test('仅明确授权才交给当前负责人，重放不加授权，验收后不再补充', () => {
+  const { db, store } = fixture()
+  const question = '上线 #5 1234567，冲突交给你处理'
+  assert.equal(addressedRelease(question + '吗'), null)
+  assert.equal(addressedRelease('先别' + question), null)
+  assert.equal(addressedRelease('上线 #5')?.repair, undefined)
+  assert.equal(store.direct({ ...mail, question }), true)
+  assert.equal(store.next()?.repairTransferId, 1)
+  assert.throws(() => store.direct(mail), /另一版本/)
+  store.update(String(store.next()?.id), 'conflict', '合并冲突，已启动补充')
+  assert.match(String(db.prepare('SELECT answer FROM mail').get()?.answer), /已启动补充/)
+  db.exec("INSERT INTO team_changes VALUES(2,5,'transfer',2)")
+  assert.throws(() => store.enqueue(5,'a','12345678','x',undefined,1), /负责人/)
+  db.exec("UPDATE tasks SET acceptedAt='now'")
+  assert.throws(() => store.enqueue(5,'a','12345678','x',undefined,2), /验收/)
+  store.enqueue(5,'a','12345678','x')
+  assert.equal(store.next()?.repairTransferId,null)
+  db.close()
 })
 
 test('发布固定到所属工作与正式源码交付，拒绝冒用、错版、复核和重复提交', () => {

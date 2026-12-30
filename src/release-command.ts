@@ -10,6 +10,7 @@ export function isReleaseCommand(text: string) {
 }
 
 export function addressedRelease(text: string) {
-  const match = addressed.exec(text.trim())
-  return match && { taskId: Number(match[1]), prefix: match[2]?.toLowerCase() }
+  const parts = text.trim().split(/[，,]\s*冲突交给你处理[。！!]?$/)
+  const match = addressed.exec(parts[0])
+  return match && { taskId: Number(match[1]), prefix: match[2]?.toLowerCase(), ...(parts.length > 1 && { repair: true }) }
 }

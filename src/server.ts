@@ -134,7 +134,7 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
   const controller = new AbortController()
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
-  let status: Run['status']
+  let status: Run['status'] = 'failed'
   let error = null
   try {
     const { investigate } = await import('./pi.ts')
@@ -160,6 +160,14 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
             db.prepare('INSERT INTO revisions(runId,data) VALUES (?,?)').run(id, JSON.stringify(result))
             db.prepare('UPDATE runs SET revision=? WHERE id=?').run(result.files.length ? result.tree : null, id)
           })
+          if (status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment &&
+              db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
+            db.prepare("UPDATE runs SET lastActivity='正在独立验证冲突处理结果' WHERE id=?").run(id)
+            const { verifyRepair } = await import('./release-check.ts')
+            await verifyRepair(dir, cwd!, result, signal)
+            db.prepare("UPDATE runs SET output=output || ? WHERE id=?").run(
+              '\n\n工作台复验：合并标记、类型检查、构建、专项回归和浏览器检查通过。尚未上线。', id)
+          }
         } finally { await workspace.close() }
       }
     }
@@ -266,7 +274,21 @@ const mail = mountMail(app, db, dir, letter => {
     return true
   }
 })
-const releases = mountReleases(app, db, dir, transaction, () => !!(active.size || mail.active() || writes), maintenance, value => { paused = value })
+const releases = mountReleases(app, db, dir, transaction, () => !!(active.size || mail.active() || writes), maintenance, value => { paused = value }, scheduleRepair)
+
+function scheduleRepair(taskId: number, source: string, transferId: number, prior: Revision, paths: string[]) {
+  const task = openTask(taskId)
+  if (!canReview(db, taskId)) throw Error('工作状态已变化，请先处理进行中的工作或待答复问题。')
+  const transfer = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
+  if (!transfer?.agentId || transfer.id !== transferId) throw Error('负责人已变更，请重新确认。')
+  const agent = performer(db, teams.member(transfer.agentId), transfer.presetId)
+  const question = '处理上线合并冲突：' + JSON.stringify(paths) +
+    '。副本以发布时的当前项目为基线，已叠加本次交付。逐处核对三方标记：SWITCHBOARD_CURRENT 是当前项目，SWITCHBOARD_BASE 是共同起点，SWITCHBOARD_DELIVERY 是原交付。' +
+    '保留双方意图和未提交改动，不整文件选边。遇到需要产品取舍的冲突请用 ask_human 提问。处理后检查标记，运行类型检查、构建和相关回归，说明结果和风险。交回新版本，不得自行上线。'
+  const job = schedule({ task, source, transferId, prior, agent, question, requestId: crypto.randomUUID(),
+    consultants: [], collaborate: true })
+  return { name: agent.name, start: () => { void execute(job) } }
+}
 const practice = process.env.SWITCHBOARD_PRACTICE === '1' && process.env.SWITCHBOARD_LAB !== '1'
 if (practice) {
   const { mountPractice } = await import('./practice.ts')

@@ -17,8 +17,8 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
   const agent = { id: 1, name: '开发成员', role: '开发', provider: 'lab', model: 'mock' }
   const run = { id: 'chosen', taskId: 42, agentId: agent.id, executor: agent.name, startedAt: now, endedAt: now,
     access: 'develop', revision, status: 'succeeded', consultants: [], releasable: true, release: undefined as Release | undefined }
-  const task = { id: 42, goal: '核对交付版本', projectId: 1, creator: '我', owner: '我', ownerAgentId: null,
-    createdAt: now, priority: '普通', teamChanges: [], participantIds: [], reviews: [], consultations: [], board: [],
+  const task = { id: 42, goal: '核对交付版本', projectId: 1, creator: '我', owner: agent.name, ownerAgentId: agent.id,
+    createdAt: now, priority: '普通', teamChanges: [{ id: 9, kind: 'transfer', agentId: agent.id, name: agent.name, note: '', createdAt: now }], participantIds: [], reviews: [], consultations: [], board: [],
     runs: [{ ...run, id: 'latest', revision: 'c'.repeat(40), releasable: false }, run] }
   const desk = { tasks: [task], projects: [{ id: 1, name: '工作台', path: '/project' }], agents: [agent], lab: false }
   const posts: { path: string; body: Record<string, string> }[] = []
@@ -113,9 +113,14 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
   assert.deepEqual(posts[2], { path: posts[0].path, body: { runId: run.id, revision, requestId: posts[2].body.requestId } })
   await update('rolled_back', '已恢复原服务')
   await button('重试上线此版本').click()
+  const repair = dialog.getByRole('checkbox', { name: /遇到文本冲突，交给开发成员处理/ })
+  assert.equal(await repair.isChecked(), false)
+  await repair.check()
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
   await button('确认上线').click()
   await status.getByText('已提交上线请求').waitFor()
   assert.notEqual(posts[3].body.requestId, posts[2].body.requestId)
+  assert.equal(Number(posts[3].body.repairTransferId), 9)
   await update('switching', '正在切换服务')
   offline = true
   await page.getByText(/工作区未同步/).waitFor()

@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { openWorkspace } from './development.ts'
+import { openWorkspace, type Workspace } from './development.ts'
+import type { Revision } from './model.ts'
 
 // Executed only in the disconnected developer environment, against an empty
 // data directory. The proxy reproduces the public path, not production auth.
@@ -36,6 +37,24 @@ try {
 } finally { await browser.close(); proxy.close(); child.disconnect() }
 `
 
+async function validate(box: Workspace, signal?: AbortSignal) {
+  const checks = 'npm run check && npm run build && node --test test/mindmap.test.ts test/release.test.ts'
+  const result = await box.command(`${checks} && node --input-type=module <<'SMOKE'\n${smoke}\nSMOKE`, signal, 300, bytes => process.stdout.write(bytes))
+  if (result.code) throw Error('隔离类型检查、构建、回归或浏览器验证失败。')
+}
+
+// Re-open the immutable result: neither temporary test outputs nor a dirty
+// workspace may stand in for what the user will actually be asked to publish.
+export async function verifyRepair(dir: string, project: string, revision: Revision, signal: AbortSignal) {
+  const box = await openWorkspace(dir, crypto.randomUUID(), project, revision)
+  try {
+    const markers = await box.command("grep -rlIE '^([<]{7} SWITCHBOARD_CURRENT|[|]{7} SWITCHBOARD_BASE|[>]{7} SWITCHBOARD_DELIVERY)' -- .", signal)
+    if (markers.code === 0) throw Error('仍有未解决的合并标记：' + markers.text.trim())
+    if (markers.code !== 1) throw Error('未能核对合并标记')
+    await validate(box, signal)
+  } finally { await box.close() }
+}
+
 export async function checkStage(stage: string, work: string) {
   // The serving process uses the installed dependencies. Never run a new
   // package lifecycle script on the host or start with a stale dependency set.
@@ -45,9 +64,7 @@ export async function checkStage(stage: string, work: string) {
   await promisify(execFile)('git', ['init','-q'], { cwd: stage, windowsHide: true })
   const box = await openWorkspace(join(work, 'validation'), crypto.randomUUID(), stage)
   try {
-    const checks = 'npm run check && npm run build && node --test test/mindmap.test.ts test/release.test.ts'
-    const result = await box.command(`${checks} && node --input-type=module <<'SMOKE'\n${smoke}\nSMOKE`, undefined, 300, bytes => process.stdout.write(bytes))
-    if (result.code) throw Error('隔离类型检查、构建、回归或浏览器验证失败，请查看发布日志。')
+    await validate(box)
     const list = await box.command('find dist -type f -print0')
     if (list.code) throw Error('未找到构建结果')
     const files = list.text.split('\0').filter(Boolean)

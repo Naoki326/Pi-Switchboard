@@ -277,7 +277,7 @@ function Activation({ model, prior, lab }: { model: Model; prior: boolean; lab: 
 }
 
 function ReleaseHint({ command }: { command: NonNullable<ReturnType<typeof addressedRelease>> }) {
-  return <small className="mail-cost"><strong>唤醒即授权上线工作 #{command.taskId} {command.prefix ? `版本 ${command.prefix}` : '的最新可发布交付'}。</strong>不调用模型。进度和结果会写入该工作。</small>
+  return <small className="mail-cost"><strong>唤醒即授权上线工作 #{command.taskId} {command.prefix ? `版本 ${command.prefix}` : '的最新可发布交付'}。</strong>{command.repair ? '如有文本冲突，将调用负责人模型处理，可能产生费用。新交付需另行确认上线。' : '不调用模型。'}进度和结果会写入该工作。</small>
 }
 
 function Composer({

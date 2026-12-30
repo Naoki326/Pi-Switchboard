@@ -3,6 +3,21 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Revision } from './model.ts'
+import type { MergeDraft } from './development.ts'
+
+export class MergeConflict extends Error {
+  draft: MergeDraft
+  paths: string[]
+  constructor(paths: string[], draft: MergeDraft) {
+    super('合并冲突：' + paths.join('、'))
+    this.paths = paths
+    this.draft = draft
+  }
+}
+
+export function unresolved(data: Buffer) {
+  return !data.includes(0) && /^(?:<{7} SWITCHBOARD_CURRENT|\|{7} SWITCHBOARD_BASE|>{7} SWITCHBOARD_DELIVERY)\r?$/m.test(data.toString())
+}
 
 type File = { data: Buffer; mode: number }
 type Source = Map<string, File>
@@ -78,7 +93,11 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
       '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + env.GIT_INDEX_FILE, ...args]
     return new Promise<Buffer>((ok, fail) => {
       const child = execFile('git', command, { cwd: dir, env, encoding: 'buffer', maxBuffer: Infinity }, (error, stdout) => {
-        if (error && !(args[0] === 'check-ignore' && error.code === 1)) fail(error)
+        if (error && !(args[0] === 'check-ignore' && error.code === 1)) {
+          if (args[0] === 'merge-file' && typeof error.code === 'number' && error.code > 0 && error.code <= 127) {
+            fail(Object.assign(error, { markers: stdout }))
+          } else fail(error)
+        }
         else ok(stdout)
       })
       child.stdin!.on('error', fail).end(input)
@@ -144,6 +163,7 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
     }
   }
 
+  const conflicts: string[] = []
   async function mergeText(name: string, ours: Buffer, base: Buffer, theirs: Buffer) {
     const inputs = [ours, base, theirs]
     if (inputs.some(data => data.includes(0))) throw Error(`二进制文件冲突：${name}`)
@@ -154,11 +174,13 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
         fs.writeFileSync(path, data)
         return path
       })
-      return await git(['merge-file', '-p', ...files])
+      return await git(['merge-file', '-p', '--diff3', '-L', 'SWITCHBOARD_CURRENT', '-L', 'SWITCHBOARD_BASE',
+        '-L', 'SWITCHBOARD_DELIVERY', ...files])
     } catch (cause) {
-      const code = (cause as NodeJS.ErrnoException).code
-      if (typeof code !== 'number' || code < 1 || code > 127) throw cause
-      throw Error(`合并冲突：${name}`, { cause })
+      const markers = (cause as { markers?: Buffer }).markers
+      if (!markers || !unresolved(markers)) throw cause
+      conflicts.push(name)
+      return markers
     } finally {
       fs.rmSync(temp, { recursive: true })
     }
@@ -179,6 +201,7 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
   for (const { name, oldId, newId, oldMode, newMode } of delta) {
     const base = blobs.get(oldId)
     const theirs = blobs.get(newId)
+    if (theirs && unresolved(theirs)) throw Error('仍有未解决的合并标记：' + name)
     const before = original.get(name)
     if (!before && read(project, name)) throw Error(`发布路径冲突：${name}`)
     let after: File | undefined
@@ -194,7 +217,9 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
       if (!before) {
         if (base) throw Error(`删除冲突：${name}`)
       } else {
-        if (!resolved && !base && !before.data.equals(theirs)) throw Error(`新增冲突：${name}`)
+        if (!resolved && !base && !before.data.equals(theirs)) {
+          data = await mergeText(name, before.data, Buffer.alloc(0), theirs)
+        }
         if (!resolved && base && !before.data.equals(base) && !before.data.equals(theirs)) {
           data = base.equals(theirs) ? before.data : await mergeText(name, before.data, base, theirs)
         }
@@ -207,6 +232,8 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
     if (after) merged.set(name, after)
     else merged.delete(name)
   }
+  // Never expose apply() or write a publishable stage for a conflicted tree.
+  if (conflicts.length) throw new MergeConflict(conflicts, { original, changes })
   directory(stage)
   if (fs.readdirSync(stage).length) throw Error('发布暂存目录必须为空')
   for (const [name, file] of merged) {

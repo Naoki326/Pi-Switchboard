@@ -68,6 +68,23 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt.includes('隔离演练：交付与当前项目同段冲突')) {
+    const path = 'conflict.txt'
+    if (!prompt.includes('处理上线合并冲突：')) {
+      if (!result) return invoke('write', { path, content: 'delivery\n' })
+      return stop('提交演练版本')
+    }
+    if (!result) return invoke('read', { path })
+    if (lastTool === 'read') {
+      const value = text(result?.content)
+      if (!['SWITCHBOARD_CURRENT', 'current', 'SWITCHBOARD_BASE', 'initial', 'SWITCHBOARD_DELIVERY', 'delivery'].every(s => value.includes(s))) {
+        return stop('缺少三方内容')
+      }
+      if (!prompt.includes('本次继续依据：')) return invoke('ask_human', { question: '是否同时保留两项？' })
+      return invoke('write', { path, content: 'current + delivery\n' })
+    }
+    return stop('已处理文本冲突')
+  }
   if (prompt.includes('验证协作预设')) {
     if (prompt.includes('按计划继续：')) return stop('预设分工完成')
     if (!available.has('dispatch_team')) return stop('成员回报')

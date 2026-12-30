@@ -51,6 +51,7 @@ async function sourceFiles(project: string, dir: string) {
 
 const importFiles = `
   for (const [name, data, mode] of JSON.parse(require('fs').readFileSync(0))) {
+    if (data === null) { require('fs').unlinkSync(name); continue }
     require('fs').mkdirSync(require('path').dirname(name), {recursive:true})
     require('fs').writeFileSync(name, Buffer.from(data,'base64'), {mode})
   }`
@@ -61,10 +62,17 @@ const shell = `
 
 export type Workspace = Awaited<ReturnType<typeof openWorkspace>>
 
-export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision) {
+// A conflict workspace starts from the exact local bytes observed by the
+// merger, not a later checkout. Overlay only after recording that baseline.
+type DraftFile = { data: Buffer; mode: number }
+export type MergeDraft = { original: Map<string, DraftFile>; changes: { name: string; after?: DraftFile }[] }
+
+export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft) {
   const root = prior?.root ?? id
   const store = join(dir, 'development', root)
-  const input = prior ? undefined : await sourceFiles(project, dir)
+  const input = prior ? undefined : draft
+    ? JSON.stringify([...draft.original].map(([name, file]) => [name, file.data.toString('base64'), file.mode]))
+    : await sourceFiles(project, dir)
   await mkdir(store, { recursive: true })
   const linux = await linuxRuntime(store)
   const { history } = linux
@@ -109,6 +117,10 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
       await git('init', '-q')
       base = await tree(true)
       await git('update-ref', 'refs/snapshots/base', base)
+      if (draft) {
+        const overlay = draft.changes.map(({ name, after }) => [name, after?.data.toString('base64'), after?.mode])
+        await run([...work, '--', node, '-e', importFiles], JSON.stringify(overlay))
+      }
     }
     const hash = await run([...work, '--', node, '-e', `const fs = require('fs'); if (fs.existsSync('package-lock.json')) process.stdout.write(require('crypto').createHash('sha256').update(fs.readFileSync('package-lock.json')).digest('hex'))`])
     if (hash) tools.push('--ro-bind-try', runtime + '/deps/' + hash + '/node_modules', '/node_modules')

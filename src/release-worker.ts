@@ -4,7 +4,8 @@ import { cp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promise
 import { request } from 'node:https'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { prepareMerge } from './release-merge.ts'
+import { MergeConflict, prepareMerge } from './release-merge.ts'
+import { openWorkspace } from './development.ts'
 import { checkStage } from './release-check.ts'
 import type { Outcome, ReleaseJob } from './releases.ts'
 
@@ -110,7 +111,20 @@ async function publish(job: ReleaseJob) {
   const backup = resolve('.scratch/backups', 'release-' + job.id)
   const snapshot = join(backup,'.switchboard')
   await mkdir(stage)
-  const merge = await prepareMerge(project, dir, job.revision, stage)
+  const merge = await prepareMerge(project, dir, job.revision, stage).catch(async error => {
+    if (!(error instanceof MergeConflict)) throw error
+    if (!job.repair) {
+      process.send!({ conflict: error.paths })
+      return
+    }
+    // A fresh history root keeps the original delivery and its base immutable.
+    const box = await openWorkspace(dir, job.id, project, undefined, error.draft)
+    try {
+      const prior = await box.snapshot()
+      process.send!({ conflict: error.paths, prior })
+    } finally { await box.close() }
+  })
+  if (!merge) return
   await checkStage(stage,work)
   if (job.port === 4317) await checkGateway()
   const disconnected = once(process, 'disconnect')
