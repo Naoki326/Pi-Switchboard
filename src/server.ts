@@ -20,6 +20,7 @@ import { controlHost } from './control-host.ts'
 import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard, sharedContext } from './board.ts'
 import { mountReleases, type Outcome } from './releases.ts'
+import { releaseOrigin } from './release-origin.ts'
 import { mountReportImages } from './report-image.ts'
 import { answerProject, attachDevelopment, developmentProject, environmentBlock, noRestart, remainingQuestion, repairPlan, type Repair } from './environment.ts'
 import { independentChoice, otherProject } from './workbench-project.ts'
@@ -130,9 +131,10 @@ interface Job {
   review?: string
   access: Run['access']
   prior?: Revision
+  relocateFrom?: string
 }
 
-async function execute({ id, prompt, agent, cwd, team, review, assignment, access, prior }: Job, parent?: AbortSignal) {
+async function execute({ id, prompt, agent, cwd, team, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
   const controller = new AbortController()
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
@@ -144,6 +146,14 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
     let workspace: Workspace | undefined
     if (access) {
       db.prepare("UPDATE runs SET lastActivity='准备独立工作区' WHERE id=?").run(id)
+      // Do not write new snapshots under a history root owned by the old path.
+      // Copy only the pinned Git tree and make this run its own history root.
+      if (relocateFrom) {
+        if (!prior) throw Error('原代码快照缺失，不能接续')
+        await forkHistory(dir, prior, relocateFrom, id)
+        prior = { root: id, base: prior.tree, tree: prior.tree, patch: '', files: [] }
+        prompt = '接续版本：' + prior.tree + '\n' + prompt
+      }
       workspace = await openWorkspace(dir, id, cwd!, prior)
       if (prior?.files.length) {
         const { truncateHead } = await import('@earendil-works/pi-coding-agent')
@@ -837,6 +847,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   // An opinion is a direct follow-up, not authorization for autonomous owner execution.
   const review = body.review
   let prior: Revision | undefined
+  let relocateFrom: string | undefined
   if (review !== undefined) {
     const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
     if (!review || !question || body.transferId != null || review.ownerChangeId !== (change?.id ?? null) ||
@@ -850,8 +861,12 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
       } catch {
         invalid('原代码树缺失或与交付不匹配，未启动补充', 409)
       }
-      if (!task.path || source.cwd !== task.path || !prior || (source.revision && prior.tree !== source.revision)) {
+      if (!task.path || !prior || (source.revision && prior.tree !== source.revision)) {
         invalid('无法确认原代码树，未启动补充', 409)
+      }
+      if (source.cwd !== task.path) {
+        if (releaseOrigin(db, taskId, body.sourceRunId!) !== 'verified') invalid('无法确认原代码树所属项目，未启动补充', 409)
+        relocateFrom = body.sourceRunId
       }
     }
   }
@@ -881,6 +896,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   const job = schedule({ task: project ? openTask(taskId) : task, agent, consultants, collaborate, question, requestId, prior,
     transferId: body.transferId, autonomous: body.transferId != null && body.autonomous !== false,
     source: question ? body.sourceRunId ?? null : null, instruction })
+  job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })
   return { id: job.id, created: true }
 }
@@ -933,6 +949,9 @@ app.post('/api/board/:id/answer', (req, res) => {
   res.json({ id: commit(after => answerQuestion(Number(req.params.id), req.body, after)) })
 })
 mountReportImages(app, db, dir)
+app.get('/api/tasks/:id/release-origin/:runId', (req, res) => {
+  res.json({ origin: releaseOrigin(db, Number(req.params.id), req.params.runId) })
+})
 app.get('/api/runs/:id/report', (req, res) => {
   const run = db.prepare('SELECT taskId, output, evidence, file, revision FROM runs WHERE id=?').get(req.params.id)
   if (!run) return res.sendStatus(404)

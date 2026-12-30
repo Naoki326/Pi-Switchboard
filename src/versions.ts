@@ -71,9 +71,9 @@ export function initialRevision(db: DatabaseSync, task: Record<string, unknown>)
 }
 
 // 仅从本地只读提取指定树及其对象，不检出文件、不复制配置、不共享对象目录。
-export async function forkHistory(dir: string, source: Revision, runId: string) {
+export async function forkHistory(dir: string, source: Revision, runId: string, root: string = crypto.randomUUID()) {
+  if (!uuid.test(root) || !uuid.test(runId)) throw Error('代码历史库标识无效')
   const origin = await historyPath(dir, source.root)
-  const root = crypto.randomUUID()
   const store = join(dir, 'development', root)
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)))
   Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '', GIT_ALLOW_PROTOCOL: 'file' })

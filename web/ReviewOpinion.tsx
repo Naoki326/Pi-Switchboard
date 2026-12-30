@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CheckCircle2 } from 'lucide-react'
 import type { Desk, RunSummary, Task } from '../src/model.ts'
 import { selected } from '../src/choices.ts'
@@ -46,6 +46,22 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const current = deliveries(task).find(r => r.id === run.id && r.revision === run.revision)
   const project = desk.projects.find(p => p.id === task.projectId)
   const needsProject = run.access || run.revision
+  // Only inspect a switch-time backup on demand. The POST repeats the check
+  // against live state; this result never travels back as a grant.
+  const inspectRelease = mode === 'modify' && current?.sourceProjectId === null && current.release?.status === 'succeeded' &&
+    current.release.revision === run.revision && project && scope.projectId === task.projectId
+  const [origin, setOrigin] = useState<string>()
+  useEffect(() => {
+    setOrigin(undefined)
+    if (!inspectRelease) return
+    let closed = false
+    api(`/tasks/${task.id}/release-origin/${run.id}`).then(
+      result => { if (!closed) setOrigin(result.origin) },
+      () => { if (!closed) setOrigin('unverified') },
+    )
+    return () => { closed = true }
+  }, [inspectRelease, task.id, run.id, current?.release?.id])
+  const verified = inspectRelease && origin === 'verified'
   const agent = desk.agents.find(a => a.id === assignment.agentId)
   const target = `${attempt(task, run.id)}成果 · ${run.executor}`
   const blocked = task.acceptedAt ? '工作已验收，不能再提交成果意见。'
@@ -61,8 +77,10 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const cannotModify = scope.ownerChangeId !== (transfer?.id ?? null) || scope.projectId !== task.projectId
     ? '负责人或项目已变更，请重新打开表单核对。'
     : needsProject && !project ? '此代码版本没有关联项目，无法从原代码树启动补充。'
-    : needsProject && current?.sourceProjectId == null ? '无法核实此版本的来源项目，请核对执行记录和项目登记。'
-    : needsProject && current?.sourceProjectId !== task.projectId ? `此版本来自其他项目（来源 #${current?.sourceProjectId}，当前 #${task.projectId}），不能在当前项目接续原代码。`
+    : inspectRelease && !origin ? '正在核对发布时的项目归属…'
+    : inspectRelease && !verified ? '历史目录未登记，发布备份也未能证实同一项目，不能接续原代码。'
+    : needsProject && !verified && current?.sourceProjectId == null ? '无法核实此版本的来源项目，请核对执行记录和项目登记。'
+    : needsProject && !verified && current?.sourceProjectId !== task.projectId ? `此版本来自其他项目（来源 #${current?.sourceProjectId}，当前 #${task.projectId}），不能在当前项目接续原代码。`
     : !agent ? assignment.agentId ? '该成员已不可用，请重新选择执行者。' : '请先选择执行者。'
     : assignment.presetId && assignment.presetId !== 'base' && !selected(agent, assignment.presetId) ? '请重新选择预设。' : ''
   const unavailable = blocked || (mode === 'modify' ? cannotModify : mode === 'reject' && !verifyReturn ? cannotReject : '')
@@ -126,6 +144,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
         </div>
         {mode === 'modify' && <>
           {project && <small>项目目录：{project.path}</small>}
+          {verified && <small>已核实发布时同属项目 #{task.projectId}，将从所选版本建立独立副本，保留原执行记录。</small>}
           <Assignment agents={desk.agents} lab={desk.lab} value={assignment} onChange={assign}
             project={!!task.projectId} revision={cannotModify ? undefined : run.revision ?? (task.startDetached ? undefined : task.startFrom?.tree)}/>
         </>}
