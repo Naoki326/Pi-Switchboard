@@ -91,6 +91,7 @@ export interface Task {
   startDetached?: boolean
   presetId?: string | null
   workflowStatus?: string | null
+  workflowRunId?: string | null
   ownerAgentId: number | null
   participantIds: number[]
   teamChanges: TeamChange[]
@@ -215,6 +216,6 @@ export interface RunSummary {
   sessionFrom?: string | null
   sessionMode?: 'resume' | 'fork' | 'separate' | 'rebuild' | null
   recovery?: string | null
-  deliveryState?: 'unsent' | 'unknown' | 'received' | null
+  promptDeliveryState?: 'unsent' | 'unknown' | 'received' | null
   retryOf?: string | null
 }

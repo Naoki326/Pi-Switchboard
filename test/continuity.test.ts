@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
 
@@ -156,8 +156,7 @@ test('重启逐项核实同步点：同编号决定被修订、实际历史缺�
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   db.prepare('UPDATE board SET text=? WHERE requestId=?').run('新决定', '旧决定')
   db.close()
-  const folder = join(app.dir, 'sessions')
-  const file = join(folder, readdirSync(folder).find(f => f.endsWith(`${a.sessionId}.jsonl`))!)
+  const file = sessionFile(app.dir, a.sessionId!)
   writeFileSync(file, readFileSync(file, 'utf8').replace('缺失标记', '未保存'))
   const next = await launch(app.dir)
   t.after(next.close)
@@ -177,8 +176,7 @@ test('登记的结束位置与原消息断开时，不能当作已恢复或向�
   const a = await deliver(app)
   await deliver(app)
   await app.close()
-  const folder = join(app.dir, 'sessions')
-  const file = join(folder, readdirSync(folder).find(f => f.endsWith(`${a.sessionId}.jsonl`))!)
+  const file = sessionFile(app.dir, a.sessionId!)
   const lines = readFileSync(file, 'utf8').trim().split('\n')
   writeFileSync(file, lines.filter(line => JSON.parse(line).message?.role !== 'user').join('\n') + '\n')
   const next = await launch(app.dir)

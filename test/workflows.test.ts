@@ -83,6 +83,29 @@ test('事件只启动一次工作流，拒绝不唤醒，停用后保留事件�
   assert.deepEqual(calls(app.dir), [])
 })
 
+test('工作流在派发前找不到预设，补回后可重试，不虚构原尝试', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const profile = '/agents/1/profile'
+  const original = await app.request(profile)
+  const preset = { id: 'organize', name: '整理', description: '', options: {} }
+  const saved = await app.request(profile, { ...original, presets: [preset] })
+  const flow = await app.request('/workflows', { ...config, steps: [{ ...config.steps[2], presetId: preset.id }] })
+  const removed = await app.request(profile, { ...saved, presets: [] })
+  const { taskId } = await app.request(`/workflows/${flow.id}/start`, { requestId: 'test', revision: flow.revision })
+  const failed = await until(app, taskId, 'failed')
+  assert.equal(failed.runId, undefined)
+  assert.deepEqual((await app.request('/tasks'))[0].runs, [])
+  await app.request(profile, { ...removed, presets: [preset] })
+  await app.request(`/workflows/tasks/${taskId}`, { revision: failed.revision, action: 'retry' })
+  const done = await until(app, taskId, 'completed')
+  const { runs } = (await app.request('/tasks'))[0]
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].id, done.previous)
+  assert.equal(runs[0].retryOf, null)
+})
+
 test('成员失败停在当前步骤，修复后手动重试，不重复之前的交付；临时提问按黑板答复继续', async t => {
   const app = await launch()
   t.after(app.close)

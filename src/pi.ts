@@ -1,8 +1,8 @@
 import { isContextOverflow } from '@earendil-works/pi-ai'
 import { extname } from 'node:path'
 import { actionJournal } from './run-actions.ts'
-import { openRunSession, receivedAttempt } from './run-session.ts'
-import { runContext, workReader, type WorkContext } from './run-context.ts'
+import { openRunSession } from './run-session.ts'
+import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
 import { projectImageTool } from './image-gen.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -103,7 +103,7 @@ export async function investigate({ db, dir, id, prompt, work, agent, cwd: proje
     const model = modelRuntime.getModel(agent.provider, agent.model)
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
     const preferences = sessionPreferences(dir, agent.choice?.options)
-    const collaboration = team && coordination(db, id, agent, project, signal, team)
+    const collaboration = team && coordination(db, id, agent, project, signal, team, journal)
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}${mcp.instructions}`
     const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
     const options = await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, workReader(db, id, work), ...collaboration?.tools ?? []], journal.observe(checkpoint))
@@ -130,7 +130,7 @@ export async function investigate({ db, dir, id, prompt, work, agent, cwd: proje
       // Pi persists after message_end callbacks. Check the actual user entry
       // on the following event, not the previous turn's user message.
       if (!acknowledged && event.type === 'message_start' && event.message.role === 'assistant' && receivedAttempt(manager.getBranch(), id)) {
-        db.prepare("UPDATE runs SET deliveryState='received' WHERE id=?").run(id)
+        db.prepare("UPDATE runs SET promptDeliveryState='received' WHERE id=?").run(id)
         acknowledged = true
       }
       if (event.type === 'agent_start' && signal.aborted) abort()
@@ -184,14 +184,15 @@ export async function investigate({ db, dir, id, prompt, work, agent, cwd: proje
       db.prepare('UPDATE runs SET sessionMode=? WHERE id=?').run(mode, id)
       const context = runContext(manager, work, prompt)
       manager.appendCustomEntry('switchboard.attempt', { id, ...context.receipt })
-      db.prepare("UPDATE runs SET deliveryState='unknown' WHERE id=?").run(id)
+      db.prepare("UPDATE runs SET promptDeliveryState='unknown' WHERE id=?").run(id)
       await session.prompt(context.prompt, { expandPromptTemplates: false })
       if (receivedAttempt(manager.getBranch(), id)) {
-        db.prepare("UPDATE runs SET deliveryState='received', sessionLeaf=? WHERE id=?").run(manager.getLeafId(), id)
+        db.prepare("UPDATE runs SET promptDeliveryState='received', sessionLeaf=? WHERE id=?").run(manager.getLeafId(), id)
       }
       if (signal.aborted || reason === 'aborted') return 'stopped'
       if (reason !== 'stop' && overflow) db.prepare('UPDATE runs SET contextLost=1 WHERE id=?').run(id)
       if (reason !== 'stop') throw Error([error || '会话未正常结束', compressionError].filter(Boolean).join('\n'))
+      await journal.reconcile(mcp.lookup, true)
       context.confirm()
       const leaf = manager.appendCustomEntry('switchboard.run', id)
       db.prepare('UPDATE runs SET sessionLeaf=? WHERE id=?').run(leaf, id)

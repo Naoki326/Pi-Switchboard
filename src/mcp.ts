@@ -75,7 +75,7 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
             await approve({ id: crypto.randomUUID(), source, mailId, topicId: mail?.topicId, server: name, tool, description, args }, signal)
           }
           if (existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).switchboardEnabled === false) throw Error('工作台 MCP 已停用')
-        }))
+        }, journal))
       }
       const available = await client.listTools({ signal: active })
       const allowAll = mail?.allowAll?.()
@@ -123,11 +123,11 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         const selected = found.tools.find(t => t.name === tool)
         if (!selected) throw Error('该服务没有这个工具')
         const operationId = typeof args.operationId === 'string' && args.operationId || undefined
-        const key = fingerprint([server, tool, operationId ?? args])
+        const key = fingerprint([server, tool, server === controlName ? args : operationId ?? args])
         journal?.check(key)
         if (server !== controlName && selected.approval) await approve({ id: crypto.randomUUID(), source, mailId: mail?.mailId, topicId: mail?.topicId, server, tool, args }, active)
         active.throwIfAborted()
-        const finish = selected.approval && journal?.begin(`${server} / ${tool}`, key, {
+        const finish = server !== controlName && selected.approval && journal?.begin(`${server} / ${tool}`, key, {
           server, tool, operationId, connection: fingerprint(config[server] ?? null),
         })
         const response = await found.client.callTool(tool, args, { signal: active })

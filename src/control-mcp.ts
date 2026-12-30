@@ -1,6 +1,7 @@
 import { isJsonRpcRequest, LATEST_PROTOCOL_VERSION, type JsonRpcRequest } from '@earendil-works/pi-mcp'
 import { createInMemoryTransportPair } from '@earendil-works/pi-mcp/testing'
 import { Value } from 'typebox/value'
+import { fingerprint, type ActionJournal } from './run-actions.ts'
 import { commands, executionScope, type ControlSession } from './management.ts'
 
 export const controlName = 'pi-switchboard'
@@ -9,7 +10,7 @@ export const readOnlyCommands = commands.filter(t => t.readOnly).map(t => t.name
 // Each Pi session owns a separate pair. The model never supplies its principal,
 // a control URL, an approval grant, or a workspace path. Discovery gets no host.
 type Permission = (name: string, description: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<void>
-export async function controlTransport(session?: ControlSession, permit?: Permission) {
+export async function controlTransport(session?: ControlSession, permit?: Permission, journal?: ActionJournal) {
   const { client, server } = createInMemoryTransportPair()
   const tools = commands.filter(t => !session || !t.chatOnly || (session.kind === 'chat' &&
     (t.name !== 'task_repair_environment' || session.repairPlan)))
@@ -51,7 +52,12 @@ export async function controlTransport(session?: ControlSession, permit?: Permis
         await permit(tool.name, tool.description, preview, signal)
       }
       signal.throwIfAborted()
+      // Validation and permission refusal cannot have changed the workbench.
+      const finish = !tool.readOnly && journal?.begin(`${controlName} / ${tool.name}`, fingerprint([controlName, tool.name, args]), {
+        server: controlName, tool: tool.name, connection: fingerprint(null),
+      })
       const result = await tool.run({ ...session, signal, expectedProjectId }, args)
+      if (finish) finish()
       return { content: body(JSON.stringify(result)) }
     } catch (e) {
       return { isError: true, content: body(e instanceof Error ? e.message : '工作台操作失败') }

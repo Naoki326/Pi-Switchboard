@@ -367,19 +367,20 @@ export function Board({
               {run.retryOf && <a href={taskLink(task, run.retryOf)}>接续{attempt(task, run.retryOf)}执行</a>}
               {continued && <a href={taskLink(task, continued.id)}>查看后续尝试：{attempt(task, continued.id)}执行</a>}
               {run.recovery && <p className="notice">{run.recovery}</p>}
-              {run.status === 'running' && run.deliveryState && <p>{run.deliveryState === 'unsent' ? '准备中，尚未投递要求' : run.deliveryState === 'unknown' ? '已开始投递，等待接收记录' : '要求已接收，正在执行'}</p>}
+              {run.status === 'running' && run.promptDeliveryState && <p>{run.promptDeliveryState === 'unsent' ? '准备中，尚未投递要求' : run.promptDeliveryState === 'unknown' ? '已开始投递，等待接收记录' : '要求已接收，正在执行'}</p>}
               {!delivery && connections}
               {!delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
               {run.error && <div role="alert">{run.error}</div>}
               {run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
               {incomplete && <div className="notice">
-                <p>{run.deliveryState === 'unsent' ? '本次要求未送达。请排除故障后继续。'
-                  : run.deliveryState === 'received' ? '要求已接收。继续前将核对已有结果，不重复投递原要求。'
+                <p>{run.promptDeliveryState === 'unsent' ? '本次要求未送达。请排除故障后继续。'
+                  : run.promptDeliveryState === 'received' ? '要求已接收。继续前将核对已有结果，不重复投递原要求。'
                   : '送达状态未知。请核对原会话和工具记录，不能直接重发。'}</p>
                 {run.lastActivity && <p>最后活动：{run.lastActivity}（不代表完成）</p>}
                 {run.access && <p>{run.revision ? `阶段快照：${run.revision.slice(0, 12)}，不是交付。` : '没有已确认的代码变更，请核对原版快照。'}</p>}
-                {canAct && !continued && !scopeChanged && run.cycle === task.cycle && !run.agentDeleted &&
-                  (run.deliveryState === 'unsent' || run.deliveryState === 'received') &&
+                {task.workflowRunId === run.id && <p>请在工作流中重试当前步骤。</p>}
+                {canAct && task.workflowRunId !== run.id && !continued && !scopeChanged && run.cycle === task.cycle && !run.agentDeleted &&
+                  (run.promptDeliveryState === 'unsent' || run.promptDeliveryState === 'received') &&
                   <button disabled={busy} onClick={() => void send(`/runs/${run.id}/retry`, { requestId: `continue:${run.id}` },
                     result => { location.hash = taskLink(task, result.id) })}>核对并继续</button>}
               </div>}

@@ -17,7 +17,7 @@ export type Instance = {
 }
 export type WorkflowView = { definitions: Workflow[]; instances: Instance[] }
 
-type DispatchStep = (taskId: number, agentId: number, text: string, previous: string | null, scope: string | null, presetId?: string) => { id: string; start: () => void }
+type DispatchStep = (taskId: number, agentId: number, text: string, previous: string | null, scope: string | null, presetId?: string, retryOf?: string) => { id: string; start: () => void }
 const now = () => new Date().toISOString()
 
 function note(item: Instance, message: string, runId?: string) {
@@ -133,8 +133,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       note(item, '人工通过')
       advance(item, current.next)
     } else if (action === 'retry' && item.status === 'failed') {
-      note(item, '人工重试')
-      delete item.runId
+      note(item, '人工重试', item.runId)
       item.status = 'ready'
     } else if ((action === 'reject' && item.status === 'approval') ||
       (action === 'stop' && item.status !== 'completed' && item.status !== 'stopped')) {
@@ -157,7 +156,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       item.status = 'approval'
       note(item, '等待确认 · ' + current.text)
     } else if (item.status === 'ready') {
-      const job = dispatch(item.taskId, current.agentId, current.text, item.previous, item.scope, current.presetId)
+      const job = dispatch(item.taskId, current.agentId, current.text, item.previous, item.scope, current.presetId, item.runId)
       item.runId = job.id
       item.status = 'running'
       note(item, '已委派 · ' + current.text, job.id)
@@ -197,7 +196,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
   }
   setInterval(tick, 500).unref()
   return {
-    get, list,
+    get, list, instance,
     trigger(id: number, taskId: number, input: object, origin: string) {
       const flow = get(id)
       if (!flow.enabled) return false

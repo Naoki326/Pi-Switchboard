@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { CURRENT_SESSION_VERSION, SessionManager, type SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { Run } from './model.ts'
-import { messageText } from './run-context.ts'
+import { receivedAttempt } from './run-context.ts'
 
 // Pi skips malformed lines, migrates old files in place and follows parentId
 // without a cycle guard. Validate the append-only log before opening it.
@@ -38,23 +37,12 @@ function readSession(file: string, id: unknown, cwd: string): string | SessionEn
   } catch { return '原会话 JSONL 损坏' }
 }
 
-// The marker precedes prompt(), which may itself compact or invoke extensions.
-// A previous user message, or even the marker alone, is not a delivery receipt.
-export function receivedAttempt(entries: SessionEntry[], id: string) {
-  const index = entries.findLastIndex(e => e.type === 'custom' && e.customType === 'switchboard.attempt')
-  const marker = entries[index]
-  if (marker?.type !== 'custom') return false
-  const receipt = marker.data as { id: string; hash: string }
-  const user = entries.slice(index + 1).find(e => e.type === 'message' && e.message.role === 'user')
-  return receipt?.id === id && !!user && createHash('sha256').update(messageText(user) ?? '').digest('hex') === receipt.hash
-}
-
 const transient = (error: unknown) => ['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'ETIMEDOUT', 'EACCES', 'EPERM']
   .includes(String((error as NodeJS.ErrnoException).code))
 const lastDelay = 1600
 
 export function reconcileMessages(db: DatabaseSync, dir: string) {
-  for (const row of db.prepare(`SELECT id,file,cwd,sessionId FROM runs WHERE deliveryState IN ('unknown','received')
+  for (const row of db.prepare(`SELECT id,file,cwd,sessionId FROM runs WHERE promptDeliveryState IN ('unknown','received')
     AND sessionLeaf IS NULL AND status IN ('interrupted','failed')`).all()) {
     // Only re-read the receipt. No model, tool or business dispatch in a timer.
     function probe(wait: number) {
@@ -65,7 +53,7 @@ export function reconcileMessages(db: DatabaseSync, dir: string) {
         return
       }
       if (typeof entries === 'string' || !receivedAttempt(entries, String(row.id))) return
-      db.prepare("UPDATE runs SET deliveryState='received', sessionLeaf=? WHERE id=?").run(entries.at(-1)!.id, row.id)
+      db.prepare("UPDATE runs SET promptDeliveryState='received', sessionLeaf=? WHERE id=?").run(entries.at(-1)!.id, row.id)
     }
     probe(100)
   }
@@ -99,12 +87,19 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
       `${reason}。已按工作要求、黑板和所选成果重建，原私有过程无法恢复。请核对新结果。`, id)
     return reserve(SessionManager.create(cwd, folder), 'rebuild')
   }
-  const source = db.prepare(`SELECT r.sessionFrom, r.retryOf, s.status, s.contextLost, s.id, s.file, s.sessionId, s.sessionLeaf
+  const source = db.prepare(`SELECT r.sessionFrom, r.retryOf, s.status, s.contextLost, s.id, s.file, s.sessionId, s.sessionLeaf,
+      s.ownerChangeId IS r.ownerChangeId AS samePeriod, s.ownerChangeId, s.promptDeliveryState
     FROM runs r LEFT JOIN runs s ON s.id=r.sessionFrom AND s.taskId=r.taskId
-      AND s.agentId=r.agentId AND s.ownerChangeId IS r.ownerChangeId
+      AND s.agentId=r.agentId
       AND s.access IS r.access AND s.cwd IS r.cwd AND s.parentRunId IS NULL
     WHERE r.id=?`).get(id)!
   if (!source.id) return reserve(SessionManager.create(cwd, folder), source.sessionFrom ? 'separate' : null)
+  if (!source.samePeriod) {
+    if (source.ownerChangeId === null && (!source.promptDeliveryState || !source.sessionLeaf)) {
+      return rebuild('旧执行未记录可靠的负责人交接批次，无法核实历史会话位置')
+    }
+    return reserve(SessionManager.create(cwd, folder), 'separate')
+  }
   if (source.contextLost) return rebuild('原上下文溢出，无法靠压缩继续')
   const recovering = source.retryOf && source.status !== 'succeeded'
   if (!source.sessionLeaf && !recovering) return rebuild('旧执行未记录可靠会话位置')

@@ -227,6 +227,52 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!available.has('codemode')) return stop('没有脚本工具')
     return invoke('codemode', { code: `return [typeof process, typeof fetch, typeof models, await tools.demo({})]` })
   }
+  if (history.includes('并发同一操作')) {
+    if (!result) return invoke('mcp_list', { server: 'fixture' })
+    const input = { server: 'fixture', tool: 'publish', args: { operationId: 'parallel' } }
+    if (lastTool === 'mcp_list') return invoke('codemode', { code: `return await Promise.allSettled([1,2].map(() => tools.mcp_call(${JSON.stringify(input)})))` })
+    if (lastTool === 'codemode') return invoke('mcp_call', input)
+    return stop(text(result.content))
+  }
+  if (history.includes('同轮重复发布')) {
+    if (calls.length < 2) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'repeat', attempt: calls.length } })
+    return stop('声称已经发布')
+  }
+  if (history.includes('私信回执核对')) {
+    if (result) return stop('已安排')
+    if (prompt.includes('按计划继续')) return stop('核对完成')
+    if (owner) return invoke('dispatch_team', { requests: [{ agentId: 2, private: true, question: '私信回执核对：原信标记' }], nextStep: '收齐' })
+    if (prompt.includes('本次问题')) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'private-receipt' } })
+    return stop('独立调查')
+  }
+  if (history.includes('开发分工起点')) {
+    if (result) return stop(text(result.content))
+    if (!owner) return invoke('write', { path: 'start.txt', content: '成员版本' })
+    if (prompt.includes('按计划继续')) return invoke('read', { path: 'start.txt' })
+    return invoke('dispatch_team', { developerId: 2, requests: [{ agentId: 2, question: '开发' }], nextStep: '核实版本' })
+  }
+  if (history.includes('验证副本复验')) {
+    if (owner) {
+      if (!result) return invoke('request_review', { agentId: 2, question: '运行两次验证' })
+      return stop(text(result.content))
+    }
+    if (calls.length === 1) return invoke('write', { path: 'start.txt', content: '已变更' })
+    if (calls.length === 3) return stop(text(result?.content))
+    return invoke('bash', { command: 'head -1 start.txt' })
+  }
+  if (history.includes('复核外部回执')) {
+    if (result) return stop('声称已核实')
+    if (available.has('request_review')) return invoke('request_review', { agentId: 2, question: '核实' })
+    return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'review-61' } })
+  }
+  if (history.includes('分工回执核对')) {
+    if (owner && !history.includes('按计划继续')) {
+      if (!result) return invoke('dispatch_team', { requests: [{ agentId: 2, question: '发布' }], nextStep: '检查发布' })
+      return stop('已分工')
+    }
+    if (!result) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'round-61' } })
+    return stop(text(result.content))
+  }
   if (history.includes('核对发布回执')) {
     if (!result) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'release-61' } })
     return stop(text(result.content).includes('已核实') ? '未重复发布，整理完毕' : '无法核对')
@@ -268,6 +314,19 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('已核实')
   }
 
+  if (history.includes('工作目标：复验变更')) {
+    const path = 'probe.txt'
+    if (prompt.includes('接续执行')) {
+      if (!result) return invoke('write', { path, content: 'new' })
+      if (lastTool === 'bash') return stop(text(result.content))
+    } else {
+      if (!result) return invoke('edit', { path, edits: [{ oldText: 'old', newText: 'new' }] })
+      if (lastTool === 'edit') return invoke('consult', { agentId: 999, question: '检查验证' })
+      if (lastTool === 'consult') return invoke('write', { path, content: 'old' })
+      if (lastTool === 'bash') return stop('已验证初版')
+    }
+    return invoke('bash', { command: 'head -1 probe.txt' })
+  }
   if (history.includes('工作目标：接续阶段写入')) {
     if (!result && !prompt.includes('接续执行')) return invoke('read', { path: 'private.txt' })
     if (!result || calls.length === 1 && lastTool === 'read') return invoke('write', { path: 'version.txt', content: '阶段甲' })

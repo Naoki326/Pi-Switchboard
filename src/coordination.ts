@@ -6,6 +6,7 @@ import type { Workspace } from './development.ts'
 import type { mountMail } from './mail.ts'
 import { performer } from './profiles.ts'
 import type { Performer } from './choices.ts'
+import { fingerprint, type ActionJournal } from './run-actions.ts'
 import { boardResult } from './run-context.ts'
 
 export interface Collaboration {
@@ -17,7 +18,7 @@ export interface Collaboration {
   workspace?: Workspace
   mode: 'owner' | 'member' | 'direct'
   plan?: { nextStep: string; requests: { member: Performer; question: string; participate: boolean; private: boolean; develop: boolean }[] }
-  review?: (member: Performer, question: string, signal: AbortSignal) => Promise<{ output: string; runId: string }>
+  review?: (member: Performer, question: string, signal: AbortSignal, journal: ActionJournal) => Promise<{ output: string; boardId: number }>
 }
 
 export function post(db: DatabaseSync, runId: string, kind: 'note' | 'question', text: string) {
@@ -29,7 +30,7 @@ export function post(db: DatabaseSync, runId: string, kind: 'note' | 'question',
 const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: undefined })
 const nonempty = Type.String({ pattern: '\\S' })
 
-export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: string | null, signal: AbortSignal, team: Collaboration) {
+export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: string | null, signal: AbortSignal, team: Collaboration, journal: ActionJournal) {
   const { taskId, consultants, consult, board, questions } = team
   const presetId = Type.Optional(Type.String({ description: '指定对方的预设编号；省略使用成员默认，base 使用成员基础。' }))
   function recipient(agentId: number, preset?: string) {
@@ -57,7 +58,7 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
       parameters: Type.Object({ text: nonempty }),
       async execute(_, { text }) {
         signal.throwIfAborted()
-        const id = post(db, runId, 'note', text.trim())
+        const id = journal.dispatch('post_board', fingerprint(['post_board', text.trim()]), () => post(db, runId, 'note', text.trim()))
         return boardResult('已发布到本任务的黑板', board(taskId).filter(e => e.id === id))
       },
     }),
@@ -103,7 +104,7 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
     async execute(_, { agentId, presetId, question }) {
       const to = recipient(agentId, presetId)
       const prior = await team.workspace?.snapshot()
-      return result(await consult({ from, to, taskId, runId, cwd, prior, signal, question: question.trim() }))
+      return result(await consult({ from, to, taskId, runId, cwd, prior, signal, question: question.trim(), journal }))
     },
   }))
   const review = team.review
@@ -114,8 +115,8 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
     async execute(_, { agentId, presetId, question }) {
       const to = recipient(agentId, presetId)
       signal.throwIfAborted()
-      const { output, runId } = await review(to, question.trim(), signal)
-      return boardResult(output, board(taskId).filter(e => e.runId === runId && e.kind === 'note' && e.text === `复核「${question.trim()}」\n${output}`))
+      const { output, boardId } = await review(to, question.trim(), signal, journal)
+      return boardResult(output, board(taskId).filter(e => e.id === boardId))
     },
   }))
   return { instructions, tools }

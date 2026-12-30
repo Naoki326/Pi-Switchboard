@@ -56,10 +56,31 @@ export function workReader(db: DatabaseSync, id: string, work: WorkContext) {
   })
 }
 
-export function messageText(entry: SessionEntry) {
+function messageText(entry: SessionEntry) {
   if (entry.type !== 'message' || !('content' in entry.message)) return
   const content = entry.message.content
   return typeof content === 'string' ? content : content[0]?.type === 'text' ? content[0].text : undefined
+}
+
+// The marker precedes prompt(), which may compact or invoke extensions.
+// Only the first user message before the next marker can confirm this attempt.
+function matchAttempt(entries: SessionEntry[], index: number) {
+  const marker = entries[index]
+  if (marker?.type !== 'custom' || marker.customType !== 'switchboard.attempt') return
+  const receipt = marker.data as Receipt & { id: string }
+  for (let i = index + 1; i < entries.length; i++) {
+    const entry = entries[i]
+    if (entry.type === 'custom' && entry.customType === 'switchboard.attempt') return
+    if (entry.type === 'message' && entry.message.role === 'user') {
+      if (digest(messageText(entry) ?? '') === receipt.hash) return { receipt, messageId: entry.id }
+      return
+    }
+  }
+}
+
+export function receivedAttempt(entries: SessionEntry[], id: string) {
+  const last = entries.findLastIndex(e => e.type === 'custom' && e.customType === 'switchboard.attempt')
+  return matchAttempt(entries, last)?.receipt.id === id
 }
 
 // Use the raw path to the selected Run, not the compacted projection, file tail
@@ -67,13 +88,9 @@ export function messageText(entry: SessionEntry) {
 // newer version of the same question during the Run.
 function received(branch: SessionEntry[], current: Map<string, string>) {
   const prompts = new Map<string, Receipt>()
-  let pending: Receipt | undefined
-  for (const entry of branch) {
-    if (entry.type === 'custom' && entry.customType === 'switchboard.attempt') pending = entry.data as Receipt
-    if (pending && entry.type === 'message' && entry.message.role === 'user') {
-      if (digest(messageText(entry) ?? '') === pending.hash) prompts.set(entry.id, pending)
-      pending = undefined
-    }
+  for (const [index, entry] of branch.entries()) {
+    const attempt = matchAttempt(branch, index)
+    if (attempt) prompts.set(attempt.messageId, attempt.receipt)
     if (entry.type === 'custom' && entry.customType === 'switchboard.context') {
       const receipt = entry.data as Receipt & { messageId: string }
       prompts.set(receipt.messageId, receipt)
