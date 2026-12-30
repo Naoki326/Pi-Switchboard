@@ -37,7 +37,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
         run.release.git.message = '正在重试'
         return route.fulfill({ status: 202, json: { releaseId } })
       }
-      if (path !== 'api/tasks/42/release') return route.abort()
+      if (path !== 'api/tasks/42/release' && path !== 'api/tasks/42/rollback') return route.abort()
       if (reject) return route.fulfill({ status: 409, body: '暂时无法提交' })
       releaseId = 'release-' + posts.length
       return route.fulfill({ status: 202, json: { releaseId } })
@@ -94,7 +94,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await status.getByText('已提交上线请求').waitFor()
   assert.equal(posts.length, 2)
   assert.ok(posts[0].body.requestId)
-  assert.deepEqual(posts[0], { path: 'api/tasks/42/release', body: { runId: run.id, revision, requestId: posts[0].body.requestId } })
+  assert.deepEqual(posts[0], { path: 'api/tasks/42/release', body: { runId: run.id, revision, expectedId:null, requestId: posts[0].body.requestId } })
   assert.deepEqual(posts[0], posts[1])
   assert.equal(await button('上线此版本').count(), 0)
   await update('queued', '等待空闲')
@@ -121,7 +121,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await status.getByText('已提交上线请求').waitFor()
   assert.equal(posts.length, 3)
   assert.notEqual(posts[2].body.requestId, posts[1].body.requestId)
-  assert.deepEqual(posts[2], { path: posts[0].path, body: { runId: run.id, revision, requestId: posts[2].body.requestId } })
+  assert.deepEqual(posts[2], { path: posts[0].path, body: { runId: run.id, revision, expectedId:null, requestId: posts[2].body.requestId } })
   await update('rolled_back', '已恢复原服务')
   await button('重试上线此版本').click()
   const repair = dialog.getByRole('checkbox', { name: /遇到文本冲突，交给开发成员处理/ })
@@ -175,7 +175,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   assert.equal(await tag.inputValue(), '')
   await button('确认上线').click()
   await status.getByText('已提交上线请求').waitFor()
-  assert.deepEqual(posts[4].body, { runId: run.id, revision, requestId: posts[4].body.requestId })
+  assert.deepEqual(posts[4].body, { runId: run.id, revision, expectedId:null, requestId: posts[4].body.requestId })
   await update('failed', '验证未通过')
   await button('要求补充').click()
   await field.fill('上线')
@@ -186,7 +186,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await tag.fill('v1.2.3')
   await button('确认上线').click()
   await status.getByText('已提交上线请求').waitFor()
-  assert.deepEqual(posts[5], { path: posts[0].path, body: { runId: run.id, revision, requestId: posts[5].body.requestId, issue: 72, tag: 'v1.2.3' } })
+  assert.deepEqual(posts[5], { path: posts[0].path, body: { runId: run.id, revision, expectedId:null, requestId: posts[5].body.requestId, issue: 72, tag: 'v1.2.3' } })
   await update('succeeded', '正式入口已核验')
   const git = { ...gitTarget, commit: 'f'.repeat(40), base: 'b'.repeat(40), issue: 72, tag: 'v1.2.3' }
   async function gitUpdate(state: NonNullable<Release['git']>['state'], pushed: boolean, message: string) {
@@ -223,7 +223,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await t.test('桌面与手机从原交付链接选择具体上线记录，服务版本、Git 和候选不串版', async () => {
     const earlier = { version: '1'.repeat(64), releaseId: 'first', taskId: 42, switchedAt: '2026-02-01T01:00:00Z' }
     const live = { version: '2'.repeat(64), releaseId: 'other', taskId: 17, switchedAt: now }
-    const first = { ...run.release!, id: 'first', message: '首次交付已上线', service: earlier, relation: 'older',
+    const first = { ...run.release!, id: 'first', message: '首次交付已上线', service: earlier, relation: 'older', affectedTasks: [17],
       git: { ...run.release!.git!, commit: 'e'.repeat(40), state: 'failed', pushed: false, message: '未能推送首次提交' } }
     const legacy = { ...run.release!, id: 'legacy', git: undefined, message: '旧回执', relation: 'unknown' }
     const current = { ...run.release!, service: { ...live, releaseId, taskId: 42 }, relation: 'current' }
@@ -237,7 +237,22 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
       assert.ok(await status.getByText('历史旧版', { exact: true }).isVisible())
       assert.match(await status.innerText(),/工作 #17/)
       assert.match(await gitStatus.innerText(),/未能推送首次提交/)
-      assert.equal(await button('回退服务').count(),0)
+      await button('要求补充').click()
+      await field.fill('上线')
+      assert.ok(await button('确认上线').isEnabled())
+      assert.match(await dialog.innerText(),/合并到当前源码/)
+      assert.equal(await button('确认回退服务').count(),0)
+      await field.fill('')
+      await button('取消').click()
+      await button('回退服务').click()
+      for (const part of ['222222222222','111111111111','工作 #17','不推送']) assert.ok((await dialog.innerText()).includes(part),part)
+      assert.equal(await issue.count() + await tag.count(),0)
+      Object.assign(run,{ runningService: { ...live, releaseId:'changed' } })
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await dialog.getByText(/已变化/).waitFor()
+      assert.ok(await button('确认回退服务').isDisabled())
+      await button('取消').click()
+      Object.assign(run,{ runningService:live })
       assert.equal(await button('重新合并此交付').count(),0)
       await choices.selectOption('')
       assert.equal(await gitStatus.getByText(first.git.commit).count(),0)
@@ -248,11 +263,14 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
       await choices.selectOption('legacy')
       assert.ok(await status.getByText('版本关系待核实', { exact: true }).isVisible())
       assert.equal(await gitStatus.getByText(first.git.commit).count(),0)
+      assert.equal(await button('回退服务').count() + await button('重新合并此交付').count(),0)
       await choices.selectOption(releaseId)
+      assert.ok(await button('当前运行中').isDisabled())
       assert.ok(await status.getByText('当前运行中', { exact: true }).isVisible())
       assert.match(await gitStatus.innerText(),/已发布 GitHub Release/)
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
       assert.equal(posts.length,9)
+      await choices.selectOption('')
     }
     Object.assign(run,{ release: { ...current, relation: undefined, service: undefined }, releases: undefined, runningService: undefined })
   })
@@ -283,14 +301,31 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await issue.fill('93')
   await button('确认上线').click()
   await dialog.getByText(/暂时无法提交/).waitFor()
-  assert.deepEqual(posts[9].body, { runId: run.id, revision, requestId: posts[9].body.requestId, issue: 93 })
+  assert.deepEqual(posts[9].body, { runId: run.id, revision, expectedId:null, requestId: posts[9].body.requestId, issue: 93 })
   reject = false
   await issue.fill('')
   await tag.fill('v1.2.4')
   await button('确认上线').click()
   await status.getByText('已提交上线请求').waitFor()
   assert.equal(await gitStatus.getByText(git.commit).count(), 0)
-  assert.deepEqual(posts[10].body, { runId: run.id, revision, requestId: posts[10].body.requestId, tag: 'v1.2.4' })
+  assert.deepEqual(posts[10].body, { runId: run.id, revision, expectedId:null, requestId: posts[10].body.requestId, tag: 'v1.2.4' })
   assert.notEqual(posts[10].body.requestId, posts[9].body.requestId)
+  const old = { ...run.release!, id:'old', relation:'older', affectedTasks:[17], service:{ releaseId:'old', version:'1'.repeat(64), taskId:42, switchedAt:now } }
+  const runningService = { version:'2'.repeat(64), releaseId:'other', taskId:17, switchedAt:now }
+  for (const width of [1280,320]) {
+    Object.assign(run,{ release:old, releases:[old], runningService })
+    await page.setViewportSize({ width, height:800 })
+    await page.reload()
+    await button('回退服务').click()
+    await button('确认回退服务').click()
+    await status.getByText('已提交回退请求').waitFor()
+    const post = posts.at(-1)!
+    assert.deepEqual(post,{path:'api/tasks/42/rollback', body:{ runId:run.id, revision, requestId:post.body.requestId, expectedId:'other', rollbackId:'old' }})
+    const restored = { ...old, id:releaseId, rollbackId:'old', relation:'current', git:undefined, message:'运行内容核查通过' }
+    Object.assign(run,{ release:restored, releases:[restored,old], runningService:{...old.service,releaseId} })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await status.getByText('回退成功',{exact:true}).waitFor()
+    assert.doesNotMatch(await gitStatus.innerText(),/自动推送/)
+  }
   assert.deepEqual(errors, [])
 })

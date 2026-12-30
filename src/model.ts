@@ -176,7 +176,9 @@ export interface ServiceVersion {
 
 export interface Release {
   service?: ServiceVersion
-  relation?: 'current' | 'older' | 'unknown'
+  relation?: 'current' | 'older' | 'newer' | 'unknown'
+  affectedTasks?: number[]
+  rollbackId?: string
   git?: GitRelease
   id: string
   revision: string

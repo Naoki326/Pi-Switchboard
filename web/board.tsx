@@ -120,7 +120,11 @@ export function Board({
   const changedCode = scopeChanged && run.access
   const selected = selection && selection.runId === run?.id ? selection.id : undefined
   const viewing = run && selected !== undefined ? { ...run, release: run.releases?.find(item => item.id === selected) } : run
-  const canRelease = delivery && !releaseBlock(run, receipts[run.id]) && viewing?.release?.relation !== 'older'
+  const history = viewing?.release
+  const action = history?.relation === 'older' ? '回退服务' : history?.relation === 'current' ? '当前运行中'
+    : history?.relation || history?.rollbackId || (selected && !history) ? undefined
+    : history && history.status !== 'succeeded' ? '重试上线此版本' : run?.release ? '重新合并此交付' : '上线此版本'
+  const canRelease = delivery && action && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
   const focused = !!(delivery || live || questions.length || task.acceptedAt || task.canceledAt || phase === '需跟进')
   const startFrom = delivery && project && run.cwd === project.path && run.access === 'develop' && run.revision
@@ -393,8 +397,8 @@ export function Board({
                   <small className="flex">
                     {attempt(task, run.id)}成果 · {run.executor}
                   </small>
-                  {canRelease && <button className="release-action" onClick={() => show({ action: 'release', run })}>
-                    <Rocket />{run.release?.status === 'succeeded' ? '重新合并此交付' : run.release ? '重试上线此版本' : '上线此版本'}
+                  {canRelease && <button className="release-action" disabled={action === '当前运行中'} onClick={() => show({ action: 'release', run: viewing! })}>
+                    <Rocket />{action}
                   </button>}
                   {canReview && (changedCode
                     ? <button onClick={() => show({ action: 'start' })}>按当前范围委派</button>
@@ -638,7 +642,10 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
       r.id === run?.id && r.revision === run.revision && r.cycle === task.cycle && !r.rejectedAt))))
   const release = intent.action === 'release' || (more && isReleaseCommand(question)) ? intent.run : undefined
   const target = release && task.runs.find(r => r.id === release.id && r.revision === release.revision)
-  const blocked = target ? releaseBlock(target, receipt) : '此版本不可上线，请重新查看成果。'
+  const rollback = intent.action === 'release' && release?.release?.relation === 'older' ? release.release : undefined
+  const changed = release && target && (release.runningService?.releaseId !== target.runningService?.releaseId ||
+    (rollback && !target.releases?.some(r => r.id === rollback.id && r.relation === 'older' && r.service?.version === rollback.service?.version)))
+  const blocked = changed ? '运行版本或目标已变化，请返回核对最新比较。' : target ? releaseBlock(target, receipt) : '此版本不可上线，请重新查看成果。'
   const disabled = release ? !!blocked :
     unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
   const prior = more ? run : advance ? advanceFrom(task)
@@ -656,11 +663,12 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         const issue = fields.get('issue')
         const tag = fields.get('tag')
         request.current ||= crypto.randomUUID()
-        const { releaseId } = await api(`/tasks/${task.id}/release`, {
+        const { releaseId } = await api(`/tasks/${task.id}/${rollback ? 'rollback' : 'release'}`, {
           runId: release.id, revision: release.revision, requestId: request.current, repairTransferId,
+          expectedId: release.runningService?.releaseId ?? null, rollbackId: rollback?.id,
           ...(issue && { issue: Number(issue) }), ...(tag && { tag }),
         })
-        released(release.id, { releaseId, previous: target?.release?.id })
+        released(release.id, { releaseId, previous: target?.release?.id, rollback: !!rollback })
         if (more) ask('')
         void refresh()
       } else if (accept) {
@@ -681,12 +689,13 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
       close()
     } catch (e) {
       fail(String(e))
+      if (release) void refresh()
     } finally {
       setBusy(false)
     }
   }
   return (
-    <Modal title={release ? '上线此版本' : accept ? '验收任务' : more ? '要求补充' : advance ? '由负责人推进' : '安排工作'} close={busy ? () => {} : close}>
+    <Modal title={rollback ? '回退服务' : release ? '上线此版本' : accept ? '验收任务' : more ? '要求补充' : advance ? '由负责人推进' : '安排工作'} close={busy ? () => {} : close}>
       <form
         className="action"
         onChange={() => {
@@ -732,9 +741,9 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
               !release && run?.question && <p>继续补充：{run.question}</p>
             )}
             {release ? <>
-              <ReleaseNotice taskId={task.id} run={target ?? release} blocked={blocked} />
-              {!blocked && target?.gitTarget && <GitOptions target={target.gitTarget} busy={busy} />}
-              {!blocked && repairOwner && <label className="repair-choice">
+              <ReleaseNotice taskId={task.id} run={target ?? release} blocked={blocked} rollback={rollback} />
+              {!blocked && !rollback && target?.gitTarget && <GitOptions target={target.gitTarget} busy={busy} />}
+              {!blocked && !rollback && repairOwner && <label className="repair-choice">
                 <input type="checkbox" checked={!!repairTransferId} disabled={busy}
                   onChange={e => setRepair(e.target.checked ? transfer!.id : undefined)} />
                 <span>遇到文本冲突，交给{repairOwner.name}处理
@@ -757,7 +766,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
           </button>
           {unavailable && <small>工作状态已变化，请返回核对。</small>}
           <button className="primary" disabled={busy || disabled}>
-            {release ? busy ? '正在提交上线请求…' : '确认上线' : accept ? '确认验收' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
+            {release ? busy ? '正在提交…' : rollback ? '确认回退服务' : '确认上线' : accept ? '确认验收' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
           </button>
         </footer>
       </form>
