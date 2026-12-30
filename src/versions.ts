@@ -140,7 +140,10 @@ export async function commitDelivery(git: Git, taskId: number, id: string, revis
   const commit = (tree: string, message: string, parent?: string) => git(
     '-c', 'user.name=Switchboard', '-c', 'user.email=switchboard@localhost',
     'commit-tree', tree, ...parent ? ['-p', parent] : [], '-m', message).then(s => s.trim())
-  const parent = prior?.commit ?? await commit(prior?.tree ?? revision.base, '工作 ' + taskId + ' · 开发起点')
+  // An unchanged handback of an uncommitted assignment or candidate is its
+  // first delivery. Show the actual changes instead of parenting it to itself.
+  const start = prior && prior.tree !== revision.tree ? prior.tree : revision.base
+  const parent = prior?.commit ?? await commit(start, '工作 ' + taskId + ' · 开发起点')
   const result = await commit(revision.tree, '工作 ' + taskId + ' · 交付 ' + id + '\n\nSwitchboard-Tree: ' + revision.tree, parent)
   await git('update-ref', 'refs/deliveries/' + id, result)
   return result
