@@ -175,5 +175,11 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
       'grep', pattern, local(path)])
     return output.replaceAll(/^\/work\//gm, '')
   }
-  return { base, read, readFile, write, command, snapshot, commit, close, access, list, grep, mkdirParent }
+  // Check the committed tree content, not a mutable working file or the host project.
+  async function contains(tree: string, path: string, excerpt: string) {
+    const entry = await git('--literal-pathspecs', 'ls-tree', '-z', tree, '--', path)
+    if (!/^100(?:644|755) blob /.test(entry) || !entry.endsWith(`\t${path}\0`)) return false
+    return (await git('cat-file', 'blob', `${tree}:${path}`)).includes(excerpt)
+  }
+  return { base, read, readFile, write, command, snapshot, commit, close, access, list, grep, mkdirParent, contains }
 }

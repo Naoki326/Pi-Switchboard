@@ -30,7 +30,7 @@ export function mountPractice(app: Express, dir: string) {
   app.use('/practice/api', async (req, res) => {
     const path = req.path
     const allowed = req.method === 'GET' ? /^\/(desk|tasks|mail|mail\/\d+\/attachments\/\d+|runs\/[\da-f-]+\/report)$/ :
-      req.method === 'POST' ? /^\/(tasks|tasks\/\d+\/(children|board|runs|accept|after-accept|cancel|reopen|archive|project|team)|board\/\d+\/answer|runs\/[\da-f-]+\/stop|mail|mail\/\d+\/(wake|stop|handoff))$/ : null
+      req.method === 'POST' ? /^\/(tasks|tasks\/\d+\/(children|child-review|separate-acceptance|inquiry|board|runs|accept|after-accept|cancel|reopen|archive|project|team)|board\/\d+\/answer|runs\/[\da-f-]+\/stop|mail|mail\/\d+\/(wake|stop|handoff))$/ : null
     if (req.body?.develop || !allowed?.test(path)) return res.status(403).send('演练仅使用示例目录和模拟成员')
     workspace ??= start(dir).catch(error => { workspace = undefined; throw error })
     const lab = await workspace

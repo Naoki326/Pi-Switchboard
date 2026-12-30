@@ -83,7 +83,47 @@ export interface Acceptance {
   conclusion: '通过'
 }
 
+export interface ReviewInput {
+  runId: string
+  requirement: string
+  decision: 'full' | 'part' | 'supplement' | 'replace'
+  paths?: string[]
+  content?: string
+  purpose?: string
+  evidence: string
+}
+
+export interface OverallCheck {
+  requirement: string
+  evidence?: string
+  gap?: string
+  documents?: { path: string; excerpt: string; verifiedTree?: string }[]
+}
+
+export interface OverallDelivery {
+  requirements: string[]
+  reviewIds: number[]
+  checks: OverallCheck[]
+  gaps: string[]
+}
+
+export interface ChildReview extends ReviewInput {
+  paths: string[]
+  needsReview: string | null
+  id: number
+  parentTaskId: number
+  cycle: number
+  childTaskId: number
+  childCycle: number
+  revision: string | null
+  reviewer: string
+  reviewerRunId: string | null
+  createdAt: string
+}
+
 export interface Task {
+  overall?: { requirements: string[]; reviews: ChildReview[]; reviewIds: number[] }
+  separateAcceptance?: boolean
   parentTaskId?: number | null
   advanceProject?: { id: number; name: string }
   cycle: number
@@ -188,6 +228,7 @@ export interface Release {
 }
 
 export interface RunSummary {
+  overall?: OverallDelivery
   deliveryCommit?: string
   gitTarget?: GitTarget
   cycle: number

@@ -68,6 +68,31 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt.includes('依据是什么？') && prompt.includes('新装：')) return stop('原版判断：' + prompt.split('新装：')[1].split('。')[0])
+  if (prompt.startsWith('工作目标：无缓存断网实验')) return stop(prompt.includes('补测离线安装包') && prompt.includes('日志 A') ?
+    '离线包首次启动成功，日志 C' : '未能启动，日志 A：首次请求超时')
+  if (prompt.startsWith('工作目标：清除缓存断网实验')) return stop('同机清缓存后复测，日志 D：首次加载超时')
+  if (prompt.startsWith('工作目标：有缓存断网实验')) return stop('成功启动，日志 B：命中缓存')
+  if (prompt.startsWith('工作目标：断网能否启动')) {
+    const reports = turn.find(m => m.role === 'tool')
+    if (!reports) return available.has('read_children') ? invoke('read_children', {}) : stop('缺少来源')
+    const { children, original } = JSON.parse(text(reports.content))
+    const revisions = turn.filter(m => m.role === 'tool')[1]
+    if (original && !revisions) return invoke('revise_child', { runId: original.reviews[0].runId,
+      issue: prompt.match(/补充要求：([^，\n]+)/)?.[1] ?? '请对照原实验复验' })
+    if (prompt.includes('复核前先交阶段成果')) return stop('已收到修订稿')
+    const a = original ? JSON.parse(text(revisions.content)) : children[0].deliveries[0]
+    const b = children[1].deliveries[0]
+    if (calls.length <= 2) {
+      const source = original || calls.length === 1 ? a : b
+      return invoke('review_child', { runId: source.id, requirement: source === a ? '冷启动' : '热启动',
+        decision: source === a ? 'part' : 'full', content: source.output, purpose: '判断断网影响', evidence: source.output })
+    }
+    if (lastTool !== 'conclude_overall') return invoke('conclude_overall', { checks: [
+      { requirement: '断网能否启动', evidence: `实验条件不同：${a.output}；${b.output}` },
+    ] })
+    return stop(`两份报告的分歧来自缓存条件。新装：${a.output}。仅限热启动：${b.output}。未解项：缓存过期时间。`)
+  }
   if (available.has('read_mail_attachment')) {
     const files = JSON.parse(prompt.split('\n').find(line => line.startsWith('{"current":'))!)
     const requested = prompt.match(/本次问题：读取附件 (\d+)/)
@@ -244,6 +269,23 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { message: '模拟内容' } })
     }
     return stop(text(result.content))
+  }
+
+  if (prompt.includes('工作目标：补充缓存术语') || prompt.includes('工作目标：核实缓存词表')) {
+    const path = 'GLOSSARY.md'
+    const excerpt = '缓存：已保存的启动结果'
+    if (!result) return invoke('write', { path, content: excerpt + '\n' })
+    if (!owner) return stop('已整理词表')
+    if (calls.length === 1) return invoke('read_children', {})
+    if (lastTool === 'read_children') return invoke('review_child', {
+      runId: JSON.parse(text(result.content)).children[0].deliveries[0].id, requirement: '核实缓存词表',
+      decision: 'part', content: '缓存条目', paths: [path], purpose: '项目知识', evidence: excerpt,
+    })
+    if (lastTool === 'review_child') return invoke('conclude_overall', { checks: [
+      { requirement: '核实缓存词表', evidence: '核对词条', documents: [{ path, excerpt }] },
+    ] })
+    if (lastTool === 'conclude_overall' && !prompt.includes('上次交付')) return invoke('write', { path, content: '过时定义\n' })
+    return stop('自述已完成')
   }
 
   if (prompt.includes('工作目标：接续版本回环')) {
