@@ -53,7 +53,8 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const key = JSON.stringify([mode, text.trim(), mode === 'modify' && assignment])
   // The desk may observe a successful return before the POST receipt reaches the browser.
   const verifyReturn = mode === 'reject' && current?.rejectedAt && requests.current.has(key)
-  const cannotReject = !run.revision ? '这次成果没有代码版本，不能退回。'
+  const cannotReject = run.cycle !== task.cycle ? '历史交付不能退回，可另行发起补充。'
+    : !run.revision ? '这次成果没有代码版本，不能退回。'
     : current?.rejectedAt ? '此版已退回，仍可交给成员修改。' : ''
   const cannotModify = scope.ownerChangeId !== (transfer?.id ?? null) || scope.projectId !== task.projectId
     ? '负责人或项目已变更，请重新打开表单核对。'

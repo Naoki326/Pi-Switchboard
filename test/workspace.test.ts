@@ -54,6 +54,13 @@ test('升级旧任务保留验收和样本，无模型配置时不退回模拟�
   const desk = await app.request('/desk')
   assert.equal(desk.lab, false)
   assert.equal(desk.tasks[0].acceptedAt, '2026-01-02')
+  const [legacy] = desk.tasks[0].acceptances
+  assert.equal(legacy.runId, null)
+  assert.equal(legacy.actor, null)
+  assert.equal(legacy.acceptedAt, '2026-01-02')
+  await app.request('/tasks/1/after-accept', { action: 'reopen', requestId: 'legacy', acceptanceId: legacy.id })
+  assert.deepEqual((await app.request('/desk')).tasks[0].acceptances, [legacy])
+  await assert.rejects(app.request('/tasks/1/accept', { runId: 'first' }))
   assert.equal(desk.tasks[0].runs[0].agentId, null)
   assert.equal((await app.request('/runs/first/report')).evidence, '旧样本')
   const models = await app.request('/models')

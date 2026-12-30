@@ -97,6 +97,15 @@ test('非负责人话题：跨卡并发与同卡重放、答复与继续只启�
   await (await card(await ask('恢复 #1')))({ action: 'restore' })
   const final = await task(); assert.equal(final.acceptedRunId, done.id); assert.equal(final.archivedAt, null)
   assert.equal((await run(cmd)).runs[0], first.id)
+  // A mail confirmation must create the same durable receipt as the work page.
+  assert.deepEqual(final.acceptances.map(a => [a.cycle, a.runId, a.actor, a.acceptedAt]), [[0, done.id, '我', final.acceptedAt]])
+  await app.request('/tasks/1/after-accept', { action: 'reopen', acceptanceId: final.acceptances[0].id, requestId: key() })
+  const reopened = await task()
+  assert.equal(reopened.cycle, 1)
+  assert.deepEqual(reopened.acceptances, final.acceptances)
+  const again = await card(await ask('验收 #1'))
+  await assert.rejects(again({ action: 'accept', runId: done.id, revision: null }), /本轮/)
+  assert.deepEqual(await task(), reopened)
 })
 
 test('分工范围在按答复继续时保留；并行委派整笔失败无执行；转交后不能凭旧卡启动', async t => {

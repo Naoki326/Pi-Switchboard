@@ -8,6 +8,11 @@ export const questionFor = (task: Task, run: RunSummary) =>
   task.board.find((e) => e.kind === 'question' && e.runId === run.id)
 export const deliveries = (task: Task) =>
   task.runs.filter((r) => r.status === 'succeeded' && r.agentId && !r.nextStep && !questionFor(task, r))
+export const reopened = (task: Task) => !task.acceptedAt && task.cycle > 0 && task.runs[0]?.cycle !== task.cycle
+export function advanceFrom(task: Task) {
+  const previous = task.acceptances?.at(-1)?.runId
+  return deliveries(task).find(r => r.cycle === task.cycle || r.id === previous)
+}
 export function awaitingTeam(task: Task, run: RunSummary) {
   return !!run.nextStep && run.status === 'succeeded' && !task.runs.some(next => next.resumedFrom === run.id)
 }
@@ -16,6 +21,7 @@ export const activeRuns = (task: Task) =>
 
 export function runLabel(task: Task, run: RunSummary) {
   if (run.rejectedAt) return '已退回'
+  if (task.acceptances?.some(a => a.runId === run.id)) return '已验收'
   if (run.status === 'running' && run.access === 'develop') return '执行中'
   if (run.status !== 'succeeded') return statuses[run.status]
   if (run.nextStep) return awaitingTeam(task, run) ? '等待反馈' : '已安排协作'
@@ -33,7 +39,7 @@ export function waitingForTeam(task: Task, run: RunSummary) {
 
 export const transferFor = (task: Task) => task.teamChanges.findLast(c => c.kind === 'transfer')
 export function mayResume(task: Task, run: RunSummary) {
-  return !run.agentDeleted && (!run.transferId || run.transferId === transferFor(task)?.id)
+  return run.cycle === task.cycle && !run.agentDeleted && (!run.transferId || run.transferId === transferFor(task)?.id)
 }
 export const waiting = (task: Task) =>
   task.acceptedAt ? [] : task.board.filter(e => e.kind === 'question' && !e.environmentResolvedAt && !e.continuationId &&
@@ -64,6 +70,7 @@ export function summarize(task: Task) {
   }
   if (task.acceptedAt)
     return state('已验收', accepted ? `${accepted.executor} 的${attempt(task, accepted.id)}成果` : '工作已验收')
+  if (reopened(task)) return state('进行中', `已重新打开，仍由${task.owner}负责，尚未启动执行`)
   if (open) return state('待答复', `${open.author} 问：${open.remainingQuestion ?? open.text}`)
   const round = task.runs.find(r => awaitingTeam(task, r))
   if (round) return state('进行中', waitingForTeam(task, round))
@@ -204,14 +211,14 @@ export function changes(task: Task) {
       runId: task.reviews.find(r => r.id === m.runId)?.parentRunId ?? m.runId,
       mailId: m.id,
     })
-  if (task.acceptedAt)
+  for (const record of task.acceptances ?? [])
     items.push({
-      key: 'accepted',
+      key: 'accepted' + record.id,
       kind: '决定',
-      at: task.acceptedAt,
-      who: '我',
-      action: task.acceptedRunId ? `验收了${attempt(task, task.acceptedRunId)}成果` : '验收了工作',
-      runId: task.acceptedRunId ?? undefined,
+      at: record.acceptedAt,
+      who: record.actor ?? '旧记录（验收人未记载）',
+      action: `${record.runId ? `验收了${attempt(task, record.runId)}成果` : '验收了工作'} · ${record.conclusion}`,
+      runId: record.runId ?? undefined,
     })
   return items.reverse().sort((a, b) => b.at.localeCompare(a.at))
 }

@@ -1,0 +1,80 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Express } from 'express'
+import { canReview } from './board.ts'
+import type { Acceptance } from './model.ts'
+
+// Runs own the complete report and snapshot. The decision points to that immutable
+// delivery, not the latest run (which may not be the one the user chose).
+export function acceptanceHistory(db: DatabaseSync) {
+  if (db.prepare('PRAGMA user_version').get()?.user_version === 10) {
+    db.exec(`BEGIN;
+      ALTER TABLE tasks ADD COLUMN cycle INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE runs ADD COLUMN cycle INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE acceptances (
+        id INTEGER PRIMARY KEY, taskId INTEGER NOT NULL REFERENCES tasks, cycle INTEGER NOT NULL,
+        runId TEXT REFERENCES runs, revision TEXT, actor TEXT, acceptedAt TEXT NOT NULL,
+        conclusion TEXT NOT NULL, UNIQUE(taskId,cycle)
+      ) STRICT;
+      INSERT INTO acceptances(taskId,cycle,runId,revision,acceptedAt,conclusion)
+        SELECT t.id,0,r.id,r.revision,t.acceptedAt,'通过' FROM tasks t
+        LEFT JOIN runs r ON r.taskId=t.id AND r.id=t.acceptedRunId WHERE t.acceptedAt IS NOT NULL;
+      ALTER TABLE board ADD COLUMN acceptanceId INTEGER REFERENCES acceptances;
+      PRAGMA user_version = 11;
+      COMMIT;`)
+  }
+  const history = db.prepare('SELECT * FROM acceptances WHERE taskId=? ORDER BY cycle')
+  return (taskId: number) => history.all(taskId) as unknown as Acceptance[]
+}
+
+type Start = (taskId: number, transferId: number, source: string, question: string, requestId: string) => {
+  id: string; start: () => void
+}
+
+export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
+  schedule: Start) {
+  app.post('/api/tasks/:id/after-accept', (req, res) => {
+    const taskId = Number(req.params.id)
+    const { action, acceptanceId, requestId, text = '', transferId, projectId } = req.body ?? {}
+    const advance = action === 'continue'
+    const fields = ['action', 'acceptanceId', 'requestId', 'text', ...advance ? ['transferId', 'projectId'] : []]
+    if (!['note', 'reopen', 'continue'].includes(action) || !Number.isSafeInteger(acceptanceId) ||
+        typeof requestId !== 'string' || !requestId.trim() || typeof text !== 'string' ||
+        (action === 'reopen' ? !!text : !text.trim()) || Object.keys(req.body).some(k => !fields.includes(k)) ||
+        (advance && (!Number.isSafeInteger(transferId) || (projectId !== null && !Number.isSafeInteger(projectId))))) {
+      return res.status(400).send('请核对验收记录、操作与填写内容')
+    }
+    const kind = action === 'note' ? 'note' : 'decision'
+    const message = action === 'note' ? `验收后补充意见：${text.trim()}` : advance ? `继续推进：${text.trim()}` : '重新打开工作'
+    const result = transaction(() => {
+      // The board entry doubles as the durable receipt, including after another acceptance or restart.
+      const previous = db.prepare(`SELECT b.id,b.acceptanceId,b.kind,b.text,r.id AS runId,r.transferId,t.projectId FROM board b
+        JOIN tasks t ON t.id=b.taskId LEFT JOIN runs r ON r.taskId=b.taskId AND r.requestId=b.requestId
+        WHERE b.taskId=? AND b.requestId=?`).get(taskId, requestId)
+      if (previous) {
+        if (previous.acceptanceId !== acceptanceId || previous.kind !== kind || previous.text !== message ||
+            (advance && (previous.transferId !== transferId || previous.projectId !== projectId))) throw Error('该请求已提交，操作或内容不同')
+        return { entryId: previous.id, id: advance ? previous.runId : null }
+      }
+      if (advance && db.prepare('SELECT 1 FROM runs WHERE taskId=? AND requestId=?').get(taskId, requestId)) {
+        throw Error('该请求已用于其他执行，请重新核对')
+      }
+      const current = db.prepare(`SELECT a.runId,t.projectId,a.revision,r.revision AS sourceRevision FROM tasks t
+        JOIN acceptances a ON a.taskId=t.id AND a.cycle=t.cycle LEFT JOIN runs r ON r.id=a.runId AND r.taskId=t.id
+        WHERE t.id=? AND a.id=? AND t.acceptedAt=a.acceptedAt AND t.acceptedRunId IS a.runId`).get(taskId, acceptanceId)
+      if (!current) return
+      const entryId = Number(db.prepare(`INSERT INTO board(taskId,requestId,kind,author,text,createdAt,runId,acceptanceId)
+        VALUES (?,?,?,'我',?,?,?,?)`).run(taskId, requestId, kind, message, new Date().toISOString(), current.runId, acceptanceId).lastInsertRowid)
+      if (action !== 'note') {
+        db.prepare(`UPDATE tasks SET acceptedAt=NULL,acceptedRunId=NULL,archivedAt=NULL,cycle=cycle+1 WHERE id=?`).run(taskId)
+      }
+      if (!advance) return { entryId, id: null }
+      if (projectId !== current.projectId || !current.runId || current.sourceRevision !== current.revision ||
+          (current.revision && !projectId) || !canReview(db, taskId)) throw Error('请核对项目、工作状态和原交付')
+      const job = schedule(taskId, transferId, String(current.runId), text.trim(), requestId)
+      return { entryId, id: job.id, start: job.start }
+    })
+    if (!result) return res.status(409).send('验收状态已变化，请刷新后核对')
+    result.start?.()
+    res.json({ entryId: result.entryId, id: result.id })
+  })
+}

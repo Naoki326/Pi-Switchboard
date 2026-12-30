@@ -141,6 +141,14 @@ dialog:has(.brief-materials) > header {
 .verdict p { color: var(--body); margin-top: 4px; font-size: 14px; }
 .verdict .archive-work { color: var(--green); border-color: currentColor; }
 .verdict > div { flex: 1 1 20em; }
+.verdict .after-actions { flex-basis: 100%; gap: 8px; }
+.acceptance-history { margin-top: 12px; font-size: 14px; color: var(--body); }
+.acceptance-history summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.acceptance-history .line { padding: 8px 0; border-top: 1px solid var(--line); }
+.acceptance-history time { color: var(--muted); }
+@media (max-width: 420px) {
+  .verdict .after-actions button { flex: 1 1 auto; padding-inline: 6px; min-height: 44px; }
+}
 .contact {
   text-align: left;
   color: var(--ink);

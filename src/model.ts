@@ -72,8 +72,21 @@ export interface CodeStart {
   tree: string
 }
 
+export interface Acceptance {
+  id: number
+  taskId: number
+  cycle: number
+  runId: string | null
+  revision: string | null
+  actor: string | null
+  acceptedAt: string
+  conclusion: '通过'
+}
+
 export interface Task {
   advanceProject?: { id: number; name: string }
+  cycle: number
+  acceptances: Acceptance[]
   startFrom?: CodeStart
   startDetached?: boolean
   presetId?: string | null
@@ -142,6 +155,7 @@ export interface Release {
 }
 
 export interface RunSummary {
+  cycle: number
   releasable?: boolean
   release?: Release
   agentDeleted?: boolean

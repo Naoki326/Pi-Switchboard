@@ -22,6 +22,7 @@ import { isReleaseCommand } from '../src/release-command.ts'
 import { api, Assignment, CodeOrigin, type Editor, initialAssignment, Modal } from './forms.tsx'
 import { releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, useReport } from './history.tsx'
+import { AcceptanceHistory, AfterAcceptance, type AfterAction } from './AfterAcceptance.tsx'
 import { ReviewOpinion } from './ReviewOpinion.tsx'
 import { Report } from './Artifact.tsx'
 import type { Chat } from './mail.tsx'
@@ -29,6 +30,8 @@ import { Responsibility } from './responsibility.tsx'
 import { Avatar } from './avatar.tsx'
 import {
   activeRuns,
+  advanceFrom,
+  reopened,
   attempt,
   runLabel,
   type Change,
@@ -79,6 +82,7 @@ export function Board({
   next?: { task: Task; phase: string }
 }) {
   const [intent, show] = useState<Intent>()
+  const [after, selectAfter] = useState<AfterAction>()
   const [receipts, record] = useState<Record<string, Receipt>>({})
   const [review, evaluateRun] = useState<RunSummary>()
   const [moving, move] = useState(false)
@@ -93,7 +97,8 @@ export function Board({
   const [pinned, pin] = useState<string>()
   useEffect(() => { pin(undefined) }, [runId])
   const version = runId ?? pinned
-  const run = version ? task.runs.find((r) => r.id === version) : (task.runs.find((r) => r.id === task.acceptedRunId) ?? last)
+  const defaultRunId = task.acceptedRunId ?? (reopened(task) ? advanceFrom(task)?.id : last?.id)
+  const run = version ? task.runs.find((r) => r.id === version) : (task.runs.find((r) => r.id === defaultRunId) ?? last)
   const report = useReport(run)
   if (version && !run)
     return (
@@ -191,7 +196,7 @@ export function Board({
       <span>预设 · </span>{run.presetName}
     </small>}
   </span>
-  const reviewFirst = delivery && canAct
+  const reviewFirst = delivery && canAct && run.cycle === task.cycle
   const prompts = questions.toSorted((a, b) => Number(!!a.answer) - Number(!!b.answer))
     .map(q => <Question key={q.id} {...props} entry={q} live={!!live} answerFirst />)
   return (
@@ -259,8 +264,15 @@ export function Board({
                 <p>{task.archivedAt ? '已归档，可在' : '尚未归档，仍在'}「{project?.name || '独立工作'}」的{task.archivedAt ? '归档页' : '已验收分组'}。</p>
               </div>
               {archive}
+              {!!task.acceptances?.length && <div className="line after-actions">
+                <button onClick={() => selectAfter('note')}>补充意见</button>
+                <button onClick={() => selectAfter('reopen')}>重新打开</button>
+                <button className="primary" onClick={() => selectAfter('continue')}>继续推进</button>
+              </div>}
             </div>
           )}
+          {reopened(task) && <p className="notice">{description}。历史交付仅供参考，请在新交付后重新验收。</p>}
+          <AcceptanceHistory task={task} />
           {live && (
             <div className="line progress">
               <strong className="flex">{description}</strong>
@@ -343,9 +355,9 @@ export function Board({
               ) : report.data ? (
                 <Report key={run.id} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
                   onStart={startFrom ? () => edit({ kind: 'task', startFrom }) : undefined}
-                  onAccept={delivery && canAct && !run.rejectedAt ? () => show({ action: 'accept', run }) : undefined}
+                  onAccept={reviewFirst && !run.rejectedAt ? () => show({ action: 'accept', run }) : undefined}
                   onRead={open => {
-                    if (!runId && (open || run.id === (task.acceptedRunId ?? last?.id))) pin(open ? run.id : undefined)
+                    if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
                   }}
                   onReview={delivery && !task.acceptedAt ? target => {
                     if (!runId) pin(run.id)
@@ -398,6 +410,16 @@ export function Board({
           {task.context && <><h3>工作背景</h3><p>{task.context}</p></>}
         </div>
       </Modal>}
+      {after && <AfterAcceptance desk={desk} task={task} action={after} close={() => selectAfter(undefined)} saved={() => {
+        selectAfter(undefined)
+        if (after === 'note') {
+          void refresh().then(() => blackboard.current?.scrollIntoView())
+        } else {
+          pin(undefined)
+          location.hash = taskLink(task)
+          void refresh()
+        }
+      }} />}
       {review && <ReviewOpinion {...props} run={review} close={() => evaluateRun(undefined)} />}
       {intent && <Action {...props} intent={intent} close={() => show(undefined)}
         receipt={'run' in intent ? receipts[intent.run.id] : undefined}
@@ -588,15 +610,19 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const transfer = task.teamChanges.findLast(c => c.kind === 'transfer')
   const repairOwner = !task.acceptedAt && transfer?.agentId ? desk.agents.find(a => a.id === transfer.agentId) : undefined
   const repairTransferId = repairOwner && repairId === transfer?.id ? repairId : undefined
+  const [latestRunId] = useState(task.runs[0]?.id)
   const accept = intent.action === 'accept'
   const more = intent.action === 'more'
-  const unavailable = more && (!!task.acceptedAt || !!activeRuns(task).length || waiting(task).some(q => !q.answer))
+  const unavailable = (more || accept) && (!!task.acceptedAt || !!activeRuns(task).length || waiting(task).some(q => !q.answer) ||
+    (accept && (latestRunId !== task.runs[0]?.id || !deliveries(task).some(r =>
+      r.id === run?.id && r.revision === run.revision && r.cycle === task.cycle && !r.rejectedAt))))
   const release = intent.action === 'release' || (more && isReleaseCommand(question)) ? intent.run : undefined
   const target = release && task.runs.find(r => r.id === release.id && r.revision === release.revision)
   const blocked = target ? releaseBlock(target, receipt) : '此版本不可上线，请重新查看成果。'
   const disabled = release ? !!blocked :
     unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
-  const prior = more ? run : advance ? deliveries(task)[0] : task.runs.find(r => r.id === run?.sourceRunId)
+  const prior = more ? run : advance ? advanceFrom(task)
+    : task.runs.find(r => r.id === run?.sourceRunId) ?? (task.cycle ? advanceFrom(task) : undefined)
   const path = desk.projects.find(p => p.id === projectId)?.path
   const revision = (path && prior?.cwd === path ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
   async function submit() {
@@ -614,7 +640,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         if (more) ask('')
         void refresh()
       } else if (accept) {
-        await api(`/tasks/${task.id}/accept`, { runId: run!.id, revision: run!.revision })
+        await api(`/tasks/${task.id}/accept`, { runId: run!.id, revision: run!.revision, latestRunId })
         await refresh()
       } else {
         request.current ||= crypto.randomUUID()
@@ -661,7 +687,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
               <h3>验收要求</h3><p>{task.criteria || '未填写'}</p>
               {task.context && <details><summary>工作背景</summary><p>{task.context}</p></details>}
             </div>
-            <p>以这次成果结束工作？验收后保留全部记录，不再委派。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
+            <p>确认验收这次成果？验收后仍可讨论、重新打开或继续推进。新交付需要重新验收。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
           </>
         ) : (
           <>

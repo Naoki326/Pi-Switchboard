@@ -49,13 +49,15 @@ test('移动后负责人用目标目录推进，旧代码不能用补充或复�
   const { request } = app
   const { projectId, agentId, taskId, latest } = await historyFixture(app)
   const { id: other } = await request('/projects', { path: app.second })
-  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
-  t.after(() => db.close())
-  db.prepare('UPDATE tasks SET acceptedRunId=NULL, acceptedAt=NULL, archivedAt=NULL WHERE id=?').run(taskId)
   const path = '/tasks/' + taskId
   await request(path + '/project', { fromProjectId: projectId, projectId: other })
   const [task] = await request('/tasks')
   const transferId = task.teamChanges.findLast((c: { kind: string }) => c.kind === 'transfer').id
+  const acceptanceId = task.acceptances[0].id
+  await assert.rejects(request(path + '/after-accept', { action: 'continue', acceptanceId, transferId,
+    projectId: other, text: '继续原代码', requestId: 'wrong-project' }), /当前项目/)
+  assert.deepEqual(await request('/tasks'), [task])
+  await request(path + '/after-accept', { action: 'reopen', acceptanceId, requestId: 'reopen' })
   const follow = { agentId, requestId: 'wrong', question: '修改', sourceRunId: latest.runId }
   await assert.rejects(request(path + '/runs', follow), /当前项目/)
   await assert.rejects(request(path + '/runs', { ...follow, review: { projectId: other, ownerChangeId: transferId, revision: latest.tree } }), /原代码树/)

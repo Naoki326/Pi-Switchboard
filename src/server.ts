@@ -16,6 +16,7 @@ import { mountCapabilities } from './capabilities.ts'
 import { mountMailControl } from './mail-control.ts'
 import { mountMail } from './mail.ts'
 import { controlHost } from './control-host.ts'
+import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard, sharedContext } from './board.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { mountReportImages } from './report-image.ts'
@@ -274,6 +275,7 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 9) {
     PRAGMA user_version = 10;
     COMMIT;`)
 }
+const acceptances = acceptanceHistory(db)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -366,7 +368,7 @@ function listTasks(summary: boolean, only?: number) {
     LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
-    ? 'id, taskId, choice, access, revision, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, cycle, choice, access, revision, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
@@ -388,7 +390,8 @@ function listTasks(summary: boolean, only?: number) {
     }
     const team = teams.read(Number(task.id))
     const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
-    return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...team, advanceProject, board: entries, consultations: envelopes.all(task.id),
+    return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...team, advanceProject,
+      acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
 }
@@ -513,7 +516,7 @@ function rejectDelivery(taskId: number, body: { runId: string; revision: string 
   if (typeof revision !== 'string' || !revision || typeof runId !== 'string' ||
       (requestId !== null && (typeof requestId !== 'string' || !requestId))) invalid('请选择代码交付')
   const row = db.prepare(`SELECT executor,rejectedAt FROM deliveries WHERE id=? AND taskId=?
-    AND revision=? AND agentId IS NOT NULL`).get(runId, taskId, revision)
+    AND revision=? AND agentId IS NOT NULL AND cycle=(SELECT cycle FROM tasks WHERE id=?)`).get(runId, taskId, revision, taskId)
   if (!row) throw Error('请选择本任务的代码交付')
   const text = `退回 ${row.executor} 的版本 ${revision}：${reason.trim()}`
   if (requestId && row.rejectedAt && db.prepare(`SELECT 1 FROM board WHERE taskId=? AND requestId=?
@@ -528,26 +531,40 @@ function rejectDelivery(taskId: number, body: { runId: string; revision: string 
 app.post('/api/tasks/:id/reject', (req, res) => {
   res.json({ rejectedAt: transaction(() => rejectDelivery(Number(req.params.id), req.body)) })
 })
-function acceptDelivery(id: number, body: { runId: string; revision?: string | null }) {
-  const runId = body?.runId
-  const task = db.prepare('SELECT acceptedAt, acceptedRunId FROM tasks WHERE id=?').get(id)
+// Work page and mail confirmations both call this inside their own transaction.
+function acceptDelivery(id: number, body: { runId: string; revision?: string | null; latestRunId?: string }) {
+  const { runId, revision = null, latestRunId } = body ?? {}
+  if (typeof runId !== 'string' || (revision !== null && typeof revision !== 'string')) invalid('请选择交付成果')
+  const task = db.prepare('SELECT acceptedAt, acceptedRunId, cycle FROM tasks WHERE id=?').get(id)
   if (!task) invalid('没有这项任务', 404)
   if (task.acceptedAt) {
-    if (task.acceptedRunId === runId && db.prepare('SELECT revision FROM runs WHERE id=?').get(runId)?.revision === (body?.revision ?? null)) return task
+    if (task.acceptedRunId === runId && db.prepare('SELECT revision FROM runs WHERE id=?').get(runId)?.revision === revision) {
+      return { acceptedAt: task.acceptedAt, acceptedRunId: runId }
+    }
     invalid('该任务已验收，不能更换成果', 409)
   }
-  const accepted = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
-    WHERE id=? AND EXISTS (SELECT 1 FROM deliveries WHERE taskId=tasks.id AND id=? AND rejectedAt IS NULL AND revision IS ?)
-      AND NOT EXISTS (SELECT 1 FROM pending_questions WHERE taskId=tasks.id)
-      AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=tasks.id)
-      AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND status='running')
-    RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, id, runId ?? null, body?.revision ?? null)
-  if (!accepted) invalid('请选择本任务成功交付的成果')
+  const stale = latestRunId !== undefined && latestRunId !== db.prepare(`SELECT id FROM runs
+    WHERE taskId=? AND parentRunId IS NULL ORDER BY rowid DESC LIMIT 1`).get(id)?.id
+  const accepted = !stale && canReview(db, id) && db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
+    WHERE id=? AND EXISTS (SELECT 1 FROM deliveries WHERE taskId=tasks.id AND cycle=tasks.cycle AND id=?
+      AND rejectedAt IS NULL AND agentId IS NOT NULL AND revision IS ?)
+    RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId, id, runId, revision)
+  if (!accepted) invalid('请选择本轮成功交付的成果，请刷新后核对工作状态')
+  db.prepare(`INSERT INTO acceptances(taskId,cycle,runId,revision,actor,acceptedAt,conclusion)
+    VALUES (?,?,?,?,'我',?,'通过')`).run(id, task.cycle, runId, revision, accepted.acceptedAt)
   flows.accepted(id)
   return accepted
 }
 app.post('/api/tasks/:id/accept', (req, res) => {
   res.json(transaction(() => acceptDelivery(Number(req.params.id), req.body)))
+})
+mountAfterAcceptance(app, db, transaction, (taskId, transferId, source, question, requestId) => {
+  const transfer = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
+  if (!transfer?.agentId || transfer.id !== transferId) throw Error('请核对原负责人，或重新打开后安排工作')
+  const agent = performer(db, teams.member(transfer.agentId), transfer.presetId)
+  const job = schedule({ task: openTask(taskId), source, question, requestId, agent, transferId,
+    consultants: [], collaborate: true })
+  return { id: job.id, start: () => { void execute(job) } }
 })
 interface Dispatch {
   task: ReturnType<typeof openTask>
@@ -601,9 +618,11 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   })
   prompt += `\n负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。`
   if (handovers.length) prompt += '\n交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note })))
-  if (transferId && !question) {
-    const latest = db.prepare(`SELECT id,executor,output,cwd FROM runs WHERE taskId=? AND id IN
-      (SELECT id FROM deliveries WHERE taskId=runs.taskId) ORDER BY rowid DESC LIMIT 1`).get(taskId)
+  if (!question && (transferId || (task.cycle && !source && !review && !assignment))) {
+    // After reopening, start from the exact accepted version, not a later unselected draft.
+    const latest = db.prepare(`SELECT d.id,d.executor,d.output,d.cwd FROM deliveries d JOIN runs r ON r.id=d.id
+      WHERE d.taskId=? AND (d.cycle=? OR d.id=(SELECT runId FROM acceptances WHERE taskId=d.taskId AND cycle=?-1))
+      ORDER BY r.rowid DESC LIMIT 1`).get(taskId, task.cycle, task.cycle)
     if (latest && develop && cwd && latest.cwd === cwd) prior ??= revisionFor(db, String(latest.id), taskId)
     if (latest) prompt += `\n上次交付（${latest.executor}）：${latest.output}`
   }
@@ -632,11 +651,11 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     else prompt += `\n本轮答复的是黑板 #${entry.id}：${entry.text}\n本次继续依据：${entry.answer}`
   }
   const id = crypto.randomUUID()
-  db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
+  db.prepare(`INSERT INTO runs(id, taskId, cycle, requestId, executor, startedAt, status, question,
       agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo, transferId, parentRunId,
       autonomous, assignment, resumedFrom, access, choice)
-    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(id, taskId, requestId, agent.name, new Date().toISOString(), question,
+    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, taskId, task.cycle, requestId, agent.name, new Date().toISOString(), question,
       agent.id, agent.role, agent.provider, agent.model, cwd, source, Number(collaborate),
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
       Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null))
@@ -862,12 +881,13 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
   }
   const answer = text.trim()
   const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, r.agentId, r.executor, r.role, r.provider, r.model,
-    b.runId, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
+    b.runId, r.cycle, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.environmentResolvedAt IS NULL AND b.id=?`).get(id)
   if (!entry) invalid('未找到该问题', 404)
   if (entry.answer && entry.answer !== answer) invalid('该问题已答复，请刷新', 409)
   if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
+  if (resume && entry.cycle !== openTask(Number(entry.taskId)).cycle) invalid('历史问题不能再次启动，请安排本轮执行')
   if (!entry.answer) {
     db.prepare('UPDATE board SET answer=?, answeredAt=? WHERE id=?')
       .run(answer, new Date().toISOString(), entry.id)

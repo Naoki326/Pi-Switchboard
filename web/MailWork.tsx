@@ -7,9 +7,12 @@ import { releaseLabels, workActions, type Receipt, type WorkAction } from '../sr
 import { useReport } from './history.tsx'
 import { Report } from './Artifact.tsx'
 import { api, Assignment, initialAssignment, Modal } from './forms.tsx'
-import { activeRuns, attempt, deliveries, mayResume, runLabel, summarize, taskLink, transferFor, waiting } from './work.ts'
+import { activeRuns, advanceFrom, attempt, deliveries, mayResume, runLabel, summarize, taskLink, transferFor, waiting } from './work.ts'
 
 const ongoing = (task: Task) => [...activeRuns(task), ...task.reviews.filter(r => r.status === 'running')]
+function decisionTargets(task: Task) {
+  return deliveries(task).filter(r => r.cycle === task.cycle && !r.rejectedAt)
+}
 function options(task: Task): WorkAction[] {
   if (task.archivedAt) return ['restore']
   if (task.acceptedAt) return ['archive']
@@ -20,9 +23,10 @@ function options(task: Task): WorkAction[] {
   if (ongoing(task).length) actions.push('stop')
   if (!actions.includes('stop') && !actions.includes('answer')) {
     const results = deliveries(task)
-    if (results.some(r => !r.rejectedAt)) actions.push('accept')
+    const current = decisionTargets(task)
+    if (current.length) actions.push('accept')
     if (results.length) actions.push('supplement', 'review')
-    if (results.some(r => r.revision && !r.rejectedAt)) actions.push('reject')
+    if (current.some(r => r.revision)) actions.push('reject')
     if (task.ownerAgentId) actions.push('start')
     actions.push('delegate')
   }
@@ -40,7 +44,7 @@ function Delivery({ run, task }: { run: RunSummary; task: Task }) {
   const report = useReport(open ? run : undefined)
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>{attempt(task, run.id)} · {run.executor} · {run.revision?.slice(0, 12) ?? '报告'}
-      {run.rejectedAt ? ' · 已退回' : task.acceptedRunId === run.id ? ' · 已验收' : ''}</summary>
+      {run.rejectedAt ? ' · 已退回' : task.acceptances?.some(a => a.runId === run.id) ? ' · 已验收' : ''}</summary>
     {report.data ? <Report run={run} data={report.data} asked={false}/> : report.error ?
       <button type="button" onClick={report.reload}>重新读取交付</button> : <small>正在读取…</small>}
   </details>
@@ -157,7 +161,9 @@ function Fields({ mode, mail, task, agents, lab, busy, error, confirm, close }: 
   const question = questions.find(q => q.id === questionId)
   const origin = task.runs.find(r => r.id === question?.runId)
   const running = mode === 'stop'
-  const runs = running ? ongoing(task) : deliveries(task).filter(r => mode === 'reject' ? r.revision && !r.rejectedAt : mode !== 'accept' || !r.rejectedAt)
+  const prior = mode === 'start' ? advanceFrom(task) : undefined
+  const runs = running ? ongoing(task) : mode === 'accept' ? decisionTargets(task)
+    : mode === 'reject' ? decisionTargets(task).filter(r => r.revision) : deliveries(task)
   const prefix = mail.question.split(/[:：]/)[0].match(/\b[a-f0-9]{7,40}\b/i)?.[0].toLowerCase()
   const matches = prefix ? runs.filter(r => (running ? r.id : r.revision)?.startsWith(prefix)) : runs
   const [runId, pickRun] = useState(matches.length === 1 ? matches[0].id : '')
@@ -225,7 +231,7 @@ function Fields({ mode, mail, task, agents, lab, busy, error, confirm, close }: 
       {mode === 'answer' && origin && (mayResume(task, origin) ? <label className="line"><input type="checkbox" checked={resume} onChange={e => setResume(e.target.checked)}/>答复后继续执行</label> : <small>原授权已失效，只能记录答复。</small>)}
       {(mode === 'resume' || resume) && origin && <small>由{origin.executor}沿用提问时的模型、协作与文件范围继续。{lab ? '模拟演练。' : '可能产生费用。'}</small>}
       {mode === 'start' && <>
-        <strong>由{task.owner}从最近交付继续 · {deliveries(task)[0]?.revision?.slice(0, 12) ?? deliveries(task)[0]?.id.slice(0, 8) ?? '首次推进'}</strong>
+        <strong>由{task.owner}推进 · {prior ? `接续${attempt(task, prior.id)}成果 · ${(prior.revision ?? prior.id).slice(0, 12)}` : '无交付起点'}</strong>
         <div>本轮允许负责人咨询、分工（默认不授权其他成员）
           {people.filter(a => a.id !== task.ownerAgentId).map(a => <label className="line" key={a.id}><input type="checkbox" checked={consultants.includes(a.id)}
             onChange={e => allow(e.target.checked ? [...consultants, a.id] : consultants.filter(id => id !== a.id))}/>{a.name}</label>)}
@@ -233,7 +239,7 @@ function Fields({ mode, mail, task, agents, lab, busy, error, confirm, close }: 
       </>}
       {executor && <Assignment agents={people.filter(a => mode === 'start' ? consultants.includes(a.id) || a.id === task.ownerAgentId : mode !== 'review' || a.id !== run?.agentId)}
         lab={lab} project={mode === 'review' ? !!run?.cwd : !!task.projectId} advancing={mode === 'start' ? task.participantIds : undefined}
-        value={assignment} onChange={assign} revision={mode === 'start' ? deliveries(task)[0]?.revision : run?.revision}/>}
+        value={assignment} onChange={assign} revision={mode === 'start' ? prior?.revision : run?.revision}/>}
       {mode === 'review' && <small>请选交付者以外的成员。复核意见署名公开，不替换交付、不授予分工权限。</small>}
       {mode === 'delegate' && <>
         <small>各自独立执行，不改变负责人。仅发送下列分工及工作材料。</small>

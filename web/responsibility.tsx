@@ -16,7 +16,7 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
   const transfer = transferFor(task)
   const live = activeRuns(task).length > 0
   const pending = waiting(task).length > 0
-  const current = task.runs.find(r => r.transferId === transfer?.id)
+  const current = task.runs.find(r => r.cycle === task.cycle && r.transferId === transfer?.id)
   const delivered = current && deliveries(task).includes(current)
   const deleted = owner !== null && !desk.agents.some(a => a.id === owner)
   const editable = !task.acceptedAt && (desk.agents.length > 0 || deleted)

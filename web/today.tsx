@@ -17,7 +17,7 @@ import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { Avatar } from './avatar.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
-import { activeRuns, attempt, deliveries, statuses, taskLink, time, waiting, waitingForTeam } from './work.ts'
+import { activeRuns, attempt, deliveries, reopened, statuses, taskLink, time, waiting, waitingForTeam } from './work.ts'
 import './today.css'
 
 type Props = {
@@ -33,7 +33,7 @@ type Execution = { task: Task; run: RunSummary }
 function brief(tasks: Task[]) {
   const questions: { task: Task; entry: BoardEntry; live: boolean }[] = []
   const review: Execution[] = []
-  const running: Execution[] = []
+  const running: { task: Task; run?: RunSummary }[] = []
   const followUp: Execution[] = []
   const workflows: Task[] = []
   const unassigned: Task[] = []
@@ -43,6 +43,10 @@ function brief(tasks: Task[]) {
 
   for (const task of tasks) {
     if (task.archivedAt || task.acceptedAt) continue
+    if (reopened(task)) {
+      running.push({ task })
+      continue
+    }
     const [run] = task.runs
     const active = activeRuns(task)
     for (const current of active) running.push({ task, run: current })
@@ -181,7 +185,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
               <b>{count}</b> 件工作等你处理
             </>
           ) : running.length ? (
-            '调查进行中，暂时不用你处理'
+            '工作进行中，暂无待复核或待答复事项'
           ) : ready.length ? (
             `有 ${ready.length} 件工作待推进`
           ) : unassigned.length ? (
@@ -306,8 +310,11 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
             <Hourglass />
             进行中
           </h2>
-          {running.map(({ task, run }) => (
-            <Progress key={run.id} desk={desk} task={task} run={run} />
+          {running.map(({ task, run }) => run ? <Progress key={run.id} desk={desk} task={task} run={run} /> : (
+            <a className="today-entry" key={task.id} href={taskLink(task)}>
+              <strong>{task.goal}</strong><ProjectName desk={desk} task={task} />
+              <span>已重新打开，尚未启动执行</span><ArrowUpRight />
+            </a>
           ))}
         </section>
       )}

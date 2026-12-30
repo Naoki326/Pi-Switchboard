@@ -118,7 +118,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       })
     }
     if (task.archivedAt) continue
-    const last = task.runs[0]
+    const last = task.runs.find(r => r.cycle === task.cycle)
     if (last?.agentId && !active.includes(last) && !questions.some(q => q.runId === last.id)) {
       add(last.agentId, { kind: 'related', title, href: taskLink(task, last.id), label: runLabel(task, last) })
     }
