@@ -6,7 +6,7 @@ import { api, Assignment, initialAssignment, Modal } from './forms.tsx'
 import { activeRuns, attempt, deliveries, taskLink, transferFor, waiting } from './work.ts'
 import './review-opinion.css'
 
-type Mode = 'note' | 'modify' | 'reject'
+type Mode = 'modify' | 'reject'
 type Receipt = { message: string; id?: string }
 type Props = { task: Task; desk: Desk; run: RunSummary; refresh: () => Promise<void>; close: () => void }
 
@@ -36,7 +36,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const transfer = transferFor(task)
   const [scope] = useState(() => ({ ownerChangeId: transfer?.id ?? null, projectId: task.projectId, revision: run.revision }))
   const [assignment, assign] = useState(() => initialAssignment(task.ownerAgentId, transfer?.presetId))
-  const [mode, choose] = useState<Mode>('note')
+  const [mode, choose] = useState<Mode>('modify')
   const [text, write] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
@@ -86,10 +86,9 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
     : needsProject && !verified && current?.sourceProjectId !== task.projectId ? `此版本来自其他项目（来源 #${current?.sourceProjectId}，当前 #${task.projectId}），不能在当前项目接续原代码。`
     : !agent ? assignment.agentId ? '该成员已不可用，请重新选择执行者。' : '请先选择执行者。'
     : assignment.presetId && assignment.presetId !== 'base' && !selected(agent, assignment.presetId) ? '请重新选择预设。' : ''
-  const unavailable = blocked || (mode === 'modify' ? cannotModify : mode === 'reject' && !verifyReturn ? cannotReject : '')
-  const submitLabel = verifyReturn ? '核对退回结果' : mode === 'note' ? '确认记录' : mode === 'reject' ? '确认退回' : '确认启动补充'
+  const unavailable = blocked || (mode === 'modify' ? cannotModify : verifyReturn ? '' : cannotReject)
+  const submitLabel = verifyReturn ? '核对退回结果' : mode === 'reject' ? '确认退回' : '确认启动补充'
   const options = [
-    { id: 'note', title: '仅记录意见', hint: '公开记入本工作黑板，不执行、不退回、不验收。' },
     { id: 'modify', title: agent ? `交给${agent.name}修改` : '选择执行者修改',
       hint: `${agent && agent.id === task.ownerAgentId ? '负责人接收' : task.ownerAgentId ? `负责人仍为${task.owner}` : '当前由你负责'}，提交后从此版启动一次补充执行。` },
     { id: 'reject', title: '退回重新交付', hint: cannotReject || '仅标记退回并记录原因，不自动执行。之后可从此版再交给负责人修改。' },
@@ -106,11 +105,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
     requests.current.set(key, requestId)
     const path = `/tasks/${task.id}`
     try {
-      if (mode === 'note') {
-        await api(path + '/board', { kind: 'note', requestId, artifactRunId: run.id,
-          text: `关于${target}${run.revision ? ' · ' + run.revision : ''}：${opinion}` })
-        saved({ message: '意见已公开记入工作黑板，未启动执行，未退回或验收。' })
-      } else if (mode === 'reject') {
+      if (mode === 'reject') {
         await api(path + '/reject', { requestId, runId: run.id, revision: run.revision, reason: opinion })
         saved({ message: '此版已退回，原因已记入黑板。未启动执行，可再次提出意见并交给成员修改。' })
       } else {
