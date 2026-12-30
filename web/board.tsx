@@ -23,6 +23,7 @@ import { api, Assignment, CodeOrigin, type Editor, initialAssignment, Modal } fr
 import { GitOptions, GitStatus, releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, useReport } from './history.tsx'
 import { AcceptanceHistory, AfterAcceptance, type AfterAction } from './AfterAcceptance.tsx'
+import { CancelTask } from './CancelTask.tsx'
 import { ReviewOpinion } from './ReviewOpinion.tsx'
 import { Report } from './Artifact.tsx'
 import type { Chat } from './mail.tsx'
@@ -108,7 +109,7 @@ export function Board({
     )
   const questions = waiting(task)
   const [live] = activeRuns(task)
-  const canAct = !live && !task.acceptedAt && !questions.some((q) => !q.answer)
+  const canAct = !live && !task.acceptedAt && !task.canceledAt && !questions.some((q) => !q.answer)
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
   const canReview = delivery && canAct && report.data
@@ -116,7 +117,7 @@ export function Board({
   const changedCode = scopeChanged && run.access
   const canRelease = delivery && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
-  const focused = !!(delivery || live || questions.length || task.acceptedAt)
+  const focused = !!(delivery || live || questions.length || task.acceptedAt || task.canceledAt || phase === '需跟进')
   const startFrom = delivery && project && run.cwd === project.path && run.access === 'develop' && run.revision
     ? { taskId: task.id, runId: run.id, tree: run.revision } : undefined
   const related = task.consultations.filter(m => m.runId === run?.id ||
@@ -235,7 +236,7 @@ export function Board({
             <h1>{task.goal}</h1>
             {task.startFrom && <CodeOrigin desk={desk} start={task.startFrom} detached={task.startDetached}/>}
             {task.workflowStatus && <a href={'#capabilities/workflows/' + task.id}>
-              {task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试' : '查看工作流进度'}
+              {task.canceledAt ? '查看工作流记录' : task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试' : '查看工作流进度'}
             </a>}
             {!focused && <>
               {task.context && <p>{task.context}</p>}
@@ -250,10 +251,20 @@ export function Board({
               <button className="discussion-link" onClick={() => blackboard.current?.scrollIntoView()}>
                 <span>讨论<span className="discussion-detail">与决定</span> · {task.board.length}</span><ChevronDown />
               </button>
+              <CancelTask task={task} refresh={refresh} />
               <button className="move-project" onClick={() => move(true)}><FolderInput />更改所属项目</button>
             </div>
           </header>
           {error && <div role="alert">{error}</div>}
+          {task.canceledAt && <div className="line canceled-work">
+            <div>
+              <strong>已于 {time(task.canceledAt)} 取消</strong>
+              <p>重新开启后可继续安排工作，不会自动执行。{task.archivedAt && '这项工作仍会留在归档中。'}</p>
+            </div>
+            <button disabled={busy} onClick={() => void send(`/tasks/${task.id}/reopen`, { canceledAt: task.canceledAt })}>
+              重新开启
+            </button>
+          </div>}
           {task.acceptedAt && (
             <div className="verdict line">
               <div>
@@ -359,7 +370,7 @@ export function Board({
                   onRead={open => {
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
                   }}
-                  onReview={delivery && !task.acceptedAt ? target => {
+                  onReview={delivery && !task.acceptedAt && !task.canceledAt ? target => {
                     if (!runId) pin(run.id)
                     evaluateRun(target)
                   } : undefined} />
@@ -421,8 +432,8 @@ export function Board({
           void refresh()
         }
       }} />}
-      {review && <ReviewOpinion {...props} run={review} close={() => evaluateRun(undefined)} />}
-      {intent && <Action {...props} intent={intent} close={() => show(undefined)}
+      {review && !task.canceledAt && <ReviewOpinion {...props} run={review} close={() => evaluateRun(undefined)} />}
+      {intent && (!task.canceledAt || intent.action === 'release') && <Action {...props} intent={intent} close={() => show(undefined)}
         receipt={'run' in intent ? receipts[intent.run.id] : undefined}
         released={(id, receipt) => record(all => ({ ...all, [id]: receipt }))} />}
     </article>
@@ -609,7 +620,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const request = useRef('')
   const [repairId, setRepair] = useState<number>()
   const transfer = task.teamChanges.findLast(c => c.kind === 'transfer')
-  const repairOwner = !task.acceptedAt && transfer?.agentId ? desk.agents.find(a => a.id === transfer.agentId) : undefined
+  const repairOwner = !task.acceptedAt && !task.canceledAt && transfer?.agentId ? desk.agents.find(a => a.id === transfer.agentId) : undefined
   const repairTransferId = repairOwner && repairId === transfer?.id ? repairId : undefined
   const [latestRunId] = useState(task.runs[0]?.id)
   const accept = intent.action === 'accept'

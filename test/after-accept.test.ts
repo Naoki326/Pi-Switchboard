@@ -193,6 +193,7 @@ test('升级旧代码交付：保留验收时间和版本，不猜测验收人�
   t.after(() => db.close())
   db.exec(`ALTER TABLE board DROP COLUMN acceptanceId;
     DROP TABLE acceptances;
+    ALTER TABLE tasks DROP COLUMN canceledAt;
     ALTER TABLE tasks DROP COLUMN cycle;
     ALTER TABLE runs DROP COLUMN cycle;
     PRAGMA user_version=10;`)
@@ -200,6 +201,7 @@ test('升级旧代码交付：保留验收时间和版本，不猜测验收人�
   const next = await launch(app.dir, { preload: new URL('./observe-workspace.ts', import.meta.url) })
   t.after(next.close)
   const task = await read(next)
+  assert.equal(task.canceledAt, null)
   const [record] = task.acceptances
   assert.deepEqual(record, { id: 1, taskId: 1, cycle: 0, runId: codeId, revision: revision.tree,
     actor: null, acceptedAt: '2026-01-02', conclusion: '通过' })

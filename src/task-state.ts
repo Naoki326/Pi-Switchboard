@@ -1,0 +1,20 @@
+import type { RunSummary, Task } from './model.ts'
+
+export function awaitingTeam(task: Task, run: RunSummary) {
+  return !!run.nextStep && run.status === 'succeeded' && !task.runs.some(next => next.resumedFrom === run.id)
+}
+
+// The last attempt may have failed while a parallel run or review is still active.
+// Canceling a goal must never implicitly stop a run or a collaboration round.
+export function canCancelTask(task: Task) {
+  if (task.acceptedAt || task.canceledAt || task.runs.some(r => r.status === 'running' || awaitingTeam(task, r)) ||
+      task.reviews.some(r => r.status === 'running')) return false
+  if (task.workflowStatus === 'failed') return true
+  if (task.workflowStatus && ['ready', 'running', 'approval'].includes(task.workflowStatus)) return false
+  const [last] = task.runs
+  return !!last && last.cycle === task.cycle && (!!last.rejectedAt || ['failed', 'stopped', 'interrupted'].includes(last.status))
+}
+
+export function cancellationTarget(task: Task) {
+  return { latestRunId: task.runs[0]?.id ?? null, lastEntryId: task.board.at(-1)?.id ?? null }
+}

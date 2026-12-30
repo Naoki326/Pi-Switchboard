@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { Activity, Archive, ArrowLeft, ArrowLeftRight, ChevronRight, FolderPlus, Layers, Search, X } from 'lucide-react'
 import type { Desk, Task, Project } from '../src/model.ts'
+import { CancelTask } from './CancelTask.tsx'
 import { Stream } from './board.tsx'
 import type { Chat } from './mail.tsx'
 import { changes, phases, prioritized, taskLink } from './work.ts'
@@ -181,6 +182,7 @@ export function ProjectShelf({
   mode,
   tasks,
   search,
+  refresh,
   filter,
   openChat,
 }: {
@@ -188,6 +190,7 @@ export function ProjectShelf({
   mode: Shelf
   tasks: Task[]
   search: Filter
+  refresh: () => Promise<void>
   filter: (v: Filter) => void
   openChat: (chat: Chat) => void
 }) {
@@ -224,7 +227,7 @@ export function ProjectShelf({
           />
         </div>
       ) : (
-        <Library independent={!project} tasks={tasks} archived={mode === 'archive'} search={search} filter={filter} />
+        <Library independent={!project} tasks={tasks} archived={mode === 'archive'} refresh={refresh} search={search} filter={filter} />
       )}
     </section>
   )
@@ -235,12 +238,14 @@ function Library({
   tasks,
   archived,
   search,
+  refresh,
   filter,
 }: {
   independent: boolean
   tasks: Task[]
   archived: boolean
   search: Filter
+  refresh: () => Promise<void>
   filter: (v: Filter) => void
 }) {
   const visiblePhases = phases.filter((p) => p !== (independent ? '待委派' : '已记录'))
@@ -309,21 +314,23 @@ function Library({
               </h2>
               <div className="panel">
                 {group.map(({ task, description }) => (
-                  <a
-                    key={task.id}
-                    href={task.projectId === null ? taskLink(task) : shelfLink('work', task.projectId) + '/' + task.id}
-                  >
-                    <span className="flex">
-                      <strong>{task.goal}</strong>
-                      <span className="cut" title={description}>
-                        {task.ownerAgentId && phase !== '待推进' && `${task.owner} 负责 · `}{description}
+                  <div className="work-row" key={task.id}>
+                    <a
+                      href={task.projectId === null ? taskLink(task) : shelfLink('work', task.projectId) + '/' + task.id}
+                    >
+                      <span className="flex">
+                        <strong>{task.goal}</strong>
+                        <span className="cut" title={description}>
+                          {task.ownerAgentId && phase !== '待推进' && `${task.owner} 负责 · `}{description}
+                        </span>
                       </span>
-                    </span>
-                    <small>
-                      {task.priority === '高' && <span className="task-priority">优先</span>} #{task.id}
-                    </small>
-                    <ChevronRight />
-                  </a>
+                      <small>
+                        {task.priority === '高' && <span className="task-priority">优先</span>} #{task.id}
+                      </small>
+                      <ChevronRight />
+                    </a>
+                    {phase === '需跟进' && <CancelTask task={task} refresh={refresh} />}
+                  </div>
                 ))}
               </div>
             </section>

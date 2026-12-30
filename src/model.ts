@@ -116,6 +116,7 @@ export interface Task {
   createdAt: string
   acceptedAt: string | null
   acceptedRunId: string | null
+  canceledAt: string | null
   archivedAt: string | null
   runs: RunSummary[]
   reviews: RunSummary[]

@@ -19,15 +19,16 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
   const current = task.runs.find(r => r.cycle === task.cycle && r.transferId === transfer?.id)
   const delivered = current && deliveries(task).includes(current)
   const deleted = owner !== null && !desk.agents.some(a => a.id === owner)
-  const editable = !task.acceptedAt && (desk.agents.length > 0 || deleted)
+  const open = !task.acceptedAt && !task.canceledAt
+  const editable = open && (desk.agents.length > 0 || deleted)
   return <section className="responsibility" aria-label="工作责任">
     <div className="line">
       {owner ? <Avatar id={owner} size={38} /> : <i><UserRound /></i>}
       <div className="flex">
         <strong>{task.owner}负责</strong>
-        {deleted && !task.acceptedAt && <small>该成员已删除，请接回或转交工作</small>}
-        {owner && !deleted && !current && !task.acceptedAt && <small>已交接，尚未启动推进</small>}
-        {!owner && !task.acceptedAt && <small>{transfer ? '已接回，下一步由你安排' : '可以委派调查，也可以交给同事负责'}</small>}
+        {deleted && open && <small>该成员已删除，请接回或转交工作</small>}
+        {owner && !deleted && !current && open && <small>已交接，尚未启动推进</small>}
+        {!owner && open && <small>{transfer ? '已接回，下一步由你安排' : '可以委派调查，也可以交给同事负责'}</small>}
       </div>
       {editable && <div className="line team-actions">
         {desk.agents.length > 0 && <button onClick={() => edit('team')}><ArrowRightLeft />转交与参与</button>}

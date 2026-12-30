@@ -126,3 +126,26 @@ test('单次定时事件自动启动两位成员，工作流接续项目版本�
   assert.equal(existsSync(join(app.project, 'verification.txt')), false)
   assert.equal((await app.request('/events')).history[0].taskId, task.id)
 })
+
+test('取消失败的工作流阻止旧页面重试，重新开启后等用户重试原步骤', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const agent = { name: '青禾', role: '核对', provider: 'lab', model: 'scout' }
+  const { id } = await request('/agents', agent)
+  const flow = await request('/workflows', { ...config, steps: [{ ...config.steps[2], agentId: id }] })
+  await request(`/agents/${id}`, { ...agent, model: 'missing' })
+  const { taskId } = await request(`/workflows/${flow.id}/start`, { requestId: 'fail', revision: flow.revision })
+  const failed = await until(app, taskId, 'failed')
+  const task = (await request('/desk')).tasks[0]
+  const receipt = await request(`/tasks/${taskId}/cancel`, { latestRunId: task.runs[0].id, lastEntryId: null })
+  await request(`/agents/${id}`, agent)
+  const retry = () => request(`/workflows/tasks/${taskId}`, { revision: failed.revision, action: 'retry' })
+  await assert.rejects(retry(), /已取消/)
+  await request(`/tasks/${taskId}/reopen`, receipt)
+  assert.deepEqual(await until(app, taskId, 'failed'), failed)
+  assert.deepEqual(calls(app.dir), [])
+  await retry()
+  await until(app, taskId, 'completed')
+  assert.equal(calls(app.dir).length, 1)
+})

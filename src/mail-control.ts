@@ -71,7 +71,7 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
     // Bind the confirmation to the same work, team, permissions, questions,
     // runs and editions. Streaming progress alone must not prevent a stop.
     const runs = [...task.runs, ...task.reviews].map(r => [r.id, r.status, r.revision, r.rejectedAt, r.nextStep, r.release])
-    const stamp = digest([mailId, taskId, task.projectId, project, task.acceptedAt, task.archivedAt, task.teamChanges,
+    const stamp = digest([mailId, taskId, task.projectId, project, task.acceptedAt, task.canceledAt, task.archivedAt, task.teamChanges,
       task.board, task.workflowStatus, runs, members])
     return { stamp, task, agents: members.map(a => host.member(Number(a.id))), project: project ? String(project.name) : '独立工作' }
   }
@@ -83,6 +83,7 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
       host.archive(id, archive)
       return { message: archive ? '已归档，不改变验收和执行状态。' : '已恢复，未启动执行。' }
     }
+    if (task.canceledAt) throw Error('工作已取消，请先重新开启')
     if (task.archivedAt || task.acceptedAt) throw Error('工作已归档或已验收')
     if (cmd.action === 'transfer') {
       if (cmd.ownerAgentId === task.ownerAgentId) throw Error('请选择不同的负责人')

@@ -22,7 +22,7 @@ export function snapshot(stage: number): Desk {
   const task: Task = {
     cycle: 0, acceptances: [], id: 7, goal: '为港口制作一座灯塔模型', projectId: 1, participantIds: [2, 3, 4], ownerAgentId: 1,
     agentId: null, teamChanges: [], consultations: [], priority: '普通', owner: '星河', creator: '样例',
-    context: '', criteria: '', createdAt, acceptedAt: null, acceptedRunId: null, archivedAt: null,
+    context: '', criteria: '', createdAt, acceptedAt: null, acceptedRunId: null, canceledAt: null, archivedAt: null,
     board: stage < 3 ? [] : [{ id: 71, taskId: 7, agentId: 1, author: '星河', kind: 'question',
       text: question, runId: 'example-5', createdAt, answer: stage === 4 ? '琥珀色' : null,
       answeredAt: stage === 4 ? createdAt : null, continuationId: null }],

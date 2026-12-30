@@ -4,7 +4,7 @@ import type { BoardEntry } from './model.ts'
 
 // Recheck at write time: the reader may have been open through several desk polls.
 export function canReview(db: DatabaseSync, taskId: number) {
-  return !!db.prepare(`SELECT 1 FROM tasks t WHERE t.id=? AND t.acceptedAt IS NULL
+  return !!db.prepare(`SELECT 1 FROM tasks t WHERE t.id=? AND t.acceptedAt IS NULL AND t.canceledAt IS NULL
     AND NOT EXISTS (SELECT 1 FROM pending_questions WHERE taskId=t.id)
     AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=t.id)
     AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=t.id AND status='running')`).get(taskId)

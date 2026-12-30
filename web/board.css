@@ -95,7 +95,7 @@
   margin-top: 3px;
   color: var(--green);
 }
-.brief-links button,
+.brief-links > button,
 .contact {
   font-size: 13px;
   color: var(--blue);
@@ -121,7 +121,7 @@
   margin: 8px 0 2px;
 }
 .brief .brief-links { gap: 0 24px; }
-.brief-links button { min-height: 44px; font-size: 14px; font-weight: 550; }
+.brief-links > button { min-height: 44px; font-size: 14px; font-weight: 550; }
 .brief-links .discussion-link { color: var(--muted); }
 .brief-materials { color: var(--body); line-height: 1.8; }
 .brief-materials :is(h3,p) { white-space: pre-wrap; }
@@ -176,7 +176,7 @@ dialog:has(.brief-materials) > header {
   text-decoration: underline;
 }
 @media (max-width: 480px) {
-  .brief-links .discussion-detail, .brief-links button:not(.move-project) svg { display: none; }
+  .brief-links .discussion-detail, .brief-links > button:not(.move-project) svg { display: none; }
   .move-actions { gap: 6px; }
   .move-actions button { padding-inline: 9px; min-height: 44px; }
 }
@@ -687,7 +687,7 @@ dialog:has(.brief-materials) > header {
   .archive-work { min-height: 44px; padding: 7px 9px; gap: 4px; }
   .brief.focused h1 { font-size: 21px; line-height: 1.36; }
   .brief .brief-links { justify-content: space-between; gap: 4px; }
-  .brief-links button { gap: 4px; font-size: 13px; }
+  .brief-links > button { gap: 4px; font-size: 13px; }
   .brief.focused ~ .reading { margin-top: 4px; padding-top: 10px; }
   .brief.focused ~ .reading .runhead { margin-bottom: 8px; }
 
@@ -709,3 +709,9 @@ dialog:has(.brief-materials) > header {
   .brief.focused h1 { font-size: 20px; margin-top: 5px; }
   .brief.focused ~ .reading .runhead { margin-bottom: 4px; }
 }
+.phase[data-phase='已取消'], .canceled-work { color: var(--muted); background: var(--soft); }
+.canceled-work { justify-content: space-between; margin-top: 12px; padding: 16px; border-radius: 12px; font-size: 14px; }
+.canceled-work strong { color: var(--ink); }
+.canceled-work p { margin-top: 4px; }
+.canceled-work button { color: var(--blue); min-height: 44px; }
+.brief-links .cancel-task, button.cancel-task { color: var(--red); }

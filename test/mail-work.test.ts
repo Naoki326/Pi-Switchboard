@@ -94,7 +94,7 @@ test('私聊核对原始交办：工单范围不替换工作，工具只读所�
 test('工作摘要区分交付与发布，后续失败不抹掉上次成功，私有错误不对外发送', t => {
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
-  db.exec(`CREATE TABLE tasks(id,goal,projectId,acceptedAt,archivedAt,cycle); INSERT INTO tasks VALUES(7,'工作标题',1,'now',null,0);
+  db.exec(`CREATE TABLE tasks(id,goal,projectId,acceptedAt,archivedAt,cycle,canceledAt); INSERT INTO tasks VALUES(7,'工作标题',1,'now',null,0,null);
     CREATE TABLE projects(id,name); INSERT INTO projects VALUES(1,'项目名');
     CREATE TABLE agents(id,name); INSERT INTO agents VALUES(1,'负责人甲');
     CREATE TABLE team_changes(id,taskId,kind,agentId); INSERT INTO team_changes VALUES(1,7,'transfer',1);
@@ -115,6 +115,9 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
   assert.match(workFact(db,7), /进行中[\s\S]*abcdef01 已上线/)
   db.exec(`INSERT INTO runs VALUES('r3',7,'failed',null,3,null,null,1,null)`)
   assert.match(workFact(db,7), /最近执行失败/)
+  db.exec("UPDATE tasks SET canceledAt='now'")
+  assert.match(workFact(db,7), /已取消/)
+  db.exec('UPDATE tasks SET canceledAt=NULL')
   db.exec(`INSERT INTO runs VALUES('review',7,'running',null,4,null,'r1',1,null)`)
   assert.match(workFact(db,7), /进行中/)
 })

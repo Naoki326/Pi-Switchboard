@@ -16,6 +16,8 @@ import { subject } from './MailAttachments.tsx'
 import type { Mail } from '../src/mail.ts'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { Avatar } from './avatar.tsx'
+import { canCancelTask } from '../src/task-state.ts'
+import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
 import { activeRuns, attempt, deliveries, reopened, statuses, taskLink, time, waiting, waitingForTeam } from './work.ts'
@@ -43,7 +45,7 @@ function brief(tasks: Task[]) {
   let count = 0
 
   for (const task of tasks) {
-    if (task.archivedAt || task.acceptedAt) continue
+    if (task.archivedAt || task.acceptedAt || task.canceledAt) continue
     if (reopened(task)) {
       running.push({ task })
       continue
@@ -65,7 +67,7 @@ function brief(tasks: Task[]) {
     } else if (deliveries(task).includes(run) && !run.rejectedAt) {
       review.push({ task, run })
       needsAction = true
-    } else if (run.rejectedAt || (run.status !== 'succeeded' && run.status !== 'running')) {
+    } else if (canCancelTask(task)) {
       followUp.push({ task, run })
       needsAction = true
     } else if (run.status === 'succeeded' && !active.length && !pending.length) {
@@ -216,6 +218,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
           <a href={'#capabilities/workflows/' + task.id}>{task.goal} <ArrowUpRight/></a>
           <ProjectName task={task} desk={desk}/>
         </div>
+        {task.workflowStatus === 'failed' && <CancelTask task={task} refresh={refresh} />}
       </section>)}
       {questions.map(({ task, entry, live }, index) => (
         <section
@@ -292,15 +295,18 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
             需跟进
           </h2>
           {followUp.map(({ task, run }) => (
-            <a key={run.id} className="today-entry" href={taskLink(task, run.id)}>
-              <strong>{task.goal}</strong>
-              <ProjectName desk={desk} task={task} />
-              <span className="today-preview">
-                {run.executor} · {run.rejectedAt ? '已退回' : statuses[run.status]}
-                {run.error ? `：${run.error}` : run.status === 'interrupted' && '：服务退出时调查中断，未自动重试。'}
-              </span>
-              <ArrowUpRight />
-            </a>
+            <div key={run.id} className="today-follow">
+              <a className="today-entry" href={taskLink(task, run.id)}>
+                <strong>{task.goal}</strong>
+                <ProjectName desk={desk} task={task} />
+                <span className="today-preview">
+                  {run.executor} · {run.rejectedAt ? '已退回' : statuses[run.status]}
+                  {run.error ? `：${run.error}` : run.status === 'interrupted' && '：服务退出时调查中断，未自动重试。'}
+                </span>
+                <ArrowUpRight />
+              </a>
+              <CancelTask task={task} refresh={refresh} />
+            </div>
           ))}
         </section>
       )}

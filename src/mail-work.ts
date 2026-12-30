@@ -98,7 +98,7 @@ export const releaseLabels: Record<Release['status'], string> = {
 // A deliberately small, read-only projection. Never send cwd, report text,
 // board notes, file contents, internal errors or private messages to the model.
 export function workFact(db: DatabaseSync, id: number) {
-  const task = db.prepare(`SELECT t.goal,p.name AS project,t.acceptedAt,t.archivedAt,t.cycle,
+  const task = db.prepare(`SELECT t.goal,p.name AS project,t.acceptedAt,t.canceledAt,t.archivedAt,t.cycle,
     (SELECT a.name FROM team_changes c LEFT JOIN agents a ON a.id=c.agentId
       WHERE c.taskId=t.id AND c.kind='transfer' ORDER BY c.id DESC LIMIT 1) AS owner,
     (SELECT status FROM runs WHERE taskId=t.id AND cycle=t.cycle AND parentRunId IS NULL ORDER BY rowid DESC LIMIT 1) AS latest,
@@ -112,7 +112,7 @@ export function workFact(db: DatabaseSync, id: number) {
   const last = db.prepare(releases + ' ORDER BY a.rowid DESC LIMIT 1').get(id)
   const success = db.prepare(releases + " AND a.status='succeeded' ORDER BY a.rowid DESC LIMIT 1").get(id)
   const version = (value: unknown) => String(value).slice(0, 12)
-  const phase = task.acceptedAt ? '已验收' : task.waiting ? '待答复' : task.active || task.pending || (task.cycle && !task.latest) ? '进行中'
+  const phase = task.canceledAt ? '已取消' : task.acceptedAt ? '已验收' : task.waiting ? '待答复' : task.active || task.pending || (task.cycle && !task.latest) ? '进行中'
     : task.latest === 'failed' ? '最近执行失败' : task.latest === 'stopped' ? '已停止' : task.latest === 'interrupted' ? '已中断'
     : delivery?.rejectedAt ? '已退回' : delivery ? '已交付' : '暂无交付'
   const project = task.project && /[\\/]/.test(String(task.project)) ? '登记项目' : task.project

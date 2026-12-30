@@ -189,7 +189,8 @@ export function Workflows({ desk, focus }: { desk: Desk; focus?: string }) {
     finally { saving(false) }
   }
   const instances = [...view?.instances ?? []].sort((a, b) => Number(b.taskId === selected) - Number(a.taskId === selected))
-  const pending = instances.filter(needsAction)
+  const canceled = new Set(desk.tasks.filter(t => t.canceledAt).map(t => t.id))
+  const pending = instances.filter(item => !canceled.has(item.taskId) && needsAction(item))
   const matched = instances.find(i => i.taskId === selected)?.taskId
   useEffect(() => { if (matched) focused.current?.scrollIntoView({ block: 'nearest' }) }, [matched])
   return <div className="automation">
@@ -230,15 +231,17 @@ export function Workflows({ desk, focus }: { desk: Desk; focus?: string }) {
           <header><h3>{definition.name}<span className="auto-state" data-status={status}> · {statuses[status]}</span></h3><a href={'#desk/' + taskId}>查看工作 #{taskId}</a></header>
           <p>{item.origin} · 版本 {definition.revision} · {time(log[0].at)}</p>
           {current && <div className="flow-now"><b>第 {cursor + 1} / {definition.steps.length} 步</b>{describe(current, desk)}</div>}
-          {status === 'failed' && <><div role="alert">{log.at(-1)?.message}</div><p>重试只重做此步，可能重复外部操作。</p></>}
-          {status === 'question' && <a href={'#desk/' + taskId}>到工作黑板答复</a>}
-          {status === 'completed' && <p>流程已结束，工作验收请到工作页办理。</p>}
-          <div className="cap-controls">
-            {status === 'approval' ? <><button disabled={busy} onClick={() => act('reject')}>拒绝并停止</button>
-              <button disabled={busy} className="primary" onClick={() => act('approve')}>确认继续</button></> :
-              status !== 'completed' && status !== 'stopped' && <button disabled={busy} onClick={() => act('stop')}>停止流程</button>}
-            {status === 'failed' && <button className="primary" disabled={busy} onClick={() => act('retry')}>重试此步</button>}
-          </div>
+          {canceled.has(taskId) ? <p>工作已取消。要继续处理，请先在工作详情中重新开启。</p> : <>
+            {status === 'failed' && <><div role="alert">{log.at(-1)?.message}</div><p>重试只重做此步，可能重复外部操作。</p></>}
+            {status === 'question' && <a href={'#desk/' + taskId}>到工作黑板答复</a>}
+            {status === 'completed' && <p>流程已结束，工作验收请到工作页办理。</p>}
+            <div className="cap-controls">
+              {status === 'approval' ? <><button disabled={busy} onClick={() => act('reject')}>拒绝并停止</button>
+                <button disabled={busy} className="primary" onClick={() => act('approve')}>确认继续</button></> :
+                status !== 'completed' && status !== 'stopped' && <button disabled={busy} onClick={() => act('stop')}>停止流程</button>}
+              {status === 'failed' && <button className="primary" disabled={busy} onClick={() => act('retry')}>重试此步</button>}
+            </div>
+          </>}
           <details><summary>步骤记录</summary>{log.map((entry, i) => <p key={i}>{time(entry.at)} · 第 {entry.index + 1} 步 · {entry.message}
             {entry.runId && <> <a href={`#desk/${taskId}/${entry.runId}`}>查看执行</a></>}</p>)}</details>
         </article>

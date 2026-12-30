@@ -15,7 +15,7 @@ function decisionTargets(task: Task) {
 }
 function options(task: Task): WorkAction[] {
   if (task.archivedAt) return ['restore']
-  if (task.acceptedAt) return ['archive']
+  if (task.acceptedAt || task.canceledAt) return ['archive']
   const actions: WorkAction[] = []
   const questions = waiting(task)
   if (questions.some(q => !q.answer)) actions.push('answer')

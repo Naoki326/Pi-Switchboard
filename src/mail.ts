@@ -232,7 +232,8 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
       for (const r of active) lines.push(`${r.executor}：${r.lastActivity || '执行中'}`)
     }
     if (/待决|待答复|要我|问题|在等/.test(question)) {
-      const pending = db.prepare(`SELECT id,author,text FROM board WHERE taskId=? AND kind='question' AND answer IS NULL ORDER BY id`).all(taskId)
+      const pending = db.prepare(`SELECT q.id,q.author,q.text FROM pending_questions q JOIN tasks t ON t.id=q.taskId
+        WHERE q.taskId=? AND t.canceledAt IS NULL ORDER BY q.id`).all(taskId)
       for (const q of pending) lines.push(`问题 #${q.id} · ${q.author}：${q.text}`)
     }
     if (/交付|成果|报告/.test(question)) {

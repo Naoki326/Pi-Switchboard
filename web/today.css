@@ -201,3 +201,13 @@
   .today-review > strong { font-size: 16px; }
   .today-review .today-preview, .today-reply { font-size: 14px; }
 }
+.today-follow { display: flex; align-items: center; }
+.today-follow + .today-follow { border-top: 1px solid var(--line); }
+.today-follow .today-entry { flex: 1; min-width: 0; }
+.today-follow .cancel-task { flex: none; margin-right: var(--inset); }
+.today-decision .cancel-task { margin-top: 12px; }
+@container (max-width: 540px) {
+  .today-follow { display: block; }
+  .today-follow .today-entry { padding-bottom: 8px; }
+  .today-follow .cancel-task { margin: 0 var(--inset) 12px; min-height: 44px; }
+}

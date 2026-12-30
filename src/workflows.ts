@@ -44,7 +44,8 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
   const stored = db.prepare('SELECT state FROM workflow_tasks WHERE taskId=?')
   const update = db.prepare('UPDATE workflow_tasks SET state=? WHERE taskId=?')
   const runnable = db.prepare(`SELECT state,input FROM workflow_tasks
-    WHERE json_extract(state,'$.status') IN ('ready','running')`)
+    WHERE json_extract(state,'$.status') IN ('ready','running')
+    AND EXISTS (SELECT 1 FROM tasks WHERE id=workflow_tasks.taskId AND canceledAt IS NULL)`)
   const run = db.prepare(`SELECT status,output,error,executor FROM runs WHERE id=?`)
   function definition(row: Record<string, unknown>): Workflow {
     return { ...JSON.parse(String(row.config)), id: row.id, revision: row.revision }
@@ -124,6 +125,9 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     const item = instance(Number(req.params.id))
     const { action, revision } = req.body ?? {}
     if (!item || item.revision !== revision) return res.status(409).send('步骤状态已更新，请刷新后再操作')
+    if (db.prepare('SELECT canceledAt FROM tasks WHERE id=?').get(item.taskId)?.canceledAt) {
+      return res.status(409).send('工作已取消，请先重新开启')
+    }
     const current = item.definition.steps[item.cursor]
     if (action === 'approve' && item.status === 'approval' && current.kind === 'confirm') {
       note(item, '人工通过')

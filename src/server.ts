@@ -8,6 +8,7 @@ import type { Agent, CodeStart, Revision, Run, Task } from './model.ts'
 import { mountProfiles, performer, withPresets } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { post, type Collaboration } from './coordination.ts'
+import { canCancelTask, cancellationTarget } from './task-state.ts'
 import { taskTeam } from './team.ts'
 import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
@@ -297,6 +298,12 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='deliveryCom
   db.exec('ALTER TABLE runs ADD COLUMN deliveryCommit TEXT')
 }
 const acceptances = acceptanceHistory(db)
+if (db.prepare('PRAGMA user_version').get()?.user_version === 11) {
+  db.exec(`BEGIN;
+    ALTER TABLE tasks ADD COLUMN canceledAt TEXT;
+    PRAGMA user_version = 12;
+    COMMIT;`)
+}
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -522,6 +529,39 @@ function archive(id: number, archived: boolean) {
 app.post('/api/tasks/:id/archive', (req, res) => {
   res.json(archive(Number(req.params.id), req.body?.archived))
 })
+function taskSummary(id: number) {
+  return listTasks(true, id)[0] as unknown as Task | undefined
+}
+function recordCancellation(id: number, canceled: boolean) {
+  const now = new Date().toISOString()
+  const canceledAt = canceled ? now : null
+  db.prepare('UPDATE tasks SET canceledAt=? WHERE id=?').run(canceledAt, id)
+  db.prepare(`INSERT INTO board(taskId,kind,author,text,createdAt) VALUES (?,'decision','我',?,?)`)
+    .run(id, canceled ? '取消工作，不再推进此目标。' : '重新开启工作，等待安排。', now)
+  return { canceledAt }
+}
+app.post('/api/tasks/:id/cancel', (req, res) => {
+  const id = Number(req.params.id)
+  if (!Number.isSafeInteger(id)) invalid('请核对工作编号')
+  res.json(transaction(() => {
+    const task = taskSummary(id)
+    if (!task) invalid('没有这项工作', 404)
+    const target = cancellationTarget(task)
+    if (!canCancelTask(task) || target.latestRunId !== req.body?.latestRunId || target.lastEntryId !== req.body?.lastEntryId) {
+      invalid('工作状态或记录已变化，请刷新后核对需跟进的工作', 409)
+    }
+    return recordCancellation(id, true)
+  }))
+})
+app.post('/api/tasks/:id/reopen', (req, res) => {
+  const id = Number(req.params.id)
+  res.json(transaction(() => {
+    const task = db.prepare('SELECT canceledAt FROM tasks WHERE id=?').get(id)
+    if (!task) invalid('没有这项工作', 404)
+    if (!task.canceledAt || task.canceledAt !== req.body?.canceledAt) invalid('取消状态已变化，请刷新后核对', 409)
+    return recordCancellation(id, false)
+  }))
+})
 app.post('/api/tasks/:id/project', (req, res) => {
   // Older callers only attach independent work. Never let them overwrite a later move.
   const { projectId, fromProjectId = null } = req.body ?? {}
@@ -615,6 +655,7 @@ function openTask(taskId: number) {
   const task = db.prepare(`SELECT tasks.*, projects.path FROM tasks
     LEFT JOIN projects ON tasks.projectId = projects.id WHERE tasks.id = ?`).get(taskId)
   if (!task) throw Error('没有这项任务')
+  if (task.canceledAt) invalid('工作已取消，请先重新开启', 409)
   if (task.acceptedAt) throw Error('该任务已验收')
   return task
 }
@@ -911,11 +952,12 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
     invalid('请填写答复，并选择是否继续')
   }
   const answer = text.trim()
-  const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, r.agentId, r.executor, r.role, r.provider, r.model,
+  const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
     b.runId, r.cycle, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
-    JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
+    JOIN tasks t ON t.id=b.taskId JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.environmentResolvedAt IS NULL AND b.id=?`).get(id)
   if (!entry) invalid('未找到该问题', 404)
+  if (entry.canceledAt) invalid('工作已取消，请先重新开启', 409)
   if (entry.answer && entry.answer !== answer) invalid('该问题已答复，请刷新', 409)
   if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
   if (resume && entry.cycle !== openTask(Number(entry.taskId)).cycle) invalid('历史问题不能再次启动，请安排本轮执行')
@@ -973,7 +1015,7 @@ app.post('/api/runs/:id/stop', (req, res) => {
 mountMailControl(app, db, {
   find: mail.find, commit, member, archive, stop: requestStop, answer: answerQuestion,
   accept: acceptDelivery, reject: rejectDelivery,
-  task: id => listTasks(true, id)[0] as unknown as Task | undefined,
+  task: taskSummary,
   transfer(task, ownerAgentId, note, after) {
     changeTeam(task.id, { revision: task.teamChanges.at(-1)?.id ?? 0, ownerAgentId, note,
       participantIds: task.participantIds.filter(id => id !== ownerAgentId) }, after)

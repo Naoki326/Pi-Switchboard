@@ -252,6 +252,7 @@ function App() {
               project={project ?? null}
               mode={mode}
               tasks={projectTasks}
+              refresh={refresh}
               search={filters[filterKey] ?? { query: '', phase: '' }}
               filter={(v) => filter((prev) => ({ ...prev, [filterKey]: v }))}
               openChat={openChat}
@@ -380,7 +381,7 @@ function Team({ desk, edit, route, openChat, refresh, letters }: Props & {
           const jobs = desk.tasks
             .flatMap((task) => [...task.runs, ...task.reviews].filter((r) => r.agentId === a.id).map((run) => ({ task, run })))
             .sort((a, b) => b.run.startedAt.localeCompare(a.run.startedAt))
-          const ongoing = desk.tasks.filter(t => !t.archivedAt && !t.acceptedAt)
+          const ongoing = desk.tasks.filter(t => !t.archivedAt && !t.acceptedAt && !t.canceledAt)
           const involved = ongoing.filter(t => t.ownerAgentId === a.id || t.participantIds.includes(a.id))
           const planned = ongoing.filter(t => t.agentId === a.id && !t.runs.length && !involved.includes(t))
           const live = jobs.filter((j) => j.run.status === 'running')
