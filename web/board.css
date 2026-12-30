@@ -334,6 +334,7 @@ dialog:has(.brief-materials) > header {
 .report-pictures { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px,100%),1fr)); gap: 10px; }
 .release-status,
 .release-notice {
+  overflow-wrap: anywhere;
   padding: 14px 16px;
   border-radius: 10px;
   background: var(--tint);

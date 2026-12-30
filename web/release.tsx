@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { GitTarget, Release, RunSummary } from '../src/model.ts'
+import type { Candidate, CandidatePreview, GitTarget, Release, RunSummary } from '../src/model.ts'
 import { api } from './forms.tsx'
 import { time } from './work.ts'
 
@@ -26,10 +26,13 @@ export function releaseBlock(run: RunSummary, receipt?: Receipt) {
   if (syncing(run, receipt)) return submitted(receipt) + '，正在同步进度。'
   const status = run.release?.status
   if (status === 'queued' || status === 'checking' || status === 'switching') return label(run.release!) + '，无需重复提交。'
+  if (run.overall?.candidateId && run.overall.gaps.length && run.release?.relation !== 'older') return '整体候选仍有缺口，请先补齐依据并通过联调。'
   if (!run.releasable || !run.revision) return '此版本不可上线。请选择可上线的开发成果。'
 }
 
-export function ReleaseNotice({ taskId, run, blocked, rollback }: { taskId: number; run: RunSummary; blocked?: string; rollback?: Release }) {
+export function ReleaseNotice({ taskId, run, blocked, rollback, candidate, preview }: {
+  taskId: number; run: RunSummary; blocked?: string; rollback?: Release; candidate?: Candidate; preview?: CandidatePreview
+}) {
   const live = run.runningService
   if (rollback) return <div className="release-notice" role="status">
     <strong>回退正式服务 · 影响所有用户</strong>
@@ -43,7 +46,12 @@ export function ReleaseNotice({ taskId, run, blocked, rollback }: { taskId: numb
   return <div className="release-notice" role="status">
     <strong>工作 #{taskId}{run.revision && <> · {blocked ? '交付' : '待合并交付'} <code>{run.revision.slice(0, 12)}</code></>}</strong>
     {blocked ? <p>{blocked}不会作为补充要求发送给模型。</p> : <>
-      {live && <p>当前：工作 #{live.taskId} · <code>{live.version.slice(0,12)}</code></p>}
+      {live ? <p>当前：工作 #{live.taskId} · <code>{live.version.slice(0,12)}</code></p> : <p>当前服务版本待核实</p>}
+      {candidate && <>
+        <p>整体候选 <code>{candidate.id.slice(0,8)}</code> · 父任务交付 <code>{run.id.slice(0,8)}</code></p>
+        {candidate.inputs.map(input => <p key={input.runId}>子任务 #{input.taskId} · 交付 <code>{input.runId.slice(0,8)}</code> · 版本 <code>{input.tree.slice(0,12)}</code>：{input.paths.join('、')}</p>)}
+        {preview && <p>正式基线 <code>{preview.head.slice(0,12)}</code> · {preview.conflict ?? (preview.files.length ? `预计变更：${preview.files.join('、')}` : '没有新增差异')}。合并后重新联调。</p>}
+      </>}
       {run.release?.status === 'succeeded' && <p>此交付上次已上线成功。本次重新合并到当前源码，不恢复历史服务版本。</p>}
       <p>正式入口：<code>https://bs.pc/switchboard/</code></p>
       <p>确认后将此交付合并到当前源码，验证合并结果后切换正式工作台，影响所有用户。切换期间可能短暂断开，页面会自动重连。</p>
@@ -142,7 +150,7 @@ export function ReleaseStatus({ run, receipt, select }: { run: RunSummary; recei
   const live = run.runningService
   const pending = syncing(run, receipt)
   return <div className="release-status" data-status={release?.status} role="status" aria-label="上线状态" ref={panel}>
-    <div>所读交付 · {run.executor} · {time(run.endedAt ?? run.startedAt)} {run.releasable && ' · 可用候选'}</div>
+    <div>所读交付 · {run.executor} · {time(run.endedAt ?? run.startedAt)} {run.releasable && (run.overall?.candidateId && run.overall.gaps.length ? ' · 阶段成果，补齐缺口后再上线' : ' · 可用候选')}</div>
     {live ? <p>正式服务 · 工作 #{live.taskId} 于 {time(live.switchedAt)} 切换 · <code>{live.version.slice(0,12)}</code></p>
       : <p>正式服务 · 运行版本待核实</p>}
     {live?.unchangedFrom && <p>沿用工作 #{live.unchangedFrom.taskId} 于 {time(live.unchangedFrom.switchedAt)} 上线的软件，内容未变。</p>}
@@ -162,6 +170,13 @@ export function ReleaseStatus({ run, receipt, select }: { run: RunSummary; recei
     {release?.relation === 'unknown' && <p>缺少可核实的运行证据、版本关系或完整快照，不能切换到此记录。</p>}
     {release?.relation === 'older' && run.releasable && <p>如需重新合并交付，请选择「可用候选」。重新合并不会恢复此历史版本。</p>}
     <p>{release ? release.message : '正在同步进度，请勿重复提交。'}</p>
+    {release?.verification && <details>
+      <summary>整体候选 {release.verification.candidateId.slice(0,8)} · 合并后联调{release.verification.code === 0 ? '通过' : '失败'}</summary>
+      <p>正式基线 <code>{release.verification.head}</code> · 实测组合 <code>{release.verification.target}</code></p>
+      <p>命令：<code>{release.verification.command}</code> · 退出码 {release.verification.code}</p>
+      <p style={{whiteSpace:'pre-wrap'}}>{release.verification.output}</p>
+    </details>}
+    {release?.verification && ['failed','rolled_back'].includes(release.status) && <p>请核对运行版本与上方结果，修正后重新比较再上线。</p>}
     {release?.status === 'switching' && <p>连接中断后会自动恢复，无需刷新。</p>}
     {release?.status === 'succeeded' && <a href={location.href} target="_blank" rel="noopener">刷新工作台查看当前服务（新标签页）</a>}
     </>}

@@ -9,17 +9,21 @@ import { runtime, softwareEvidence, verifySoftware } from './service-version.ts'
 import { followupQueue, gitTarget, releasePlan, sameTarget } from './release-followup.ts'
 import type { GitPlan } from './release-git.ts'
 import type { GitRelease } from './model.ts'
+import { previewCandidate, releaseCandidate, releaseHead } from './release-candidate.ts'
 import { addressedRelease } from './release-command.ts'
 
 export type ReleaseJob = {
-  id: string; taskId: number; port: number; revision: Revision; previousId?: string
+  id: string; taskId: number; port: number; revision: Revision; previousId?: string; previousVersion?: string
+  candidate?: CandidateSelection & { command: string }
   rollback?: { id: string; version: string; from: string }; git?: GitPlan; repair?: boolean
 }
-type Selection = { expectedId?: string | null; rollbackId?: string }
+type CandidateSelection = { id: string; head: string; target?: string }
+type Selection = { expectedId?: string | null; rollbackId?: string; candidate?: CandidateSelection }
 export type Outcome = { software?: { version: string; previousId?: string }; git?: GitRelease; status: 'succeeded' | 'rolled_back' | 'failed'; message: string }
 const pending = "status IN ('queued','checking','switching')"
 
-export function releaseStore(db: DatabaseSync, project: string | undefined, target: () => GitPlan | undefined = () => undefined) {
+export function releaseStore(db: DatabaseSync, project: string | undefined, target: () => GitPlan | undefined = () => undefined,
+  candidateFor?: (taskId: number, runId: string) => ReturnType<typeof releaseCandidate>) {
   db.exec(`CREATE TABLE IF NOT EXISTS releases (
     id TEXT PRIMARY KEY, requestId TEXT UNIQUE NOT NULL, runId TEXT NOT NULL REFERENCES runs,
     revision TEXT NOT NULL, mailId INTEGER REFERENCES mail, status TEXT NOT NULL,
@@ -28,7 +32,7 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
   if (!db.prepare("SELECT 1 FROM pragma_table_info('releases') WHERE name='repairTransferId'").get()) {
     db.exec('ALTER TABLE releases ADD COLUMN repairTransferId INTEGER REFERENCES team_changes')
   }
-  for (const field of ['gitPlan','git','rollbackId','expectedId']) {
+  for (const field of ['gitPlan','git','rollbackId','expectedId','candidate','verification']) {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('releases') WHERE name=?").get(field)) db.exec('ALTER TABLE releases ADD COLUMN ' + field + ' TEXT')
   }
   const owner = db.prepare("SELECT id,agentId FROM team_changes WHERE taskId=? AND kind='transfer' ORDER BY id DESC LIMIT 1")
@@ -102,7 +106,7 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
     }
     return { id:rollbackId, version:service.version, from:current.version }
   }
-  const history = db.prepare('SELECT id,status,message,revision,updatedAt,git,rollbackId FROM releases WHERE runId=? ORDER BY rowid DESC')
+  const history = db.prepare('SELECT id,status,message,revision,updatedAt,git,rollbackId,verification FROM releases WHERE runId=? ORDER BY rowid DESC')
   function forTask(taskId: number, current = running()) {
     const ids = new Set(versions(taskId).map(r => r.id))
     let gitTarget: GitPlan | undefined
@@ -110,10 +114,10 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
       try { gitTarget = target() } catch { /* A missing operator must not hide the desk. Enqueue reports the error. */ }
     }
     return (runId: string) => {
-      const rows = history.all(runId) as { id: string; status: Release['status']; message: string; updatedAt: string; revision: string; git: string | null; rollbackId:string | null }[]
+      const rows = history.all(runId) as { id: string; status: Release['status']; message: string; updatedAt: string; revision: string; git: string | null; rollbackId:string | null; verification:string | null }[]
       const releases = rows.map(row => {
         const service = switches.get(row.id)
-        return { ...row, rollbackId:row.rollbackId ?? undefined, git: row.git ? JSON.parse(row.git) : undefined, service,
+        return { ...row, verification:row.verification ? JSON.parse(row.verification) : undefined, rollbackId:row.rollbackId ?? undefined, git: row.git ? JSON.parse(row.git) : undefined, service,
           ...row.status === 'succeeded' ? compare(current,service) : {} }
       })
       return { releasable: ids.has(runId) || undefined, gitTarget: ids.has(runId) ? gitTarget : undefined,
@@ -156,14 +160,24 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
     const { expectedId, rollbackId = null, mailId, repairTransferId = null, issue, tag } = options
     if (!requestId?.trim() || !runId || !revision) throw Error('请指定工作、交付和版本')
     const plan = rollbackId ? undefined : releasePlan(target(),issue,tag)
+    const choice = options.candidate
+    let candidate: CandidateSelection | undefined = choice && { id:choice.id, head:choice.head, target:choice.target }
     const prior = db.prepare(`SELECT a.*,r.taskId FROM releases a JOIN runs r ON a.runId=r.id WHERE a.requestId=?`).get(requestId)
     if (prior) {
-      if (prior.rollbackId !== rollbackId || (expectedId !== undefined && prior.expectedId !== expectedId) ||
+      if ((!mailId && prior.candidate !== (candidate ? JSON.stringify(candidate) : null)) ||
+          prior.rollbackId !== rollbackId || (expectedId !== undefined && prior.expectedId !== expectedId) ||
           prior.taskId !== taskId || prior.runId !== runId || prior.revision !== revision ||
           prior.repairTransferId !== repairTransferId || prior.gitPlan !== (plan ? JSON.stringify(plan) : null)) throw Error('此请求已用于另一版本')
       return prior.id
     }
     if (!versions(taskId).some(r => r.id === runId && r.revision === revision)) throw Error('请选择本工作台项目下未退回的正式代码交付')
+    const selected = rollbackId ? undefined : candidateFor?.(taskId,runId)
+    if (selected) {
+      const head = releaseHead(project!)
+      if (mailId) candidate = { id:selected.revision.root, head }
+      else if (!candidate?.target || expectedId === undefined) throw Error('请先核对整体候选及当前服务。')
+      if (candidate.id !== selected.revision.root || candidate.head !== head) throw Error('整体候选或正式基线已变化，请重新打开上线比较。')
+    } else if (candidate) throw Error('所选交付与整体候选不符。')
     const expected = expectedId === undefined ? running()?.releaseId ?? null : expectedId
     const rollback = checkSelection(runId,expected,rollbackId)
     if (db.prepare(`SELECT id FROM releases WHERE revision=? AND ${pending}`).get(revision)) throw Error('此版本已在发布队列中')
@@ -177,9 +191,9 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
       ? `回退已排队：从 ${rollback.from.slice(0,12)} 到 ${rollback.version.slice(0,12)}，等待核实软件和工作数据。`
       : `工作 #${taskId} 的版本 ${revision.slice(0, 8)} 已排队，等待空闲后合并、测试并上线。`
         + (repairTransferId ? '文本冲突时由负责人在副本处理，新版本需另行确认上线。' : '')
-    db.prepare(`INSERT INTO releases (id,requestId,runId,revision,mailId,status,message,updatedAt,repairTransferId,gitPlan,expectedId,rollbackId)
-      VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?)`).run(id,requestId,runId,revision,mailId ?? null,message,new Date().toISOString(),
-        repairTransferId,plan ? JSON.stringify(plan) : null,expected,rollbackId)
+    db.prepare(`INSERT INTO releases (id,requestId,runId,revision,mailId,status,message,updatedAt,repairTransferId,gitPlan,expectedId,rollbackId,candidate)
+      VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?,?)`).run(id,requestId,runId,revision,mailId ?? null,message,new Date().toISOString(),
+        repairTransferId,plan ? JSON.stringify(plan) : null,expected,rollbackId,candidate ? JSON.stringify(candidate) : null)
     note(id, message + (plan ? ` 上线成功后由${plan.steward}负责推送至 ${plan.repo} 的 ${plan.branch} 分支（公开）。` : ''))
     return id
   }
@@ -228,12 +242,20 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
     if (!result && existsSync(join(dir,'release-git.json'))) throw Error('发布维护人已不在职，请更新宿主配置。')
     return result
   }
-  const store = releaseStore(db, project,target)
+  const candidateFor = (taskId: number, runId: string) => releaseCandidate(db,taskId,runId)
+  const store = releaseStore(db, project,target,candidateFor)
+  app.get('/api/tasks/:id/release-preview/:run', async (req,res) => {
+    const id = Number(req.params.id), run = req.params.run
+    if (!project || !store.versions(id).some(r => r.id === run)) throw Error('请选择可上线的交付')
+    const selected = candidateFor(id,run)
+    if (!selected) throw Error('请选择整体候选交付')
+    res.json(await previewCandidate(project,dir,selected.revision))
+  })
   app.post('/api/tasks/:id/release', (req, res) => {
-    const { runId, revision, requestId, repairTransferId, issue, tag, expectedId } = req.body ?? {}
+    const { runId, revision, requestId, repairTransferId, issue, tag, expectedId, candidate } = req.body ?? {}
     if (typeof requestId !== 'string' || !requestId.trim()) return res.status(400).send('请提供发布请求编号')
     const releaseId = transaction(() => store.submit(Number(req.params.id), runId, revision, 'user:' + requestId,
-      { repairTransferId, issue, tag, expectedId }))
+      { repairTransferId, issue, tag, expectedId, candidate }))
     res.status(202).json({ releaseId })
   })
   app.post('/api/tasks/:id/rollback', (req,res) => {
@@ -253,7 +275,8 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
     })
     const occupied = db.prepare(`SELECT 1 FROM runs WHERE status='running' UNION ALL SELECT 1 FROM pending_rounds
       UNION ALL SELECT 1 FROM mail WHERE status='running' OR (status='queued' AND runId IS NOT NULL) LIMIT 1`)
-    let current: { id: string; ready: boolean; grant: () => void } | undefined
+    const unavailable = () => busy() || !!occupied.get() || practiceBusy(dir)
+    let current: { id: string; ready: boolean; grant: (checked?: boolean) => void } | undefined
     function tick() {
       if (maintenance() || (current && !current.ready)) return
       if (queue.busy()) {
@@ -262,19 +285,27 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
       }
       const next = store.next()
       if (!current && !next) return
-      if (busy() || occupied.get() || practiceBusy(dir)) return
+      if (unavailable()) return
       if (current) return current.grant()
       const id = String(next!.id)
       const valid = () => store.versions(Number(next!.taskId)).some(r => r.id === next!.runId && r.revision === next!.revision)
-      const recheck = () => store.checkSelection(String(next!.runId),next!.expectedId as string | null,next!.rollbackId as string | null)
+      const selection: CandidateSelection | undefined = next!.candidate ? JSON.parse(String(next!.candidate)) : undefined
+      function recheck() {
+        const rollback = store.checkSelection(String(next!.runId),next!.expectedId as string | null,next!.rollbackId as string | null)
+        const selected = rollback ? undefined : candidateFor(Number(next!.taskId),String(next!.runId))
+        if (selected?.revision.root !== selection?.id || (selection && selection.head !== releaseHead(project!))) {
+          throw Error('整体候选或正式基线已变化，请重新核对后上线。')
+        }
+        return { rollback, selected }
+      }
       function failed(message: string) {
         transaction(() => store.update(id, 'failed', (next!.rollbackId ? '未回退：' : '未上线：') + message))
         current = undefined
       }
       try {
         if (!valid()) return failed('交付已失效或被退回。')
-        const rollback = recheck()
-        const revision: Revision = JSON.parse(String(db.prepare('SELECT data FROM revisions WHERE runId=?').get(next!.runId)!.data))
+        const { rollback, selected } = recheck()
+        const revision: Revision = selected?.revision ?? JSON.parse(String(db.prepare('SELECT data FROM revisions WHERE runId=?').get(next!.runId)!.data))
         const commit = db.prepare('SELECT deliveryCommit FROM runs WHERE id=?').get(next!.runId)?.deliveryCommit
         if (commit) revision.commit = String(commit)
         if (revision.tree !== next!.revision) return failed('交付与源码快照不一致。')
@@ -287,9 +318,21 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
           finally { closeSync(log) }
         })()
         const git: GitPlan | undefined = next!.gitPlan ? JSON.parse(String(next!.gitPlan)) : undefined
-        const job: ReleaseJob = { id, git, rollback, previousId: store.running()?.releaseId, taskId: Number(next!.taskId), revision: { ...revision, patch: '' }, port: Number(process.env.PORT ?? 4317), repair: !!next!.repairTransferId }
-        current = { id, ready: false, grant() {
+        const previous = store.running()
+        const job: ReleaseJob = { id, git, rollback, candidate: selection && { ...selection, command:selected!.command },
+          previousId:previous?.releaseId, previousVersion:previous?.version, taskId:Number(next!.taskId),
+          revision:{ ...revision, patch:'' }, port:Number(process.env.PORT ?? 4317), repair:!!next!.repairTransferId }
+        current = { id, ready: false, grant(checked = false) {
+          if (selection && !checked) {
+            this.ready = false
+            child.send('check')
+            return
+          }
           try {
+            if (checked && (maintenance() || queue.busy() || unavailable())) {
+              this.ready = true
+              return
+            }
             recheck()
             if (rollback && !verifySoftware(project!,rollback.from,runtime)) throw Error('原服务软件已变化，不能保证自动恢复。')
             if (git && !sameTarget(git,target())) throw Error('Git 发布目标或维护人已变更。')
@@ -306,11 +349,14 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
         } }
         child.on('message', msg => {
           if (current?.id !== id) return
+          if (msg === 'checked') return current.grant(true)
           if (msg === 'ready') {
             current.ready = true
             store.update(id, 'checking', '隔离验证通过，等待工作台空闲后切换。')
           } else if (typeof msg === 'string') failed(msg)
-          else if (msg && typeof msg === 'object' && 'conflict' in msg && Array.isArray(msg.conflict)) {
+          else if (msg && typeof msg === 'object' && 'verification' in msg) {
+            db.prepare('UPDATE releases SET verification=? WHERE id=?').run(JSON.stringify(msg.verification),id)
+          } else if (msg && typeof msg === 'object' && 'conflict' in msg && Array.isArray(msg.conflict)) {
             const paths = msg.conflict
             const reason = '未上线，合并冲突：' + paths.join('、') + '。'
             try {

@@ -236,7 +236,15 @@ export interface ServiceVersion {
   unchangedFrom?: { taskId: number; switchedAt: string }
 }
 
+export interface CandidatePreview {
+  head: string
+  target: string
+  files: string[]
+  conflict?: string
+}
+
 export interface Release {
+  verification?: { candidateId: string; head: string; target: string; command: string; code: number; output: string }
   service?: ServiceVersion
   relation?: 'current' | 'older' | 'newer' | 'unknown'
   affectedTasks?: number[]

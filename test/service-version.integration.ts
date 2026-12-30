@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
 import type { Run, Task } from '../src/model.ts'
@@ -12,7 +12,7 @@ import { simulator } from './provider.ts'
 
 // This checkout runs its own real single writer, worker, browser preflight and
 // replacement servers. The probe reports modules loaded by that process.
-test('跨工作核对真实服务：A、B、重复 A，远端失败不改变运行版本', async t => {
+async function labServer(t: TestContext, localPush = false) {
   const scratch = resolve('.scratch')
   mkdirSync(scratch, { recursive: true })
   const project = mkdtempSync(join(scratch, 'versions-'))
@@ -24,6 +24,14 @@ test('跨工作核对真实服务：A、B、重复 A，远端失败不改变运�
     cpSync(name, join(project, name), { recursive: true })
   }
   for (const name of ['A','B','C']) writeFileSync(join(project, `src/feature${name}.ts`), "export default ''\n")
+  if (localPush) {
+    // In the disposable server only, bind the transport to a local bare repo.
+    // Keep the real isolated Git, refspec, parent checks and retry queue.
+    const adapter = join(project,'src/release-remote.ts')
+    writeFileSync(adapter,readFileSync(adapter,'utf8').replace(/^const ssh = .*$/m,"const ssh = resolve('.scratch/local.git')")
+      .replace('const child = execFile(file,',`if (file !== 'git' || args.some(a => /github\\.com/.test(a))) throw Error('only local Git')
+  const child = execFile(file,`))
+  }
   const server = join(project,'src/server.ts')
   writeFileSync(server,`import { writeFileSync, appendFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -31,7 +39,7 @@ import a from './featureA.ts'
 import b from './featureB.ts'
 import c from './featureC.ts'
 ` + readFileSync(server,'utf8').replace('const server = app.listen',`
-if (c && probation) process.exit(1)
+if (probation && (c || (b && existsSync('.scratch/reject-combination')))) process.exit(1)
 if (a && !b && db.prepare("SELECT 1 FROM tasks WHERE goal='新版数据' AND archivedAt IS NULL").get()) throw Error('旧软件无法读取新版数据')
 if (restoring && process.env.PORT === '0' && existsSync('.scratch/hold')) {
   writeFileSync('.scratch/checking','')
@@ -54,7 +62,7 @@ const server = app.listen`))
   git('add','.')
   git('commit','-qm','base')
   git('init','--bare','-q','.scratch/local.git')
-  git('remote','add','origin',join(project,'.scratch/local.git')) // not the configured public remote: push must fail locally
+  git('remote','add','origin',join(project,'.scratch/local.git'))
   const socket = createServer().listen(0, '127.0.0.1')
   await once(socket, 'listening')
   const port = (socket.address() as { port: number }).port
@@ -118,6 +126,231 @@ const server = app.listen`))
     assert.equal(result.release!.relation,'current')
     return result.release!
   }
+  const pid = async () => (await fetch(url + '/pid')).json()
+  return { project, dir, url, git, request, projectId, agentId, wait, tasks, deliver, publish, pid, probe, stop, start }
+}
+
+async function overall(t: TestContext) {
+  const server = await labServer(t,true)
+  const { projectId, agentId, request, wait, tasks, probe } = server
+  const goal = '整体上线验证'
+  const { id } = await request('/tasks',{ projectId, goal })
+  const root = `/tasks/${id}`
+  const { id: child } = await request(root + '/children',{ goal:'隔离发布演练：启用B' })
+  async function run(task: number, candidateId?: string) {
+    const job = await request(`/tasks/${task}/runs`,{ agentId, candidateId, requestId:crypto.randomUUID() })
+    return wait(job.id,r => r.status === 'succeeded')
+  }
+  const source = await run(child)
+  await request(root + '/child-review',{ runId:source.id, requirement:goal, decision:'full', content:'启用B', purpose:'集成', evidence:source.output })
+  const combine = (command: string) => request(root + '/candidates',{ command })
+  const command = `node --input-type=module -e "import a from './src/featureA.ts'; import b from './src/featureB.ts'; console.log('联合结果', a+b);process.exitCode=Number(a==='changed'||b!=='B')"`
+  const selected = await combine(command)
+  assert.equal(selected.verification?.code,0,JSON.stringify(selected))
+  const parent = await run(id,selected.id)
+  assert.equal(parent.revision,selected.tree)
+  assert.deepEqual(parent.overall?.gaps,[],JSON.stringify(parent))
+  await request(root + '/accept',{ runId:parent.id, revision:parent.revision })
+  const accepted = (await tasks()).find(task => task.id === id)!.acceptances
+  assert.equal(accepted[0].revision,selected.tree)
+  assert.equal(await probe(),'')
+  async function plan(expectedId: string | null) {
+    const { head,target } = await request(root + '/release-preview/' + parent.id)
+    return { expectedId, runId:parent.id, revision:parent.revision, requestId:crypto.randomUUID(), candidate:{ id:selected.id,head,target } }
+  }
+  const submit = (body: object) => request(root + '/release',body)
+  const finish = (releaseId: string) => wait(parent.id,r => r.release?.id === releaseId && !['checking','queued','switching'].includes(r.release.status))
+  return { ...server, id, root, parent, selected, source, child, accepted, run, plan, submit, finish }
+}
+
+test('整体候选：未绑定推送时也不把宿主未提交文件混进组合', async t => {
+  const { dir, project, git, pid, probe, plan, submit, finish } = await overall(t)
+  rmSync(join(dir,'release-git.json'))
+  const before = await pid(), head = git('rev-parse','HEAD')
+  const draft = join(project,'src/featureA.ts')
+  writeFileSync(draft,"export default 'changed'\n")
+  const result = await finish((await submit(await plan(null))).releaseId)
+  assert.equal(result.release!.status,'failed')
+  assert.match(result.release!.message,/未提交/)
+  assert.match(readFileSync(draft,'utf8'),/changed/)
+  assert.equal(await pid(),before)
+  assert.equal(await probe(),'')
+  assert.equal(git('rev-parse','HEAD'),head)
+})
+
+test('整体候选：从父任务交付核对来源与合并目标', async t => {
+  const { project, request, wait, url, probe, git, pid, deliver, publish, id, root, parent, selected, source, child, run, plan, submit, finish } = await overall(t)
+  const browser = await chromium.launch({ channel:'chrome', executablePath:process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport:{ width:375,height:812 } })
+  page.setDefaultTimeout(10000)
+  await page.goto(`${url}/#desk/${id}/${parent.id}`)
+  const button = (name: string) => page.getByRole('button',{name,exact:true})
+  await button('上线此版本').click()
+  await run(child)
+  const dialog = await page.getByRole('dialog').innerText()
+  for (const part of [selected.id.slice(0,8),`子任务 #${child}`,source.id.slice(0,8),selected.tree.slice(0,12),'src/featureB.ts',git('rev-parse','HEAD').slice(0,12)]) assert.ok(dialog.includes(part),dialog)
+  const before = await pid()
+  const edit = (name: string, value: string) => writeFileSync(join(project,`src/feature${name}.ts`),`export default '${value}'\n`)
+  edit('A','changed')
+  git('commit','-qam','baseline changed while confirming')
+  const send = async () => {
+    const response = page.waitForResponse(r => r.url().endsWith(root + '/release'))
+    await button('确认上线').click()
+    return response
+  }
+  const stale = await send()
+  assert.equal(stale.ok(),false,'不能受理过期目标')
+  assert.match(await stale.text(),/基线已变化/)
+  assert.equal(await pid(),before)
+  assert.equal(await probe(),'')
+  const head = git('rev-parse','HEAD')
+  await page.getByRole('dialog').getByText(head.slice(0,12)).waitFor()
+  const receipt = await send()
+  assert.equal(receipt.status(),202,await receipt.text())
+  const failed = await finish((await receipt.json()).releaseId)
+  assert.equal(failed.release!.status,'failed',failed.release!.message)
+  assert.match(failed.release!.message,/联调.*失败/)
+  assert.match(failed.release!.verification!.output,/联合结果 changedB/)
+  assert.equal(failed.release!.service,undefined)
+  assert.equal(await pid(),before)
+  assert.equal(await probe(),'')
+  assert.equal(git('rev-parse','HEAD'),head)
+
+  edit('B','conflicting')
+  git('commit','-qam','conflicting baseline')
+  const conflict = await finish((await submit(await plan(null))).releaseId)
+  assert.equal(conflict.release!.status,'conflict',conflict.release!.message)
+  assert.match(conflict.release!.message,/featureB/)
+  assert.equal((await request(root + '/candidates/' + selected.id)).tree,selected.tree)
+  assert.match(git('show','HEAD:src/featureB.ts'),/conflicting/)
+  assert.equal(await pid(),before)
+  edit('A',''); edit('B','')
+  git('commit','-qam','resolve incompatible baseline')
+  const a = await deliver('A')
+  const queued = await plan(null)
+  const publishing = publish(a,'A')
+  await wait(a.id,r => r.release?.status === 'checking')
+  const pending = await submit(queued)
+  const unrelated = await publishing
+  const expired = await finish(pending.releaseId)
+  assert.equal(expired.release!.status,'failed')
+  assert.match(expired.release!.message,/正式服务已变化/)
+  assert.equal(expired.runningService?.releaseId,unrelated.id)
+  assert.equal(await probe(),'A')
+  const oldPid = await pid()
+  const app = join(project,'web/app.tsx')
+  const good = readFileSync(app)
+  appendFileSync(app,'\nconst broken = ;\n')
+  git('commit','-qam','break build after successful experiment')
+  const broken = await finish((await submit(await plan(unrelated.id))).releaseId)
+  assert.equal(broken.release!.status,'failed')
+  assert.equal(broken.release!.verification!.code,0)
+  assert.match(broken.release!.message,/未上线.*构建/)
+  assert.equal(broken.runningService?.releaseId,unrelated.id)
+  assert.equal(await pid(),oldPid)
+  writeFileSync(app,good)
+  git('commit','-qam','fix build')
+  const inFlight = await submit(await plan(unrelated.id))
+  await wait(parent.id,r => r.release?.id === inFlight.releaseId && !!r.release?.verification)
+  const draft = join(project,'src/featureB.ts')
+  edit('B','draft')
+  const superseded = await finish(inFlight.releaseId)
+  assert.equal(superseded.release!.status,'failed',superseded.release!.message)
+  assert.match(superseded.release!.message,/变化/)
+  assert.match(readFileSync(draft,'utf8'),/draft/)
+  assert.equal(await pid(),oldPid)
+  assert.equal(await probe(),'A')
+})
+
+test('整体候选：切换失败且恢复进程不再是原服务时不能声称已恢复', async t => {
+  const { project, git, deliver, publish, probe, plan, submit, finish } = await overall(t)
+  const a = await publish(await deliver('A'),'A')
+  writeFileSync(join(project,'src/featureA.ts'),"export default 'A2'\n")
+  git('commit','-qam','newer baseline on disk only')
+  const head = git('rev-parse','HEAD')
+  assert.equal(await probe(),'A')
+  writeFileSync(join(project,'.scratch/reject-combination'),'')
+  const result = await finish((await submit(await plan(a.id))).releaseId)
+  assert.equal(result.release!.status,'failed',result.release!.message)
+  assert.match(result.release!.message,/恢复.*待核实/)
+  assert.equal(result.runningService,undefined)
+  assert.equal(result.release!.service,undefined)
+  assert.equal(await probe(),'A2')
+  assert.equal(git('rev-parse','HEAD'),head)
+})
+
+test('整体候选：保留已上线的 A，切换失败恢复，复验 AB 实际生效，单独重试本地推送', async t => {
+  const { project, url, git, wait, tasks, deliver, publish, pid, probe, id, parent, selected, plan, submit, finish, accepted, stop, start } = await overall(t)
+  const a = await publish(await deliver('A'),'A')
+  const base = git('rev-parse','master')
+  assert.equal(base,a.git!.commit)
+  git('push','-q',join(project,'.scratch/local.git'),'master:master')
+  const remote = (...args: string[]) => git('--git-dir=.scratch/local.git',...args)
+  const flag = join(project,'.scratch/reject-combination')
+  writeFileSync(flag,'')
+  const recovery = await finish((await submit(await plan(a.id))).releaseId)
+  assert.equal(recovery.release!.status,'rolled_back',recovery.release!.message)
+  assert.equal(recovery.release!.service,undefined)
+  assert.equal(recovery.runningService?.releaseId,a.id)
+  assert.equal(await probe(),'A')
+  assert.equal(git('rev-parse','master'),base)
+  assert.equal(remote('rev-parse','master'),base)
+  rmSync(flag)
+  const hook = join(project,'.scratch/local.git/hooks/pre-receive')
+  writeFileSync(hook,'#!/bin/sh\nexit 1\n',{mode:0o755})
+  const body = await plan(a.id)
+  const { releaseId } = await submit(body)
+  assert.equal((await submit(body)).releaseId,releaseId)
+  const published = (await finish(releaseId)).release!
+  assert.equal(published.status,'succeeded',published.message)
+  assert.equal(published.verification!.candidateId,selected.id)
+  assert.equal(published.verification!.target,body.candidate.target)
+  assert.equal(published.verification!.head,base)
+  assert.equal(published.verification!.code,0)
+  assert.match(published.verification!.output,/联合结果 AB/)
+  assert.doesNotMatch(selected.verification.output,/联合结果 AB/)
+  assert.equal(published.relation,'current')
+  const commit = published.git!.commit
+  assert.equal(git('rev-parse','master'),commit)
+  assert.equal(git('rev-list','--parents','-1','master'),`${commit} ${base}`)
+  assert.equal(git('diff','--name-only',base,commit),'src/featureB.ts')
+  assert.equal(await probe(),'AB')
+  const failed = await wait(parent.id,r => r.release?.git?.state === 'failed')
+  assert.match(failed.release!.git!.message,/推送 master 失败/)
+  assert.equal(failed.release!.git!.pushed,false)
+  assert.equal(remote('rev-parse','master'),base)
+  const serving = await pid()
+  git('commit','--allow-empty','-qm','do not push this')
+  rmSync(hook)
+  const browser = await chromium.launch({ channel:'chrome', executablePath:process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(12000)
+  await page.goto(`${url}/#desk/${id}/${parent.id}`)
+  const status = page.getByLabel('上线状态')
+  await status.getByText(/合并后联调通过/).click()
+  assert.match(await status.innerText(),/联合结果 AB/)
+  await page.getByRole('button',{name:'重试 Git 后续操作'}).click()
+  await page.getByLabel('Git 交付与推送').getByText('已推送',{exact:true}).waitFor()
+  assert.equal(remote('rev-parse','master'),commit)
+  assert.equal(remote('rev-list','--count',base+'..master'),'1')
+  assert.match(remote('show','master:src/featureB.ts'),/'B'/)
+  assert.notEqual(git('rev-parse','master'),commit)
+  assert.equal(await pid(),serving)
+  assert.equal(await probe(),'AB')
+  await stop(); await start()
+  assert.equal((await submit(body)).releaseId,releaseId)
+  const list = await tasks(), task = list.find(task => task.id === id)!
+  assert.deepEqual(task.acceptances,accepted)
+  assert.equal(task.runs[0].releases!.length,2)
+  assert.equal(task.runs[0].runningService?.version,published.service!.version)
+  assert.equal(task.runs[0].release!.git!.pushed,true)
+  assert.equal(await probe(),'AB')
+})
+
+test('跨工作核对真实服务：A、B、重复 A，远端失败不改变运行版本', async t => {
+  const { project, url, git, request, wait, tasks, deliver, publish, pid, probe, stop, start } = await labServer(t)
   const a = await deliver('A'), b = await deliver('B')
   await request(`/tasks/${a.taskId}/accept`, { runId: a.id, revision: a.revision })
   const accepted = (await tasks()).find(task => task.id === a.taskId)!.acceptances
@@ -178,7 +411,6 @@ const server = app.listen`))
   const rollback = (expectedId = repeat.id, requestId = crypto.randomUUID()) => request(`/tasks/${a.taskId}/rollback`, {
     expectedId, requestId, rollbackId:first.id, runId:a.id, revision:a.revision,
   })
-  const pid = async () => (await fetch(url + '/pid')).json()
   const flag = (name: string) => join(project,'.scratch',name)
   const terminal = (id: string) => wait(a.id,r => r.release?.id === id && !['queued','checking','switching'].includes(r.release.status))
   async function until(ready: () => boolean) {

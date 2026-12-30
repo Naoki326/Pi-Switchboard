@@ -7,13 +7,10 @@ import type { GitRelease, GitTarget } from './model.ts'
 type Source = Map<string, { data: Buffer; mode: number }>
 export type GitPlan = GitTarget & { stewardId: number; issue?: number; tag?: string }
 
-// Produce a public, single-parent integration commit. Never fetch a private
-// history root into the public repository (it may contain unrelated drafts).
-export async function prepareIntegration(project: string, work: string, original: Source, merged: Source,
-  job: { id: string; taskId: number; revision: { tree: string; commit?: string } }, plan: GitPlan) {
+// Protect working files and the index even when no public push is configured.
+export async function prepareBaseline(project: string, work: string, original: Source, branch?: string) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)))
   const candidate = join(work, 'integration-index')
-  const ref = 'refs/heads/' + plan.branch
   function git(args: string[], input?: Buffer | string, temporary = false) {
     return new Promise<string>((resolve, reject) => {
       const child = execFile('git', ['--no-replace-objects', '-c', 'core.hooksPath=' + join(work,'no-hooks'),
@@ -29,7 +26,7 @@ export async function prepareIntegration(project: string, work: string, original
   const base = await git(['rev-parse','--verify','HEAD'])
   const before = await readFile(index)
   async function check() {
-    if (await git(['symbolic-ref','HEAD']) !== ref || await git(['rev-parse','HEAD']) !== base) throw Error('发布分支或提交已变化，请核对后重试。')
+    if ((branch && await git(['symbolic-ref','HEAD']) !== 'refs/heads/' + branch) || await git(['rev-parse','HEAD']) !== base) throw Error('发布分支或提交已变化，请核对后重试。')
     if (!(await readFile(index)).equals(before)) throw Error('暂存区已变化，请核对后重试。')
   }
   await check()
@@ -40,12 +37,21 @@ export async function prepareIntegration(project: string, work: string, original
   }))
   // Compare raw bytes, not a git diff run through repository-supplied clean filters.
   const mode = (file: {mode:number}, old?: string) => process.platform === 'win32' ? old ?? '100644' : file.mode & 0o111 ? '100755' : '100644'
-  if (entries.size !== original.size) throw Error('项目有未提交的新增或删除，不能混入本次公开推送。')
+  if (entries.size !== original.size) throw Error('项目有未提交的新增或删除，不能混入本次集成。')
   for (const [name, file] of original) {
     const [old, kind, oid] = entries.get(name) ?? []
     const blob = createHash('sha1').update(`blob ${file.data.length}\0`).update(file.data).digest('hex')
-    if (kind !== 'blob' || old !== mode(file,old) || oid !== blob) throw Error(`项目有未提交的修改：${name}，不能混入本次公开推送。`)
+    if (kind !== 'blob' || old !== mode(file,old) || oid !== blob) throw Error(`项目有未提交的修改：${name}，不能混入本次集成。`)
   }
+  return { check, git, candidate, index, base, before, entries, mode }
+}
+
+// Produce a public, single-parent integration commit. Never fetch a private
+// history root into the public repository (it may contain unrelated drafts).
+export async function prepareIntegration(project: string, work: string, original: Source, merged: Source,
+  job: { id: string; taskId: number; revision: { tree: string; commit?: string } }, plan: GitPlan) {
+  const ref = 'refs/heads/' + plan.branch
+  const { check, git, candidate, index, base, before, entries, mode } = await prepareBaseline(project,work,original,plan.branch)
   await git(['read-tree',base],undefined,true)
   const edits: string[] = []
   for (const [name] of original) if (!merged.has(name)) edits.push(`0 ${'0'.repeat(40)}\t${name}\0`)

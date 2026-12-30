@@ -31,6 +31,10 @@ function encode(entries: Entry[]) {
   return Buffer.from(JSON.stringify(entries.sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)))
 }
 
+export function sourceVersion(source: Map<string,File>) {
+  return digest(encode(Array.from(source, ([name,file]) => entry(name,file))))
+}
+
 export function saveSoftware(project: string, source: Map<string,File>, dist: string) {
   const bytes = encode([...Array.from(source, ([name,file]) => entry(name,file)), ...files(dist,'dist')])
   const version = digest(bytes)

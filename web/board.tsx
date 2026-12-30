@@ -17,7 +17,7 @@ import {
   Send,
   Square,
 } from 'lucide-react'
-import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
+import type { BoardEntry, CandidatePreview, Desk, RunSummary, Task } from '../src/model.ts'
 import { isReleaseCommand } from '../src/release-command.ts'
 import { api, Assignment, CodeOrigin, type Editor, initialAssignment, Modal } from './forms.tsx'
 import { GitOptions, GitStatus, releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
@@ -653,10 +653,22 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const release = intent.action === 'release' || (more && isReleaseCommand(question)) ? intent.run : undefined
   const target = release && task.runs.find(r => r.id === release.id && r.revision === release.revision)
   const rollback = intent.action === 'release' && release?.release?.relation === 'older' ? release.release : undefined
+  const candidateId = !rollback && release?.overall?.candidateId
+  const candidate = task.candidates?.find(c => c.id === candidateId)
+  const [preview, setPreview] = useState<CandidatePreview>()
+  const previewPath = candidateId && `/tasks/${task.id}/release-preview/${release!.id}`
+  useEffect(() => {
+    setPreview(undefined)
+    if (!previewPath) return
+    let active = true
+    api(previewPath).then(data => { if (active) setPreview(data) }, e => { if (active) fail(String(e)) })
+    return () => { active = false }
+  }, [previewPath])
   const changed = release && target && (release.runningService?.releaseId !== target.runningService?.releaseId ||
+    (candidateId && (!candidate || target.overall?.candidateId !== candidateId)) ||
     (rollback && !target.releases?.some(r => r.id === rollback.id && r.relation === 'older' && r.service?.version === rollback.service?.version)))
   const blocked = changed ? '运行版本或目标已变化，请返回核对最新比较。' : target ? releaseBlock(target, receipt) : '此版本不可上线，请重新查看成果。'
-  const disabled = release ? !!blocked :
+  const disabled = release ? !!blocked || (!!candidateId && !preview) :
     unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
   const prior = more ? run : advance ? advanceFrom(task)
     : task.runs.find(r => r.id === run?.sourceRunId) ?? (task.cycle ? advanceFrom(task) : undefined)
@@ -676,6 +688,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         const { releaseId } = await api(`/tasks/${task.id}/${rollback ? 'rollback' : 'release'}`, {
           runId: release.id, revision: release.revision, requestId: request.current, repairTransferId,
           expectedId: release.runningService?.releaseId ?? null, rollbackId: rollback?.id,
+          candidate: candidate && preview ? { id:candidate.id, head:preview.head, target:preview.target } : undefined,
           ...(issue && { issue: Number(issue) }), ...(tag && { tag }),
         })
         released(release.id, { releaseId, previous: target?.release?.id, rollback: !!rollback })
@@ -699,6 +712,10 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
       close()
     } catch (e) {
       fail(String(e))
+      if (previewPath) {
+        setPreview(undefined)
+        try { setPreview(await api(previewPath)) } catch (error) { fail(String(error)) }
+      }
       if (release) void refresh()
     } finally {
       setBusy(false)
@@ -752,7 +769,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
               !release && run?.question && <p>继续补充：{run.question}</p>
             )}
             {release ? <>
-              <ReleaseNotice taskId={task.id} run={target ?? release} blocked={blocked} rollback={rollback} />
+              <ReleaseNotice taskId={task.id} run={target ?? release} blocked={blocked} rollback={rollback} candidate={candidate} preview={preview} />
               {!blocked && !rollback && target?.gitTarget && <GitOptions target={target.gitTarget} busy={busy} />}
               {!blocked && !rollback && repairOwner && <label className="repair-choice">
                 <input type="checkbox" checked={!!repairTransferId} disabled={busy}

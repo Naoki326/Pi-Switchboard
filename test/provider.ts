@@ -288,6 +288,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       })
     }
   }
+  if (prompt.includes('工作目标：整体上线验证')) return stop('按指定整体候选交回')
   const feature = prompt.match(/隔离发布演练：启用([ABC])/u)?.[1]
   if (feature) {
     if (!result) return invoke('write', { path: `src/feature${feature}.ts`, content: `export default '${feature}'\n` })

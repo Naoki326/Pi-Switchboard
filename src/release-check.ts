@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { openWorkspace, type Workspace } from './development.ts'
+import { openWorkspace, type MergeDraft, type Workspace } from './development.ts'
 import type { Revision } from './model.ts'
 
 // Executed only in the disconnected developer environment, against an empty
@@ -55,14 +55,18 @@ export async function verifyRepair(dir: string, project: string, revision: Revis
   } finally { await box.close() }
 }
 
-export async function checkStage(stage: string, work: string) {
+export async function checkStage(stage: string, work: string, source?: MergeDraft['original']) {
   // The serving process uses the installed dependencies. Never run a new
   // package lifecycle script on the host or start with a stale dependency set.
-  if (!(await readFile('package-lock.json')).equals(await readFile(join(stage, 'package-lock.json')))) {
+  const lock = source ? source.get('package-lock.json')?.data : await readFile(join(stage,'package-lock.json'))
+  if (!lock || !(await readFile('package-lock.json')).equals(lock)) {
     throw Error('依赖锁文件已变化，请先在宿主更新并核对依赖。')
   }
-  await promisify(execFile)('git', ['init','-q'], { cwd: stage, windowsHide: true })
-  const box = await openWorkspace(join(work, 'validation'), crypto.randomUUID(), stage)
+  // Candidate builds consume the same in-memory source as the experiment,
+  // not a second scan filtered by the merged project's .gitignore.
+  if (!source) await promisify(execFile)('git', ['init','-q'], { cwd: stage, windowsHide: true })
+  const box = await openWorkspace(join(work, 'validation'), crypto.randomUUID(), stage, undefined,
+    source && { original:source, changes:[] })
   try {
     await validate(box)
     const list = await box.command('find dist -type f -print0')

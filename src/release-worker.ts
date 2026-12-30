@@ -6,9 +6,9 @@ import { join, resolve } from 'node:path'
 import { backup as copyDatabase, DatabaseSync } from 'node:sqlite'
 import { MergeConflict, prepareMerge } from './release-merge.ts'
 import { openWorkspace } from './development.ts'
-import { prepareIntegration } from './release-git.ts'
+import { prepareBaseline, prepareIntegration } from './release-git.ts'
 import { checkStage } from './release-check.ts'
-import { restoreSoftware, runtime, saveSoftware, verifySoftware } from './service-version.ts'
+import { restoreSoftware, runtime, saveSoftware, sourceVersion, verifySoftware } from './service-version.ts'
 import { releaseStore, type Outcome, type ReleaseJob } from './releases.ts'
 
 // This process is started by the current server, never by the workspace. Keep
@@ -115,8 +115,12 @@ async function start(job: ReleaseJob, outcome: Outcome | undefined, root: string
     }
     if (url !== 'http://127.0.0.1:' + job.port) throw Error('启动端口不匹配')
     if (snapshot) await verify(url, snapshot, job.port === 4317,root)
-    if (job.rollback && outcome.status === 'rolled_back' && !verifySoftware(project,job.rollback.from,root)) {
-      throw new Unverified('恢复后的运行内容与原服务快照不符')
+    if (outcome.status === 'rolled_back') {
+      if (job.rollback && !verifySoftware(project,job.rollback.from,root)) throw new Unverified('恢复后的运行内容与原服务快照不符')
+      if (job.candidate && (!job.previousVersion || !verifySoftware(project,job.previousVersion,root))) {
+        outcome.status = 'failed'
+        outcome.message += '恢复进程可用，但运行版本待核实。请核对现场和原服务快照，未自动重试。'
+      } else outcome.message += '已自动恢复并核实原服务。'
     }
     await integrate?.()
     const ack = message()
@@ -133,22 +137,30 @@ async function start(job: ReleaseJob, outcome: Outcome | undefined, root: string
   }
 }
 
-async function handoff(job: ReleaseJob) {
+async function handoff(job: ReleaseJob, check?: () => Promise<void>) {
   if (job.port === 4317) await checkGateway()
   const disconnected = once(process, 'disconnect')
-  const order = once(process,'message')
-  process.send!('ready')
-  const [command] = await Promise.race([order, disconnected])
-  if (command !== 'switch') return false
-  await disconnected
-  return true
+  let response = 'ready'
+  for (;;) {
+    const order = once(process,'message')
+    process.send!(response)
+    const [command] = await Promise.race([order, disconnected])
+    if (command === 'check' && check) {
+      await check()
+      response = 'checked'
+      continue
+    }
+    if (command !== 'switch') return false
+    await disconnected
+    return true
+  }
 }
 
 // If even the previous server cannot commit its own recovery receipt, the
 // detached worker is the last writer. Never invent a new active version.
 async function recover(job: ReleaseJob, failure: string, snapshot?: string) {
   try {
-    await start(job,{status:'rolled_back',message:failure + '已自动恢复并核实原服务。'},runtime,snapshot)
+    await start(job,{status:'rolled_back',message:failure},runtime,snapshot)
   } catch (error) {
     const result = error instanceof Unverified ? '自动恢复结果无法核实' : '自动恢复失败'
     const message = `${failure}${result}：${describe(error)}。请核对现场，未自动重试。`
@@ -216,9 +228,28 @@ async function publish(job: ReleaseJob) {
   })
   if (!merge) return
   const integration = job.git && await prepareIntegration(project,work,merge.original,merge.merged,job,job.git)
-  await checkStage(stage,work)
+  const baseline = integration ?? (job.candidate && await prepareBaseline(project,work,merge.original))
+  if (job.candidate) {
+    const { id:candidateId, command, head } = job.candidate
+    const target = sourceVersion(merge.merged)
+    if (job.candidate.target && job.candidate.target !== target) throw Error('合并目标已变化，请重新核对后上线。')
+    // Re-run the selected experiment on the exact merged bytes. Its writes must
+    // never become input to the build, the public commit or the service.
+    const box = await openWorkspace(join(work,'validation'),crypto.randomUUID(),stage,undefined,{ original:merge.merged, changes:[] })
+    try {
+      const { code, text:output } = await box.command(command)
+      process.send!({ verification:{ candidateId, head, target, command, code, output } })
+      if (code !== 0) throw Error(`合并后联调失败（退出码 ${code}），请核对组合并修正。`)
+    } finally { await box.close() }
+  }
+  await checkStage(stage,work,job.candidate && merge.merged)
   const version = saveSoftware(project,merge.merged,join(work,'dist'))
-  if (!await handoff(job)) return
+  // The old process can still serve its loaded code even when the checkout
+  // has drifted. Detect edits while waiting for idle before it gives up the port.
+  if (!await handoff(job, async () => {
+    await baseline?.check()
+    await merge.check()
+  })) return
   let applied = false, moved = false, replaced = false, launched = false
   try {
     await exclusive(async () => {
@@ -237,7 +268,7 @@ async function publish(job: ReleaseJob) {
         catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err }
       }
       await writeFile(join(backup, 'files.json'), JSON.stringify(merge.files))
-      await integration?.check()
+      await baseline?.check()
       applied = true
       await merge.apply()
       await rename(dist,join(backup,'dist')); moved = true

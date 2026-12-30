@@ -66,11 +66,11 @@ function records(bytes: Buffer) {
   return text.split('\0').filter(Boolean)
 }
 
-export async function prepareMerge(project: string, dir: string, revision: Revision, stage: string) {
-  if (!isAbsolute(stage)) throw Error('发布暂存目录必须是绝对路径')
+export async function prepareMerge(project: string, dir: string, revision: Revision, stage?: string) {
+  if (stage && !isAbsolute(stage)) throw Error('发布暂存目录必须是绝对路径')
   project = resolve(project)
   dir = resolve(dir)
-  stage = resolve(stage)
+  const destination = stage && resolve(stage)
   for (const path of [project, dir]) directory(path)
   if (inside(dir, project)) throw Error('不能把 Switchboard 数据目录用作项目')
   safePart(revision.root)
@@ -105,7 +105,7 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
   }
   function excluded(name: string) {
     const file = join(project, name)
-    return name.split('/').some(part => privateName.test(part)) || inside(dir, file) || inside(stage, file)
+    return name.split('/').some(part => privateName.test(part)) || inside(dir, file) || (destination && inside(destination, file))
   }
   async function snapshot(): Promise<Source> {
     const names = records(await git(['ls-files', '--others', '--exclude-standard', '-z'], '', true))
@@ -234,12 +234,14 @@ export async function prepareMerge(project: string, dir: string, revision: Revis
   }
   // Never expose apply() or write a publishable stage for a conflicted tree.
   if (conflicts.length) throw new MergeConflict(conflicts, { original, changes })
-  directory(stage)
-  if (fs.readdirSync(stage).length) throw Error('发布暂存目录必须为空')
-  for (const [name, file] of merged) {
-    const path = join(stage, name)
-    fs.mkdirSync(dirname(path), { recursive: true })
-    fs.writeFileSync(path, file.data, { flag: 'wx', mode: file.mode })
+  if (destination) {
+    directory(destination)
+    if (fs.readdirSync(destination).length) throw Error('发布暂存目录必须为空')
+    for (const [name, file] of merged) {
+      const path = join(destination, name)
+      fs.mkdirSync(dirname(path), { recursive: true })
+      fs.writeFileSync(path, file.data, { flag: 'wx', mode: file.mode })
+    }
   }
 
   const journal = transaction(project, changes, async () => {
@@ -326,5 +328,5 @@ function transaction(project: string, changes: Change[], recheck: () => Promise<
     }
     if (errors.length) throw new AggregateError(errors, `未完全回滚：${errors.join('；')}`)
   }
-  return { files: changes.map(change => change.name), apply, rollback }
+  return { files: changes.map(change => change.name), check: recheck, apply, rollback }
 }
