@@ -130,7 +130,7 @@ export async function checkoutRevision(git: Git, prior: Revision, target: 'workt
     if (base.trim() !== prior.base) throw Error('历史库的基准不匹配')
     await git('read-tree', '--reset', ...target === 'worktree' ? ['-u'] : [], prior.tree)
   } catch (error) {
-    throw Error(`接续版本 ${prior.tree} 缺失、基准不匹配或无法检出`, { cause: error })
+    throw Error(`接续版本 ${prior.tree} 缺失、基准不匹配或无法检出：${(error as Error).message}`, { cause: error })
   }
 }
 

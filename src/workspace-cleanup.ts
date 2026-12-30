@@ -28,7 +28,7 @@ const keeper = `
   }
   check_root
   trap cleanup EXIT
-  for name in work index; do
+  for name in work index overlay; do
     /usr/bin/mkdir -m 700 -- "$name"
     owned+=("$name")
   done

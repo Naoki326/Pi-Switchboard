@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import childProcess, { execFileSync, spawn } from 'node:child_process'
+import childProcess, { execFileSync, spawn, type SpawnOptions } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { openWorkspace } from '../src/development.ts'
+import { linuxRuntime } from '../src/linux-runtime.ts'
 
 async function temporary(t: TestContext) {
   const parent = join(process.cwd(), '.scratch')
@@ -14,6 +16,30 @@ async function temporary(t: TestContext) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('本地起点和所选快照都在 OverlayFS 上工作，同一执行的并发工具共享修改', async t => {
+  const project = await temporary(t)
+  const dir = join(project, '.switchboard')
+  await mkdir(dir)
+  execFileSync('git', ['init', '-q'], { cwd: project })
+  await writeFile(join(project, 'source'), 'local')
+  const first = await openWorkspace(dir, crypto.randomUUID(), project)
+  t.after(first.close)
+  const selected = await first.snapshot()
+  const next = await openWorkspace(dir, crypto.randomUUID(), project, selected)
+  t.after(next.close)
+  for (const ws of [first, next]) {
+    const type = await ws.command('stat -f -c %T .')
+    assert.equal(type.text.trim(), 'overlayfs')
+    assert.equal(await ws.read('source'), 'local')
+    const [written] = await Promise.all([
+      ws.command('printf changed > source'), ws.write('extra', 'new'),
+    ])
+    assert.equal(written.code, 0, written.text)
+    assert.equal(await ws.read('source'), 'changed')
+    assert.deepEqual((await ws.snapshot()).files, ['extra', 'source'])
+  }
+})
 
 test('独立副本能用只读工具链和共享依赖构建，另一份副本的修改不回写', async t => {
   const dir = await temporary(t)
@@ -116,6 +142,9 @@ async function savedSource(t: TestContext) {
   execFileSync('git', ['init', '-q'], { cwd: project })
   await writeFile(join(project, '.gitattributes'), 'source.txt filter=observe\n')
   await writeFile(join(project, 'source.txt'), 'original\n')
+  await writeFile(join(project, 'asset.bin'), Buffer.from([0, 255, 1]))
+  await writeFile(join(project, 'remove.txt'), 'remove')
+  await writeFile(join(project, 'rename.txt'), 'rename')
   const seed = await openWorkspace(dir, crypto.randomUUID(), project)
   let selected
   try {
@@ -129,7 +158,7 @@ async function savedSource(t: TestContext) {
     t.after(ws.close)
     return ws
   }
-  return { history, open, selected }
+  return { project, history, open, selected }
 }
 
 test('同一快照并发首次检出只展开一次，最后关闭后可从历史重新准备', async t => {
@@ -154,6 +183,40 @@ test('同一快照并发首次检出只展开一次，最后关闭后可从历�
   const reopened = await open()
   assert.equal(await reopened.read('source.txt'), 'selected\n')
   assert.equal(await expansions(), 2)
+})
+
+test('并行工作区的改名、删除、新增和二进制覆盖只出现在各自视图与版本中', async t => {
+  const { project, open, selected } = await savedSource(t)
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' })
+  git('add', 'source.txt')
+  const index = git('ls-files', '--stage')
+  const [a, b, original] = await Promise.all([open(), open(), open()])
+  await writeFile(join(project, 'source.txt'), 'host')
+  const bytes = Buffer.from([0, 128, 2])
+  await Promise.all([a.write('asset.bin', bytes), b.write('source.txt', 'B')])
+  const change = await a.command(`set -e
+    test "$(base64 asset.bin)" = AIAC
+    mv rename.txt moved.txt; rm remove.txt; printf A > source.txt; cp asset.bin new.bin`)
+  assert.equal(change.code, 0, change.text)
+  assert.deepEqual(await a.readFile('new.bin'), bytes)
+  assert.equal(await a.read('moved.txt'), 'rename')
+  await assert.rejects(a.access('remove.txt'))
+  await assert.rejects(a.read('rename.txt'))
+  assert.equal(await a.read('source.txt'), 'A')
+  for (const ws of [b, original]) {
+    assert.deepEqual(await ws.readFile('asset.bin'), Buffer.from([0, 255, 1]))
+    assert.equal(await ws.read('remove.txt'), 'remove')
+    assert.equal(await ws.read('rename.txt'), 'rename')
+    assert.doesNotMatch(await ws.list('.'), /moved.txt|new.bin/)
+  }
+  const [left, right, unchanged] = await Promise.all([a.snapshot(), b.snapshot(), original.snapshot()])
+  assert.deepEqual(left.files, ['asset.bin', 'moved.txt', 'new.bin', 'remove.txt', 'rename.txt', 'source.txt'])
+  assert.match(left.patch, /GIT binary patch/)
+  assert.deepEqual(right.files, ['source.txt'])
+  assert.match(right.patch, /\+B/)
+  assert.deepEqual(unchanged, selected)
+  assert.equal(await readFile(join(project, 'source.txt'), 'utf8'), 'host')
+  assert.equal(git('ls-files', '--stage'), index)
 })
 
 test('首次检出缺少文件对象时不留下半成品，恢复后可重新接续', async t => {
@@ -190,6 +253,68 @@ test('并行接续不同项目和同一项目的两个版本，不读取活动�
     finally { await ws.close() }
   }
   assert.deepEqual(await Promise.all([read(a), read(a, a.second), read(b)]), ['one', 'one v2', 'two'])
+})
+
+test('文件工具与命令子进程不能访问宿主文件、私有历史或真实 Linux 回环服务', async t => {
+  const { project, history, open } = await savedSource(t)
+  const { start, run, history: root } = await linuxRuntime(project)
+  const { history: store } = await linuxRuntime(history)
+  const node = '/var/lib/pi-switchboard/runtime/bin/node'
+  const host = start([node, '-e', `
+    const server = require('net').createServer(socket => socket.end('host'))
+    server.listen(0, '127.0.0.1', () => console.log(server.address().port))
+    process.stdin.resume().on('end', () => server.close())`])
+  const closed = once(host, 'close')
+  t.after(async () => { host.stdin.end(); await closed })
+  const [data] = await Promise.race([once(host.stdout, 'data'), closed.then(() => { throw Error('回环服务未就绪') })])
+  const port = Number(data)
+  const connect = `require('net').connect(${port}, '127.0.0.1')`
+  const ws = await open()
+  const credential = join(project, '.env')
+  await writeFile(credential, 'host-only')
+  for (const file of [`${root}/.env`, `${root}/source.txt`, `${store}/HEAD`, '/history/HEAD', '/index/current']) {
+    const link = await ws.command(`ln -sfn '${file.replaceAll("'", "'\\''")}' link && test ! -e link`)
+    assert.equal(link.code, 0, link.text)
+    await assert.rejects(ws.read('link'))
+    await assert.rejects(ws.write('link', 'outside'))
+  }
+  const isolated = await ws.command(`node -e "${connect}.on('connect',()=>process.exit(1)).on('error',e=>process.exit(e.code==='ECONNREFUSED'?0:2))"`)
+  assert.equal(isolated.code, 0, isolated.text)
+  assert.equal((await run(node, '-e', `${connect}.pipe(process.stdout)`)).stdout, 'host')
+  assert.equal(await readFile(credential, 'utf8'), 'host-only')
+  assert.equal(await readFile(join(project, 'source.txt'), 'utf8'), 'original\n')
+})
+
+test('真实挂载失败和隔离启动失败分别报告，不执行项目命令', async t => {
+  const { open } = await savedSource(t)
+  const ws = await open()
+  const { run } = await linuxRuntime(process.cwd())
+  const other = (await run('/usr/bin/mktemp', '-d', '/dev/shm/workspace.XXXXXXXX')).stdout.trim()
+  t.after(() => run('/usr/bin/rmdir', other))
+  const launch = spawn
+  const marker = crypto.randomUUID()
+  // Fault at the OS boundary: bwrap still performs the real mount. OverlayFS
+  // requires upper and workdir on one volume; a missing bind fails separately.
+  for (const storage of [true, false]) {
+    const fault = t.mock.method(childProcess, 'spawn', (file: string, args: string[], options: SpawnOptions) => {
+      const params = [...args]
+      if (storage) params[params.indexOf('--overlay') + 2] = other
+      else params.splice(params.indexOf('/usr/bin/bwrap') + 1, 0, '--ro-bind', other + '/missing', '/missing')
+      return launch(file, params, options)
+    })
+    syncBuiltinESMExports()
+    try {
+      const failure = storage ? /存储.*OverlayFS.*bwrap:/ : /隔离.*missing/
+      await assert.rejects(ws.command(`touch ${marker}`), failure)
+      await assert.rejects(ws.read('source.txt'), failure)
+    } finally {
+      fault.mock.restore()
+      syncBuiltinESMExports()
+    }
+    assert.equal((await ws.command(`test ! -e ${marker}`)).code, 0)
+    assert.equal(existsSync(marker), false)
+  }
+  assert.deepEqual(await ws.command('echo "bwrap: overlay" >&2; exit 3'), { code: 3, text: 'bwrap: overlay\n' })
 })
 
 // Fail one OS launch, not the workspace API. Any fallback can still run.

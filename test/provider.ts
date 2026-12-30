@@ -536,6 +536,21 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('只检查，不修改')
   }
 
+  if (history.includes('工作目标：并行副本回环')) {
+    const path = 'parallel.txt'
+    const part = prompt.match(/本轮分工：(A|B|base)/)?.[1]
+    if (owner && !prompt.includes('按计划继续：')) {
+      if (!result) return invoke('write', { path, content: 'base' })
+      if (lastTool === 'write') return invoke('dispatch_team', {
+        requests: ['A', 'B', 'base'].map(question => ({ agentId: consultants(messages)[0].id, question })),
+        nextStep: '核对原文件',
+      })
+    } else if (!result) {
+      return invoke('bash', { command: `test "$(cat parallel.txt)" = base && ${part && part !== 'base' ? `printf ${part} > parallel.txt && ` : ''}cat parallel.txt` })
+    }
+    return stop(text(result?.content))
+  }
+
   if (history.includes('工作目标：开发工具回环')) {
     const path = 'src/model.ts'
     if (history.includes('开发工具回环 · 分工') && available.has('dispatch_team')) {

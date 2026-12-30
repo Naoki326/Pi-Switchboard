@@ -54,7 +54,7 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     ? JSON.stringify([...draft.original].map(([name, file]) => [name, file.data.toString('base64'), file.mode]))
     : await sourceFiles(project, dir)
   if (!prior) await mkdir(store, { recursive: true })
-  const { git, load, checkout, openTools, close } = await openLinuxWorkspace(store, project)
+  const { git, initialize, load, checkout, openTools, close } = await openLinuxWorkspace(store, project)
   let base: string
   let tools
   try {
@@ -62,7 +62,7 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
       base = prior.base
       await checkout(prior)
     } else {
-      await load(input!)
+      await initialize(input!)
       await git('init', '-q')
       await git('add', '--force', '.')
       base = (await git('write-tree')).trim()

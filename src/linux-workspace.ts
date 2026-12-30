@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { relative, resolve, sep } from 'node:path'
 import { linuxRuntime } from './linux-runtime.ts'
 import { acquireBaseline, openWorkspaceDirectory } from './workspace-cleanup.ts'
@@ -21,7 +22,9 @@ const importFiles = `
     require('fs').mkdirSync(require('path').dirname(name), {recursive:true})
     require('fs').writeFileSync(name, Buffer.from(data,'base64'), {mode})
   }`
+// Mark a successful sandbox launch before passing through project stderr.
 const shell = `
+  require('fs').writeSync(2, Buffer.of(0))
   const cmd = require('child_process').spawn('/bin/bash', ['-c', process.argv[1]], {stdio:['ignore','inherit','inherit']})
   process.stdin.resume().on('end', () => process.exit(130))
   cmd.on('exit', code => process.exit(code ?? 1))`
@@ -30,23 +33,30 @@ function isolationFailure(error: Error) {
   return Error(`无法启动项目隔离环境：${error.message}`, { cause: error })
 }
 
+function launchFailure(error: Error) {
+  if (/^bwrap: .*\boverlay(?:fs)?\b|^(?:\/usr\/bin\/)?mkdir:/im.test(error.message)) {
+    return Error(`项目存储不可用（OverlayFS）：${error.message}`, { cause: error })
+  }
+  return isolationFailure(error)
+}
+
 async function startIsolation(store: string) {
   try {
     const { history, start } = await linuxRuntime(store)
     return { history, launch: start, ...await openWorkspaceDirectory(start) }
   } catch (error) {
-    throw isolationFailure(error as Error)
+    throw launchFailure(error as Error)
   }
 }
 
 // Only the private Git process sees history and the per-workspace index.
 export async function openLinuxWorkspace(store: string, project: string) {
   const { history, launch, temp, start, close: closeRun } = await startIsolation(store)
-  const work = [...box, '--bind', temp + '/work', '/work', '--chdir', '/work']
+  let work: string[]
   const control = ['--bind', history, '/history', '--bind', temp + '/index', '/index',
     '--setenv', 'GIT_INDEX_FILE', '/index/current', '--', '/usr/bin/git', '-c', 'core.quotePath=false',
     '--git-dir=/history', '--work-tree=/work']
-  const tools = [...work, '--setenv', 'CHROME', '/runtime/browser/chrome']
+  let tools: string[]
   async function run(args: string[], data?: string | Buffer) {
     return (await binary(args, data)).toString()
   }
@@ -58,27 +68,48 @@ export async function openLinuxWorkspace(store: string, project: string) {
       child.stdout.on('data', chunk => bytes.push(chunk))
       child.stderr.on('data', chunk => { err += chunk })
       child.on('error', error => fail(isolationFailure(error)))
-      child.on('close', code => code === 0 ? ok(Buffer.concat(bytes)) : fail(Error(err || `隔离环境退出 ${code}`)))
-      child.stdin.on('error', fail).end(data)
+      let pipeError: Error | undefined
+      child.stdin.on('error', error => { pipeError = error }).end(data)
+      child.on('close', code => {
+        if (code === 0 && !pipeError) return ok(Buffer.concat(bytes))
+        if (/^(bwrap|flock):/m.test(err)) return fail(launchFailure(Error(err)))
+        fail(pipeError ?? Error(err || `隔离环境退出 ${code}`))
+      })
     })
   }
   const git = (...args: string[]) => run([...work, ...control, ...args])
   let baseline: Awaited<ReturnType<typeof acquireBaseline>> | undefined
-  async function checkout(prior: Revision) {
-    // Validate the history and seed this Run's index even on a cache hit.
-    await checkoutRevision(git, prior, 'index')
-    baseline = await acquireBaseline(history + ':' + prior.tree, async () => {
-      const directory = await openWorkspaceDirectory(launch)
+  async function prepare(key: string, args: string[], input?: string) {
+    baseline = await acquireBaseline(key, async () => {
+      const directory = await openWorkspaceDirectory(launch).catch(error => { throw launchFailure(error) })
       try {
-        await run(directory.lock([...box, '--bind', directory.temp + '/work', '/work', '--chdir', '/work',
-          ...control, 'checkout-index', '--all']))
+        await run(directory.lock([...box, '--bind', directory.temp + '/work', '/work', '--chdir', '/work', ...args]), input)
         return directory
       } catch (error) {
         await directory.close()
-        throw Error(`接续版本 ${prior.tree} 无法检出：${(error as Error).message}`, { cause: error })
+        throw error
       }
     })
-    await run(baseline.lock([...work, '--ro-bind', baseline.lower, '/lower', '--', '/usr/bin/cp', '-a', '/lower/.', '/work']))
+    // Each bwrap owns a short-lived mount. Never mount the same upper/work
+    // pair twice concurrently, including for file tools and private Git.
+    work = baseline.lock(['/usr/bin/flock', '--exclusive', '--close', temp + '/overlay/', ...box,
+      '--overlay-src', baseline.lower, '--overlay', temp + '/work', temp + '/overlay', '/work', '--chdir', '/work'])
+  }
+  const importer = ['--', node, '-e', importFiles]
+  function initialize(input: string) {
+    // Local bytes (including modes) may differ from Git's normalized tree.
+    const digest = createHash('sha256').update(input).digest('hex')
+    return prepare(`local:${project}:${digest}`, importer, input)
+  }
+  async function checkout(prior: Revision) {
+    // Validate history and seed only the private index, even on a cache hit.
+    const index = (...args: string[]) => run([...box, '--dir', '/work', '--chdir', '/work', ...control, ...args])
+    await checkoutRevision(index, prior, 'index')
+    try {
+      await prepare(history + ':' + prior.tree, [...control, 'checkout-index', '--all'])
+    } catch (error) {
+      throw Error(`接续版本 ${prior.tree} 无法检出：${(error as Error).message}`, { cause: error })
+    }
   }
   async function close() {
     try { await closeRun() }
@@ -88,8 +119,9 @@ export async function openLinuxWorkspace(store: string, project: string) {
       await held?.release()
     }
   }
-  const load = (input: string) => run([...work, '--', node, '-e', importFiles], input)
+  const load = (input: string) => run([...work, ...importer], input)
   async function openTools() {
+    tools = [...work, '--setenv', 'CHROME', '/runtime/browser/chrome']
     const hash = await run([...work, '--', node, '-e', `const fs = require('fs'); if (fs.existsSync('package-lock.json')) process.stdout.write(require('crypto').createHash('sha256').update(fs.readFileSync('package-lock.json')).digest('hex'))`])
     if (hash) tools.push('--ro-bind-try', runtime + '/deps/' + hash + '/node_modules', '/node_modules')
     return { read, readFile, write, command, access, list, grep, mkdirParent }
@@ -121,14 +153,22 @@ export async function openLinuxWorkspace(store: string, project: string) {
       const timer = timeout ? setTimeout(() => { timedOut = true; abort() }, timeout * 1000) : undefined
       let text = ''
       const output = (chunk: Buffer) => { if (stream) stream(chunk); else text += chunk }
+      let started = false, diagnostic = ''
       child.stdout.on('data', output)
-      child.stderr.on('data', output)
+      child.stderr.on('data', (chunk: Buffer) => {
+        if (started) return output(chunk)
+        const marker = chunk.indexOf(0)
+        if (marker < 0) { diagnostic += chunk; return }
+        started = true
+        if (marker + 1 < chunk.length) output(chunk.subarray(marker + 1))
+      })
       child.on('error', error => fail(isolationFailure(error)))
       child.on('close', code => {
         signal?.removeEventListener('abort', abort)
         clearTimeout(timer)
         if (signal?.aborted) fail(Error('aborted'))
         else if (timedOut) fail(Error(`timeout:${timeout}`))
+        else if (!started) fail(launchFailure(Error(diagnostic || text || `退出 ${code}`)))
         else ok({ code: code ?? 1, text })
       })
     })
@@ -145,5 +185,5 @@ export async function openLinuxWorkspace(store: string, project: string) {
       'grep', pattern, local(path)])
     return output.replaceAll(/^\/work\//gm, '')
   }
-  return { git, load, checkout, openTools, close }
+  return { git, initialize, load, checkout, openTools, close }
 }
