@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import { openWorkspace, type Workspace } from './development.ts'
 import type { Agent, Revision, Run } from './model.ts'
+import { mountProfiles, performer, withPresets } from './profiles.ts'
+import type { Performer } from './choices.ts'
 import { post, type Collaboration } from './coordination.ts'
 import { taskTeam } from './team.ts'
 import { decide, pendingApprovals } from './mcp.ts'
@@ -112,7 +114,7 @@ function transaction<T>(write: () => T) {
 interface Job {
   id: string
   prompt: string
-  agent: Agent
+  agent: Performer
   cwd: string | null
   team?: Collaboration
   assignment?: string
@@ -232,6 +234,16 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 7) {
     PRAGMA user_version = 8;
     COMMIT;`)
 }
+if (db.prepare('PRAGMA user_version').get()?.user_version === 8) {
+  db.exec(`BEGIN;
+    CREATE TABLE agent_profiles(agentId INTEGER PRIMARY KEY REFERENCES agents, data TEXT NOT NULL) STRICT;
+    ALTER TABLE tasks ADD COLUMN presetId TEXT;
+    ALTER TABLE runs ADD COLUMN choice TEXT;
+    PRAGMA user_version = 9;
+    COMMIT;`)
+}
+mountProfiles(app, db, transaction)
+function member(id: number) { return withPresets(db, teams.member(id)) }
 const mail = mountMail(app, db, dir)
 const practice = process.env.SWITCHBOARD_PRACTICE === '1' && process.env.SWITCHBOARD_LAB !== '1'
 if (practice) {
@@ -266,16 +278,18 @@ function listTasks(summary: boolean) {
   const tasks = db.prepare(`SELECT t.*,json_extract(w.state,'$.status') AS workflowStatus FROM tasks t
     LEFT JOIN workflow_tasks w ON w.taskId=t.id ORDER BY t.id DESC`).all()
   const fields = summary
-    ? 'id, taskId, access, revision, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, choice, access, revision, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
   return tasks.map(task => {
-    const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, ...run }) => ({
-      ...run, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+    const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, ...run }) => {
+      const profile = choice && JSON.parse(String(choice))
+      return { ...run, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
-    }))
+      }
+    })
     return { ...task, ...teams.read(Number(task.id)), board: board(Number(task.id)), consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
@@ -294,23 +308,24 @@ app.get('/api/desk', (_, res) => {
     practice: practice ? 'available' : undefined,
     tasks: listTasks(true),
     projects: db.prepare('SELECT * FROM projects ORDER BY id DESC').all(),
-    agents: db.prepare('SELECT * FROM agents ORDER BY id').all(),
+    agents: db.prepare('SELECT * FROM agents ORDER BY id').all().map(row => withPresets(db, row as unknown as Agent)),
   })
 })
-function createTask(input: { goal: string; projectId?: number | null; agentId?: number | null; context?: string; criteria?: string; priority?: string }, creator: string) {
+function createTask(input: { goal: string; projectId?: number | null; agentId?: number | null; presetId?: string; context?: string; criteria?: string; priority?: string }, creator: string) {
   const goal = input?.goal
   if (typeof goal !== 'string' || !goal.trim()) throw Error('请填写工作目标')
   const { projectId = null, agentId = null, context = '', criteria = '', priority = '普通' } = input
   if (typeof context !== 'string' || typeof criteria !== 'string' || !['普通','高','低'].includes(priority)) throw Error('请检查任务信息')
-  const record = db.prepare(`INSERT INTO tasks(goal,creator,owner,createdAt,projectId,agentId,context,criteria,priority)
-    VALUES (?, ?, '我', ?, ?, ?, ?, ?, ?)`)
-    .run(goal.trim(), creator, new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority)
+  if (input.presetId != null) performer(db, teams.member(agentId!), input.presetId)
+  const record = db.prepare(`INSERT INTO tasks(goal,creator,owner,createdAt,projectId,agentId,context,criteria,priority,presetId)
+    VALUES (?, ?, '我', ?, ?, ?, ?, ?, ?, ?)`)
+    .run(goal.trim(), creator, new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority, input.presetId ?? null)
   return Number(record.lastInsertRowid)
 }
 app.post('/api/tasks', (req, res) => res.status(201).json({ id: createTask(req.body, '我') }))
-const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId, text, previous, scope) => {
-  const consultants = db.prepare('SELECT id FROM agents WHERE id<>? ORDER BY id').all(agentId).map(row => teams.member(Number(row.id)))
-  const job = schedule({ task: openTask(taskId), agent: teams.member(agentId), consultants, collaborate: true,
+const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId, text, previous, scope, presetId) => {
+  const consultants = db.prepare('SELECT id FROM agents WHERE id<>? ORDER BY id').all(agentId).map(row => member(Number(row.id)))
+  const job = schedule({ task: openTask(taskId), agent: performer(db, teams.member(agentId), presetId), consultants, collaborate: true,
     scope, question: null, requestId: crypto.randomUUID(), source: previous })
   if (previous) {
     const last = db.prepare('SELECT output FROM runs WHERE id=?').get(previous)!
@@ -324,6 +339,7 @@ app.post('/api/tasks/:id/team', (req, res) => {
   const id = Number(req.params.id)
   openTask(id)
   const updated = transaction(() => {
+    if (req.body?.presetId != null) performer(db, teams.member(req.body.ownerAgentId), req.body.presetId)
     const team = teams.update(id, req.body ?? {})
     const transfer = team.teamChanges.findLast(c => c.kind === 'transfer')
     if (transfer) {
@@ -391,7 +407,7 @@ app.post('/api/tasks/:id/accept', (req, res) => {
 interface Dispatch {
   task: ReturnType<typeof openTask>
   requestId: string
-  agent: Agent
+  agent: Performer
   consultants: Agent[]
   collaborate: boolean
   question: string | null
@@ -458,12 +474,12 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
       agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo, transferId, parentRunId,
-      autonomous, assignment, resumedFrom, access)
-    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      autonomous, assignment, resumedFrom, access, choice)
+    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, taskId, requestId, agent.name, new Date().toISOString(), question,
       agent.id, agent.role, agent.provider, agent.model, cwd, source, Number(collaborate),
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
-      Number(autonomous), assignment?.question ?? null, resumedFrom ?? null, access)
+      Number(autonomous), assignment?.question ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null))
   const team: Collaboration | undefined = collaborate
     ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
@@ -513,7 +529,7 @@ function continueAs(origin: Record<string, unknown>) {
   return {
     task: openTask(Number(origin.taskId)), requestId: crypto.randomUUID(), scope: origin.cwd as string | null,
     agent: { id: Number(origin.agentId), name: String(origin.executor), role: String(origin.role),
-      provider: String(origin.provider), model: String(origin.model) },
+      provider: String(origin.provider), model: String(origin.model), choice: origin.choice ? JSON.parse(String(origin.choice)) : undefined },
     transferId: origin.transferId as number | null, consultants: JSON.parse(String(origin.consultants)),
     collaborate: true, autonomous: !!origin.autonomous, develop: origin.access === 'develop',
     prior: revisionFor(String(origin.runId ?? origin.id)),
@@ -566,7 +582,9 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   if (question !== null && (typeof question !== 'string' || !question.trim())) {
     return res.status(400).send('请填写补充要求')
   }
-  const agent = teams.member(agentId ?? null)
+  const transfer = req.body.transferId != null ? teams.read(taskId).teamChanges.find(c => c.id === req.body.transferId) : undefined
+  const presetId = 'presetId' in req.body ? req.body.presetId : (transfer ? transfer.presetId : task.agentId === agentId ? task.presetId as string | null : null)
+  const agent = performer(db, teams.member(agentId ?? null), presetId)
   const ids = consultantIds ?? (collaborate
     ? db.prepare('SELECT id FROM agents WHERE id<>? ORDER BY id').all(agent.id).map(row => Number(row.id))
     : [])
@@ -576,7 +594,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   }
   const consultants = [...new Set<number>(ids)].map(id => {
     if (id === agent.id) throw Error('请选择可咨询的其他成员')
-    return teams.member(id)
+    return member(id)
   })
   const job = schedule({ task, agent, consultants, collaborate, question, requestId, transferId: req.body.transferId,
     autonomous: req.body.transferId != null && req.body.autonomous !== false,
@@ -592,7 +610,7 @@ app.post('/api/board/:id/answer', (req, res) => {
   }
   const answer = text.trim()
   const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, r.agentId, r.executor, r.role, r.provider, r.model,
-    b.runId, r.access, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
+    b.runId, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.id=?`).get(req.params.id)
   if (!entry) return res.status(404).send('未找到该问题')

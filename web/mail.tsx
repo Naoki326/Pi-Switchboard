@@ -5,6 +5,8 @@ import {
 } from 'lucide-react'
 import type { Mail } from '../src/mail.ts'
 import type { Agent, Desk, Model } from '../src/model.ts'
+import { PresetPicker } from './selection.tsx'
+import { selected } from '../src/choices.ts'
 import { Avatar } from './avatar.tsx'
 import { api } from './forms.tsx'
 import { Formatted } from './history.tsx'
@@ -160,7 +162,7 @@ function Envelope() {
   )
 }
 
-type Draft = { text: string; requestId?: string; sending?: boolean; error?: string }
+type Draft = { text: string; presetId?: string; requestId?: string; sending?: boolean; error?: string }
 
 function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail' | 'select'> & {
   index: ReturnType<typeof indexMail>
@@ -297,6 +299,8 @@ function Composer({
         send(false)
       }}
     >
+      <PresetPicker agent={agent} value={draft.presetId} disabled={draft.sending}
+        change={presetId => write({ text: draft.text, presetId })}/>
       <div className="mail-editor">
         {prior && (
           <small className="mail-cut mail-replying" title={prior.question}>
@@ -310,12 +314,12 @@ function Composer({
           value={draft.text}
           disabled={draft.sending}
           placeholder={prior ? '接着聊…' : `和${agent.name}聊点什么？`}
-          onChange={(e) => write({ text: e.target.value })}
+          onChange={(e) => write({ text: e.target.value, presetId: draft.presetId })}
         />
       </div>
       <div className="mail-hint">
         <small>仅投递不调用模型，不会自动回复。</small>
-        <Activation model={agent} prior={!!prior} lab={lab} />
+        <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} />
       </div>
       {draft.error && <div role="alert">{draft.error}</div>}
       <div className="mail-send">
@@ -452,7 +456,7 @@ function Thread({
               {m.answer && <div className="mail-answer"><Formatted text={m.answer} /></div>}
               {m.error && <div role="alert">{m.error}</div>}
               {m.status !== 'queued' && (
-                <small className="mail-model">{m.provider} / {m.model}{desk.lab && ' · 模拟演练'}</small>
+                <small className="mail-model">{m.presetName && m.presetId !== 'base' && m.presetName + ' · '}{m.provider} / {m.model}{desk.lab && ' · 模拟演练'}</small>
               )}
               {m.answer && (
                 <div className="mail-tools">
@@ -500,7 +504,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   const current =
     chat.kind === 'thread' ? (index.byId.get(chat.id) ?? (receipt?.id === chat.id ? receipt : undefined)) : undefined
   const agent = desk.agents.find((a) => a.id === (chat.kind === 'person' ? chat.id : current?.agentId))
-  const draft = drafts[key] ?? { text: '' }
+  const draft = drafts[key] ?? { text: '', presetId: current?.presetId ?? undefined }
   const write = (value: Draft) => setDrafts((all) => ({ ...all, [key]: value }))
 
   function reply(m: Mail) {
@@ -525,12 +529,12 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   async function send(agentId: number, wake: boolean) {
     const origin = view.current
     const requestId = draft.requestId ?? crypto.randomUUID()
-    write({ text: draft.text, requestId, sending: true })
+    write({ ...draft, requestId, sending: true })
     let sent: Mail
     try {
-      sent = await api('/mail', { requestId, agentId, question: draft.text, replyTo: current?.id })
+      sent = await api('/mail', { requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: current?.id })
     } catch (e) {
-      write({ text: draft.text, requestId, error: String(e) })
+      write({ ...draft, requestId, error: String(e) })
       return
     }
     write({ text: '' })

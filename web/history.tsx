@@ -153,6 +153,7 @@ export function Report({ run, data, asked }: { run: RunSummary; data: ReportData
       <dl>
         <dt>执行者</dt><dd>{run.executor}</dd>
         <dt>执行职责</dt><dd>{run.role || '旧版模拟调查'}</dd>
+        {run.presetName && <><dt>执行预设</dt><dd>{run.presetName}</dd></>}
         {run.model && <><dt>模型</dt><dd>{run.provider} / {run.model}</dd></>}
         {run.revision && <><dt>代码版本</dt><dd>{run.revision}</dd></>}
         <dt>{run.access ? '来源项目' : '目录'}</dt><dd>{run.cwd || (run.agentId ? '独立工作 · 无文件访问' : '旧版样本')}</dd>

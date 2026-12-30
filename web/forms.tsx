@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, ChevronRight, Folder, FolderOpen, LockKeyhole, X } from 'lucide-react'
 import type { Agent, Desk, Model, Project } from '../src/model.ts'
+import { PresetPicker } from './selection.tsx'
 import './forms.css'
 
 export async function api(path: string, body?: object) {
@@ -24,10 +25,10 @@ export function Modal({ title, close, children }: { title: string; close: () => 
   </dialog>
 }
 
-export type AssignmentValue = { agentId: number | null }
+export type AssignmentValue = { agentId: number | null; presetId: string | null }
 
-export function initialAssignment(agentId: number | null): AssignmentValue {
-  return { agentId }
+export function initialAssignment(agentId: number | null, presetId: string | null = null): AssignmentValue {
+  return { agentId, presetId }
 }
 
 const modelName = ({ provider, model }: Model) => `${provider} / ${model}`
@@ -48,10 +49,11 @@ export function Assignment({ agents, value, onChange, lab, project, advancing, r
     {!advancing && <label>执行者<select aria-label="执行者" value={agentId ?? ''} disabled={!agents.length}
       onChange={e => onChange(initialAssignment(Number(e.target.value) || null))}>
       <option value="">{agents.length ? '稍后选择' : '暂无成员，可先记录工作'}</option>
-      {agents.map(a => <option key={a.id} value={a.id}>{a.name} · {modelName(a)}</option>)}
+      {agents.map(a => <option key={a.id} value={a.id}>{a.name}{!a.presets?.length && ' · ' + modelName(a)}</option>)}
     </select></label>}
     {executor && <>
       {advancing && <p>{executor.name} 将制定计划、发布进展、汇总结果并在需要时请你决定。</p>}
+      <PresetPicker agent={executor} value={value.presetId} change={id => onChange({ agentId, presetId: id ?? null })}/>
       <details className="sb-member">
         <summary>查看职责与工作方式</summary>
         <p>{executor.role}</p>
@@ -118,7 +120,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         if (editor.kind === 'project') route = 'project/' + projectId
         else {
           const { goal, context, criteria, priority } = data
-          const { id } = await api('/tasks', { goal, context, criteria, priority, projectId, agentId: assignment.agentId })
+          const { id } = await api('/tasks', { goal, context, criteria, priority, projectId, ...assignment })
           route = 'desk/' + id
           if (action === 'delegate') {
             try {
@@ -212,7 +214,7 @@ function AgentFields({ agent }: { agent?: Agent }) {
       {choice && !matches.some(m => JSON.stringify(m) === choice) && <option value={choice}>{modelName(JSON.parse(choice))}（当前选择）</option>}
       {matches.map(m => <option key={JSON.stringify(m)} value={JSON.stringify(m)}>{modelName(m)}</option>)}
     </select></label>
-    <div className="sb-scope"><LockKeyhole/>所有成员共用已接入的工具。项目操作在独立副本中进行。保存成员不调用模型。</div>
+    <div className="sb-scope"><LockKeyhole/>成员默认共享工作台工具。保存后可在「能力与预设」中单独调整，不会调用模型。</div>
   </>
 }
 

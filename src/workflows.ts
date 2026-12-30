@@ -2,12 +2,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
+import { performer } from './profiles.ts'
+import type { Agent } from './model.ts'
 import { fieldEquals } from './events.ts'
 
 const text = Type.String({ pattern: '\\S' })
 const action = { id: text, text, next: Type.Optional(Type.String()) }
 const step = Type.Union([
-  Type.Object({ ...action, kind: Type.Literal('agent'), agentId: Type.Integer() }, { additionalProperties: false }),
+  Type.Object({ ...action, kind: Type.Literal('agent'), agentId: Type.Integer(), presetId: Type.Optional(text) }, { additionalProperties: false }),
   Type.Object({ ...action, kind: Type.Literal('confirm') }, { additionalProperties: false }),
   Type.Object({ id: text, kind: Type.Literal('branch'), field: Type.String(), equals: Type.String(), yes: Type.String(), no: Type.String() }, { additionalProperties: false }),
 ])
@@ -21,7 +23,7 @@ export type Instance = {
 }
 export type WorkflowView = { definitions: Workflow[]; instances: Instance[] }
 
-type DispatchStep = (taskId: number, agentId: number, text: string, previous: string | null, scope: string | null) => { id: string; start: () => void }
+type DispatchStep = (taskId: number, agentId: number, text: string, previous: string | null, scope: string | null, presetId?: string) => { id: string; start: () => void }
 const now = () => new Date().toISOString()
 
 function note(item: Instance, message: string, runId?: string) {
@@ -88,7 +90,11 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       if (ids.has(s.id)) throw Error('步骤编号重复')
       const targets = s.kind === 'branch' ? [s.yes, s.no] : [s.next]
       if (targets.some(target => target && !ids.has(target))) throw Error('跳转目标必须是后续步骤或结束')
-      if (s.kind === 'agent' && !db.prepare('SELECT id FROM agents WHERE id=?').get(s.agentId)) throw Error('请选择执行成员')
+      if (s.kind === 'agent') {
+        const agent = db.prepare('SELECT * FROM agents WHERE id=?').get(s.agentId)
+        if (!agent) throw Error('请选择执行成员')
+        if (s.presetId) performer(db, agent as unknown as Agent, s.presetId)
+      }
       if (s.kind === 'branch' && !s.field && !s.equals) throw Error('请填写要匹配的输出文本')
       ids.add(s.id)
     }
@@ -153,7 +159,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       item.status = 'approval'
       note(item, '等待确认 · ' + current.text)
     } else if (item.status === 'ready') {
-      const job = dispatch(item.taskId, current.agentId, current.text, item.previous, item.scope)
+      const job = dispatch(item.taskId, current.agentId, current.text, item.previous, item.scope, current.presetId)
       item.runId = job.id
       item.status = 'running'
       note(item, '已委派 · ' + current.text, job.id)

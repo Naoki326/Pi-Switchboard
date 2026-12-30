@@ -68,6 +68,18 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt.includes('验证协作预设')) {
+    if (prompt.includes('按计划继续：')) return stop('预设分工完成')
+    if (!available.has('dispatch_team')) return stop('成员回报')
+    const first = consultants(messages)[0]
+    if (!result) return invoke('consult', { agentId: first.id, presetId: 'special', question: '检查工具名单' })
+    if (lastTool === 'consult') return invoke('request_review', { agentId: first.id, presetId: 'special', question: '复核配置' })
+    if (lastTool === 'request_review') return invoke('dispatch_team', { nextStep: '收齐', requests: [
+      { agentId: first.id, presetId: 'special', question: '检查能力' },
+      { agentId: first.id, presetId: 'base', private: true, question: '检查工具名单' },
+    ] })
+    return stop('等待分工')
+  }
   if (prompt.includes('工作流步骤：')) {
     if (prompt.includes('工作流步骤：写入验证文件')) {
       if (!result) return invoke('write', { path: 'verification.txt', content: 'pi-workflow-proof' })

@@ -43,11 +43,12 @@ export function CapabilitiesPage({ desk, tab, focus }: { desk: Desk; tab?: strin
   const items = skills ? data.skills : data.services
   const title = skills ? '技能' : 'MCP 服务'
   return <section className="capabilities">
-    <header><h1>能力</h1><p>管理成员共用的 Pi 配置和自动化。会话设置从新会话开始生效。</p></header>
     <div className="cap-nav" role="group" aria-label="能力类别">
+      <h1>能力</h1>
       {tabs.map(([key, label, Icon]) => <button key={key} aria-pressed={key === section} disabled={busy}
         onClick={() => { location.hash = 'capabilities/' + key; open() }}><Icon/>{label}</button>)}
     </div>
+    <div className="cap-content">
     {!editor && error && <div role="alert">{error}</div>}
     {message && <div className="cap-saved" role="status"><Check/>{message}</div>}
     <div hidden={section !== 'settings'}>
@@ -80,6 +81,7 @@ export function CapabilitiesPage({ desk, tab, focus }: { desk: Desk; tab?: strin
       </div>)}
     </section>}
     {editor && <CapabilityEditor editor={editor} busy={busy} close={() => open()} save={save} error={error} fail={fail}/>}
+    </div>
   </section>
 }
 
@@ -95,7 +97,7 @@ function Runtime({ settings, save, changed, busy }: {
   const dirty = JSON.stringify(settings) !== JSON.stringify(draft)
   return <form className="cap-runtime" onSubmit={e => { e.preventDefault(); save(draft) }}>
     <section className="panel">
-      <h2><Cpu/>模型与执行</h2>
+      <h2><Cpu/>模型与执行</h2><p>设置由所有成员共用，从新会话开始生效。</p>
       <div className="cap-fields">
         <label>新成员默认模型<select aria-label="新成员默认模型" disabled={!models || busy} value={current}
           onChange={e => update({ defaultModel: e.target.value ? JSON.parse(e.target.value) : null })}>

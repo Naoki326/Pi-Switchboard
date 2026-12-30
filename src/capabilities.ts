@@ -4,15 +4,17 @@ import { join } from 'node:path'
 import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsManager, VERSION, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
 import { discard, inspectExtension, install, loadResources, localExtensions, switches, toolSelection, type InstalledExtension } from './extensions.ts'
+import type { Options } from './choices.ts'
 import { mcpTools } from './mcp.ts'
 import type { Express } from 'express'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
 
 const text = Type.String({ pattern: '\\S' })
+export const thinkingLevel = Type.Enum(['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const settingsSchema = Type.Object({
   defaultModel: Type.Union([Type.Null(), Type.Object({ provider: text, model: text })]),
-  thinking: Type.Enum(['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+  thinking: thinkingLevel,
   instructions: Type.String(), retry: Type.Boolean(), compaction: Type.Boolean(),
 }, { additionalProperties: false })
 export type PiSettings = Static<typeof settingsSchema>
@@ -71,14 +73,18 @@ function preferences(dir: string): Profile {
   return { settings, skills, disabled, extensions: data.extensions ?? [] }
 }
 
-export function sessionPreferences(dir: string) {
-  const { settings, skills, disabled, extensions } = preferences(dir)
-  const { thinking, retry, compaction, instructions } = settings
+export function sessionPreferences(dir: string, overrides: Options = {}) {
+  const profile = preferences(dir)
+  const { flags = {}, instructions: personal } = overrides
+  const { thinking, retry, compaction } = { ...profile.settings, ...overrides }
+  const instructions = [profile.settings.instructions, personal].filter(Boolean).join('\n\n')
+  const disabled = switches.filter(t => profile.disabled.includes(t) || flags['tools:' + t] === false)
+  const extensions = profile.extensions.filter(e => flags['extensions:' + e.name] !== false)
   const settingsManager = SettingsManager.inMemory({
     defaultThinkingLevel: thinking === 'auto' ? undefined : thinking,
     retry: { enabled: retry }, compaction: { enabled: compaction },
   })
-  const enabled = skills.filter(s => s.enabled)
+  const enabled = profile.skills.filter(s => s.enabled && flags['skills:' + s.name] !== false)
   const tools: ToolDefinition[] = enabled.length ? [defineTool({
     name: 'load_skill', label: '加载技能',
     description: '当工作符合技能说明时，按名称加载并遵循技能正文。可用技能：' +

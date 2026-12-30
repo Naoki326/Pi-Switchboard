@@ -242,6 +242,7 @@ export function Board({
                 ) : (
                   <strong>{run.executor}</strong>
                 )}
+                {run.presetName && run.presetId !== 'base' && <small>预设 · {run.presetName}</small>}
                 <span className={'pill ' + run.status}>
                   {!run.agentId ? '旧版样本' : runLabel(task, run)}
                 </span>
@@ -379,7 +380,7 @@ function Review({ review }: { review: RunSummary }) {
   const report = useReport(open ? review : undefined)
   return <details className="review-note" onToggle={e => toggle(e.currentTarget.open)}>
     <summary>
-      <Avatar id={review.agentId!} size={24} /> {review.executor} 的{review.access === 'develop' ? '开发' : review.assignment ? '调查' : '复核'}
+      <Avatar id={review.agentId!} size={24} /> {review.executor}{review.presetName && review.presetId !== 'base' && ' · ' + review.presetName} 的{review.access === 'develop' ? '开发' : review.assignment ? '调查' : '复核'}
       {review.status !== 'succeeded' && ` · ${statuses[review.status]}`}
     </summary>
     {review.assignment && <p>{review.assignment}</p>}
@@ -479,7 +480,9 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
 function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent; close: () => void }) {
   const run = 'run' in intent ? intent.run : undefined
   const advance = intent.action === 'advance'
-  const [assignment, set] = useState(() => initialAssignment(advance ? intent.agentId : run?.agentId ?? task.agentId))
+  const [assignment, set] = useState(() => advance
+    ? initialAssignment(intent.agentId, task.teamChanges.find(c => c.id === intent.transferId)?.presetId)
+    : initialAssignment(run?.agentId ?? task.agentId, run ? run.presetId : task.presetId))
   const [question, ask] = useDraft(intent.action + ':' + run?.id)
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')

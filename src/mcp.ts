@@ -34,14 +34,14 @@ async function approve(request: Approval, signal: AbortSignal) {
 
 const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: undefined })
 
-export function mcpTools(dir: string, source: string, signal: AbortSignal) {
+export function mcpTools(dir: string, source: string, signal: AbortSignal, flags: Record<string, boolean> = {}) {
   const file = join(dir, 'mcp.json')
   const config = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).mcpServers : {}
   const servers = new Map<string, ReturnType<typeof validateMcpServerConfig>>()
   for (const [name, raw] of Object.entries(config)) {
     const server = validateMcpServerConfig(name, raw)
     if (server.kind === 'invalid') throw Error(server.error)
-    if (server.config.enabled !== false) servers.set(name, server)
+    if (server.config.enabled !== false && flags['services:' + name] !== false) servers.set(name, server)
   }
   const clients = new Map<string, McpClient>()
   async function discover(name: string, active = signal) {

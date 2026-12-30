@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks } from 'lucide-react'
 import type { Approval, Desk } from '../src/model.ts'
 import './app.css'
+import { ProfileEditor } from './profiles.tsx'
 import { CapabilitiesPage } from './capabilities.tsx'
 import { Appearance } from './appearance.tsx'
 import { api, EditorDialog, type Editor } from './forms.tsx'
@@ -38,16 +39,18 @@ function App() {
   const mail = useMail()
   const [chat, select] = useState<Chat>(() => (view === 'mail' ? chatLink(readRoute()) : { kind: 'people' }))
   const [narrow, resize] = useState(compact.matches)
-  const [folded, fold] = useState(false)
+  const [workFolded, foldWork] = useState(false)
+  const [settingsFolded, foldSettings] = useState(true)
+  const [folded, fold] = view === 'capabilities' ? [settingsFolded, foldSettings] : [workFolded, foldWork]
   const [overlay, cover] = useState(view === 'mail')
   const shown = narrow ? overlay : !folded
   const panel = useRef<HTMLElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
   const scrollToBoard = useRef(false)
-  function openChat(next: Chat) {
+  function openChat(next: Chat, expand = fold) {
     if (next.kind === 'thread' && !mail.letters?.some((m) => m.id === next.id)) mail.reload()
     select(next)
-    fold(false)
+    expand(false)
     cover(compact.matches)
   }
   function hideChat() {
@@ -89,7 +92,7 @@ function App() {
     const change = () => {
       const route = readRoute()
       if (route[0] === 'mail') {
-        openChat(chatLink(route))
+        openChat(chatLink(route), foldWork)
       } else {
         cover(false)
         if (!scrollToBoard.current) window.scrollTo(0, 0)
@@ -230,7 +233,7 @@ function App() {
           ) : active === 'capabilities' ? (
             practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : <CapabilitiesPage desk={desk} tab={key} focus={sub} />
           ) : active === 'agents' ? (
-            <Team desk={desk} edit={edit} id={id} openChat={openChat} />
+            <Team desk={desk} refresh={refresh} edit={edit} id={id} openChat={openChat} />
           ) : index && !selected ? (
             <ChooseWork desk={desk} mode={mode} register={() => edit({ kind: 'project' })} />
           ) : index && (project || scope === null) ? (
@@ -305,9 +308,12 @@ function App() {
   )
 }
 
-function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (chat: Chat) => void }) {
+function Team({ desk, edit, id, openChat, refresh }: Props & { id: number; openChat: (chat: Chat) => void; refresh: () => Promise<void> }) {
+  const [profile, configure] = useState<number>()
+  const member = desk.agents.find(a => a.id === profile)
   return (
     <section className="team">
+      {member && <ProfileEditor agent={member} refresh={refresh} close={() => configure(undefined)}/>}
       <div className="line page-head">
         <h1 className="flex">团队</h1>
         {desk.practice !== 'active' && (
@@ -317,7 +323,7 @@ function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (cha
           </button>
         )}
       </div>
-      {!desk.agents.length && <p>添加成员后，可以先单独聊聊，也可以请对方调查一件工作。</p>}
+      {!desk.agents.length && <p>添加成员后，点「能力与预设」调整个人能力，或为同一位成员创建多套工作预设。</p>}
       {desk.agents
         .toSorted((a, b) => Number(b.id === id) - Number(a.id === id))
         .map((a) => {
@@ -349,11 +355,15 @@ function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (cha
                   <MessageCircle />
                   单独聊聊
                 </button>
-                {desk.practice !== 'active' && <button onClick={() => edit({ kind: 'agent', agent: a })}>编辑 Agent</button>}
+                {desk.practice !== 'active' && <>
+                  <button onClick={() => edit({ kind: 'agent', agent: a })}>编辑 Agent</button>
+                  <button className="profile-entry" onClick={() => configure(a.id)}><Blocks/>能力与预设</button>
+                </>}
               </div>
               <p>{a.role}</p>
               <small>
                 {a.provider} / {a.model}
+                {!!a.presets?.length && <> · {a.presets.length} 套预设 · 默认：{a.presets.find(p => p.id === a.defaultPresetId)?.name ?? '成员基础'}</>}
               </small>
               {involved.map(t => <a className="line" key={t.id} href={taskLink(t)}>
                 {t.goal}

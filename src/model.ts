@@ -1,3 +1,5 @@
+import type { PresetInfo } from './choices.ts'
+
 export interface Project {
   id: number
   name: string
@@ -10,6 +12,8 @@ export interface Model {
 }
 
 export interface Agent extends Model {
+  presets?: PresetInfo[]
+  defaultPresetId?: string | null
   id: number
   name: string
   role: string
@@ -47,6 +51,7 @@ export interface BoardEntry {
 }
 
 export interface TeamChange {
+  presetId?: string | null
   id: number
   kind: 'transfer' | 'join' | 'leave'
   agentId: number | null
@@ -56,6 +61,7 @@ export interface TeamChange {
 }
 
 export interface Task {
+  presetId?: string | null
   workflowStatus?: string | null
   ownerAgentId: number | null
   participantIds: number[]
@@ -113,6 +119,8 @@ export interface Run extends RunSummary {
 }
 
 export interface RunSummary {
+  presetId?: string | null
+  presetName?: string | null
   access: 'develop' | 'inspect' | null
   revision: string | null
   rejectedAt: string | null

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowRightLeft, CornerUpLeft, Play, UserRound, UsersRound } from 'lucide-react'
 import type { Desk, Task } from '../src/model.ts'
+import { PresetPicker } from './selection.tsx'
 import { Avatar } from './avatar.tsx'
 import { api, Modal } from './forms.tsx'
 import { activeRuns, awaitingTeam, deliveries, mailStatus, statuses, taskLink, transferFor, waiting } from './work.ts'
@@ -64,7 +65,7 @@ function Rounds({ task }: { task: Task }) {
         {reports.map(r =>
           <div className="round-item" key={r.id}>
             <Avatar id={r.agentId!} size={26} />
-            <span><b>{r.executor}</b> · {r.access === 'develop' && '开发 · '}{r.assignment}
+            <span><b>{r.executor}</b>{r.presetId && r.presetId !== 'base' && ' · ' + r.presetName} · {r.access === 'develop' && '开发 · '}{r.assignment}
               {r.revision && <a href={taskLink(task, run.id)}> · 版本 {r.revision.slice(0, 12)}</a>}</span>
             <small>{r.status === 'succeeded' ? '已回报' : statuses[r.status]}</small>
           </div>)}
@@ -83,6 +84,7 @@ function Rounds({ task }: { task: Task }) {
 function TeamDialog({ desk, task, refresh, takeback, close }: Props & { takeback: boolean; close: () => void }) {
   const [initial] = useState(task)
   const [owner, select] = useState(takeback ? null : initial.ownerAgentId)
+  const [preset, pick] = useState<string>()
   const [busy, saving] = useState(false)
   const [error, fail] = useState('')
   const change = initial.ownerAgentId !== owner
@@ -92,7 +94,7 @@ function TeamDialog({ desk, task, refresh, takeback, close }: Props & { takeback
     try {
       await api(`/tasks/${task.id}/team`, {
         revision: initial.teamChanges.at(-1)?.id ?? 0,
-        ownerAgentId: owner,
+        ownerAgentId: owner, presetId: change && owner ? preset : undefined,
         note: data.get('note') ?? '',
         participantIds: takeback ? initial.participantIds : data.getAll('participant').map(Number),
       })
@@ -105,10 +107,11 @@ function TeamDialog({ desk, task, refresh, takeback, close }: Props & { takeback
       <fieldset disabled={busy}>
         <h3>{initial.goal}</h3>
         {takeback ? <p>从 {initial.owner} 手中接回，由你决定下一步。保留参与者、讨论和全部执行记录。</p> : <>
-          <label>负责人<select aria-label="负责人" value={owner ?? ''} onChange={e => select(Number(e.target.value) || null)}>
+          <label>负责人<select aria-label="负责人" value={owner ?? ''} onChange={e => { select(Number(e.target.value) || null); pick(undefined) }}>
             <option value="">我</option>
             {desk.agents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.role}</option>)}
           </select></label>
+          {change && <PresetPicker agent={desk.agents.find(a => a.id === owner)} value={preset} change={pick}/>}
           <div className="participant-picker">
             <strong>持续参与</strong>
             <small>标记长期跟进这件事的同事。不会自动通知或启动成员。</small>

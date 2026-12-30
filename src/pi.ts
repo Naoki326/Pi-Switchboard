@@ -9,14 +9,15 @@ import { sessionPreferences } from './capabilities.ts'
 import { mcpTools } from './mcp.ts'
 import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
-import type { Agent, Run } from './model.ts'
+import type { Run } from './model.ts'
+import type { Performer } from './choices.ts'
 
 interface Investigation {
   db: DatabaseSync
   dir: string
   id: string
   prompt: string
-  agent: Agent
+  agent: Performer
   cwd: string | null
   signal: AbortSignal
   team?: Collaboration
@@ -76,12 +77,12 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
         : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
       '先读项目约定。使用相对路径。Linux 命令断网，工作目录 /work，匹配的依赖预装在 /node_modules。没有原仓库的 Git 元数据、凭据或发布权限。不要提交、合并或部署。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
-  const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal)
+  const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags)
   const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false })
   try {
     const model = modelRuntime.getModel(agent.provider, agent.model)
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
-    const preferences = sessionPreferences(dir)
+    const preferences = sessionPreferences(dir, agent.choice?.options)
     const collaboration = team && coordination(db, id, agent, project, signal, team)
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n${collaboration?.instructions ?? ''}`
     const fileTools = workspace ? developmentTools(cwd, workspace) : []
