@@ -124,6 +124,8 @@ export interface ChildReview extends ReviewInput {
 export interface Task {
   overall?: { requirements: string[]; reviews: ChildReview[]; reviewIds: number[] }
   separateAcceptance?: boolean
+  dependencies?: import('./dependencies.ts').Dependency[]
+  questionRefs?: Pick<BoardEntry, 'id' | 'taskId' | 'text' | 'answer' | 'runId'>[]
   parentTaskId?: number | null
   advanceProject?: { id: number; name: string }
   cycle: number

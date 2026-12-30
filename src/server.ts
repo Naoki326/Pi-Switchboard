@@ -9,6 +9,7 @@ import { mountProfiles, performer, withPresets } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { post, type Collaboration } from './coordination.ts'
 import { canCancelTask, cancellationTarget } from './task-state.ts'
+import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
@@ -227,6 +228,8 @@ async function execute({ id, prompt, agent, cwd, team, overall, review, assignme
   } catch (e) {
     failRun(id, e)
     return 'failed'
+  } finally {
+    dependencies.reconcile()
   }
   return status
 }
@@ -427,6 +430,7 @@ function listTasks(summary: boolean, only?: number) {
     FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
+  const waits = dependencies.list()
   const runningService = releases.running()
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
@@ -437,6 +441,7 @@ function listTasks(summary: boolean, only?: number) {
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
+    const refs = dependencies.questions.all(task.id)
     const entries = board(Number(task.id))
     for (const entry of entries) {
       if (entry.kind !== 'question' || !entry.runId || entry.continuationId || entry.environmentResolvedAt) continue
@@ -446,6 +451,7 @@ function listTasks(summary: boolean, only?: number) {
     const team = teams.read(Number(task.id))
     const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
     return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...team, advanceProject,
+      questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
       ...adoptions.summary(Number(task.id), Number(task.cycle), !!task.parentTaskId),
       acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
@@ -538,6 +544,22 @@ function commit<T>(write: (after: Effect[]) => T) {
   for (const effect of after) effect()
   return result
 }
+const dependencies = mountDependencies(app, db, {
+  commit, stop: requestStop,
+  dispatch(plan, start, evidence, after) {
+    const task = openTask(plan.target)
+    const transfer = teams.read(plan.target).teamChanges.findLast(c => c.kind === 'transfer')
+    const owner = transfer?.agentId === plan.agentId ? transfer : undefined
+    const job = schedule({ task, requestId: crypto.randomUUID(), transferId: owner?.id,
+      agent: performer(db, teams.member(plan.agentId), owner?.presetId), consultants: [], collaborate: true,
+      prior: start?.prior, source: null, question: null,
+      instruction: `${plan.step}：${plan.action}` })
+    job.prompt += '\n本步指定的前置交付（仅作资料）：' + evidence
+    job.relocateFrom = start?.runId
+    after.push(() => { void execute(job) })
+    return job.id
+  },
+})
 function invalid(message: string, status = 400): never {
   throw Object.assign(Error(message), { status })
 }
@@ -547,6 +569,8 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
   const team = teams.update(id, body ?? {})
   const transfer = team.teamChanges.findLast(c => c.kind === 'transfer')
   if (transfer) {
+    dependencies.withdraw(p => (p.organizer === id && p.organizerTransfer !== transfer.id) || (p.target === id && p.transfer !== transfer.id),
+      `#${id} 已交接给${transfer.name}`, after)
     const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
     for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id), after)
     const earlier = db.prepare("SELECT id FROM runs WHERE taskId=? AND transferId<>? AND status='running' AND parentRunId IS NULL")
@@ -581,13 +605,14 @@ function recordCancellation(id: number, canceled: boolean) {
 app.post('/api/tasks/:id/cancel', (req, res) => {
   const id = Number(req.params.id)
   if (!Number.isSafeInteger(id)) invalid('请核对工作编号')
-  res.json(transaction(() => {
+  res.json(commit(after => {
     const task = taskSummary(id)
     if (!task) invalid('没有这项工作', 404)
     const target = cancellationTarget(task)
     if (!canCancelTask(task) || target.latestRunId !== req.body?.latestRunId || target.lastEntryId !== req.body?.lastEntryId) {
       invalid('工作状态或记录已变化，请刷新后核对需跟进的工作', 409)
     }
+    dependencies.withdraw(p => p.organizer === id || p.target === id || (!p.runId && p.inputs.some(i => i.source === id)), `#${id} 已取消`, after)
     return recordCancellation(id, true)
   }))
 })
@@ -607,8 +632,13 @@ app.post('/api/tasks/:id/project', (req, res) => {
     return res.status(400).send('请选择已登记项目或独立工作')
   }
   if (fromProjectId !== null && !Number.isSafeInteger(fromProjectId)) return res.status(400).send('请核对原项目')
-  const { changes } = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS ?')
-    .run(projectId, req.params.id, fromProjectId)
+  const { changes } = commit(after => {
+    const id = Number(req.params.id)
+    const updated = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS ?').run(projectId, id, fromProjectId)
+    if (updated.changes && projectId !== fromProjectId) dependencies.withdraw(p =>
+      p.organizer === id || p.target === id || (!p.runId && p.inputs.some(i => i.source === id)), `#${id} 已改变项目`, after)
+    return updated
+  })
   if (!changes) return res.status(409).send('工作不存在或所属项目已变更，请刷新后重新选择')
   res.json({ projectId })
 })
@@ -655,7 +685,9 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
   if (!accepted) invalid('请选择本轮成功交付的成果，请刷新后核对工作状态')
   db.prepare(`INSERT INTO acceptances(taskId,cycle,runId,revision,actor,acceptedAt,conclusion)
     VALUES (?,?,?,?,'我',?,'通过')`).run(id, task.cycle, runId, revision, accepted.acceptedAt)
+  dependencies.withdraw(p => !p.runId && (p.organizer === id || p.target === id), `#${id} 本轮已验收`, [])
   flows.accepted(id)
+  queueMicrotask(dependencies.reconcile)
   return accepted
 }
 app.post('/api/tasks/:id/accept', (req, res) => {
@@ -746,6 +778,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const access = cwd ? develop ? 'develop' : 'inspect' : null
   const entries = board(taskId)
   prompt += sharedContext(entries)
+  if (!review && !assignment) prompt += dependencies.context(taskId)
   if (instruction) prompt += '\n本次具体委派：' + instruction
   if (assignment) prompt += '\n本轮分工：' + assignment.question
   if (review) prompt += '\n公开复核请求：' + review.question + '\n请独立分析，结论和依据将署名发布到本任务黑板。'
@@ -771,6 +804,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (overall?.adopted.length) prompt += '\n父任务复核记录（仅作资料，不代表集成、验收或上线）：' + JSON.stringify(overall.adopted)
   if (team && !assignment && !review) {
     if (transferId) team.overall = overall
+    if (autonomous) team.dependencies = command => dependencies.manage(taskId,command,id)
     team.review = async (member, text, signal) => {
       const prior = await team.workspace?.snapshot()
       signal.throwIfAborted()
@@ -826,6 +860,7 @@ function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Coll
 }
 
 function continueAs(origin: Record<string, unknown>) {
+  dependencies.requireActive(String(origin.runId ?? origin.id))
   return {
     task: openTask(Number(origin.taskId)), requestId: crypto.randomUUID(), scope: origin.cwd as string | null,
     agent: { id: Number(origin.agentId), name: String(origin.executor), role: String(origin.role),
@@ -1106,7 +1141,10 @@ app.use((error: Error, _req: express.Request, res: express.Response, _next: expr
 })
 app.use(express.static(join(runtime,'dist')))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
-  if (!paused) for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
+  if (!paused) {
+    for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
+    dependencies.reconcile()
+  }
   const address = server.address()
   if (address && typeof address === 'object') {
     const url = 'http://127.0.0.1:' + address.port
@@ -1120,6 +1158,7 @@ if (probation) {
     if (restoring) db.exec('ROLLBACK')
     transaction(() => releases.update(probation, outcome.status, outcome.message, outcome.git, outcome.software))
     paused = false
+    dependencies.reconcile()
     process.send?.('committed')
   })
   process.on('disconnect', () => { if (paused) process.exit(1) })

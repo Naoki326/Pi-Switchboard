@@ -350,6 +350,17 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('模拟模型发起了编辑和构建，请以真实命令结果为准。')
   }
 
+  const order = prompt.match(/接续演练：等 #(\d+) 再推进 #(\d+)/)
+  if (order) {
+    if (calls.length >= 2) return stop(text(result?.content))
+    return invoke('task_dependencies', { op: 'arrange', target: Number(order[2]), step: '复验', action: '核实依据',
+      inputs: [{ source: Number(order[1]), kind: 'delivery' }] })
+  }
+  if (prompt.includes('接续演练：延迟回报')) {
+    const timer = setTimeout(() => stop('调查结束'), 30000)
+    res.once('close', () => clearTimeout(timer))
+    return
+  }
   if (system.includes('独立调研。')) {
     if (prompt.includes('\n本轮分工：')) {
       if (prompt.includes('本轮分工：核实') && prompt.includes('多 Agent 协作框架') && available.has('consult') && !result) {
