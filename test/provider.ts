@@ -159,6 +159,11 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       })
     }
   }
+  const feature = prompt.match(/隔离发布演练：启用([ABC])/u)?.[1]
+  if (feature) {
+    if (!result) return invoke('write', { path: `src/feature${feature}.ts`, content: `export default '${feature}'\n` })
+    return stop('交付功能 ' + feature)
+  }
   if (prompt.includes('隔离演练：交付与当前项目同段冲突')) {
     const path = 'conflict.txt'
     if (!prompt.includes('处理上线合并冲突：')) {

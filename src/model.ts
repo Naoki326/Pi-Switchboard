@@ -165,7 +165,18 @@ export interface GitRelease extends GitTarget {
   tag?: string
 }
 
+export interface ServiceVersion {
+  version: string
+  releaseId: string
+  taskId: number
+  switchedAt: string
+  previousId?: string
+  unchangedFrom?: { taskId: number; switchedAt: string }
+}
+
 export interface Release {
+  service?: ServiceVersion
+  relation?: 'current' | 'older' | 'unknown'
   git?: GitRelease
   id: string
   revision: string
@@ -180,6 +191,8 @@ export interface RunSummary {
   cycle: number
   releasable?: boolean
   release?: Release
+  releases?: Release[]
+  runningService?: ServiceVersion
   agentDeleted?: boolean
   presetId?: string | null
   presetName?: string | null

@@ -112,7 +112,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await button('要求补充').click()
   for (const command of ['直接给我上线啊', '上线', '请上线此版本']) {
     await field.fill(command)
-    await dialog.getByText(/将上线版本/).waitFor()
+    await dialog.getByText(/待合并交付/).waitFor()
     assert.ok(await button('确认上线').isEnabled())
     assert.equal(await dialog.locator('select').count(), 0)
   }
@@ -157,10 +157,10 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await gitStatus.getByText(deliveryCommit).waitFor()
   assert.match(await gitStatus.innerText(), /交付提交（独立私有 Git）/)
-  for (const name of ['验收任务', '提出意见', '要求补充', '再次上线此版本']) {
+  for (const name of ['验收任务', '提出意见', '要求补充', '重新合并此交付']) {
     assert.ok(await button(name).isEnabled(), name)
   }
-  await button('再次上线此版本').click()
+  await button('重新合并此交付').click()
   for (const part of ['周序', gitTarget.repo, 'main', '自动推送', '公开评论', '不关单', '公开打 Tag', 'GitHub Release', '源码 zip', '不发布到 npm']) {
     assert.ok((await dialog.innerText()).includes(part), part)
   }
@@ -170,7 +170,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await tag.press('Enter')
   await button('取消').click()
   assert.equal(posts.length, 4)
-  await button('再次上线此版本').click()
+  await button('重新合并此交付').click()
   assert.equal(await issue.inputValue(), '')
   assert.equal(await tag.inputValue(), '')
   await button('确认上线').click()
@@ -220,6 +220,43 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await gitUpdate('pushed', true, '已发布 GitHub Release v1.2.3')
   assert.deepEqual(posts.slice(6), [retryPost, retryPost, retryPost])
 
+  await t.test('桌面与手机从原交付链接选择具体上线记录，服务版本、Git 和候选不串版', async () => {
+    const earlier = { version: '1'.repeat(64), releaseId: 'first', taskId: 42, switchedAt: '2026-02-01T01:00:00Z' }
+    const live = { version: '2'.repeat(64), releaseId: 'other', taskId: 17, switchedAt: now }
+    const first = { ...run.release!, id: 'first', message: '首次交付已上线', service: earlier, relation: 'older',
+      git: { ...run.release!.git!, commit: 'e'.repeat(40), state: 'failed', pushed: false, message: '未能推送首次提交' } }
+    const legacy = { ...run.release!, id: 'legacy', git: undefined, message: '旧回执', relation: 'unknown' }
+    const current = { ...run.release!, service: { ...live, releaseId, taskId: 42 }, relation: 'current' }
+    Object.assign(run, { release: current, releases: [current,first,legacy], runningService: live })
+    for (const width of [1280,320]) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.reload()
+      const choices = page.getByLabel('选择上线记录')
+      await choices.selectOption('first')
+      await status.getByText('首次交付已上线').waitFor()
+      assert.ok(await status.getByText('历史旧版', { exact: true }).isVisible())
+      assert.match(await status.innerText(),/工作 #17/)
+      assert.match(await gitStatus.innerText(),/未能推送首次提交/)
+      assert.equal(await button('回退服务').count(),0)
+      assert.equal(await button('重新合并此交付').count(),0)
+      await choices.selectOption('')
+      assert.equal(await gitStatus.getByText(first.git.commit).count(),0)
+      await button('重新合并此交付').click()
+      assert.match(await dialog.innerText(),/待合并交付/)
+      assert.match(await dialog.innerText(),/不恢复历史服务版本/)
+      await button('取消').click()
+      await choices.selectOption('legacy')
+      assert.ok(await status.getByText('版本关系待核实', { exact: true }).isVisible())
+      assert.equal(await gitStatus.getByText(first.git.commit).count(),0)
+      await choices.selectOption(releaseId)
+      assert.ok(await status.getByText('当前运行中', { exact: true }).isVisible())
+      assert.match(await gitStatus.innerText(),/已发布 GitHub Release/)
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      assert.equal(posts.length,9)
+    }
+    Object.assign(run,{ release: { ...current, relation: undefined, service: undefined }, releases: undefined, runningService: undefined })
+  })
+
   await page.getByLabel('切换执行记录').selectOption('latest')
   await gitStatus.waitFor({ state: 'hidden' })
   await status.waitFor({ state: 'hidden' })
@@ -235,7 +272,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   desk.agents = []
   await page.getByLabel('切换执行记录').selectOption(run.id)
   await button('移出归档').waitFor()
-  await button('再次上线此版本').click()
+  await button('重新合并此交付').click()
   await dialog.getByText(/上次已上线成功/).waitFor()
   assert.ok(await button('确认上线').isEnabled())
   assert.equal(await issue.inputValue(), '')

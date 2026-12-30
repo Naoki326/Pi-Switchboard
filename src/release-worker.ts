@@ -8,6 +8,7 @@ import { MergeConflict, prepareMerge } from './release-merge.ts'
 import { openWorkspace } from './development.ts'
 import { prepareIntegration } from './release-git.ts'
 import { checkStage } from './release-check.ts'
+import { saveSoftware } from './service-version.ts'
 import type { Outcome, ReleaseJob } from './releases.ts'
 
 // This process is started by the current server, never by the workspace. Keep
@@ -129,6 +130,7 @@ async function publish(job: ReleaseJob) {
   if (!merge) return
   const integration = job.git && await prepareIntegration(project,work,merge.original,merge.merged,job,job.git)
   await checkStage(stage,work)
+  const version = saveSoftware(project,merge.merged,join(work,'dist'))
   if (job.port === 4317) await checkGateway()
   const disconnected = once(process, 'disconnect')
   const order = once(process,'message')
@@ -161,7 +163,7 @@ async function publish(job: ReleaseJob) {
       await rename(join(work,'dist'),dist); replaced = true
     })
     launched = true
-    await start(job, { status:'succeeded', git: integration?.result, message: '已上线。构建、隔离浏览器、正式服务和数据核对通过。' +
+    await start(job, { status:'succeeded', software: { version, previousId: job.previousId }, git: integration?.result, message: '已上线。构建、隔离浏览器、正式服务和数据核对通过。' +
       (job.port === 4317 ? '统一入口登录保护正常，未代登录。https://bs.pc/switchboard/' : '') +
       (integration ? ' 正式集成 ' + integration.result.commit.slice(0,12) + '，等待推送。' : '') }, snapshot, integration?.install)
   } catch (err) {

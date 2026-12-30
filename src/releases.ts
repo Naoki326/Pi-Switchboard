@@ -4,14 +4,15 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Mail } from './mail.ts'
-import type { Release, Revision } from './model.ts'
+import type { Release, Revision, ServiceVersion } from './model.ts'
+import { softwareEvidence, verifySoftware } from './service-version.ts'
 import { followupQueue, gitTarget, releasePlan, sameTarget } from './release-followup.ts'
 import type { GitPlan } from './release-git.ts'
 import type { GitRelease } from './model.ts'
 import { addressedRelease } from './release-command.ts'
 
-export type ReleaseJob = { taskId: number; git?: GitPlan; id: string; revision: Revision; port: number; repair?: boolean }
-export type Outcome = { git?: GitRelease; status: 'succeeded' | 'rolled_back' | 'failed'; message: string }
+export type ReleaseJob = { previousId?: string; taskId: number; git?: GitPlan; id: string; revision: Revision; port: number; repair?: boolean }
+export type Outcome = { software?: { version: string; previousId?: string }; git?: GitRelease; status: 'succeeded' | 'rolled_back' | 'failed'; message: string }
 const pending = "status IN ('queued','checking','switching')"
 
 export function releaseStore(db: DatabaseSync, project: string | undefined, target: () => GitPlan | undefined = () => undefined) {
@@ -32,17 +33,68 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
     WHERE d.taskId=? AND p.path=? AND d.cwd=p.path AND d.access='develop' AND d.revision IS NOT NULL
       AND d.rejectedAt IS NULL ORDER BY d.startedAt DESC`)
   const versions = (taskId: number) => project ? eligible.all(taskId, project) : []
-  const latest = db.prepare('SELECT id,status,message,revision,updatedAt,git FROM releases WHERE runId=? ORDER BY rowid DESC LIMIT 1')
-  function forTask(taskId: number) {
+  db.exec(`CREATE TABLE IF NOT EXISTS service_switches (
+    releaseId TEXT PRIMARY KEY REFERENCES releases, previousId TEXT REFERENCES service_switches,
+    version TEXT NOT NULL, switchedAt TEXT NOT NULL, active INTEGER NOT NULL
+  ) STRICT`)
+  const switches = new Map<string, ServiceVersion>()
+  const intact = project && softwareEvidence(project)
+  let active: ServiceVersion | undefined
+  let assetsMatch: (() => boolean) | undefined
+  function running() {
+    return active && assetsMatch?.() && intact && intact(active.version) ? active : undefined
+  }
+  for (const row of db.prepare(`SELECT s.*,r.taskId FROM service_switches s JOIN releases a ON a.id=s.releaseId
+    JOIN runs r ON r.id=a.runId WHERE a.status='succeeded'`).all()) {
+    const service = { releaseId: String(row.releaseId), previousId: row.previousId ? String(row.previousId) : undefined,
+      version: String(row.version), switchedAt: String(row.switchedAt), taskId: Number(row.taskId) }
+    switches.set(service.releaseId, service)
+    if (project && row.active) {
+      active = service
+      assetsMatch = verifySoftware(project,service.version)
+    }
+  }
+  function traceSource(service: ServiceVersion) {
+    let origin = service
+    while (origin.previousId) {
+      const prior = switches.get(origin.previousId)
+      if (prior?.version !== service.version) break
+      origin = prior
+    }
+    if (origin !== service) service.unchangedFrom = { taskId: origin.taskId, switchedAt: origin.switchedAt }
+  }
+  for (const service of switches.values()) traceSource(service)
+  function relation(current?: ServiceVersion, service?: ServiceVersion): Release['relation'] {
+    if (!current || !service) return 'unknown'
+    if (current.version === service.version) return 'current'
+    if (!intact || !intact(service.version)) return 'unknown'
+    // Only traverse witnessed transitions. A restart without a verified match breaks the chain.
+    let step = current
+    while (step.previousId) {
+      const previous = switches.get(step.previousId)
+      if (!previous) break
+      if (previous.releaseId === service.releaseId) return 'older'
+      step = previous
+    }
+    return 'unknown'
+  }
+  const history = db.prepare('SELECT id,status,message,revision,updatedAt,git FROM releases WHERE runId=? ORDER BY rowid DESC')
+  function forTask(taskId: number, current = running()) {
     const ids = new Set(versions(taskId).map(r => r.id))
     let gitTarget: GitPlan | undefined
     if (ids.size) {
       try { gitTarget = target() } catch { /* A missing operator must not hide the desk. Enqueue reports the error. */ }
     }
     return (runId: string) => {
-      const release = latest.get(runId) as { id: string; status: Release['status']; message: string; updatedAt: string; revision: string; git: string | null } | undefined
+      const rows = history.all(runId) as { id: string; status: Release['status']; message: string; updatedAt: string; revision: string; git: string | null }[]
+      const releases = rows.map(row => {
+        const service = switches.get(row.id)
+        return { ...row, git: row.git ? JSON.parse(row.git) : undefined, service,
+          relation: row.status === 'succeeded' ? relation(current,service) : undefined }
+      })
       return { releasable: ids.has(runId) || undefined, gitTarget: ids.has(runId) ? gitTarget : undefined,
-        release: release && { ...release, git: release.git ? JSON.parse(String(release.git)) : undefined } }
+        runningService: ids.has(runId) || releases.length ? current : undefined,
+        releases: releases.length ? releases : undefined, release: releases[0] }
     }
   }
   function note(id: string, message: string) {
@@ -51,9 +103,24 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
       .run(message, new Date().toISOString(), id)
     db.prepare(`UPDATE mail SET status='succeeded',answer=? WHERE id=(SELECT mailId FROM releases WHERE id=?)`).run(message, id)
   }
-  function update(id: string, status: Release['status'], message: string, git?: GitRelease) {
+  function update(id: string, status: Release['status'], message: string, git?: GitRelease, software?: Outcome['software']) {
     const item = db.prepare(`UPDATE releases SET status=?,message=?,updatedAt=?,git=? WHERE id=? AND ${pending} RETURNING revision`)
       .get(status, message, new Date().toISOString(), git ? JSON.stringify(git) : null, id)
+    if (item && status === 'succeeded') {
+      db.exec('UPDATE service_switches SET active=0 WHERE active=1')
+      active = undefined
+      if (software) {
+        assetsMatch = project ? verifySoftware(project,software.version) : undefined
+        if (!assetsMatch?.()) throw Error('运行内容与完整服务快照不符')
+        const switchedAt = new Date().toISOString()
+        const { taskId } = db.prepare('SELECT taskId FROM runs JOIN releases a ON a.runId=runs.id WHERE a.id=?').get(id)!
+        db.prepare('INSERT INTO service_switches (releaseId,previousId,version,switchedAt,active) VALUES (?,?,?,?,1)')
+          .run(id,software.previousId ?? null,software.version,switchedAt)
+        active = { ...software, switchedAt, releaseId:id, taskId:Number(taskId) }
+        traceSource(active)
+        switches.set(id,active)
+      }
+    }
     if (item && ['succeeded','failed','rolled_back','conflict'].includes(status)) note(id, `版本 ${String(item.revision).slice(0, 8)}：${message}`)
   }
   function enqueue(taskId: number, runId: string, revision: string, requestId: string, mailId?: number, repairTransferId: number | null = null, issue?: number, tag?: string) {
@@ -98,7 +165,7 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
   function next() {
     return db.prepare(`SELECT a.*,r.taskId FROM releases a JOIN runs r ON a.runId=r.id WHERE a.status='queued' ORDER BY a.rowid LIMIT 1`).get()
   }
-  return { forTask, enqueue, direct, next, update, versions }
+  return { forTask, enqueue, direct, next, update, versions, running }
 }
 
 function practiceBusy(dir: string) {
@@ -175,7 +242,7 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
           finally { closeSync(log) }
         })()
         const git: GitPlan | undefined = next!.gitPlan ? JSON.parse(String(next!.gitPlan)) : undefined
-        const job: ReleaseJob = { id, git, taskId: Number(next!.taskId), revision: { ...revision, patch: '' }, port: Number(process.env.PORT ?? 4317), repair: !!next!.repairTransferId }
+        const job: ReleaseJob = { id, git, previousId: store.running()?.releaseId, taskId: Number(next!.taskId), revision: { ...revision, patch: '' }, port: Number(process.env.PORT ?? 4317), repair: !!next!.repairTransferId }
         current = { id, ready: false, grant() {
           try {
             if (git && !sameTarget(git,target())) throw Error('Git 发布目标或维护人已变更。')
