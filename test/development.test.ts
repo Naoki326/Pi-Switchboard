@@ -142,8 +142,9 @@ test('默认委派开发，下一轮复核开发者版本，负责人继续修�
   await app.request('/tasks/1/accept', { runId: final.id, revision: final.revision })
 })
 
-test('历史版本接续：直接委派、分工、复核、答复、补充与再次推进均读取对应文件', target, async t => {
-  const app = await launch()
+test('历史版本接续：直接委派、分工、复核、答复、补充与再次推进均读取对应文件', { skip: target.skip && process.platform !== 'darwin' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'history-round-'))
+  const app = await launch(join(root, 'board'))
   t.after(app.close)
   const { agentId, projectId, selected, git } = await historyFixture(app)
   const refs = git('show-ref')
@@ -153,7 +154,7 @@ test('历史版本接续：直接委派、分工、复核、答复、补充与�
   await writeFile(join(app.project, 'src/start.ts'), 'changed on host')
   await app.close()
   const next = await launch(app.dir)
-  t.after(next.close)
+  t.after(async () => { await next.close(); await rm(root, { recursive: true, force: true }) })
   const { request } = next
   const report = async (id: string) => {
     const { changes, events } = await request('/runs/' + id + '/report')
@@ -168,6 +169,7 @@ test('历史版本接续：直接委派、分工、复核、答复、补充与�
   }
   const first = await run(direct.id)
   assert.equal(first.revision, null)
+  assert.equal(first.deliveryCommit, undefined)
   assert.equal((await report(first.id)).changes, undefined)
   await request('/agents', { name: '小林', role: '开发', model: 'scout', provider: 'lab' })
   const path = '/tasks/' + team.id
@@ -184,6 +186,12 @@ test('历史版本接续：直接委派、分工、复核、答复、补充与�
   const question = task.board.find(e => e.kind === 'question')!
   assert.ok(question, JSON.stringify(task))
   const [review, developer] = task.reviews
+  assert.equal(developer.deliveryCommit, undefined)
+  assert.equal(review.deliveryCommit, undefined)
+  assert.equal(review.revision, developer.revision)
+  const probe = await request('/runs/' + review.id + '/report')
+  const experiment = probe.events.find((e: Activity) => e.tool === 'write')
+  assert.ok(experiment && !experiment.failed, JSON.stringify(probe.events))
   assert.deepEqual((await report(developer.id)).changes.files, ['worker.txt'])
   for (const id of [review.id, question.runId!]) {
     const checked = await report(id)

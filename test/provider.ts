@@ -526,8 +526,33 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('交付说明 ' + tag)
   }
 
+  if (history.includes('工作目标：原样交回开发分工')) {
+    if (result) return stop(text(result.content))
+    if (prompt.includes('本轮分工：')) {
+      const command = system.includes('验证副本') ? 'echo experiment > result' : 'echo developer > result'
+      return invoke('bash', { command: command + ' && cat result' })
+    }
+    if (prompt.includes('按计划继续：')) return invoke('bash', { command: 'cat result' })
+    const [developer, inspector] = consultants(messages)
+    return invoke('dispatch_team', { developerId: developer.id, requests: [
+      { agentId: developer.id, question: '写入成果' }, { agentId: inspector.id, question: '独立实验' },
+    ], nextStep: '核对后原样交回' })
+  }
+
+  if (history.includes('工作目标：交付树回环')) {
+    if (result) return stop(text(result.content))
+    const change = prompt.includes('补充要求：另版') ? 'printf later > title && touch later.txt'
+      : prompt.includes('补充要求：补注') ? 'printf note > note.txt'
+      : prompt.includes('补充要求：') ? ':'
+      : `printf chosen > title && rm obsolete && mv old renamed && printf '\\000\\377A' > asset && printf new > added`
+    return invoke('bash', { command: `pwd && ${change} && node -e "
+      const fs = require('fs'); console.log(JSON.stringify(Object.fromEntries(
+        ['title','added','old','renamed','obsolete','asset','note.txt','later.txt','host.txt'].map(name =>
+          [name, fs.existsSync(name) ? fs.readFileSync(name, name === 'asset' ? 'hex' : 'utf8') : null]))))"` })
+  }
+
   if (history.includes('工作目标：接续版本回环')) {
-    if (!result) return invoke('bash', { command: 'cat src/start.ts && base64 -w0 pixel.png && echo && ls -1' })
+    if (!result) return invoke('bash', { command: `cat src/start.ts && node -e "console.log(require('fs').readFileSync('pixel.png').toString('base64'))" && ls -1` })
     if (lastTool !== 'bash') {
       if (lastTool === 'request_review') return invoke('ask_human', { question: '需要补充吗？' })
       return stop('检查完成')
