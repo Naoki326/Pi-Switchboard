@@ -1,4 +1,5 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { linuxRuntime } from './linux-runtime.ts'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
@@ -6,11 +7,10 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { Revision } from './model.ts'
 
 const exec = promisify(execFile)
-const wsl = ['-d', 'Ubuntu', '--cd', '/', '--exec']
 const runtime = '/var/lib/pi-switchboard'
 const node = '/runtime/bin/node'
 const box = [
-  ...wsl, '/usr/bin/bwrap', '--unshare-user', '--unshare-all', '--disable-userns', '--die-with-parent', '--new-session',
+  '/usr/bin/bwrap', '--unshare-user', '--unshare-all', '--disable-userns', '--die-with-parent', '--new-session',
   '--uid', '65534', '--gid', '65534', '--cap-drop', 'ALL', '--clearenv',
   ...['bin', 'lib', 'lib64', 'share'].flatMap(name => ['--ro-bind', `/usr/${name}`, `/usr/${name}`]),
   '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
@@ -64,26 +64,31 @@ export type Workspace = Awaited<ReturnType<typeof openWorkspace>>
 export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision) {
   const root = prior?.root ?? id
   const store = join(dir, 'development', root)
-  const linux = async (...args: string[]) => (await exec('wsl.exe', [...wsl, ...args])).stdout.trim()
   const input = prior ? undefined : await sourceFiles(project, dir)
   await mkdir(store, { recursive: true })
-  const history = await linux('/usr/bin/wslpath', '-a', store.replaceAll('\\', '/'))
+  const linux = await linuxRuntime(store)
+  const { history } = linux
   const temp = '/tmp/switchboard.' + crypto.randomUUID()
-  await linux('/usr/bin/mkdir', '-m', '700', temp)
   const work = [...box, '--bind', temp + '/work', '/work', '--chdir', '/work']
   const control = [...work, '--bind', history, '/history', '--bind', temp + '/index', '/index',
     '--setenv', 'GIT_INDEX_FILE', '/index/current']
-  const tools = [...work]
-  const close = () => linux('/usr/bin/rm', '-rf', '--', temp)
-  function run(args: string[], data = '') {
-    return new Promise<string>((ok, fail) => {
-      const child = spawn('wsl.exe', args)
+  const tools = [...work, '--setenv', 'CHROME', '/runtime/browser/chrome']
+  async function close() {
+    try { await linux.run('/usr/bin/rm', '-rf', '--', temp) }
+    finally { linux.close() }
+  }
+  async function run(args: string[], data?: string | Buffer) {
+    return (await binary(args, data)).toString()
+  }
+  function binary(args: string[], data: string | Buffer = '') {
+    return new Promise<Buffer>((ok, fail) => {
+      const child = linux.start(args)
       const bytes: Buffer[] = []
       let err = ''
       child.stdout.on('data', chunk => bytes.push(chunk))
       child.stderr.on('data', chunk => { err += chunk })
       child.on('error', fail)
-      child.on('close', code => code === 0 ? ok(Buffer.concat(bytes).toString()) : fail(Error(err || `隔离环境退出 ${code}`)))
+      child.on('close', code => code === 0 ? ok(Buffer.concat(bytes)) : fail(Error(err || `隔离环境退出 ${code}`)))
       child.stdin.on('error', fail).end(data)
     })
   }
@@ -95,7 +100,7 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
   }
   let base: string
   try {
-    await linux('/usr/bin/mkdir', temp + '/work', temp + '/index')
+    await linux.run('/usr/bin/mkdir', '-m', '700', temp, temp + '/work', temp + '/index')
     if (prior) {
       base = prior.base
       await git('read-tree', '--reset', '-u', prior.tree)
@@ -116,13 +121,16 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     if (name === '..' || name.startsWith('..' + sep) || name.includes(':')) throw Error('路径超出开发工作区')
     return '/work/' + name.replaceAll('\\', '/')
   }
+  function readFile(path: string) {
+    return binary([...tools, '--', '/usr/bin/cat', '--', local(path)])
+  }
   async function read(path: string) {
-    return run([...tools, '--', '/usr/bin/cat', '--', local(path)])
+    return (await readFile(path)).toString()
   }
   async function mkdirParent(path: string) {
     await run([...tools, '--', '/usr/bin/mkdir', '-p', '--', local(path)])
   }
-  async function write(path: string, text: string) {
+  async function write(path: string, text: string | Buffer) {
     await run([...tools, '--', node, '-e', `const fs = require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0))`, local(path)], text)
   }
   async function snapshot(): Promise<Revision> {
@@ -136,7 +144,7 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
   function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
     return new Promise<{ code: number; text: string }>((ok, fail) => {
       signal?.throwIfAborted()
-      const child = spawn('wsl.exe', [...tools, '--as-pid-1', '--', node, '-e', shell, '--', command])
+      const child = linux.start([...tools, '--as-pid-1', '--', node, '-e', shell, '--', command])
       const abort = () => child.stdin.end()
       signal?.addEventListener('abort', abort)
       let timedOut = false
@@ -167,5 +175,5 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
       'grep', pattern, local(path)])
     return output.replaceAll(/^\/work\//gm, '')
   }
-  return { base, read, write, command, snapshot, close, access, list, grep, mkdirParent }
+  return { base, read, readFile, write, command, snapshot, close, access, list, grep, mkdirParent }
 }

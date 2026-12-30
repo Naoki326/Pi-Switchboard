@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
+import { projectImageTool } from './image-gen.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
@@ -28,14 +29,17 @@ interface Investigation {
 
 const labels = new Map([
   ['load_skill','加载技能'], ['bash','执行命令'], ['edit','编辑'], ['write','写入'], ['ls','列目录'], ['grep','搜索'], ['read','读取'], ['post_board','发布发现'],
-  ['dispatch_team','安排分工'], ['ask_human','请求决定'], ['read_board','查看黑板'], ['consult','定向咨询'], ['request_review','邀请复核'],
+  ['image_gen','生成图片'], ['dispatch_team','安排分工'], ['ask_human','请求决定'], ['read_board','查看黑板'], ['consult','定向咨询'], ['request_review','邀请复核'],
 ])
 const now = () => new Date().toISOString()
 
-export function developmentTools(cwd: string, workspace: Workspace): ToolDefinition[] {
+const imageTypes = new Map([['.png','image/png'], ['.jpg','image/jpeg'], ['.jpeg','image/jpeg'], ['.webp','image/webp'], ['.gif','image/gif'], ['.bmp','image/bmp']])
+
+export function developmentTools(cwd: string, workspace: Workspace, runtime?: Awaited<ReturnType<typeof sessionRuntime>>): ToolDefinition[] {
   const operations = {
     access: workspace.access,
-    readFile: async (path: string) => Buffer.from(await workspace.read(path)),
+    readFile: workspace.readFile,
+    detectImageMimeType: async (path: string) => imageTypes.get(extname(path).toLowerCase()),
     writeFile: workspace.write,
     mkdir: workspace.mkdirParent,
   }
@@ -67,6 +71,7 @@ export function developmentTools(cwd: string, workspace: Workspace): ToolDefinit
       },
     })),
   ]
+  if (runtime?.getProviderAuthStatus('openai-codex').configured) tools.push(projectImageTool(workspace, runtime))
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
 }
 
@@ -76,7 +81,7 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
   const scope = workspace
     ? (access === 'inspect' ? '在指定版本的验证副本中独立核对，可以编辑和测试，临时修改不进入交付。区分原版本证据与实验结果。'
         : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
-      '先读项目约定。使用相对路径。Linux 命令断网，工作目录 /work，匹配的依赖预装在 /node_modules。没有原仓库的 Git 元数据、凭据或发布权限。不要提交、合并或部署。'
+      '先读项目约定。使用相对路径。命令使用隔离的 Bash，断网，工作目录 /work，匹配的依赖预装在 /node_modules。浏览器验证请用 Playwright 的 chromium.launch({executablePath:process.env.CHROME})，同一条命令内启动本地页面和浏览器。用 read 查看截图。没有原仓库的 Git 元数据、凭据或发布权限。不要提交、合并或部署。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
   const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags)
   const modelRuntime = await sessionRuntime(networkConfig(dir))
@@ -86,7 +91,7 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
     const preferences = sessionPreferences(dir, agent.choice?.options)
     const collaboration = team && coordination(db, id, agent, project, signal, team)
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}`
-    const fileTools = workspace ? developmentTools(cwd, workspace) : []
+    const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
     const { session } = await createAgentSession({
       ...await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []]),
       modelRuntime, model, sessionManager: SessionManager.create(cwd, join(dir, 'sessions')),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -63,12 +63,33 @@ test('SDK 在独立副本读写、搜索和执行命令，工具不能访问副�
     noPromptTemplates: true, noThemes: true, systemPrompt: '在副本工作。',
   })
   await resourceLoader.reload()
+  const { projectImageTool } = await import('../src/image-gen.ts')
+  const { toolSelection } = await import('../src/extensions.ts')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+  await workspace.write('reference.png', bytes)
+  let copy = ''
+  let requests = 0
+  const imageTool = projectImageTool(workspace, { withNetwork: fn => fn() }, {
+    async execute(_id, params) {
+      requests++
+      assert.equal(params.transparent_background, true)
+      copy = params.referenced_image_paths[0]
+      assert.notEqual(copy, join(cwd, 'reference.png'))
+      assert.deepEqual(await readFile(copy), bytes)
+      return { content: [
+        { type: 'image', data: bytes.toString('base64'), mimeType: 'image/png' },
+        { type: 'text', text: 'host-only' },
+      ], details: { savedPath: copy } }
+    },
+  })
+  const tools = [...developmentTools(cwd, workspace), imageTool]
+  assert.ok(!toolSelection(tools, ['image_gen']).customTools.includes(imageTool))
   const { session } = await createAgentSession({
     cwd, agentDir, modelRuntime, model: faux.getModel(), settingsManager, resourceLoader,
-    sessionManager: SessionManager.inMemory(cwd), noTools: 'builtin', customTools: developmentTools(cwd, workspace),
+    sessionManager: SessionManager.inMemory(cwd), noTools: 'builtin', customTools: tools,
   })
   t.after(() => session.dispose())
-  assert.deepEqual(session.getActiveToolNames().sort(), ['bash', 'edit', 'grep', 'ls', 'read', 'write'])
+  assert.deepEqual(session.getActiveToolNames().sort(), ['bash', 'edit', 'grep', 'image_gen', 'ls', 'read', 'write'])
 
   async function call(name: string, args: Parameters<typeof fauxToolCall>[1], isError = false) {
     const tool = fauxToolCall(name, args)
@@ -84,9 +105,22 @@ test('SDK 在独立副本读写、搜索和执行命令，工具不能访问副�
     const [event] = events
     assert.equal(event.content[0].type, 'text')
     assert.equal(event.isError, isError, event.content[0].text)
+    if (name === 'image_gen' && !isError || name === 'read' && event.content[0].text.includes('image/png')) {
+      assert.equal(event.content[1].type, 'image')
+      assert.doesNotMatch(JSON.stringify(event.content), /host-only/)
+    }
     return event.content[0].text
   }
 
+  await call('image_gen', { prompt: 'test', referenced_image_paths: [join(outside, 'secret.txt')] }, true)
+  assert.equal(requests, 0)
+  const generated = await call('image_gen', { prompt: 'test', transparent_background: true, referenced_image_paths: ['reference.png'] })
+  assert.equal(requests, 1)
+  assert.equal(existsSync(copy), false)
+  const file = generated.split('：')[1]
+  assert.deepEqual(await workspace.readFile(file), bytes)
+  assert.equal(existsSync(join(cwd, file)), false)
+  assert.match(await call('read', { path: file }), /image\/png/)
   const path = join('src', 'a.txt')
   const pattern = 'a.c'
   assert.equal((await call('ls', { path: 'src' })).trim(), 'a.txt')

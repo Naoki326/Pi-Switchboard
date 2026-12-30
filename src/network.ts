@@ -52,7 +52,9 @@ export async function sessionRuntime(config: Network) {
   })
   const dispose = runtime.dispose.bind(runtime)
   runtime.dispose = async () => { try { await dispose() } finally { await dispatcher.destroy() } }
-  return runtime
+  return Object.assign(runtime, {
+    withNetwork: <T>(request: () => Promise<T>) => route.run(dispatcher, request),
+  })
 }
 
 export async function testNetwork(config: Network, target: Model) {

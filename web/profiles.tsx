@@ -10,7 +10,7 @@ const levels = { auto: 'Pi 默认', off: '关闭', minimal: '最低', low: '低'
 const groups = { tools: '内置工具', skills: '技能', services: 'MCP 服务', extensions: '扩展' }
 const categories = Object.keys(groups) as (keyof typeof groups)[]
 const hints = {
-  codemode: '组合当前会话中的可用工具', read: '读取文件', ls: '浏览目录', grep: '搜索内容', edit: '编辑文件', write: '写入文件', bash: '在隔离副本中运行命令',
+  codemode: '组合当前会话中的可用工具', image_gen: '用 Pi 的 ChatGPT 登录生成或编辑副本图片', read: '读取文字、图片与截图', ls: '浏览目录', grep: '搜索内容', edit: '编辑文件', write: '写入文件', bash: '在隔离副本中运行命令',
 }
 const modelName = (m: Model) => m.provider + ' / ' + m.model
 const state = (on: boolean) => on ? '开启' : '关闭'

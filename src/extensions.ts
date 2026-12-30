@@ -6,9 +6,9 @@ import {
 } from '@earendil-works/pi-coding-agent'
 
 const projectTools = ['read', 'ls', 'grep', 'edit', 'write', 'bash']
-export const switches = ['codemode', ...projectTools]
+export const switches = ['codemode', 'image_gen', ...projectTools]
 const hostTools = [...projectTools, 'powershell', 'find']
-const reserved = new Set([...hostTools, 'codemode', 'load_skill', 'mcp_list', 'mcp_call',
+const reserved = new Set([...hostTools, 'codemode', 'image_gen', 'load_skill', 'mcp_list', 'mcp_call',
   'read_board', 'post_board', 'ask_human', 'dispatch_team', 'consult', 'request_review'])
 
 export type LocalExtension = { name: string; source: 'Pi' | '工作台'; digest: string }
