@@ -167,21 +167,10 @@ dialog:has(.brief-materials) > header {
   color: inherit;
   text-decoration: underline;
 }
-.link-project {
-  margin-top: 16px;
-  justify-content: space-between;
-}
-.link-project > .line {
-  min-width: 0;
-  max-width: 100%;
-}
-.link-project select {
-  width: 12em;
-}
-.link-project :is(button, select) {
-  font-size: 13px;
-  padding: 6px 9px;
-  color: var(--muted);
+@media (max-width: 480px) {
+  .brief-links .discussion-detail, .brief-links button:not(.move-project) svg { display: none; }
+  .move-actions { gap: 6px; }
+  .move-actions button { padding-inline: 9px; min-height: 44px; }
 }
 .setup {
   padding-top: 22px;
@@ -681,6 +670,7 @@ dialog:has(.brief-materials) > header {
   .runhead .contact svg.lucide, .discussion-link svg { display: none; }
   .runhead .contact { justify-content: start; }
   .brief .work-meta { gap: 4px; }
+  .brief-links .move-project svg { display: none; }
   .work-meta .phase { padding-inline: 7px; }
   .work-meta .archive-work { padding-inline: 6px; }
   .brief.focused ~ .reading { padding-top: 6px; }

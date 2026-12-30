@@ -23,7 +23,7 @@ export function releaseStore(db: DatabaseSync, project: string | undefined) {
   const owner = db.prepare("SELECT id,agentId FROM team_changes WHERE taskId=? AND kind='transfer' ORDER BY id DESC LIMIT 1")
   const eligible = db.prepare(`SELECT d.id,d.revision FROM deliveries d JOIN tasks t ON d.taskId=t.id
     JOIN projects p ON t.projectId=p.id JOIN revisions v ON v.runId=d.id
-    WHERE d.taskId=? AND p.path=? AND d.access='develop' AND d.revision IS NOT NULL
+    WHERE d.taskId=? AND p.path=? AND d.cwd=p.path AND d.access='develop' AND d.revision IS NOT NULL
       AND d.rejectedAt IS NULL ORDER BY d.startedAt DESC`)
   const versions = (taskId: number) => project ? eligible.all(taskId, project) : []
   const latest = db.prepare('SELECT id,status,message,revision,updatedAt FROM releases WHERE runId=? ORDER BY rowid DESC LIMIT 1')

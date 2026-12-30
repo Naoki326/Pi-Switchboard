@@ -71,6 +71,7 @@ export interface CodeStart {
 
 export interface Task {
   startFrom?: CodeStart
+  startDetached?: boolean
   presetId?: string | null
   workflowStatus?: string | null
   ownerAgentId: number | null

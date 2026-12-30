@@ -18,8 +18,8 @@ export async function historyPath(dir: string, root: string) {
 
 // 没有改动的开发也有快照；只有无文件权限或尚未支持副本的旧执行可以没有。
 export function revisionFor(db: DatabaseSync, id: string, taskId: number): Revision | undefined {
-  const row = db.prepare(`SELECT r.access,r.revision,v.data,t.startRoot,t.startTree FROM runs r
-    JOIN tasks t ON t.id=r.taskId LEFT JOIN revisions v ON v.runId=r.id WHERE r.id=? AND r.taskId=?`).get(id, taskId)
+  const row = db.prepare(`SELECT r.access,r.revision,v.data,t.startRoot,t.startTree,r.cwd,s.cwd AS startPath FROM runs r
+    JOIN tasks t ON t.id=r.taskId LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN revisions v ON v.runId=r.id WHERE r.id=? AND r.taskId=?`).get(id, taskId)
   if (!row) throw Error('找不到本工作的执行记录')
   if (!row.data && !row.access && !row.revision) return
   if (!row.data) throw Error('执行的代码快照缺失，不能接续')
@@ -30,25 +30,26 @@ export function revisionFor(db: DatabaseSync, id: string, taskId: number): Revis
       !!saved.files.length !== (saved.tree !== saved.base) || (saved.files.length ? saved.tree : null) !== row.revision) {
     throw Error('代码快照与工作或版本不匹配，不能接续')
   }
-  const ownHistory = row.startRoot ? saved.root === row.startRoot && saved.base === row.startTree :
-    db.prepare('SELECT 1 FROM runs WHERE id=? AND taskId=?').get(saved.root, taskId)
+  const ownHistory = row.startRoot && row.startPath === row.cwd ? saved.root === row.startRoot && saved.base === row.startTree :
+    db.prepare('SELECT 1 FROM runs WHERE id=? AND taskId=? AND cwd IS ?').get(saved.root, taskId, row.cwd)
   // 冲突补充以发布编号另建历史库，基准是发布时的项目树，而非工作的初始树。
   if (!ownHistory && !db.prepare(`SELECT 1 FROM releases a JOIN runs r ON r.id=a.runId AND r.revision=a.revision
     JOIN team_changes c ON c.id=a.repairTransferId AND c.taskId=r.taskId AND c.kind='transfer'
-    WHERE a.id=? AND r.taskId=? AND a.status='conflict'`).get(saved.root, taskId)) {
+    WHERE a.id=? AND r.taskId=? AND r.cwd IS ? AND a.status='conflict'`).get(saved.root, taskId, row.cwd)) {
     throw Error('代码快照与工作历史库不匹配，不能接续')
   }
   return saved
 }
 
-export function codeDelivery(db: DatabaseSync, projectId: number, start: CodeStart) {
+export function codeDelivery(db: DatabaseSync, projectId: number, start: CodeStart, pinned = false) {
   if (!Number.isSafeInteger(projectId) || !start || typeof start !== 'object' ||
       Object.keys(start).some(key => !['taskId', 'runId', 'tree'].includes(key)) ||
       !Number.isSafeInteger(start.taskId) || typeof start.runId !== 'string' || !uuid.test(start.runId) ||
       typeof start.tree !== 'string' || !oid.test(start.tree)) throw Error('请选择本项目的来源工作、代码交付和完整版本，不接受路径或自定义快照')
-  const delivery = db.prepare(`SELECT 1 FROM deliveries d JOIN tasks t ON t.id=d.taskId JOIN projects p ON p.id=t.projectId
-    WHERE p.id=? AND t.id=? AND d.id=? AND d.revision=? AND d.access='develop' AND d.agentId IS NOT NULL AND d.cwd=p.path`)
-    .get(projectId, start.taskId, start.runId, start.tree)
+  const delivery = db.prepare(`SELECT 1 FROM deliveries d JOIN tasks t ON t.id=d.taskId JOIN projects p ON p.path=d.cwd
+    WHERE p.id=? AND t.id=? AND d.id=? AND d.revision=? AND d.access='develop' AND d.agentId IS NOT NULL
+      AND (t.projectId=p.id OR ?)`)
+    .get(projectId, start.taskId, start.runId, start.tree, Number(pinned))
   if (!delivery) throw Error('未找到匹配的代码交付，请核对项目、来源工作、执行记录和版本')
   const revision = revisionFor(db, start.runId, start.taskId)
   if (!revision || revision.tree !== start.tree || revision.base === start.tree) throw Error('来源版本与代码快照不匹配')
@@ -60,7 +61,10 @@ export function initialRevision(db: DatabaseSync, task: Record<string, unknown>)
   const { startTaskId, startRunId, startTree, startRoot } = task
   if ([startTaskId, startRunId, startTree, startRoot].every(value => value === null)) return
   const start = { taskId: Number(startTaskId), runId: String(startRunId), tree: String(startTree) }
-  codeDelivery(db, Number(task.projectId), start)
+  // 已固定的起点看来源执行当时的目录，不随来源工作移动，也不会带到新项目。
+  const source = db.prepare('SELECT p.id FROM runs r JOIN projects p ON p.path=r.cwd WHERE r.id=?').get(start.runId)
+  if (source && source.id !== task.projectId) return
+  codeDelivery(db, Number(task.projectId), start, true)
   if (typeof startRoot !== 'string' || !uuid.test(startRoot)) throw Error('工作起点的代码历史库缺失')
   return { root: startRoot, base: start.tree, tree: start.tree, files: [], patch: '' }
 }

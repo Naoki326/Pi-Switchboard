@@ -58,6 +58,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const cannotModify = scope.ownerChangeId !== (transfer?.id ?? null) || scope.projectId !== task.projectId
     ? '负责人或项目已变更，请重新打开表单核对。'
     : run.revision && !task.projectId ? '此代码版本没有关联项目，无法从原代码树启动补充。'
+    : run.access && run.cwd !== desk.projects.find(p => p.id === task.projectId)?.path ? '此版本来自其他项目，不能在当前项目接续原代码。'
     : !agent ? assignment.agentId ? '该成员已不可用，请重新选择执行者。' : '请先选择执行者。'
     : assignment.presetId && assignment.presetId !== 'base' && !selected(agent, assignment.presetId) ? '请重新选择预设。' : ''
   const unavailable = blocked || (mode === 'modify' ? cannotModify : mode === 'reject' && !verifyReturn ? cannotReject : '')
@@ -122,7 +123,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
         {mode === 'modify' && <>
           {task.projectId && <small>项目目录：{desk.projects.find(p => p.id === task.projectId)?.path}</small>}
           <Assignment agents={desk.agents} lab={desk.lab} value={assignment} onChange={assign}
-            project={!!task.projectId} revision={run.revision ?? task.startFrom?.tree}/>
+            project={!!task.projectId} revision={cannotModify ? undefined : run.revision ?? (task.startDetached ? undefined : task.startFrom?.tree)}/>
         </>}
       </fieldset>
       {verifyReturn && !blocked ? <small>此版已退回。可核对本次请求，不会重复退回。</small>

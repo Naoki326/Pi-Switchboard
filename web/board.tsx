@@ -10,6 +10,7 @@ import {
   CircleHelp,
   CornerDownRight,
   FileText,
+  FolderInput,
   Mail,
   MessageSquare,
   Rocket,
@@ -80,6 +81,7 @@ export function Board({
   const [intent, show] = useState<Intent>()
   const [receipts, record] = useState<Record<string, Receipt>>({})
   const [review, evaluateRun] = useState<RunSummary>()
+  const [moving, move] = useState(false)
   const [materials, showMaterials] = useState(false)
   const blackboard = useRef<HTMLElement>(null)
   const [error, fail] = useState('')
@@ -105,10 +107,12 @@ export function Board({
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
   const canReview = delivery && canAct && report.data
+  const scopeChanged = run && run.cwd !== (project?.path ?? null)
+  const changedCode = scopeChanged && run.access
   const canRelease = delivery && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
   const focused = !!(delivery || live || questions.length || task.acceptedAt)
-  const startFrom = delivery && task.projectId && run.access === 'develop' && run.revision
+  const startFrom = delivery && project && run.cwd === project.path && run.access === 'develop' && run.revision
     ? { taskId: task.id, runId: run.id, tree: run.revision } : undefined
   const related = task.consultations.filter(m => m.runId === run?.id ||
     task.reviews.some(r => r.parentRunId === run?.id && r.id === m.runId) || questions.some(e => e.runId === m.runId))
@@ -220,7 +224,7 @@ export function Board({
               {!task.acceptedAt && archive}
             </div>
             <h1>{task.goal}</h1>
-            {task.startFrom && <CodeOrigin desk={desk} start={task.startFrom}/>}
+            {task.startFrom && <CodeOrigin desk={desk} start={task.startFrom} detached={task.startDetached}/>}
             {task.workflowStatus && <a href={'#capabilities/workflows/' + task.id}>
               {task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试' : '查看工作流进度'}
             </a>}
@@ -235,8 +239,9 @@ export function Board({
                 <FileText />{task.context ? '背景与验收要求' : '目标与验收要求'}
               </button>}
               <button className="discussion-link" onClick={() => blackboard.current?.scrollIntoView()}>
-                讨论与决定 · {task.board.length}<ChevronDown />
+                <span>讨论<span className="discussion-detail">与决定</span> · {task.board.length}</span><ChevronDown />
               </button>
+              <button className="move-project" onClick={() => move(true)}><FolderInput />更改所属项目</button>
             </div>
           </header>
           {error && <div role="alert">{error}</div>}
@@ -265,7 +270,7 @@ export function Board({
           {!reviewFirst && prompts}
           {focused && !delivery && responsibility}
           {!delivery && correspondence}
-          {canAct && !delivery && (!asked || !mayResume(task, run!)) && (
+          {canAct && !delivery && (!asked || !mayResume(task, run!) || scopeChanged) && (
             <div className="setup">
               {!run && !task.ownerAgentId && (
                 <>
@@ -274,9 +279,9 @@ export function Board({
                 </>
               )}
               {desk.agents.length ? (
-                <button className={task.ownerAgentId ? '' : 'primary'} onClick={() => show(run ? { action: 'retry', run } : { action: 'start' })}>
+                <button className={task.ownerAgentId ? '' : 'primary'} onClick={() => show(run && !scopeChanged ? { action: 'retry', run } : { action: 'start' })}>
                   <Send />
-                  {task.ownerAgentId ? '单独委派' : run?.sourceRunId ? '重新补充' : run ? '再次委派' : '安排工作'}
+                  {scopeChanged ? '按当前范围委派' : task.ownerAgentId ? '单独委派' : run?.sourceRunId ? '重新补充' : run ? '再次委派' : '安排工作'}
                 </button>
               ) : (
                 <button onClick={() => edit({ kind: 'agent' })}>添加成员</button>
@@ -347,7 +352,7 @@ export function Board({
               )}
               {delivery && connections}
               {delivery && <Reviews task={task} run={run} />}
-              {!delivery && run.revision && canAct && ['stopped','failed'].includes(run.status) &&
+              {!delivery && run.revision && project && run.cwd === project.path && canAct && ['stopped','failed'].includes(run.status) &&
                 <button onClick={() => show({ action: 'more', run })}>基于此版继续</button>}
               {(canReview || canRelease) && (
                 <footer className="line judgment">
@@ -357,7 +362,9 @@ export function Board({
                   {canRelease && <button className="release-action" onClick={() => show({ action: 'release', run })}>
                     <Rocket />{run.release?.status === 'succeeded' ? '再次上线此版本' : run.release ? '重试上线此版本' : '上线此版本'}
                   </button>}
-                  {canReview && <button onClick={() => show({ action: 'more', run })}>要求补充</button>}
+                  {canReview && (changedCode
+                    ? <button onClick={() => show({ action: 'start' })}>按当前范围委派</button>
+                    : <button onClick={() => show({ action: 'more', run })}>要求补充</button>)}
                 </footer>
               )}
             </section>
@@ -365,36 +372,6 @@ export function Board({
           {reviewFirst && prompts}
           {delivery && responsibility}
           {delivery && correspondence}
-          {canAct && !project && (
-            <div className="link-project line">
-              <small>需要查文件？关联后，这件工作和黑板会移入项目。</small>
-              <div className="line">
-                {!!desk.projects.length && (
-                  <select
-                    aria-label="关联项目"
-                    value=""
-                    disabled={busy}
-                    onChange={(e) => {
-                      const origin = location.hash
-                      void send(`/tasks/${task.id}/project`, { projectId: Number(e.target.value) }, () => {
-                        if (location.hash === origin && origin.startsWith('#events/none/')) location.replace(taskLink(task))
-                      })
-                    }}
-                  >
-                    <option disabled value="">
-                      关联项目（可选）
-                    </option>
-                    {desk.projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.path}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {desk.practice !== 'active' && <button onClick={() => edit({ kind: 'project' })}>登记项目</button>}
-              </div>
-            </div>
-          )}
         </section>
         <section className="blackboard" aria-label="任务黑板" ref={blackboard}>
           <div className="line">
@@ -405,6 +382,10 @@ export function Board({
           <Stream entries={posts} openChat={openChat} />
         </section>
       </div>
+      {moving && <MoveProject {...props} runId={runId} close={() => move(false)} register={() => {
+        move(false)
+        edit({ kind: 'project' })
+      }} />}
       {materials && <Modal title="工作目标与验收要求" close={() => showMaterials(false)}>
         <div className="brief-materials">
           <h3>{task.goal}</h3>
@@ -438,6 +419,56 @@ function Review({ review }: { review: RunSummary }) {
     {report.data ? <Report run={review} data={report.data} asked={false} /> :
       report.error ? <button onClick={report.reload}>重新加载复核</button> : <small>读取中…</small>}
   </details>
+}
+
+function MoveProject({ desk, task, runId, refresh, close, register }: Work & {
+  runId?: string; close: () => void; register: () => void
+}) {
+  const [fromProjectId] = useState(task.projectId)
+  const [target, select] = useState(fromProjectId)
+  const [busy, save] = useState(false)
+  const [error, fail] = useState('')
+  const current = desk.projects.find(p => p.id === fromProjectId)
+  const destination = desk.projects.find(p => p.id === target)
+  const changed = fromProjectId !== task.projectId
+  async function submit() {
+    const origin = location.hash
+    save(true)
+    try {
+      await api(`/tasks/${task.id}/project`, { fromProjectId, projectId: target })
+      if (location.hash === origin && /^#(?:events|project)\//.test(origin)) location.replace(taskLink(task, runId))
+      await refresh()
+      close()
+    } catch (e) {
+      fail(String(e))
+      save(false)
+    }
+  }
+  return <Modal title="更改所属项目" close={busy ? () => {} : close}>
+    <form className="sb-editor" onSubmit={e => { e.preventDefault(); void submit() }}>
+      <div>工作 #{task.id} · 当前：{current?.name ?? '独立工作'}</div>
+      <label>移至
+        <select aria-label="目标项目" value={target ?? ''} data-initial-focus disabled={busy}
+          onChange={e => { select(e.target.value ? Number(e.target.value) : null); fail('') }}>
+          <option value="">独立工作（不关联项目）</option>
+          {desk.projects.map(p => <option key={p.id} value={p.id}>{p.name} · #{p.id}</option>)}
+        </select>
+      </label>
+      {destination && <small className="sb-project-path">{destination.path}</small>}
+      <div className="sb-scope">
+        <div>保留负责人、讨论、交付和验收记录，不自动启动执行。
+          <br/>{target ? '新委派使用目标项目的隔离副本，不带入其他项目的代码。' : '新委派不再访问项目文件。'}
+          {(task.runs.length > 0 || task.workflowStatus) && '已有执行、工作流和按答复继续仍沿用原范围。'}
+        </div>
+      </div>
+      {(changed || error) && <div role="alert">{changed ? '所属项目已变更，请关闭后重新选择。' : error}</div>}
+      <footer className="line move-actions">
+        {desk.practice !== 'active' && <button type="button" disabled={busy} onClick={register}>登记项目</button>}
+        <button type="button" className="end" disabled={busy} onClick={close}>取消</button>
+        <button className="primary" disabled={busy || changed || target === fromProjectId}>{busy ? '保存中…' : '确认更改'}</button>
+      </footer>
+    </form>
+  </Modal>
 }
 
 export function Question({ entry, task, refresh, desk, live, answerFirst }: Work & {
@@ -494,7 +525,7 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
         />
       )}
       <small>
-        {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} 与原工作范围
+        {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} 与原工作范围{source.cwd !== (desk.projects.find(p => p.id === task.projectId)?.path ?? null) && `（${source.cwd ?? '独立工作'}，不是当前归属）`}
         {source.access === 'develop' && `，可在${(source.revision ?? task.startFrom?.tree)?.slice(0, 12) || '原副本'} 中继续修改和执行命令`}
         {consultants.length > 0 && `，可与 ${consultants.map((a) => a.name).join('、')} 协作`}。
         {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}</> : source.agentDeleted ? '提问成员已删除。答复将留在黑板，可以另行委派。' : '负责人已变更。答复将留在黑板，请由当前负责人安排下一步。'}
@@ -557,6 +588,9 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const disabled = release ? !!blocked :
     unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
   const prior = more ? run : advance ? deliveries(task)[0] : task.runs.find(r => r.id === run?.sourceRunId)
+  const [projectId] = useState(task.projectId)
+  const path = desk.projects.find(p => p.id === projectId)?.path
+  const revision = (path && prior?.cwd === path ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
   async function submit() {
     if (busy || disabled) return
     setBusy(true)
@@ -581,7 +615,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
           : run?.sourceRunId
             ? { question: run.question, sourceRunId: run.sourceRunId }
             : {}
-        const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, transferId: advance ? intent.transferId : undefined, requestId: request.current })
+        const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, projectId, transferId: advance ? intent.transferId : undefined, requestId: request.current })
         if (more) ask('')
         await refresh()
         if (origin === location.hash) location.hash = taskLink(task, advance ? undefined : id)
@@ -649,11 +683,11 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
                 </span>
               </label>}
             </> : <>
-              <small>{task.projectId ? '项目目录：' + desk.projects.find(p => p.id === task.projectId)?.path : '独立工作 · 不访问项目目录'}
+              <small>{path ? '项目目录：' + path : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
-              <Assignment revision={prior?.revision ?? task.startFrom?.tree}
+              <Assignment revision={revision}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
-                project={!!task.projectId} advancing={advance ? task.participantIds : undefined} />
+                project={!!projectId} advancing={advance ? task.participantIds : undefined} />
             </>}
           </>
         )}

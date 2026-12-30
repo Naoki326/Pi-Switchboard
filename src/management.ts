@@ -142,7 +142,7 @@ export const commands = [
   }),
   command('task_get', '查指定工作状态、负责人、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。', 'read', { taskId: id }, ({ db, teams }, { taskId }) => {
     const team = teams.read(taskId)
-    return { summary: workFact(db, taskId), ownerAgentId: team.ownerAgentId, participantIds: team.participantIds,
+    return { summary: workFact(db, taskId), projectId: db.prepare('SELECT projectId FROM tasks WHERE id=?').get(taskId)!.projectId, ownerAgentId: team.ownerAgentId, participantIds: team.participantIds,
       revision: team.teamChanges.at(-1)?.id ?? 0, transferId: team.teamChanges.findLast(c => c.kind === 'transfer')?.id,
       workflow: db.prepare(`SELECT json_extract(state,'$.revision') AS revision,json_extract(state,'$.status') AS status
         FROM workflow_tasks WHERE taskId=?`).get(taskId),
@@ -183,8 +183,9 @@ export const commands = [
   }),
   command('task_archive', '归档或恢复工作，不验收或停止执行。', 'chat', { taskId: id, archived: Type.Boolean() },
     (ctx, a) => ctx.post(`/tasks/${a.taskId}/archive`, { archived: a.archived }, ctx.signal)),
-  command('task_project', '将独立工作归入登记项目。', 'chat', { taskId: id, projectId: id },
-    (ctx, a) => ctx.post(`/tasks/${a.taskId}/project`, { projectId: a.projectId }, ctx.signal)),
+  command('task_project', '更改工作所属项目。先用 task_get 查原 projectId 作为 fromProjectId；目标从 project_list 选，null 表示独立工作。不启动执行，既有执行和答复接续保留原范围。', 'chat',
+    { taskId: id, fromProjectId: maybeId, projectId: maybeId },
+    (ctx, { taskId, ...change }) => ctx.post(`/tasks/${taskId}/project`, change, ctx.signal)),
   command('task_reject', '退回指定代码交付，不自动执行。', 'chat', { ...artifact, revision: text, reason: text },
     (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/reject`, { ...a, requestId: requestId() }, ctx.signal)),
   command('task_accept', '按用户明确的验收指令锁定具体交付，不上线。', 'chat', artifact,

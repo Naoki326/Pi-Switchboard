@@ -126,7 +126,8 @@ function App() {
     view === 'events' ? 'events' : view === 'archive' || (view === 'project' && sub === 'archive') ? 'archive' : 'work'
   const selected = scoped && !!key
   const scope = key === 'none' ? null : Number(key)
-  const current = isWork ? tasks.find((t) => t.id === id && (!selected || t.projectId === scope)) : undefined
+  // 工作编号全局唯一。旧项目的收藏链接和已打开的页面随工作迁移。
+  const current = isWork ? tasks.find(t => t.id === id) : undefined
   const projectId = current ? current.projectId : selected ? scope : undefined
   const project = desk?.projects.find((p) => p.id === projectId)
   const projectTasks = tasks.filter((t) => t.projectId === projectId)

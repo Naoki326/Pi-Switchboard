@@ -17,6 +17,8 @@ function fixture() {
     INSERT INTO runs VALUES ('a',5,'12345678','develop',NULL,1),('b',5,'23456789','develop',NULL,2),
       ('c',6,'34567890','develop',NULL,3),('d',5,'45678901','develop','today',4),
       ('not-a-delivery',5,'56789012','develop',NULL,5),('review',5,'67890123','inspect',NULL,6);
+    ALTER TABLE runs ADD COLUMN cwd;
+    UPDATE runs SET cwd=CASE taskId WHEN 5 THEN '/board' ELSE '/other' END;
     INSERT INTO revisions SELECT id FROM runs;`)
   return { db, store: releaseStore(db, '/board') }
 }
@@ -59,6 +61,8 @@ test('发布固定到所属工作与正式源码交付，拒绝冒用、错版�
   }
   assert.throws(() => store.enqueue(6,'c','34567890','x'))
   assert.throws(() => releaseStore(db, undefined).enqueue(5,'a','12345678','x'))
+  db.exec('UPDATE tasks SET projectId=1 WHERE id=6')
+  assert.throws(() => store.enqueue(6,'c','34567890','moved'))
   const id = store.enqueue(5,'a','12345678','x')
   assert.equal(store.enqueue(5,'a','12345678','x'), id)
   assert.throws(() => store.enqueue(5,'a','12345678','y'))

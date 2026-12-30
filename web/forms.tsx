@@ -90,12 +90,12 @@ type Props = {
 type Submission = { state: 'editing'; error?: string } | { state: 'saving' } | { state: 'recorded'; route: string; error: string }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
-export function CodeOrigin({ desk, start, preview }: { desk: Desk; start: CodeStart; preview?: boolean }) {
+export function CodeOrigin({ desk, start, preview, detached }: { desk: Desk; start: CodeStart; preview?: boolean; detached?: boolean }) {
   const task = desk.tasks.find(t => t.id === start.taskId)
   const run = task?.runs.find(r => r.id === start.runId && r.revision === start.tree)
   if (!task || !run) return <div role="alert">找不到指定的来源交付，请核对代码起点。</div>
   return <div className="sb-origin">
-    <span>代码起点 · #{task.id} {task.goal}</span>
+    <span>{detached ? '历史代码起点（不用于当前项目）' : '代码起点'} · #{task.id} {task.goal}</span>
     <div className="line">
       <span>{attempt(task, run.id)}执行的交付 · {run.executor} · <code title={start.tree}>{start.tree.slice(0, 12)}</code>{run.rejectedAt && ' · 已退回'}</span>
       <a href={taskLink(task, run.id)} target={preview ? '_blank' : undefined} rel="noopener">查看原版</a>
@@ -110,7 +110,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
   const [startFrom, setStart] = useState(editor.kind === 'task' ? editor.startFrom : undefined)
   const versions = editor.kind === 'task' && selectedProject ? desk.tasks
     .filter(t => t.projectId === selectedProject.id)
-    .flatMap(task => deliveries(task).filter(r => r.access === 'develop' && r.revision).map(run => ({
+    .flatMap(task => deliveries(task).filter(r => r.access === 'develop' && r.cwd === selectedProject.path && r.revision).map(run => ({
       start: { taskId: task.id, runId: run.id, tree: run.revision! },
       label: `#${task.id} · ${attempt(task, run.id)}执行 · ${run.revision!.slice(0, 12)} · ${run.executor} · ${task.goal}${run.rejectedAt ? '（已退回）' : ''}`,
     }))) : []

@@ -81,6 +81,22 @@ test('默认全部允许的私聊追问直接建员并试单，不等待确认�
   await other.done()
 })
 
+test('私聊 MCP 只移动所指工作，支持跨项目和移回独立工作', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId } = await prepare(app)
+  await app.request('/projects', { path: app.second })
+  await app.request('/tasks', { projectId, goal: '移动测试' })
+  const send = async (msg: string) => (await (await chat(app, '内置管理测试，' + msg)).done()).answer
+  assert.match(await send('测试换项目'), /只可操作/)
+  assert.match(await send('工作 #1 测试换项目'), /projectId/)
+  assert.equal((await app.request('/tasks'))[0].projectId, 2)
+  assert.match(await send('工作 #1 测试移出项目'), /projectId/)
+  const [task] = await app.request('/tasks')
+  assert.equal(task.projectId, null)
+  assert.deepEqual(task.runs, [])
+})
+
 test('私聊经固定工作台接口处理用户指定工作；不读无关工作，管理开关可停用', async t => {
   const app = await launch()
   t.after(app.close)

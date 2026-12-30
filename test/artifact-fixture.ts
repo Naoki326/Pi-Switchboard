@@ -38,7 +38,7 @@ export async function seed(app: Awaited<ReturnType<typeof launch>>) {
     add.run('report', 'report', 1, agent.id, now, now, report)
     add.run(codeId, 'code', 1, agent.id, now, now, '交付说明：修复导出。\n\n验证：首次失败，修正后再次运行。')
     add.run('foreign', 'foreign', 2, agent.id, now, now, '另一个任务的材料')
-    db.prepare("UPDATE runs SET access='develop', revision=? WHERE id=?").run(revision.tree, codeId)
+    db.prepare("UPDATE runs SET access='develop', revision=?, cwd=? WHERE id=?").run(revision.tree, app.project, codeId)
     db.prepare("INSERT INTO revisions VALUES(?,?)").run(codeId, JSON.stringify(revision))
     for (const exit of [1, 0]) db.prepare(`INSERT INTO activity(runId,tool,path,detail,result,startedAt,endedAt,failed,exitCode)
       VALUES(?,'bash','','npm test',?,?,?,?,?)`).run(codeId, '记录 ' + exit, now, now, exit, exit)

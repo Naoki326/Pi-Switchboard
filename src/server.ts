@@ -351,7 +351,9 @@ app.post('/api/agents/:id/delete', (req, res) => {
 
 function listTasks(summary: boolean) {
   const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
-  const tasks = db.prepare(`SELECT t.*,json_extract(w.state,'$.status') AS workflowStatus FROM tasks t
+  const tasks = db.prepare(`SELECT t.*,json_extract(w.state,'$.status') AS workflowStatus,
+    s.cwd AS startPath, p.path AS projectPath FROM tasks t
+    LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id ORDER BY t.id DESC`).all()
   const fields = summary
     ? 'id, taskId, choice, access, revision, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
@@ -359,7 +361,7 @@ function listTasks(summary: boolean) {
   const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
-  return tasks.map(({ startTaskId, startRunId, startTree, startRoot, ...task }) => {
+  return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
     const release = releases.forTask(Number(task.id))
     const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, ...run }) => {
@@ -368,7 +370,7 @@ function listTasks(summary: boolean) {
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
-    return { ...task, startFrom, ...teams.read(Number(task.id)), board: board(Number(task.id)), consultations: envelopes.all(task.id),
+    return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...teams.read(Number(task.id)), board: board(Number(task.id)), consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
 }
@@ -459,12 +461,16 @@ app.post('/api/tasks/:id/archive', (req, res) => {
   res.json({ archived })
 })
 app.post('/api/tasks/:id/project', (req, res) => {
-  const id = req.body?.projectId
-  if (!db.prepare('SELECT id FROM projects WHERE id=?').get(id ?? null)) return res.status(400).send('请选择项目')
-  const { changes } = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS NULL')
-    .run(id, req.params.id)
-  if (!changes) return res.status(409).send('任务已关联目录，请刷新')
-  res.json({ projectId: id })
+  // Older callers only attach independent work. Never let them overwrite a later move.
+  const { projectId, fromProjectId = null } = req.body ?? {}
+  if (projectId !== null && (!Number.isSafeInteger(projectId) || !db.prepare('SELECT id FROM projects WHERE id=?').get(projectId))) {
+    return res.status(400).send('请选择已登记项目或独立工作')
+  }
+  if (fromProjectId !== null && !Number.isSafeInteger(fromProjectId)) return res.status(400).send('请核对原项目')
+  const { changes } = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS ?')
+    .run(projectId, req.params.id, fromProjectId)
+  if (!changes) return res.status(409).send('工作不存在或所属项目已变更，请刷新后重新选择')
+  res.json({ projectId })
 })
 app.post('/api/tasks/:id/reject', (req, res) => {
   const { runId, revision, reason, requestId = null } = req.body ?? {}
@@ -562,8 +568,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   prompt += `\n负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。`
   if (handovers.length) prompt += '\n交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note })))
   if (transferId && !question) {
-    const latest = db.prepare(`SELECT id,executor,output FROM deliveries WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(taskId)
-    if (latest && develop) prior ??= revisionFor(db, String(latest.id), taskId)
+    const latest = db.prepare(`SELECT id,executor,output,cwd FROM deliveries WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(taskId)
+    if (latest && develop && cwd && latest.cwd === cwd) prior ??= revisionFor(db, String(latest.id), taskId)
     if (latest) prompt += `\n上次交付（${latest.executor}）：${latest.output}`
   }
   if (question) {
@@ -572,9 +578,13 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     if (!original) throw Error('请选择本任务的原成果')
     prompt += '\n已有成果：' + original.output + '\n补充要求：' + question
   }
-  prior ??= source ? revisionFor(db, source, taskId) : undefined
+  if (source && !prior) {
+    const origin = db.prepare('SELECT cwd,access FROM runs WHERE id=? AND taskId=?').get(source, taskId)
+    if (origin?.access && origin.cwd !== cwd) throw Error('原代码版本不属于当前项目，请按当前项目重新委派')
+    prior = revisionFor(db, source, taskId)
+  }
   // 工作起点不是跨工作的 sourceRunId。先用复核现场、轮次、答复或本工作交付的版本。
-  if (cwd) prior ??= initialRevision(db, task)
+  if (cwd && cwd === task.path) prior ??= initialRevision(db, task)
   const access = cwd ? develop ? 'develop' : 'inspect' : null
   const entries = board(taskId)
   prompt += sharedContext(entries)
@@ -704,7 +714,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
     return res.json({ id: previous.id })
   }
   const task = openTask(taskId)
-  if ((task.projectId && req.body.cwd !== undefined) || (req.body.projectId != null && req.body.projectId !== task.projectId)) {
+  if ((task.projectId && req.body.cwd !== undefined) || ('projectId' in req.body && req.body.projectId !== task.projectId)) {
     throw Error('执行不能更换工作所属项目或指定路径')
   }
   if (question !== null && (typeof question !== 'string' || !question.trim())) {
@@ -718,7 +728,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
     const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
     if (!review || !question || req.body.transferId != null || review.ownerChangeId !== (change?.id ?? null) ||
         review.projectId !== task.projectId) return res.status(409).send('请重新核对负责人、项目和补充要求')
-    const source = db.prepare(`SELECT revision,access FROM deliveries WHERE id=? AND taskId=? AND agentId IS NOT NULL`)
+    const source = db.prepare(`SELECT revision,access,cwd FROM deliveries WHERE id=? AND taskId=? AND agentId IS NOT NULL`)
       .get(req.body.sourceRunId ?? null, taskId)
     if (!source || source.revision !== review.revision) return res.status(409).send('请重新核对所读成果版本')
     if (source.revision || source.access === 'develop') {
@@ -727,7 +737,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
       } catch {
         return res.status(409).send('原代码树缺失或与交付不匹配，未启动补充')
       }
-      if (!task.path || !prior || (source.revision && prior.tree !== source.revision)) {
+      if (!task.path || source.cwd !== task.path || !prior || (source.revision && prior.tree !== source.revision)) {
         return res.status(409).send('无法确认原代码树，未启动补充')
       }
     }
