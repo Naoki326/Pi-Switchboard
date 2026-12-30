@@ -25,7 +25,7 @@ for (const [width, height] of [[1360, 900], [390, 844], [320, 640]]) {
         assert.ok(await element.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
       }
       assert.equal(await panel.locator('.mail-composer button[type=submit]').count(), 1)
-      assert.equal(await panel.getByLabel('本话题外部工具').inputValue(), 'all')
+      assert.equal(await panel.getByLabel('本话题 MCP 工具').inputValue(), 'all')
     }
     async function send(text: string) {
       await panel.getByLabel('对话内容').fill(text)

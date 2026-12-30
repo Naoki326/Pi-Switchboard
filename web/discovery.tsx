@@ -70,7 +70,7 @@ export function Discover({ name, section, revision }: { name: string; section: '
         {result && <>
           <p>{'events' in result ? '已执行扩展初始化，仅显示加载时注册的工具与事件。' : `连接成功${result.version ? ' · 版本 ' + result.version : ''}，未调用工具。`}</p>
           <h3>发现 {result.tools.length} 个工具</h3>
-          {result.tools.map(t => <div key={t.name}><strong>{t.name}</strong> <small>{'approval' in t ? t.approval ? '逐次确认' : '只读免确认' : t.exposure}</small><p>{t.description}</p></div>)}
+          {result.tools.map(t => <div key={t.name}><strong>{t.name}</strong> <small>{'approval' in t ? t.approval ? '按会话授权' : '只读免确认' : t.exposure}</small><p>{t.description}</p></div>)}
           {'events' in result && result.events.length > 0 && <p>监听事件：{result.events.join('、')}</p>}
         </>}
       </div>

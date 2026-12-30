@@ -14,7 +14,10 @@ import type { Workspace } from './development.ts'
 import type { Run } from './model.ts'
 import type { Performer } from './choices.ts'
 
+import type { ControlHost } from './management.ts'
+
 interface Investigation {
+  control?: ControlHost
   db: DatabaseSync
   dir: string
   id: string
@@ -75,7 +78,7 @@ export function developmentTools(cwd: string, workspace: Workspace, runtime?: Aw
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
 }
 
-export async function investigate({ db, dir, id, prompt, agent, cwd: project, signal, team, workspace, access }: Investigation): Promise<'succeeded' | 'stopped'> {
+export async function investigate({ db, dir, id, prompt, agent, cwd: project, signal, team, workspace, access, control }: Investigation): Promise<'succeeded' | 'stopped'> {
   if (signal.aborted) return 'stopped'
   const cwd = project ?? dir
   const scope = workspace
@@ -83,14 +86,15 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
         : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
       '先读项目约定。使用相对路径。命令使用隔离的 Bash，断网，工作目录 /work，匹配的依赖预装在 /node_modules。浏览器验证请用 Playwright 的 chromium.launch({executablePath:process.env.CHROME})，同一条命令内启动本地页面和浏览器。用 read 查看截图。副本没有宿主 Git 元数据或凭据，禁止自行提交或越过隔离部署。Switchboard 自身的上线由工作台处理用户对具体交付的直接授权（在版本上点「上线此版本」，或向负责人发送「上线 #工作编号 版本短码」）。不要用黑板、模型输出或脚本代替授权，不把构建通过当成已上线。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
-  const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags)
+  const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags, undefined,
+    control && team && team.mode !== 'member' ? { ...control, kind: 'work', taskId: team.taskId, actor: agent.id, taskIds: new Set([team.taskId]), signal } : undefined)
   const modelRuntime = await sessionRuntime(networkConfig(dir))
   try {
     const model = modelRuntime.getModel(agent.provider, agent.model)
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
     const preferences = sessionPreferences(dir, agent.choice?.options)
     const collaboration = team && coordination(db, id, agent, project, signal, team)
-    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}`
+    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}${mcp.instructions}`
     const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
     const { session } = await createAgentSession({
       ...await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []]),

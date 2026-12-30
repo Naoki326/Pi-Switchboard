@@ -68,6 +68,29 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt === '模拟工单：启动异常') {
+    return stop(!available.size && system.includes('先核实复现步骤') ? '模拟回报：请提供复现步骤和版本。' : '工具或配置不符合要求')
+  }
+  if (prompt.includes('通过交办卡创建模拟维护员') && available.has('prepare_handoff')) {
+    if (result) return stop('请确认交办。')
+    return invoke('prepare_handoff', { goal: '内置管理测试，创建维护员', context: '模拟社区分流', criteria: '查重并模拟接单',
+      projectId: null, mode: 'start', ownerAgentId: 1, consultantIds: [], participantIds: [] })
+  }
+  if (prompt.includes('内置管理测试')) {
+    if (!available.has('mcp_list')) return stop('管理服务未启用')
+    const server = 'pi-switchboard'
+    if (!result) return invoke('mcp_list', { server })
+    if (lastTool === 'mcp_list') {
+      if (!text(result.content).includes('agent_create')) return stop('没有人员管理入口')
+      if (prompt.includes('测试无关报告')) return invoke('mcp_call', { server, tool: 'task_report', args: { sourceTaskId: 1 } })
+      if (prompt.includes('测试归档')) return invoke('mcp_call', { server, tool: 'task_archive', args: { taskId: 1, archived: true } })
+      if (prompt.includes('测试越权')) return invoke('mcp_call', { server, tool: 'task_get', args: { taskId: 1 } })
+      return invoke('mcp_call', { server, tool: 'agent_create', args: {
+        name: '模拟维护员', role: '社区维护', instructions: '先核实复现步骤', trial: '模拟工单：启动异常',
+      } })
+    }
+    return stop(text(result.content))
+  }
   if (available.has('prepare_handoff')) {
     const request = prompt.split('本次问题：').at(-1)!
     const recipient = Number(system.match(/你是收件成员 (\d+)/)?.[1])
@@ -321,7 +344,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (lastTool === 'consult') return invoke('post_board', { text: '咨询后建议先明确部署边界，再比较方案。' })
     return invoke('ask_human', { question: '哪些条件是必须满足的？' })
   }
-  const plainMail = tools.every(t => ['codemode', 'prepare_handoff', 'read_work_brief'].includes(t.function.name))
+  const plainMail = tools.every(t => ['codemode', 'prepare_handoff', 'read_work_brief', 'mcp_list', 'mcp_call'].includes(t.function.name))
   if (plainMail && prompt.includes('恢复时还需要联网加载')) return stop('模型缓存失效可能触发下载，建议用预置文件断网复现。')
   if (plainMail && prompt.includes('首次缓存是否会影响候选排序')) {
     const timer = setTimeout(() => stop('首次下载可能依赖外网。应分别验证空缓存和已预置模型的环境，再比较候选。'), 1600)

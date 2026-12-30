@@ -14,6 +14,7 @@ import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
 import { mountCapabilities } from './capabilities.ts'
 import { mountMail } from './mail.ts'
+import { controlHost } from './control-host.ts'
 import { canReview, mountBoard, sharedContext } from './board.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { mountReportImages } from './report-image.ts'
@@ -147,7 +148,7 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
       if (team) team.workspace = workspace
     }
     try {
-      status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal, workspace, access })
+      status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal, workspace, access, control })
     } finally {
       if (workspace) {
         try {
@@ -272,6 +273,11 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 9) {
 }
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
+const control = controlHost(db, dir, teams, transaction, () => {
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('工作台未就绪')
+  return address.port
+})
 const mail = mountMail(app, db, dir, letter => {
   try { return transaction(() => releases.direct(letter)) }
   catch (error) {
@@ -291,7 +297,7 @@ const mail = mountMail(app, db, dir, letter => {
       collaborate: true, autonomous: true, question: null, source: null })
     return { taskId, runId: job.id, launch: () => { void execute(job) } }
   },
-})
+}, control)
 const releases = mountReleases(app, db, dir, transaction, () => !!(active.size || mail.active() || writes), maintenance, value => { paused = value }, scheduleRepair)
 
 function scheduleRepair(taskId: number, source: string, transferId: number, prior: Revision, paths: string[]) {

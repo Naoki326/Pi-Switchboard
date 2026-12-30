@@ -2,17 +2,11 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { mountWorkflows } from './workflows.ts'
-import { Type, type Static } from 'typebox'
+import type { Static } from 'typebox'
+import { sourceSchema } from './automation-schema.ts'
 import { Value } from 'typebox/value'
 
-const text = Type.String({ pattern: '\\S' })
-const triggerSchema = Type.Union([
-  Type.Object({ kind: Type.Literal('webhook'), field: Type.String(), equals: Type.String() }, { additionalProperties: false }),
-  Type.Object({ kind: Type.Literal('timer'), start: text, every: Type.Union([Type.Null(), Type.Integer({ minimum: 1 })]) }, { additionalProperties: false }),
-])
-const sourceSchema = Type.Object({ name: text, enabled: Type.Boolean(), goal: text,
-  workflowId: Type.Optional(Type.Union([Type.Null(), Type.Integer()])),
-  projectId: Type.Union([Type.Null(), Type.Integer()]), trigger: triggerSchema }, { additionalProperties: false })
+
 export type SourceConfig = Static<typeof sourceSchema>
 export type Source = SourceConfig & { id: number; revision: number; nextAt: string | null }
 export type Receipt = {

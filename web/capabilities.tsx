@@ -79,19 +79,22 @@ export function CapabilitiesPage({ desk, tab, focus }: { desk: Desk; tab?: strin
         <button className="primary" disabled={busy} onClick={() => open({ section })}><Plus/>{skills ? '添加技能' : '添加 MCP 服务'}</button>
       </header>
       <p>{skills ? '导入单文件 SKILL.md。成员先看到技能名称和说明，需要时再加载正文。' :
-        '成员按需连接服务。「连接并发现」会启动本地命令或连接远端，仅列出工具，不调用。除允许的只读工具外，每次调用都需要确认。'}</p>
+        '内置服务直接管理工作台，不需要填写连接。内置和外部工具都遵循私聊话题授权。「连接并发现」仅列出工具，不调用。'}</p>
       {!items.length && <div className="cap-empty">{skills ? <BookOpen/> : <Plug/>}<strong>{skills ? '还没有技能' : '还没有 MCP 服务'}</strong>
         <span>{skills ? '把常用的工作方法整理成技能，供团队复用。' : '可接入 HTTP 或本地 stdio 服务。'}</span></div>}
       {items.map(item => <div className="cap-item" key={item.name}>
-        <div><h3>{item.name}</h3><p>{'description' in item ? item.description :
+        <div><h3>{item.name}</h3><p>{'description' in item ? item.description : item.transport === 'builtin' ?
+          '工作台内置 · 管理成员、能力、工作和自动化。私聊默认全部允许，工作执行中的管理操作需确认。' :
           `${item.transport === 'http' ? 'HTTP' : '本地 stdio'} · ${item.readOnly.length ? '只读免确认：' + item.readOnly.join('、') : '逐次确认'}`}</p>
           {'markdown' in item && <small>{item.source} · {item.version}</small>}</div>
         <div className="cap-controls">
           <Toggle label={item.name} checked={item.enabled} busy={busy} update={enabled =>
             save({ section, name: item.name, action: 'edit', enabled }, `${item.name} 已${enabled ? '启用' : '停用'}`)} />
           {!skills && item.enabled && <Discover key={data.revision} name={item.name} section="mcp" revision={data.revision}/>}
-          <button disabled={busy} onClick={() => open({ section, item })}>编辑</button>
-          <button className="quiet danger" aria-label={'移除 ' + item.name} disabled={busy} onClick={() => open({ section, item, remove: true })}><Trash2/></button>
+          {(!('transport' in item) || item.transport !== 'builtin') && <>
+            <button disabled={busy} onClick={() => open({ section, item })}>编辑</button>
+            <button className="quiet danger" aria-label={'移除 ' + item.name} disabled={busy} onClick={() => open({ section, item, remove: true })}><Trash2/></button>
+          </>}
         </div>
       </div>)}
     </section>}

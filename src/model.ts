@@ -23,6 +23,7 @@ export interface Approval {
   id: string
   mailId?: number
   topicId?: number
+  description?: string
   source: string
   server: string
   tool: string

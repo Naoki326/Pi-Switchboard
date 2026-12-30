@@ -1,19 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
-import { Type, type Static } from 'typebox'
+import type { Static } from 'typebox'
+import { workflowSchema as schema, type step } from './automation-schema.ts'
 import { Value } from 'typebox/value'
 import { performer } from './profiles.ts'
 import type { Agent } from './model.ts'
 import { fieldEquals } from './events.ts'
 
-const text = Type.String({ pattern: '\\S' })
-const action = { id: text, text, next: Type.Optional(Type.String()) }
-const step = Type.Union([
-  Type.Object({ ...action, kind: Type.Literal('agent'), agentId: Type.Integer(), presetId: Type.Optional(text) }, { additionalProperties: false }),
-  Type.Object({ ...action, kind: Type.Literal('confirm') }, { additionalProperties: false }),
-  Type.Object({ id: text, kind: Type.Literal('branch'), field: Type.String(), equals: Type.String(), yes: Type.String(), no: Type.String() }, { additionalProperties: false }),
-])
-const schema = Type.Object({ name: text, goal: text, enabled: Type.Boolean(), steps: Type.Array(step, { minItems: 1 }) })
+
 export type Step = Static<typeof step>
 export type Workflow = Static<typeof schema> & { id: number; revision: number }
 export type Instance = {

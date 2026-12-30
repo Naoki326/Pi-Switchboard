@@ -11,7 +11,7 @@ import type { MemberProfile } from '../src/choices.ts'
 const path = '/agents/1/profile'
 const special = { id: 'special', name: '联调', description: '需要调试设备时使用', model: { provider: 'lab', model: 'lead' },
   options: { instructions: '联调指令', flags: { 'tools:codemode': true, 'tools:write': true, 'skills:verify': true, 'services:device': true, 'extensions:demo.ts': true } } }
-const base = { instructions: '基础指令', flags: { 'tools:codemode': false, 'tools:write': false, 'skills:verify': false, 'services:device': false, 'extensions:demo.ts': false } }
+const base = { instructions: '基础指令', flags: { 'tools:codemode': false, 'tools:write': false, 'skills:verify': false, 'services:device': false, 'services:pi-switchboard': false, 'extensions:demo.ts': false } }
 async function until<T>(read: () => Promise<T | undefined>) {
   const deadline = Date.now() + 30000
   do {

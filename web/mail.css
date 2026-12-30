@@ -363,16 +363,17 @@
 }
 .mail-pending { font-size: 13px }
 .mail-pending:has(.approval) { max-height: 68%; padding-block: 10px; gap: 6px }
-.mail-pending .approval {
+.mail-turn .approval { margin-top: 10px }
+.mail-panel .approval {
   display: grid; gap: 6px; min-width: 0; padding: 10px 12px;
   background: var(--amber-bg); font-size: 13px;
 }
-.mail-pending .approval strong { color: var(--amber) }
-.mail-pending .approval pre {
+.mail-panel .approval strong { color: var(--amber) }
+.mail-panel .approval pre {
   margin: 0; padding: 7px; border-radius: 6px; background: var(--surface);
   max-height: 15dvh; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.mail-pending .approval .line { display: grid; grid-template-columns: 1fr 1.6fr; gap: 6px }
+.mail-panel .approval .line { display: grid; grid-template-columns: 1fr 1.6fr; gap: 6px }
 .mail-pending .approval .allow-topic { grid-column: 1 / -1 }
 .mail-panel > [role='alert'], .mail-body > [role='alert'],
 .mail-composer > [role='alert'], .mail-pending > [role='alert'] {

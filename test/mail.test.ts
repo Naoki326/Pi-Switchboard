@@ -78,7 +78,7 @@ test('独立邮件离线收件，重启与重复投递不唤醒；追问只传�
   for (const line of readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')) {
     const request = JSON.parse(line)
     assert.equal(request.model, 'scout')
-    assert.deepEqual(request.tools.map((t: { function: { name: string } }) => t.function.name).sort(), ['codemode', 'prepare_handoff'])
+    assert.deepEqual(request.tools.map((t: { function: { name: string } }) => t.function.name).sort(), ['codemode', 'mcp_call', 'mcp_list', 'prepare_handoff'])
     assert.ok(!line.includes('订单看板'))
   }
   assert.deepEqual(await app.request('/tasks'), [])

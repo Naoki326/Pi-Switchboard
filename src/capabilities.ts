@@ -7,6 +7,7 @@ import { discard, inspectExtension, install, loadResources, localExtensions, swi
 import type { Options } from './choices.ts'
 import { networkView, parseNetwork, testNetwork, type NetworkView } from './network.ts'
 import { mcpTools } from './mcp.ts'
+import { controlName, readOnlyCommands } from './control-mcp.ts'
 import type { Express } from 'express'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
@@ -23,7 +24,7 @@ export type Skill = {
   name: string; description: string; markdown: string; enabled: boolean
   source: '本机 Pi' | '文件' | '工作台'; version: string
 }
-export type Service = { name: string; transport: 'http' | 'stdio'; enabled: boolean; readOnly: string[] }
+export type Service = { name: string; transport: 'http' | 'stdio' | 'builtin'; enabled: boolean; readOnly: string[] }
 type Profile = { settings: PiSettings; skills: Skill[]; disabled: string[]; extensions: InstalledExtension[] }
 export type Capabilities = Profile & { network: NetworkView; services: Service[]; revision: string; piVersion: string }
 export type DiscoveredService = Awaited<ReturnType<ReturnType<typeof mcpTools>['inspect']>>
@@ -79,18 +80,18 @@ function preferences(dir: string): Profile {
   return { settings, skills, disabled, extensions: data.extensions ?? [] }
 }
 
-export function sessionPreferences(dir: string, overrides: Options = {}) {
+export function sessionPreferences(dir: string, overrides: Options = {}, trial = false) {
   const profile = preferences(dir)
   const { flags = {}, instructions: personal } = overrides
   const { thinking, retry, compaction } = { ...profile.settings, ...overrides }
   const instructions = [profile.settings.instructions, personal].filter(Boolean).join('\n\n')
   const disabled = switches.filter(t => profile.disabled.includes(t) || flags['tools:' + t] === false)
-  const extensions = profile.extensions.filter(e => flags['extensions:' + e.name] !== false)
+  const extensions = trial ? [] : profile.extensions.filter(e => flags['extensions:' + e.name] !== false)
   const settingsManager = SettingsManager.inMemory({
     defaultThinkingLevel: thinking === 'auto' ? undefined : thinking,
     retry: { enabled: retry }, compaction: { enabled: compaction },
   })
-  const enabled = profile.skills.filter(s => s.enabled && flags['skills:' + s.name] !== false)
+  const enabled = trial ? [] : profile.skills.filter(s => s.enabled && flags['skills:' + s.name] !== false)
   const tools: ToolDefinition[] = enabled.length ? [defineTool({
     name: 'load_skill', label: '加载技能',
     description: '当工作符合技能说明时，按名称加载并遵循技能正文。可用技能：' +
@@ -103,7 +104,7 @@ export function sessionPreferences(dir: string, overrides: Options = {}) {
     },
   })] : []
   async function options(cwd: string, systemPrompt: string, custom: ToolDefinition[]) {
-    const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !disabled.includes('codemode'), systemPrompt, instructions)
+    const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !trial && !disabled.includes('codemode'), systemPrompt, instructions)
     return { cwd, agentDir: join(dir, 'agent'), resourceLoader, settingsManager, ...toolSelection([...custom, ...tools], disabled) }
   }
   return { settingsManager, tools, options }
@@ -121,11 +122,20 @@ function current(dir: string) {
   const config = preferences(dir)
   const document = read(dir, mcp)
   const servers = new Map(Object.entries(document.mcpServers ?? {}))
+  if (servers.has(controlName)) throw Error('pi-switchboard 是内置 MCP 的保留名称，请重命名外部服务')
   const services = Array.from(servers, ([name, config]) => service(name, config))
+  services.push({ name: controlName, transport: 'builtin', enabled: document.switchboardEnabled !== false, readOnly: readOnlyCommands })
   const network = networkConfig(dir)
   const revision = createHash('sha256').update(JSON.stringify([config, document, network])).digest('hex')
   const view: Capabilities = { ...config, network: networkView(network), services, revision, piVersion: VERSION }
   return { view, document, servers, config, network }
+}
+
+export function capabilitySummary(dir: string) {
+  const { view } = current(dir)
+  const entry = ({ name, enabled }: { name: string; enabled: boolean }) => ({ name, enabled })
+  return { revision: view.revision, services: view.services.map(entry), skills: view.skills.map(entry),
+    extensions: view.extensions.map(entry), tools: switches.map(name => ({ name, enabled: !view.disabled.includes(name) })) }
 }
 
 export function mountCapabilities(app: Express, dir: string) {
@@ -157,7 +167,7 @@ export function mountCapabilities(app: Express, dir: string) {
     if (section !== 'mcp' || !view.services.some(s => s.enabled && s.name === name)) throw Error('请先启用该 MCP 服务')
     const controller = new AbortController()
     res.on('close', () => controller.abort())
-    res.json(await mcpTools(dir, '能力检查', controller.signal).inspect(name))
+    res.json(await mcpTools(dir, '能力检查', controller.signal, {}, undefined, 'inspect').inspect(name))
   })
   app.get('/api/models', async (req, res) => {
     const { catalog } = await import('./catalog.ts')
@@ -207,6 +217,9 @@ export function mountCapabilities(app: Express, dir: string) {
           skills.set(next.name, next)
         }
         save(dir, profile, { ...config, skills: [...skills.values()] })
+      } else if (section === 'mcp' && name === controlName) {
+        if (action !== 'edit' || connection !== undefined || readOnly !== undefined) throw Error('内置 MCP 只能启停，不可替换连接或移除')
+        save(dir, mcp, { ...document, switchboardEnabled: enabled })
       } else if (section === 'mcp') {
         if (typeof name !== 'string' || !name) throw Error('请填写服务名称')
         if (action === 'add' ? servers.has(name) : !servers.has(name)) throw Error(action === 'add' ? '已有同名服务' : '找不到该服务')

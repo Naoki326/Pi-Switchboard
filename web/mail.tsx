@@ -508,6 +508,8 @@ function Thread({
           </div>
           {m.handoff && <HandoffCard key={m.handoff.revision + m.handoff.status} mailId={m.id} card={m.handoff} agentId={m.agentId}
             desk={desk} active={!!reply && m === current} sync={() => { reload(); void refresh() }}/>}
+          {m.handoff?.taskId && desk.approvals?.filter(item => item.mailId === m.id).map(item =>
+            <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
           {index.children
             .get(m.id)
             ?.filter((child) => child !== path[i + 1])
@@ -615,7 +617,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
     }
   }
   const pending = current && actions[current.id]
-  const approvals = current ? desk.approvals?.filter(item => item.mailId === current.id) ?? [] : []
+  const approvals = current && !current.handoff?.taskId ? desk.approvals?.filter(item => item.mailId === current.id) ?? [] : []
   const release = current && addressedRelease(current.question)
   const work = current?.status === 'queued'
     ? workReference(current.question, current.replyTo === null ? undefined : index.byId.get(current.replyTo), id => index.byId.get(id))
@@ -666,9 +668,9 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
             )}
           </div>
           {!taskMail && agent && (
-            <label className="mail-permission" title="只影响本话题已启用的 MCP 工具，包括写入和对外发送；不授予上线权限">
-              本话题外部工具
-              <select aria-label="本话题外部工具" disabled={savingTools || draft.sending}
+            <label className="mail-permission" title="包括工作台管理和外部工具，可写入、调用模型和对外发送；不授予上线权限">
+              本话题 MCP 工具
+              <select aria-label="本话题 MCP 工具" disabled={savingTools || draft.sending}
                 value={(topic ? topic.confirmTools : draft.confirmTools) ? 'ask' : 'all'}
                 onChange={e => void chooseTools(e.target.value === 'ask')}>
                 <option value="all">全部允许</option>

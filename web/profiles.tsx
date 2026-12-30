@@ -18,7 +18,7 @@ function resources(caps: Capabilities) {
   return {
     tools: Object.entries(hints).map(([name, description]) => ({ name, description, enabled: !caps.disabled.includes(name) })),
     skills: caps.skills,
-    services: caps.services.map(s => ({ ...s, description: `${s.transport} · ${s.readOnly.length ? '沿用工作台审批规则' : '逐次审批'}` })),
+    services: caps.services.map(s => ({ ...s, description: s.transport === 'builtin' ? '工作台管理 · 私聊按话题授权，工作执行时管理操作需确认' : `${s.transport} · ${s.readOnly.length ? '沿用工作台审批规则' : '逐次审批'}` })),
     extensions: caps.extensions.map(e => ({ ...e, description: `${e.source} · ${e.digest.slice(0, 12)}` })),
   }
 }
