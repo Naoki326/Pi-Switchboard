@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { GitTarget, RunSummary } from '../src/model.ts'
+import type { GitTarget, Release, RunSummary } from '../src/model.ts'
 import { api } from './forms.tsx'
 import { time } from './work.ts'
 
@@ -12,7 +12,8 @@ export type Receipt = { releaseId: string; previous?: string }
 
 // 在 POST 已受理、工作台尚未同步时，不把上一次的失败当成本次结果。
 function syncing(run: RunSummary, receipt?: Receipt) {
-  return receipt && run.release?.id !== receipt.releaseId && run.release?.id === receipt.previous
+  const latest = run.releases?.[0] ?? run.release
+  return receipt && latest?.id !== receipt.releaseId && latest?.id === receipt.previous
 }
 
 export function releaseBlock(run: RunSummary, receipt?: Receipt) {
@@ -24,11 +25,11 @@ export function releaseBlock(run: RunSummary, receipt?: Receipt) {
 
 export function ReleaseNotice({ taskId, run, blocked }: { taskId: number; run: RunSummary; blocked?: string }) {
   return <div className="release-notice" role="status">
-    <strong>工作 #{taskId}{run.revision && <> · {blocked ? '版本' : '将上线版本'} <code>{run.revision.slice(0, 12)}</code></>}</strong>
+    <strong>工作 #{taskId}{run.revision && <> · {blocked ? '交付' : '待合并交付'} <code>{run.revision.slice(0, 12)}</code></>}</strong>
     {blocked ? <p>{blocked}不会作为补充要求发送给模型。</p> : <>
-      {run.release?.status === 'succeeded' && <p>此版本上次已上线成功。确定要再次上线吗？</p>}
+      {run.release?.status === 'succeeded' && <p>此交付上次已上线成功。本次重新合并到当前源码，不恢复历史服务版本。</p>}
       <p>正式入口：<code>https://bs.pc/switchboard/</code></p>
-      <p>确认后将合并并验证此版本。通过后切换正式工作台，影响所有用户。切换期间可能短暂断开，页面会自动重连。</p>
+      <p>确认后将此交付合并到当前源码，验证合并结果后切换正式工作台，影响所有用户。切换期间可能短暂断开，页面会自动重连。</p>
       <p>正常上线不调用模型，不会代你验收或改变归档状态。</p>
     </>}
   </div>
@@ -86,10 +87,11 @@ export function GitStatus({ run, receipt, refresh }: { run: RunSummary; receipt?
   const release = syncing(run, receipt) ? undefined : run.release
   const git = release?.git
   const target = git ?? run.gitTarget
-  if (!run.deliveryCommit && !target) return null
+  if (!run.deliveryCommit && !target && !release?.relation) return null
   return <section className="git-status" aria-label="Git 交付与推送">
     {run.deliveryCommit && <p>交付提交（独立私有 Git） <code>{run.deliveryCommit}</code></p>}
-    {target && <GitDestination target={target} />}
+    {target && (git || !release) && <GitDestination target={target} />}
+    {!target && release?.relation && <p>本次未记录正式集成提交或推送结果。</p>}
     {target && !git && <p>{release?.status === 'succeeded' ? '本次历史上线未记录 Git 推送状态。' : '上线成功后自动推送正式集成提交，代码将公开。'}</p>}
     {release && git && <>
       {git.commit && <p>正式集成 SHA <code>{git.commit}</code></p>}
@@ -104,21 +106,44 @@ export function GitStatus({ run, receipt, refresh }: { run: RunSummary; receipt?
   </section>
 }
 
-export function ReleaseStatus({ run, receipt }: { run: RunSummary; receipt?: Receipt }) {
+function comparison(release: Release) {
+  if (release.status !== 'succeeded') return labels[release.status]
+  if (release.relation === 'current') return '当前运行中'
+  if (release.relation === 'older') return '历史旧版'
+  return '版本关系待核实'
+}
+
+export function ReleaseStatus({ run, receipt, select }: { run: RunSummary; receipt?: Receipt; select: (id: string) => void }) {
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (receipt) panel.current?.scrollIntoView({ block: 'nearest' })
   }, [receipt])
   const release = syncing(run, receipt) ? undefined : run.release
-  if (!release && !receipt) return null
+  if (!release && !receipt && !run.releasable && !run.releases) return null
+  const live = run.runningService
+  const pending = syncing(run, receipt)
   return <div className="release-status" data-status={release?.status} role="status" aria-label="上线状态" ref={panel}>
+    <div>所读交付 · {run.executor} · {time(run.endedAt ?? run.startedAt)} {run.releasable && ' · 可用候选'}</div>
+    {live ? <p>正式服务 · 工作 #{live.taskId} 于 {time(live.switchedAt)} 切换 · <code>{live.version.slice(0,12)}</code></p>
+      : <p>正式服务 · 运行版本待核实</p>}
+    {live?.unchangedFrom && <p>沿用工作 #{live.unchangedFrom.taskId} 于 {time(live.unchangedFrom.switchedAt)} 上线的软件，内容未变。</p>}
+    {run.releases && !pending && <select aria-label="选择上线记录" value={release?.id ?? ''} onChange={e => select(e.target.value)}>
+      {run.releasable && <option value="">可用候选 · 合并此交付</option>}
+      {run.releases.map((item,i) => <option key={item.id} value={item.id}>
+        第 {run.releases!.length - i} 次 · {comparison(item)} · {time(item.service?.switchedAt ?? item.updatedAt)}
+      </option>)}
+    </select>}
+    {!release && !pending ? <p>{run.releases ? '将此交付合并到当前源码，不恢复历史服务版本。' : '尚未上线 · 首次上线将合并并验证此交付。'}</p> : <>
     <div className="line">
       <strong>{release ? labels[release.status] : '已提交上线请求'}</strong>
-      <code>{(release?.revision ?? run.revision)?.slice(0, 12)}</code>
-      {release && <time className="end">{time(release.updatedAt)}</time>}
+      <span>交付 <code>{(release?.revision ?? run.revision)?.slice(0, 12)}</code></span>
+      {release && <time className="end">{time(release.service?.switchedAt ?? release.updatedAt)}</time>}
     </div>
+    {release?.status === 'succeeded' && <p>完整服务版本 {release.service && <code>{release.service.version.slice(0,12)}</code>} · <b>{comparison(release)}</b></p>}
+    {release?.relation === 'older' && run.releasable && <p>如需重新合并交付，请选择「可用候选」。重新合并不会恢复此历史版本。</p>}
     <p>{release ? release.message : '正在同步进度，请勿重复提交。'}</p>
     {release?.status === 'switching' && <p>连接中断后会自动恢复，无需刷新。</p>}
-    {release?.status === 'succeeded' && <a href={location.href} target="_blank" rel="noopener">刷新工作台查看新版（新标签页）</a>}
+    {release?.status === 'succeeded' && <a href={location.href} target="_blank" rel="noopener">刷新工作台查看当前服务（新标签页）</a>}
+    </>}
   </div>
 }

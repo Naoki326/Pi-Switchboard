@@ -366,6 +366,15 @@ dialog:has(.brief-materials) > header {
 .repair-choice:has(:checked) { background: var(--tint); border-color: var(--blue); }
 .release-status {
   margin-bottom: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.release-status select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  margin: 10px 0;
 }
 .release-status p,
 .release-notice p {

@@ -407,9 +407,10 @@ function listTasks(summary: boolean, only?: number) {
     FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
+  const runningService = releases.running()
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
-    const release = releases.forTask(Number(task.id))
+    const release = releases.forTask(Number(task.id), runningService)
     const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
       return { ...run, deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
@@ -1061,7 +1062,7 @@ const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
 if (probation) {
   process.once('message', (outcome: Outcome | 'abort') => {
     if (outcome === 'abort') process.exit(1)
-    transaction(() => releases.update(probation, outcome.status, outcome.message, outcome.git))
+    transaction(() => releases.update(probation, outcome.status, outcome.message, outcome.git, outcome.software))
     paused = false
     process.send?.('committed')
   })

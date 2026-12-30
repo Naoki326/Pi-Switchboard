@@ -85,6 +85,7 @@ export function Board({
   const [intent, show] = useState<Intent>()
   const [after, selectAfter] = useState<AfterAction>()
   const [receipts, record] = useState<Record<string, Receipt>>({})
+  const [selection, selectRelease] = useState<{ runId: string; id: string }>()
   const [review, evaluateRun] = useState<RunSummary>()
   const [moving, move] = useState(false)
   const [materials, showMaterials] = useState(false)
@@ -115,7 +116,9 @@ export function Board({
   const canReview = delivery && canAct && report.data
   const scopeChanged = run && run.cwd !== (project?.path ?? null)
   const changedCode = scopeChanged && run.access
-  const canRelease = delivery && !releaseBlock(run, receipts[run.id])
+  const selected = selection && selection.runId === run?.id ? selection.id : undefined
+  const viewing = run && selected !== undefined ? { ...run, release: run.releases?.find(item => item.id === selected) } : run
+  const canRelease = delivery && !releaseBlock(run, receipts[run.id]) && viewing?.release?.relation !== 'older'
   // A long brief must not precede a decision, an answer or the stop control.
   const focused = !!(delivery || live || questions.length || task.acceptedAt || task.canceledAt || phase === '需跟进')
   const startFrom = delivery && project && run.cwd === project.path && run.access === 'develop' && run.revision
@@ -358,7 +361,7 @@ export function Board({
               {!delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
               {run.error && <div role="alert">{run.error}</div>}
               {run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
-              <ReleaseStatus run={run} receipt={receipts[run.id]} />
+              <ReleaseStatus run={viewing!} receipt={receipts[run.id]} select={id => selectRelease({ runId: run.id, id })} />
               {report.error ? (
                 <div className="line" role="alert">
                   报告加载失败：{report.error}<button onClick={report.reload}>重新加载</button>
@@ -387,14 +390,14 @@ export function Board({
                     {attempt(task, run.id)}成果 · {run.executor}
                   </small>
                   {canRelease && <button className="release-action" onClick={() => show({ action: 'release', run })}>
-                    <Rocket />{run.release?.status === 'succeeded' ? '再次上线此版本' : run.release ? '重试上线此版本' : '上线此版本'}
+                    <Rocket />{run.release?.status === 'succeeded' ? '重新合并此交付' : run.release ? '重试上线此版本' : '上线此版本'}
                   </button>}
                   {canReview && (changedCode
                     ? <button onClick={() => show({ action: 'start' })}>按当前范围委派</button>
                     : <button onClick={() => show({ action: 'more', run })}>要求补充</button>)}
                 </footer>
               )}
-              <GitStatus run={run} receipt={receipts[run.id]} refresh={refresh} />
+              <GitStatus run={viewing!} receipt={receipts[run.id]} refresh={refresh} />
             </section>
           )}
           {reviewFirst && prompts}
@@ -435,7 +438,7 @@ export function Board({
       {review && !task.canceledAt && <ReviewOpinion {...props} run={review} close={() => evaluateRun(undefined)} />}
       {intent && (!task.canceledAt || intent.action === 'release') && <Action {...props} intent={intent} close={() => show(undefined)}
         receipt={'run' in intent ? receipts[intent.run.id] : undefined}
-        released={(id, receipt) => record(all => ({ ...all, [id]: receipt }))} />}
+        released={(id, receipt) => { selectRelease(undefined); record(all => ({ ...all, [id]: receipt })) }} />}
     </article>
   )
 }
