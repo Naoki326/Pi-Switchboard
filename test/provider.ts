@@ -95,6 +95,19 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (prompt.includes('本轮分工：抽样检查遗漏')) return stop(`检查证据：${sample}；未选内容`)
     if (!available.has('plan_work')) return stop('未找到负责人拆分入口')
     const members = consultants(messages)
+    if (brief.includes('当轮采用')) {
+      if (advancing) return result ? stop(text(result.content)) : invoke('manage_work', { planId: 1, action: 'detach' })
+      if (!result) return invoke('plan_work', { key: 'sample', goal: '样本分区 0', ownerAgentId: members[0].id,
+        criteria: '核对样本编号', materials: sample, requirementKeys: ['1:1', '1:2'] })
+      if (calls.length <= 2) return invoke('manage_work', { action: calls.length === 1 ? 'file' : 'start', planId: 1 })
+      if (!available.has('read_children') || lastTool === 'review_child' || calls.length > 12) return stop(text(result.content))
+      if (lastTool === 'read_children') {
+        const report = JSON.parse(text(result.content)).children[0].deliveries[0]
+        if (report) return invoke('review_child', { runId: report.id, requirement: '分别列出来源', decision: 'part',
+          content: report.output, purpose: '对比样本', evidence: report.output })
+      }
+      return invoke('read_children', {})
+    }
     if (brief.includes('分步记录')) {
       if (advancing) {
         if (!result) return invoke('manage_work', { planId: 2, action: 'start' })
@@ -110,6 +123,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (brief.includes('提升演练')) {
       const question = '抽样检查遗漏'
       const requirementKeys = brief.includes('只调查') ? ['1:1', '1:2'] : []
+      if (prompt.includes('按计划继续：独立复核结束')) return stop('已收到复核')
       if (!prompt.includes('本轮回报')) {
         if (!result) return invoke('plan_work', { key: 'first', requirementKeys, goal: '样本分区 0', ownerAgentId: members[0].id, criteria: '核对样本编号', materials: sample })
         if (calls.length <= 2) return invoke('manage_work', { action: calls.length === 1 ? 'file' : 'start', planId: 1 })
@@ -125,6 +139,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
         promotion: { runId: investigation.id, quote: sample } })
       if (calls.length <= 4) return invoke('manage_work', { planId: 2, action: calls.length === 2 ? 'file' : 'start' })
       if (calls.length === 6) return invoke('dispatch_team', { requests: [{ agentId: members[0].id, question }], nextStep: '重复检查' })
+      if (calls.length === 7 && brief.includes('另派提升演练')) return invoke('dispatch_team', { requests: [{ agentId: members[1].id, question }], nextStep: '独立复核结束' })
       return stop(text(result.content))
     }
     if (advancing) {

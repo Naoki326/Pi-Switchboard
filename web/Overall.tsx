@@ -78,8 +78,8 @@ export function Overall({ task, children, refresh }: { task: Task; children: Tas
     } catch (e) { fail(String(e)) } finally { saving(false) }
   }
   function entry(r: ChildReview) {
-    const child = children.find(c => c.id === r.childTaskId)!
-    return <ReviewEntry key={r.id} child={child} review={r} />
+    const child = children.find(c => c.id === r.childTaskId)
+    return child && <ReviewEntry key={r.id} child={child} review={r} />
   }
   const previous = reviews.filter(r => !reviewIds.includes(r.id))
   const latest = task.runs.find(r => r.id === (task.acceptedRunId ?? task.runs[0]?.id) && r.cycle === task.cycle)?.overall

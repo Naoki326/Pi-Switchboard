@@ -69,10 +69,6 @@ export function workPlans(db: DatabaseSync, host: Host) {
     return db.prepare(`SELECT r.id,r.executor,r.status,r.assignment,r.output,p.taskId promotedTo FROM runs r
       LEFT JOIN work_plans p ON p.promotedRun=r.id WHERE r.taskId=? AND r.parentRunId IS NOT NULL ORDER BY r.rowid DESC`).all(id)
   }
-  function checkAssignment(id: number, question: string) {
-    if (db.prepare(`SELECT 1 FROM work_plans p JOIN runs r ON p.promotedRun=r.id
-      WHERE r.taskId=? AND r.assignment=? AND p.taskId IS NOT NULL AND p.retired IS NULL`).get(id, question)) throw Error('这项调查已提升，请在新工作中跟进剩余目标')
-  }
   function retire(row: Plan, run: string | null, action: string, after: Effect[], target?: number, note?: string) {
     const { taskId, planId, sourceId } = row
     const parent = taskId && db.prepare('SELECT parentTaskId FROM tasks WHERE id=?').get(taskId)!.parentTaskId
@@ -262,7 +258,13 @@ export function workPlans(db: DatabaseSync, host: Host) {
       current()
       return requirements.verify(sourceId, run, input)
     }
-    return { plan, manage, list, verify, checkAssignment: (question: string) => checkAssignment(sourceId, question) }
+    function promoted(agentId: number, question: string, develop: boolean) {
+      return db.prepare(`SELECT origin.revision FROM runs continuation JOIN runs origin ON origin.id=continuation.resumedFrom
+        JOIN runs r ON r.parentRunId=origin.id JOIN work_plans p ON p.promotedRun=r.id
+        WHERE continuation.id=? AND r.agentId=? AND r.assignment=? AND (r.access IS 'develop')=?
+          AND p.taskId IS NOT NULL AND p.retired IS NULL`).get(run, agentId, question, Number(develop))
+    }
+    return { plan, manage, list, verify, promoted }
   }
   return { summaries, origin, owner, withdraw }
 }

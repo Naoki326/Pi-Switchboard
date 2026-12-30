@@ -159,6 +159,42 @@ for (const scenario of ['merge', 'cancel', 'detach', 'archive']) test(`重排 ${
   assert.match(after.find(task => task.id === id)!.criteria, /甲区专有数据/)
 })
 
+test('首次推进中建档、读取并采用实际交付；最后一个子任务脱离后仍可查阅原依据', async t => {
+  const { app, id, tasks, page, sample, finished } = await research(t, '当轮采用')
+  const first = await finished()
+  const child = (await tasks()).find(task => task.parentTaskId === id)!
+  const report = await waitRun(app, child.runs[0].id, r => r.status === 'succeeded')
+  assert.ok(report.output.includes(sample))
+  assert.equal(first.overall?.reviewIds.length, 1, first.output)
+  const parent = (await tasks()).find(task => task.id === id)!
+  const choice = parent.overall!.reviews.find(r => first.overall!.reviewIds.includes(r.id))!
+  assert.equal(choice.runId, report.id)
+  assert.equal(choice.evidence, report.output)
+  const later = await app.request(`/tasks/${id}/runs`, { agentId: parent.ownerAgentId, requestId: 'detach', transferId: first.transferId })
+  await waitRun(app, later.id, r => r.status === 'succeeded')
+  const after = await tasks()
+  assert.equal(after.find(task => task.id === child.id)!.parentTaskId, null)
+  assert.deepEqual(after.find(task => task.id === id)!.overall?.reviewIds, [])
+  await page.goto(`${app.url}/#desk/${id}/${first.id}`)
+  await page.reload()
+  const basis = page.getByRole('region', { name: '本次交付依据' })
+  assert.ok((await basis.innerText()).includes(report.output))
+  await basis.locator(`a[href="#desk/${child.id}/${report.id}"]`).click()
+  await page.getByText(report.output, { exact: true }).first().waitFor()
+  const project = await app.request('/projects', { path: app.project })
+  await app.request(`/tasks/${child.id}/project`, { projectId: project.id, fromProjectId: null })
+  assert.ok(!(await tasks()).find(task => task.id === id)!.overall?.reviews.length)
+})
+
+test('提升只阻止原分工重派，不拦另一位成员独立核对同一问题', async t => {
+  const { page, tasks, id, finished } = await research(t, '另派提升演练')
+  await finished()
+  await page.getByRole('region', { name: '拆分安排' }).getByText(/提升自/).first().waitFor({ timeout: 12000 })
+  await page.getByRole('button', { name: '请林深推进', exact: true }).waitFor()
+  const source = (await tasks()).find(task => task.id === id)!
+  assert.deepEqual(source.reviews.map(r => r.executor).sort(), ['乙', '甲'])
+})
+
 for (const scenario of ['提升演练', '同级提升演练', '关联提升演练']) test(`${scenario}：普通检查先回报，再提升剩余目标，重启仍只有一次派发`, async t => {
   const { app, page, tasks, id, root, sample, finished } = await research(t, scenario, scenario !== '提升演练')
   await finished()

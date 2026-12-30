@@ -13,16 +13,16 @@ function currentReviews(reviews: ChildReview[]) {
 }
 
 const reviewQuery = `SELECT r.*, CASE
+  WHEN c.parentTaskId IS NOT p.id THEN '已脱离父任务'
   WHEN d.rejectedAt IS NOT NULL THEN '原交付已退回'
   WHEN c.cycle<>r.childCycle THEN '子任务已重开'
   WHEN p.cycle<>r.cycle THEN '父任务已重开'
-  WHEN d.cwd IS NOT project.path THEN '来源项目已变化'
   ELSE (SELECT '待补充：' || later.evidence FROM child_reviews later WHERE later.parentTaskId=r.parentTaskId
     AND later.runId=r.runId AND later.requirement=r.requirement AND later.id>r.id AND later.decision='supplement'
     ORDER BY later.id LIMIT 1)
   END AS needsReview FROM child_reviews r JOIN tasks c ON c.id=r.childTaskId JOIN tasks p ON p.id=r.parentTaskId
   JOIN runs d ON d.id=r.runId LEFT JOIN projects project ON project.id=p.projectId
-  WHERE p.id=? AND c.parentTaskId=p.id AND c.projectId IS p.projectId ORDER BY r.id`
+  WHERE p.id=? AND c.projectId IS p.projectId AND d.cwd IS project.path ORDER BY r.id`
 
 function decodeReview(row: Record<string, unknown>): ChildReview {
   return { ...row, paths: JSON.parse(String(row.paths)) } as ChildReview
@@ -66,7 +66,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
   }
   function read(id: number) {
     const reviews = history.all(id).map(decodeReview)
-    const current = currentReviews(reviews)
+    const current = currentReviews(reviews.filter(r => r.needsReview !== '已脱离父任务'))
     return { requirements: requirements(id), reviews, reviewIds: current.map(r => r.id) }
   }
   function record(id: number, input: ReviewInput, reviewerRunId: string | null = null) {
@@ -107,7 +107,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
   })
   function summary(id: number, cycle: number, child: boolean) {
     if (child) return { separateAcceptance: !!separate.get(id, cycle) }
-    return children.get(id) ? { overall: read(id) } : {}
+    return children.get(id) || history.get(id) ? { overall: read(id) } : {}
   }
   function basis(runId: string) {
     const row = saved.get(runId)
@@ -116,7 +116,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
   function session(id: number, runId: string, transferId: number | null, projectId: number | null, source: string | null,
     startRevision: (child: number, source: string, question: string, signal: AbortSignal, journal: ActionJournal, agentId?: number) => Promise<string>,
     integration: ReturnType<typeof mountCandidates>, locked?: Candidate) {
-    if (!children.get(id)) return
+    if (!transferId && !children.get(id)) return
     const original = source ? basis(source) : undefined
     const initial = read(id)
     let candidate = locked
@@ -249,6 +249,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
       return snapshot()
     }
     function finish() {
+      if (!children.get(id) && !pinned.size) return
       db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(runId, JSON.stringify(snapshot(true)))
     }
     return { adopted, get candidate() { return candidate }, integrate: projectId && !locked ? integrate : undefined,

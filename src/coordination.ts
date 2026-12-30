@@ -125,10 +125,15 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
         throw Error('请在项目工作中为接续开发者安排一项明确的公开分工')
       }
       const assignments = requests.map(({ agentId, presetId, question, participate, private: personal }) => {
-        if (!personal) work?.checkAssignment(question.trim())
         const member = recipient(agentId, presetId)
         return { member, question: question.trim(), participate: !!participate, private: !!personal, develop: !personal && member.id === developerId }
       })
+      for (const a of assignments) {
+        const prior = !a.private && work?.promoted(a.member.id, a.question, a.develop)
+        if (prior && prior.revision === ((await team.workspace?.snapshot())?.tree ?? null)) {
+          throw Error('这项调查已提升，请在新工作中跟进剩余目标')
+        }
+      }
       team.plan = { nextStep: nextStep.trim(), requests: assignments }
       return result('已记录。请结束本轮，正常结束后并行派发，全部返回后自动继续。')
     },
