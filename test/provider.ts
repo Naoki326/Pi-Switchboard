@@ -141,6 +141,25 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop(text(result.content))
   }
 
+  if (prompt.includes('工作目标：接续版本回环')) {
+    if (!result) return invoke('bash', { command: 'cat src/start.ts && base64 -w0 pixel.png && echo && ls -1' })
+    if (lastTool !== 'bash') {
+      if (lastTool === 'request_review') return invoke('ask_human', { question: '需要补充吗？' })
+      return stop('检查完成')
+    }
+    const write = (path: string) => invoke('write', { path, content: 'new task' })
+    if (system.includes('验证副本')) return write('discard.txt')
+    if (prompt.includes('本轮分工：')) return write('worker.txt')
+    if (prompt.includes('本次继续依据：')) return write('answer.txt')
+    if (prompt.includes('补充要求：')) return write('more.txt')
+    const [member] = consultants(messages)
+    if (prompt.includes('按计划继续：')) return invoke('request_review', { agentId: member.id, question: '检查开发者交回的文件' })
+    if (owner && prompt.includes('上次交付（')) return write('owner.txt')
+    if (owner) return invoke('dispatch_team', { developerId: member.id,
+      requests: [{ agentId: member.id, question: '写入新文件' }], nextStep: '检查并询问' })
+    return stop('只检查，不修改')
+  }
+
   if (prompt.includes('工作目标：开发工具回环')) {
     const path = 'src/model.ts'
     if (prompt.includes('开发工具回环 · 分工') && available.has('dispatch_team')) {

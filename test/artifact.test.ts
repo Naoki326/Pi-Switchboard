@@ -11,7 +11,7 @@ import type { Task } from '../src/model.ts'
 import { parseVisual, passage, readArtifact } from '../web/artifact.ts'
 import { deliveries } from '../web/work.ts'
 import { calls, launch } from './fixture.ts'
-import { team, chart, gallery, fenced, report, seed, png, revision } from './artifact-fixture.ts'
+import { team, chart, gallery, fenced, report, seed, png, revision, codeId } from './artifact-fixture.ts'
 
 test('组队只接受完整成员档案和协调说明，普通 JSON、缺字段、错误类型与破损围栏不冒充团队', () => {
   for (const text of [JSON.stringify(team), fenced(team, 'json')]) assert.deepEqual(readArtifact(text), { kind: 'team', proposal: team })
@@ -89,7 +89,7 @@ test('真实工作报告和静态阅读组件：不从 /desk 截断文字生成�
   const proposal = renderToStaticMarkup(createElement(Report, { run: people, data: await app.request('/runs/team/report'), task, asked: false }))
   assert.match(proposal, /方乔.*核对数据来源.*核实采样表.*陆明.*补充空值处理.*交叉核对/s)
   assert.doesNotMatch(proposal, /mm-inline|firstAssignment/)
-  const development = await app.request('/runs/code/report')
+  const development = await app.request(`/runs/${codeId}/report`)
   assert.deepEqual(development.changes, revision)
   const delivered = renderToStaticMarkup(createElement(Report, { run: code, data: development, asked: false, task }))
   assert.match(delivered, /修复导出.*src\/例.ts.*下载完整补丁.*退出码 1.*退出码 0/s)
@@ -104,7 +104,7 @@ test('真实工作报告和静态阅读组件：不从 /desk 截断文字生成�
   assert.match(noCommands, /没有命令记录/)
   assert.doesNotMatch(noCommands, /退出码|测试通过/)
   const rejected = renderToStaticMarkup(createElement(ReadingPage, { run: people, data: { ...data, output: JSON.stringify({ members: [{ name: '商户' }] }) },
-    task: { ...task, acceptedAt: new Date().toISOString(), acceptedRunId: 'code' }, start: 'top', compare: false }))
+    task: { ...task, acceptedAt: new Date().toISOString(), acceptedRunId: codeId }, start: 'top', compare: false }))
   assert.doesNotMatch(rejected, /已验收|art-team/)
   assert.equal(calls(app.dir).length, 0)
 })
@@ -118,7 +118,7 @@ test('显式反馈仅绑定同工作交付，防止错版重放，不发信、�
   await assert.rejects(post({ ...note, artifactRunId: 'foreign' }), /交付成果/)
   await assert.rejects(post({ ...note, kind: 'decision' }), /交付成果/)
   assert.deepEqual(await post(note), await post(note))
-  await assert.rejects(post({ ...note, artifactRunId: 'code' }), /已经提交/)
+  await assert.rejects(post({ ...note, artifactRunId: codeId }), /已经提交/)
   const task: Task = (await app.request('/desk')).tasks.find((t: Task) => t.id === 1)
   assert.deepEqual(task.board.map(e => [e.text, e.runId]), [[note.text, 'report']])
   assert.equal(task.runs.length, 3)
@@ -128,12 +128,12 @@ test('显式反馈仅绑定同工作交付，防止错版重放，不发信、�
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
   for (const state of ["status='running'", "nextStep='等待'", "parentRunId='team'", "status='failed'"]) {
-    db.exec(`UPDATE runs SET ${state} WHERE id='code'`)
-    await assert.rejects(post({ ...note, artifactRunId: 'code', requestId: state }), /不能反馈/)
+    db.prepare(`UPDATE runs SET ${state} WHERE id=?`).run(codeId)
+    await assert.rejects(post({ ...note, artifactRunId: codeId, requestId: state }), /不能反馈/)
     if (state === "status='running'" || state === "nextStep='等待'") {
       await assert.rejects(post({ ...note, requestId: state + '-other' }), /不能反馈/)
     }
-    db.exec("UPDATE runs SET status='succeeded', nextStep=NULL, parentRunId=NULL WHERE id='code'")
+    db.prepare("UPDATE runs SET status='succeeded', nextStep=NULL, parentRunId=NULL WHERE id=?").run(codeId)
   }
   db.exec("INSERT INTO board(taskId,kind,author,runId,text,createdAt) VALUES(1,'question','方乔','team','请确认范围',datetime('now'))")
   await assert.rejects(post({ ...note, requestId: 'pending' }), /不能反馈/)
@@ -227,7 +227,7 @@ test('提出意见：服务端对三种提交复查任务与交付，拒绝错�
   const review = { ownerChangeId: null, projectId: null, revision: null }
   const start = (overrides = {}) => app.request('/tasks/1/runs', { agentId: author, sourceRunId: 'team',
     question: '补充说明', requestId: 'more', review, ...overrides })
-  const reject = (overrides = {}) => app.request('/tasks/1/reject', { runId: 'code', revision: revision.tree,
+  const reject = (overrides = {}) => app.request('/tasks/1/reject', { runId: codeId, revision: revision.tree,
     reason: '请重做', requestId: 'send-back', ...overrides })
   const allBlocked = async () => {
     await assert.rejects(reject())
@@ -235,7 +235,7 @@ test('提出意见：服务端对三种提交复查任务与交付，拒绝错�
     await assert.rejects(app.request('/tasks/1/board', { kind: 'note', text: '意见', requestId: 'note', artifactRunId: 'team' }))
   }
   await assert.rejects(start({ sourceRunId: 'foreign' }))
-  await assert.rejects(start({ sourceRunId: 'code' }), /版本/)
+  await assert.rejects(start({ sourceRunId: codeId }), /版本/)
   await assert.rejects(start({ question: '   ' }))
   await assert.rejects(reject({ revision: 'wrong' }))
   await assert.rejects(reject({ runId: 'team', revision: null }))
@@ -249,19 +249,19 @@ test('提出意见：服务端对三种提交复查任务与交付，拒绝错�
   await allBlocked()
   db.exec("UPDATE board SET answer='已答复' WHERE kind='question'")
   await assert.rejects(start({ sourceRunId: 'report' }))
-  db.exec("UPDATE runs SET agentId=NULL WHERE id IN ('team','code')")
+  db.prepare("UPDATE runs SET agentId=NULL WHERE id IN ('team',?)").run(codeId)
   await allBlocked()
-  db.prepare("UPDATE runs SET agentId=? WHERE id IN ('team','code')").run(author)
+  db.prepare("UPDATE runs SET agentId=? WHERE id IN ('team',?)").run(author, codeId)
   const [a, b] = await Promise.all([reject(), reject()])
   assert.deepEqual(a, b)
   await assert.rejects(reject({ reason: '不同原因' }))
   await assert.rejects(reject({ requestId: 'duplicate' }))
-  await assert.rejects(app.request('/tasks/1/accept', { runId: 'code', revision: revision.tree }))
+  await assert.rejects(app.request('/tasks/1/accept', { runId: codeId, revision: revision.tree }))
   await app.request('/tasks/1/accept', { runId: 'team' })
   await allBlocked()
   const after = await task()
   assert.equal(after.runs.length, 3)
-  assert.deepEqual(after.board.filter(e => e.kind !== 'question').map(e => [e.runId, e.text]), [['code', `退回 方乔 的版本 ${revision.tree}：请重做`]])
+  assert.deepEqual(after.board.filter(e => e.kind !== 'question').map(e => [e.runId, e.text]), [[codeId, `退回 方乔 的版本 ${revision.tree}：请重做`]])
   assert.equal(calls(app.dir).length, 0)
 })
 
@@ -270,7 +270,7 @@ test('提出意见：过期负责人、项目范围、丢失或更换的代码�
   t.after(app.close)
   await seed(app)
   const team = await app.request('/tasks/1/team', { revision: 0, participantIds: [], ownerAgentId: 1 })
-  const start = (review: object) => app.request('/tasks/1/runs', { agentId: 1, requestId: 'modify', sourceRunId: 'code',
+  const start = (review: object) => app.request('/tasks/1/runs', { agentId: 1, requestId: 'modify', sourceRunId: codeId,
     question: '修复', review })
   const scope = { ownerChangeId: team.teamChanges.at(-1).id, projectId: null, revision: revision.tree }
   await assert.rejects(start({ ...scope, ownerChangeId: null }), /负责人/)
@@ -280,9 +280,9 @@ test('提出意见：过期负责人、项目范围、丢失或更换的代码�
   await assert.rejects(start(scope), /项目/)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
-  db.prepare("UPDATE revisions SET data=? WHERE runId='code'").run(JSON.stringify({ ...revision, tree: 'other' }))
+  db.prepare("UPDATE revisions SET data=? WHERE runId=?").run(JSON.stringify({ ...revision, tree: 'other' }), codeId)
   await assert.rejects(start({ ...scope, projectId }), /代码树/)
-  db.exec("DELETE FROM revisions WHERE runId='code'")
+  db.prepare('DELETE FROM revisions WHERE runId=?').run(codeId)
   await assert.rejects(start({ ...scope, projectId }), /代码树/)
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE taskId=1').get()!.n, 3)
   assert.equal(calls(app.dir).length, 0)

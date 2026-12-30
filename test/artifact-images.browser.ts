@@ -47,7 +47,7 @@ test('成果插图、表格里的路径和图片链接读取各自的快照，�
       writeFileSync(join(repo, 'bad.png'), '<html>not an image</html>')
       git('add', 'shots', 'hidden.png', 'bad.png')
       const tree = git('write-tree')
-      const run = crypto.randomUUID()
+      const run: string = versions.length ? crypto.randomUUID() : root
       const now = new Date().toISOString()
       db.prepare(`INSERT INTO runs(id,taskId,requestId,executor,agentId,status,startedAt,endedAt,output,access,revision)
         VALUES(?,?,?,'北辰',?,'succeeded',?,?,?,'develop',?)`).run(run, id, run, agentId, now, now, output, tree)

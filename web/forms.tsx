@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, ChevronRight, Folder, FolderOpen, LockKeyhole, X } from 'lucide-react'
-import type { Agent, Desk, Model, Project } from '../src/model.ts'
+import { attempt, deliveries, taskLink } from './work.ts'
+import type { Agent, CodeStart, Desk, Model, Project } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import './forms.css'
 
@@ -75,7 +76,7 @@ export function Assignment({ agents, value, onChange, lab, project, advancing, r
   </div>
 }
 
-export type Editor = { kind: 'project' } | { kind: 'agent'; agent?: Agent } | { kind: 'task' }
+export type Editor = { kind: 'project' } | { kind: 'agent'; agent?: Agent } | { kind: 'task'; startFrom?: CodeStart }
 
 type Props = {
   editor: Editor
@@ -89,10 +90,31 @@ type Props = {
 type Submission = { state: 'editing'; error?: string } | { state: 'saving' } | { state: 'recorded'; route: string; error: string }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
+export function CodeOrigin({ desk, start, preview }: { desk: Desk; start: CodeStart; preview?: boolean }) {
+  const task = desk.tasks.find(t => t.id === start.taskId)
+  const run = task?.runs.find(r => r.id === start.runId && r.revision === start.tree)
+  if (!task || !run) return <div role="alert">找不到指定的来源交付，请核对代码起点。</div>
+  return <div className="sb-origin">
+    <span>代码起点 · #{task.id} {task.goal}</span>
+    <div className="line">
+      <span>{attempt(task, run.id)}执行的交付 · {run.executor} · <code title={start.tree}>{start.tree.slice(0, 12)}</code>{run.rejectedAt && ' · 已退回'}</span>
+      <a href={taskLink(task, run.id)} target={preview ? '_blank' : undefined} rel="noopener">查看原版</a>
+    </div>
+  </div>
+}
+
 export function EditorDialog({ editor, desk, project, close, refresh, saved }: Props) {
   const practice = desk.practice === 'active'
   const [chosen, choose] = useState(String(project?.id ?? ''))
   const selectedProject = desk.projects.find(p => p.id === Number(chosen))
+  const [startFrom, setStart] = useState(editor.kind === 'task' ? editor.startFrom : undefined)
+  const versions = editor.kind === 'task' && selectedProject ? desk.tasks
+    .filter(t => t.projectId === selectedProject.id)
+    .flatMap(task => deliveries(task).filter(r => r.access === 'develop' && r.revision).map(run => ({
+      start: { taskId: task.id, runId: run.id, tree: run.revision! },
+      label: `#${task.id} · ${attempt(task, run.id)}执行 · ${run.revision!.slice(0, 12)} · ${run.executor} · ${task.goal}${run.rejectedAt ? '（已退回）' : ''}`,
+    }))) : []
+  const missing = startFrom && !versions.some(({ start }) => start.runId === startFrom.runId && start.tree === startFrom.tree)
   const [assignment, assign] = useState(() => initialAssignment(null))
   const [submission, setSubmission] = useState<Submission>({ state: 'editing' })
   const busy = submission.state === 'saving'
@@ -104,6 +126,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
   </Modal>
 
   async function save(form: FormData, action: 'record' | 'delegate') {
+    if (missing) return
     setSubmission({ state: 'saving' })
     let route: string
     let savedError = ''
@@ -120,13 +143,13 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         if (editor.kind === 'project') route = 'project/' + projectId
         else {
           const { goal, context, criteria, priority } = data
-          const { id } = await api('/tasks', { goal, context, criteria, priority, projectId, ...assignment })
+          const { id } = await api('/tasks', { goal, context, criteria, priority, projectId, startFrom, ...assignment })
           route = 'desk/' + id
           if (action === 'delegate') {
             try {
               const run = await api(`/tasks/${id}/runs`, { ...assignment, requestId: crypto.randomUUID() })
               route += '/' + run.id
-            } catch (e) { savedError = '工作已记录，未能确认委派结果。请打开原工作核对。' + message(e) }
+            } catch (e) { savedError = '工作已记录，未能确认委派结果。请打开已建的新工作核对。' + message(e) }
           }
         }
       }
@@ -143,7 +166,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
   if (submission.state === 'recorded') return <Modal title={title} close={close}>
     <div className="sb-result">
       <div role="alert">{submission.error}</div>
-      <button className="primary" onClick={() => saved(submission.route)}>{editor.kind === 'task' ? '打开原工作' : '查看已保存的内容'}</button>
+      <button className="primary" onClick={() => saved(submission.route)}>{editor.kind === 'task' ? '打开已建的新工作' : '查看已保存的内容'}</button>
     </div>
   </Modal>
 
@@ -164,24 +187,34 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
               <label>优先级<select aria-label="优先级" name="priority" defaultValue="普通"><option>高</option><option>普通</option><option>低</option></select></label>
             </div>
           </details>
-          <label>项目<select aria-label="项目" value={chosen} onChange={e => choose(e.target.value)}>
+          <label>项目<select aria-label="项目" value={chosen} onChange={e => { choose(e.target.value); setStart(undefined) }}>
             <option value="">独立工作（不关联项目）</option>
             {desk.projects.map(p => <option key={p.id} value={p.id}>{p.name} · {p.path}</option>)}
             {!practice && <option value="new">＋ 添加本地项目</option>}
           </select></label>
           {selectedProject && <small className="sb-project-path">{selectedProject.path}</small>}
+          {selectedProject && <label>代码起点<select aria-label="代码起点" value={startFrom?.runId ?? ''}
+            onChange={e => setStart(versions.find(v => v.start.runId === e.target.value)?.start)}>
+            <option value="">当前项目源码（执行时读取）</option>
+            {missing && <option disabled value={startFrom.runId}>原版不可用，请重新选择</option>}
+            {versions.map(({ start, label }) => <option key={start.runId} value={start.runId}>{label}</option>)}
+          </select></label>}
+          {startFrom && <>
+            <CodeOrigin desk={desk} start={startFrom} preview/>
+            <small>只沿用代码。新工作有自己的负责人、讨论和验收，原工作不变。</small>
+          </>}
           {chosen === 'new' && <Folders/>}
-          <Assignment project={!!chosen} agents={desk.agents} value={assignment} onChange={assign} lab={desk.lab}/>
+          <Assignment revision={startFrom?.tree} project={!!chosen} agents={desk.agents} value={assignment} onChange={assign} lab={desk.lab}/>
           <small>你仍是负责人。仅记录不调用模型。{!canDelegate ? '建档后可以转交负责人，或选执行者直接委派。' : '成员可按需咨询和复核。'}</small>
         </>}
       </fieldset>
       {busy && <small role="status">正在保存…</small>}
-      {submission.state === 'editing' && submission.error && <div role="alert">{submission.error}</div>}
       <footer className="sb-actions">
+        {submission.state === 'editing' && submission.error && <div role="alert">{submission.error}</div>}
         <button type="button" className="quiet" disabled={busy} onClick={close}>取消</button>
         {editor.kind === 'task' ? <>
-          <button type="submit" className={canDelegate ? '' : 'primary'} disabled={busy}>仅记录</button>
-          <button type="button" className={canDelegate ? 'primary' : ''} disabled={busy || !canDelegate} onClick={e => {
+          <button type="submit" className={canDelegate ? '' : 'primary'} disabled={busy || missing}>仅记录</button>
+          <button type="button" className={canDelegate ? 'primary' : ''} disabled={busy || missing || !canDelegate} onClick={e => {
             const form = e.currentTarget.form!
             if (form.reportValidity()) void save(new FormData(form), 'delegate')
           }}>委派工作</button>

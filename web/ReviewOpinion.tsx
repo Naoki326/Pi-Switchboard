@@ -122,7 +122,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
         {mode === 'modify' && <>
           {task.projectId && <small>项目目录：{desk.projects.find(p => p.id === task.projectId)?.path}</small>}
           <Assignment agents={desk.agents} lab={desk.lab} value={assignment} onChange={assign}
-            project={!!task.projectId} revision={run.revision}/>
+            project={!!task.projectId} revision={run.revision ?? task.startFrom?.tree}/>
         </>}
       </fieldset>
       {verifyReturn && !blocked ? <small>此版已退回。可核对本次请求，不会重复退回。</small>

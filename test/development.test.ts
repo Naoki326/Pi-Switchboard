@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launch, prepare, waitRun } from './fixture.ts'
+import { historyFixture, pixel } from './version-fixture.ts'
 import type { Activity, Task } from '../src/model.ts'
 import { openWorkspace } from '../src/development.ts'
 
@@ -131,4 +132,65 @@ test('默认委派开发，下一轮复核开发者版本，负责人继续修�
   assert.match(report.changes.patch, /DevelopmentSample = string/)
   assert.equal(report.events.at(-1).exitCode, 0)
   await app.request('/tasks/1/accept', { runId: final.id, revision: final.revision })
+})
+
+test('历史版本接续：直接委派、分工、复核、答复、补充与再次推进均读取对应文件', target, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId, projectId, selected, git } = await historyFixture(app)
+  const refs = git('show-ref')
+  const create = () => app.request('/tasks', { goal: '接续版本回环', projectId, startFrom: selected })
+  const direct = await create()
+  const team = await create()
+  await writeFile(join(app.project, 'src/start.ts'), 'changed on host')
+  await app.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const { request } = next
+  const report = async (id: string) => {
+    const { changes, events } = await request('/runs/' + id + '/report')
+    assert.equal(events[0].exitCode, 0, events[0].result)
+    assert.ok(events[0].result.includes('chosen\n' + pixel.toString('base64')), events[0].result)
+    if (changes) assert.equal(changes.base, selected.tree)
+    return { changes, read: events[0].result }
+  }
+  const run = async (id: number, input = {}) => {
+    const job = await request(`/tasks/${id}/runs`, { agentId, requestId: crypto.randomUUID(), ...input })
+    return waitRun(next, job.id, r => r.status === 'succeeded', 90000)
+  }
+  const first = await run(direct.id)
+  assert.equal(first.revision, null)
+  assert.equal((await report(first.id)).changes, undefined)
+  await request('/agents', { name: '小林', role: '开发', model: 'scout', provider: 'lab' })
+  const path = '/tasks/' + team.id
+  const transfer = await request(path + '/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const transferId = transfer.teamChanges[0].id
+  const start = await run(team.id, { transferId })
+  await report(start.id)
+  const deadline = Date.now() + 90000
+  let task: Task
+  do {
+    await new Promise(resolve => setTimeout(resolve, 200))
+    ;[task] = await request('/tasks')
+  } while (!task.board.some(e => e.kind === 'question') && Date.now() < deadline)
+  const question = task.board.find(e => e.kind === 'question')!
+  assert.ok(question, JSON.stringify(task))
+  const [review, developer] = task.reviews
+  assert.deepEqual((await report(developer.id)).changes.files, ['worker.txt'])
+  for (const id of [review.id, question.runId!]) {
+    const checked = await report(id)
+    assert.match(checked.read, /worker.txt/)
+    assert.deepEqual(checked.changes.files, ['worker.txt'])
+  }
+  const answer = await request(`/board/${question.id}/answer`, { text: '继续', resume: true })
+  await waitRun(next, answer.id, r => r.status === 'succeeded', 90000)
+  assert.deepEqual((await report(answer.id)).changes.files, ['answer.txt', 'worker.txt'])
+  const more = await run(team.id, { question: '补一项', sourceRunId: answer.id })
+  assert.deepEqual((await report(more.id)).changes.files, ['answer.txt', 'more.txt', 'worker.txt'])
+  const advanced = await run(team.id, { transferId })
+  const final = await report(advanced.id)
+  assert.deepEqual(final.changes.files, ['answer.txt', 'more.txt', 'owner.txt', 'worker.txt'])
+  assert.doesNotMatch(final.read, /discard.txt/)
+  assert.equal(git('show-ref'), refs)
+  assert.equal(await readFile(join(app.project, 'src/start.ts'), 'utf8'), 'changed on host')
 })

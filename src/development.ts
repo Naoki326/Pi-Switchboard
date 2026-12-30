@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { checkoutRevision, historyPath, snapshotRevision } from './versions.ts'
 import { linuxRuntime } from './linux-runtime.ts'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
@@ -69,11 +70,11 @@ export type MergeDraft = { original: Map<string, DraftFile>; changes: { name: st
 
 export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft) {
   const root = prior?.root ?? id
-  const store = join(dir, 'development', root)
+  const store = prior ? await historyPath(dir, root) : join(dir, 'development', root)
   const input = prior ? undefined : draft
     ? JSON.stringify([...draft.original].map(([name, file]) => [name, file.data.toString('base64'), file.mode]))
     : await sourceFiles(project, dir)
-  await mkdir(store, { recursive: true })
+  if (!prior) await mkdir(store, { recursive: true })
   const linux = await linuxRuntime(store)
   const { history } = linux
   const temp = '/tmp/switchboard.' + crypto.randomUUID()
@@ -102,20 +103,17 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
   }
   const git = (...args: string[]) => run([...control, '--', '/usr/bin/git', '-c', 'core.quotePath=false',
     '--git-dir=/history', '--work-tree=/work', ...args])
-  async function tree(initial = false) {
-    await git('add', initial ? '--force' : '--all', '.')
-    return (await git('write-tree')).trim()
-  }
   let base: string
   try {
     await linux.run('/usr/bin/mkdir', '-m', '700', temp, temp + '/work', temp + '/index')
     if (prior) {
       base = prior.base
-      await git('read-tree', '--reset', '-u', prior.tree)
+      await checkoutRevision(git, prior)
     } else {
       await run([...control, '--', node, '-e', importFiles], input)
       await git('init', '-q')
-      base = await tree(true)
+      await git('add', '--force', '.')
+      base = (await git('write-tree')).trim()
       await git('update-ref', 'refs/snapshots/base', base)
       if (draft) {
         const overlay = draft.changes.map(({ name, after }) => [name, after?.data.toString('base64'), after?.mode])
@@ -145,14 +143,7 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
   async function write(path: string, text: string | Buffer) {
     await run([...tools, '--', node, '-e', `const fs = require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0))`, local(path)], text)
   }
-  async function snapshot(): Promise<Revision> {
-    const revision = await tree()
-    await git('update-ref', `refs/snapshots/${id}/${revision}`, revision)
-    const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', base, revision]
-    const files = (await git(...diff, '--name-only', '-z')).split('\0').filter(Boolean)
-    const patch = await git(...diff, '--binary')
-    return { root, base, tree: revision, files, patch }
-  }
+  const snapshot = () => snapshotRevision(git, id, root, base)
   function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
     return new Promise<{ code: number; text: string }>((ok, fail) => {
       signal?.throwIfAborted()

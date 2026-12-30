@@ -60,7 +60,7 @@ export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { even
 
 export function useReport(run?: RunSummary) {
   const [retry, setRetry] = useState(0)
-  const [result, setResult] = useState<{ key: string; data?: ReportData }>()
+  const [result, setResult] = useState<{ key: string; data?: ReportData; error?: string }>()
   const id = run?.id
   const live = run?.status === 'running'
   const key = `${id}:${live}:${retry}`
@@ -72,7 +72,7 @@ export function useReport(run?: RunSummary) {
       try {
         const data: ReportData = await api(`/runs/${id}/report`)
         if (active) setResult({ key, data })
-      } catch { if (active) setResult({ key }) }
+      } catch (error) { if (active) setResult({ key, error: error instanceof Error ? error.message : String(error) }) }
       if (active && live) timer = setTimeout(load, 850)
     }
     void load()
@@ -80,7 +80,7 @@ export function useReport(run?: RunSummary) {
   }, [id, key, live])
   return {
     data: result?.key === key ? result.data : undefined,
-    error: result?.key === key && !result.data,
+    error: result?.key === key && !result.data ? result.error || '请重新获取执行记录。' : undefined,
     reload: () => setRetry(n => n + 1),
   }
 }
@@ -202,7 +202,7 @@ function FileDiff({ file, diff, runId }: { file: string; runId: string; diff?: s
   </details>
 }
 
-export function CodeChanges({ changes, compact, inspect, runId }: { runId: string; changes: Revision; compact: boolean; inspect: boolean }) {
+export function CodeChanges({ changes, compact, inspect, runId, onStart }: { runId: string; changes: Revision; compact: boolean; inspect: boolean; onStart?: () => void }) {
   const { base, tree, files, patch } = changes
   // snapshot() runs name-only and binary diff with the same --no-renames ordering.
   const diffs = useMemo(() => patch.split(/^(?=diff --git )/m), [patch])
@@ -210,7 +210,10 @@ export function CodeChanges({ changes, compact, inspect, runId }: { runId: strin
   const rows = files.map((file, i) => <FileDiff key={file} file={file} runId={runId}
     diff={diffs.length === files.length && diffs[i]?.startsWith('diff --git ') ? diffs[i] : undefined}/>)
   return <div className="delivery-code">
-    <h3>{inspect ? '送审版本' : '代码变更'} · {files.length} 个文件</h3>
+    <div className="line">
+      <h3>{inspect ? '送审版本' : '代码变更'} · {files.length} 个文件</h3>
+      {onStart && <button className="end" onClick={onStart}>从此版本新建工作</button>}
+    </div>
     <small>初始源码 <code>{base.slice(0, 12)}</code> → 本版 <code>{tree.slice(0, 12)}</code></small>
     {files.length === 0 && <p>与初始源码相同。</p>}
     {rows.slice(0, limit)}

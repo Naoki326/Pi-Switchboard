@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { isReleaseCommand } from '../src/release-command.ts'
-import { api, Assignment, type Editor, initialAssignment, Modal } from './forms.tsx'
+import { api, Assignment, CodeOrigin, type Editor, initialAssignment, Modal } from './forms.tsx'
 import { releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, useReport } from './history.tsx'
 import { ReviewOpinion } from './ReviewOpinion.tsx'
@@ -107,6 +107,8 @@ export function Board({
   const canRelease = delivery && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
   const focused = !!(delivery || live || questions.length || task.acceptedAt)
+  const startFrom = delivery && task.projectId && run.access === 'develop' && run.revision
+    ? { taskId: task.id, runId: run.id, tree: run.revision } : undefined
   const related = task.consultations.filter(m => m.runId === run?.id ||
     task.reviews.some(r => r.parentRunId === run?.id && r.id === m.runId) || questions.some(e => e.runId === m.runId))
   const posts = changes(task).map((change) => ({ task, change }))
@@ -217,6 +219,7 @@ export function Board({
               {!task.acceptedAt && archive}
             </div>
             <h1>{task.goal}</h1>
+            {task.startFrom && <CodeOrigin desk={desk} start={task.startFrom}/>}
             {task.workflowStatus && <a href={'#capabilities/workflows/' + task.id}>
               {task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试' : '查看工作流进度'}
             </a>}
@@ -325,10 +328,11 @@ export function Board({
               <ReleaseStatus run={run} receipt={receipts[run.id]} />
               {report.error ? (
                 <div className="line" role="alert">
-                  报告加载失败，请重新获取执行记录。<button onClick={report.reload}>重新加载</button>
+                  报告加载失败：{report.error}<button onClick={report.reload}>重新加载</button>
                 </div>
               ) : report.data ? (
                 <Report key={run.id} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
+                  onStart={startFrom ? () => edit({ kind: 'task', startFrom }) : undefined}
                   onAccept={delivery && canAct && !run.rejectedAt ? () => show({ action: 'accept', run }) : undefined}
                   onRead={open => {
                     if (!runId && (open || run.id === (task.acceptedRunId ?? last?.id))) pin(open ? run.id : undefined)
@@ -490,7 +494,7 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
       )}
       <small>
         {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} 与原工作范围
-        {source.access === 'develop' && `，可在版本 ${source.revision?.slice(0, 12)} 中继续修改和执行命令`}
+        {source.access === 'develop' && `，可在${(source.revision ?? task.startFrom?.tree)?.slice(0, 12) || '原副本'} 中继续修改和执行命令`}
         {consultants.length > 0 && `，可与 ${consultants.map((a) => a.name).join('、')} 协作`}。
         {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}</> : source.agentDeleted ? '提问成员已删除。答复将留在黑板，可以另行委派。' : '负责人已变更。答复将留在黑板，请由当前负责人安排下一步。'}
       </small>
@@ -551,6 +555,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const blocked = target ? releaseBlock(target, receipt) : '此版本不可上线，请重新查看成果。'
   const disabled = release ? !!blocked :
     unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
+  const prior = more ? run : advance ? deliveries(task)[0] : task.runs.find(r => r.id === run?.sourceRunId)
   async function submit() {
     if (busy || disabled) return
     setBusy(true)
@@ -645,7 +650,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
             </> : <>
               <small>{task.projectId ? '项目目录：' + desk.projects.find(p => p.id === task.projectId)?.path : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
-              <Assignment revision={more ? run?.revision : advance ? deliveries(task)[0]?.revision : undefined}
+              <Assignment revision={prior?.revision ?? task.startFrom?.tree}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
                 project={!!task.projectId} advancing={advance ? task.participantIds : undefined} />
             </>}

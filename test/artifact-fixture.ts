@@ -22,7 +22,8 @@ export const report = [
   '<script>throw Error("禁止运行")</script>', fenced(gallery), fenced(chart), '正文末段保留。',
 ].join('\n\n')
 export const patch = 'diff --git a/src/例.ts b/src/例.ts\n--- a/src/例.ts\n+++ b/src/例.ts\n@@ -1 +1 @@\n-old\n+new\n'
-export const revision = { root: 'synthetic', base: 'base-tree', tree: 'delivered-tree', files: ['src/例.ts'], patch }
+export const codeId = crypto.randomUUID()
+export const revision = { root: codeId, base: 'a'.repeat(40), tree: 'b'.repeat(40), files: ['src/例.ts'], patch }
 
 // The caller owns a new temporary instance. No model, project directory or WSL is needed.
 export async function seed(app: Awaited<ReturnType<typeof launch>>) {
@@ -35,12 +36,12 @@ export async function seed(app: Awaited<ReturnType<typeof launch>>) {
       VALUES (?,?,?,'方乔',?,?,?,'succeeded',?)`)
     add.run('team', 'team', 1, agent.id, now, now, JSON.stringify(team))
     add.run('report', 'report', 1, agent.id, now, now, report)
-    add.run('code', 'code', 1, agent.id, now, now, '交付说明：修复导出。\n\n验证：首次失败，修正后再次运行。')
+    add.run(codeId, 'code', 1, agent.id, now, now, '交付说明：修复导出。\n\n验证：首次失败，修正后再次运行。')
     add.run('foreign', 'foreign', 2, agent.id, now, now, '另一个任务的材料')
-    db.prepare("UPDATE runs SET access='develop', revision=? WHERE id='code'").run(revision.tree)
-    db.prepare("INSERT INTO revisions VALUES('code',?)").run(JSON.stringify(revision))
+    db.prepare("UPDATE runs SET access='develop', revision=? WHERE id=?").run(revision.tree, codeId)
+    db.prepare("INSERT INTO revisions VALUES(?,?)").run(codeId, JSON.stringify(revision))
     for (const exit of [1, 0]) db.prepare(`INSERT INTO activity(runId,tool,path,detail,result,startedAt,endedAt,failed,exitCode)
-      VALUES('code','bash','','npm test',?,?,?,?,?)`).run('记录 ' + exit, now, now, exit, exit)
+      VALUES(?,'bash','','npm test',?,?,?,?,?)`).run(codeId, '记录 ' + exit, now, now, exit, exit)
   } finally { db.close() }
 }
 

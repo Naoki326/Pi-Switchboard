@@ -73,10 +73,10 @@ function useSource({ data, run }: Source) {
   const artifact = useMemo(() => readArtifact(text), [text])
   return { text, artifact }
 }
-function Records({ run, data, compact }: Source & { compact: boolean }) {
+function Records({ run, data, compact, onStart }: Source & { compact: boolean; onStart?: () => void }) {
   const live = run.status === 'running'
   return <>
-    {data.changes && <div data-target="changes"><CodeChanges runId={run.id} changes={data.changes} compact={compact} inspect={run.access === 'inspect'}/></div>}
+    {data.changes && <div data-target="changes"><CodeChanges runId={run.id} changes={data.changes} compact={compact} inspect={run.access === 'inspect'} onStart={onStart}/></div>}
     <div data-target="evidence">
       {!live && run.access === 'develop' && !data.events.some(e => e.tool === 'bash') && <p className="art-note">本次没有命令记录。</p>}
       {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
@@ -89,7 +89,9 @@ function OpinionButton({ onClick }: { onClick: () => void }) {
   return <button className="primary" onClick={onClick}><MessageSquarePlus/>提出意见</button>
 }
 
-export function Report({ run, data, asked, task, onReview, onRead, onAccept }: Source & Context & { asked: boolean; onAccept?: () => void }) {
+export function Report({ run, data, asked, task, onReview, onRead, onAccept, onStart }: Source & Context & {
+  asked: boolean; onAccept?: () => void; onStart?: () => void
+}) {
   const [start, setStart] = useState<Destination>()
   function open(target: Destination, trigger: HTMLButtonElement) {
     // Touch and Safari don't always focus the button before showModal().
@@ -120,7 +122,7 @@ export function Report({ run, data, asked, task, onReview, onRead, onAccept }: S
       <button onClick={e => open('raw', e.currentTarget)}>查看原文</button>
       <Download text={text} name={run.id + '.txt'}>下载原文</Download>
     </div>}
-    <Records run={run} data={data} compact/>
+    <Records run={run} data={data} compact onStart={onStart}/>
     {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} close={() => { setStart(undefined); onRead?.(false) }}/>}
   </section>
 }

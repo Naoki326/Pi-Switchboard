@@ -60,7 +60,14 @@ export interface TeamChange {
   createdAt: string
 }
 
+export interface CodeStart {
+  taskId: number
+  runId: string
+  tree: string
+}
+
 export interface Task {
+  startFrom?: CodeStart
   presetId?: string | null
   workflowStatus?: string | null
   ownerAgentId: number | null
