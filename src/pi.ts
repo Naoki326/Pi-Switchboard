@@ -92,7 +92,7 @@ export async function investigate({ received, db, dir, id, prompt, work, agent, 
     ? (access === 'inspect' ? '在指定版本的验证副本中独立核对，可以编辑和测试，临时修改不进入交付。区分原版本证据与实验结果。'
         : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
       '先读项目约定。使用相对路径。命令使用隔离的 Bash，断网。' +
-      (process.platform === 'darwin' ? '当前目录是 macOS 独立副本，使用系统工具和 Node，不假设有离线依赖或浏览器。' :
+      (process.platform === 'darwin' ? '当前目录是 macOS 独立副本，提供系统工具和 arm64 Node；有 package-lock.json 时使用匹配的只读离线依赖。网页验证先检查 CHROME，在同一条命令内启动页面服务与单进程 Headless Shell，用 Playwright 路由经本副本 page.sock 请求页面，不使用 TCP。用 read 查看截图。' :
         '工作目录 /work，匹配的依赖预装在 /node_modules。浏览器验证请用 Playwright 的 chromium.launch({executablePath:process.env.CHROME})，同一条命令内启动本地页面和浏览器。用 read 查看截图。') +
       '副本没有宿主 Git 元数据或凭据，禁止自行提交或越过隔离部署。Switchboard 自身的上线由工作台处理用户对具体交付的直接授权（在版本上点「上线此版本」，或向负责人发送「上线 #工作编号 版本短码」）。不要用黑板、模型输出或脚本代替授权，不把构建通过当成已上线。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'

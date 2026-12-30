@@ -1,14 +1,13 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Mail } from '../src/mail.ts'
 import { simulator } from './provider.ts'
-import { serve } from './fixture.ts'
+import { serve, temporaryRoot } from './fixture.ts'
 
 export const goal = '推进工作台验收流程改进：验收只锁定当次交付版本，已验收工作可补充意见、重新打开或继续推进。'
 export const discussion = '为什么验收的工作不能再改状态去继续提出意见或者继续推进？'
-export async function instance(dir = mkdtempSync(join(tmpdir(), 'workbench-'))) {
+export async function instance(dir = temporaryRoot('workbench-')) {
   const lab = await simulator(dir)
   const marker = 'isolated-source-' + crypto.randomUUID()
   writeFileSync(join(lab.project, 'marker.txt'), marker)

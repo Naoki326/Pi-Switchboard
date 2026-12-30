@@ -1,7 +1,7 @@
 import { fork } from 'node:child_process'
 import { simulator } from './provider.ts'
 import { once } from 'node:events'
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { setTimeout } from 'node:timers/promises'
 import type { Run } from '../src/model.ts'
 
@@ -46,7 +46,12 @@ export async function waitRun(app: Awaited<ReturnType<typeof serve>>, id: string
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-')), options?: { unknownTool?: boolean; preload?: URL; beforeReply?: () => Promise<void>; contextWindow?: number }) {
+export function temporaryRoot(prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  return process.platform === 'darwin' ? realpathSync(dir) : dir
+}
+
+export async function launch(dir = temporaryRoot('switchboard-test-'), options?: { unknownTool?: boolean; preload?: URL; beforeReply?: () => Promise<void>; contextWindow?: number }) {
   const lab = await simulator(dir, options?.unknownTool, options?.beforeReply, options?.contextWindow)
   const app = await serve(dir, lab.agentDir, true, false, undefined, options?.preload).catch(async error => {
     await lab.close()

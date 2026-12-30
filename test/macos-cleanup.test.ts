@@ -71,6 +71,25 @@ test('创建中检出缺失树失败，不留临时占用；同一起点可重�
   assert.deepEqual(await readdir(dir), durable)
 })
 
+test('并行初始化失败只回收新库，已有版本可继续读取', mac, async t => {
+  const { dir, project, start, open } = await fixture(t)
+  const histories = join(dir, 'development')
+  const before = await readdir(histories)
+  const previous = process.env.SWITCHBOARD_MAC_BROWSERS
+  try {
+    process.env.SWITCHBOARD_MAC_BROWSERS = join(dir, 'missing-browsers')
+    await Promise.all([undefined, start].map(prior => assert.rejects(
+      openWorkspace(dir, crypto.randomUUID(), project, prior), /沙盒初始化失败.*ENOENT.*missing-browsers/)))
+  } finally {
+    if (previous === undefined) delete process.env.SWITCHBOARD_MAC_BROWSERS
+    else process.env.SWITCHBOARD_MAC_BROWSERS = previous
+  }
+  assert.deepEqual(await readdir(histories), before)
+  const again = await open()
+  assert.equal(await again.read('source'), 'start')
+  assert.deepEqual(await again.snapshot(), start)
+})
+
 test('工作台初始化保存失败时也释放已经打开的副本，不等服务退出', mac, async t => {
   const { launch, prepare, waitRun } = await import('./fixture.ts')
   const { DatabaseSync } = await import('node:sqlite')

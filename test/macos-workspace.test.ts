@@ -31,8 +31,10 @@ async function delegate(t: TestContext, failure?: 'storage' | 'sandbox') {
 }
 
 test('工作台委派：文件工具和命令看到相同的起点及彼此修改，报告保留交付差异', target, async t => {
-  const { run, events, report } = await delegate(t)
+  const { run, events, report, dir } = await delegate(t)
   assert.equal(run.status, 'succeeded', run.error ?? '')
+  const requests = await readFile(join(dir, 'requests.jsonl'), 'utf8')
+  assert.ok(requests.includes('page.sock') && requests.includes('CHROME'), 'Mac 委派应说明本副本页面与浏览器入口')
   assert.ok(run.deliveryCommit)
   assert.deepEqual(events.map(e => e.tool), ['read', 'bash', 'edit', 'bash', 'read'])
   assert.ok(events.every(e => !e.failed), JSON.stringify(events))
