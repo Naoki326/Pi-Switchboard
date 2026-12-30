@@ -194,6 +194,7 @@ test('升级旧代码交付：保留验收时间和版本，不猜测验收人�
   t.after(() => db.close())
   db.exec(`ALTER TABLE board DROP COLUMN acceptanceId;
     DROP TABLE acceptances;
+    ALTER TABLE tasks DROP COLUMN parentTaskId;
     ALTER TABLE tasks DROP COLUMN canceledAt;
     ALTER TABLE tasks DROP COLUMN cycle;
     ALTER TABLE runs DROP COLUMN cycle;
