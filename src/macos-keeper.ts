@@ -67,7 +67,8 @@ export function serveWorkspaces(open: (...args: Open) => Promise<Workspace>) {
 let shared: ReturnType<typeof keeper> | undefined
 function keeper() {
   const child = fork(new URL('./development.ts', import.meta.url), [], {
-    env: { PATH: '/usr/bin:/bin' }, execArgv: [], serialization: 'advanced',
+    env: { PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS },
+    execArgv: [], serialization: 'advanced',
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: true,
   })
   let next = 0
