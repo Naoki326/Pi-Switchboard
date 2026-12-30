@@ -10,7 +10,7 @@
 
 Mac 用户应能在本机运行工作台，并让团队在独立副本里开发、用浏览器验证和交付，不需要另一台 Windows 电脑。macOS 采用[原生执行沙盒和 APFS 克隆](adr/0011-native-macos-workspaces.md)，不依赖 Linux 虚拟机。WSL 只负责 Windows 上的 Linux 启动，不是项目工具的前提。新工具使用副本相对路径、Bash 和 `CHROME`，不依赖宿主浏览器或宿主登录 Shell。
 
-优先在 Apple 芯片的 Mac 上验证：接入原生沙盒，验证同一快照的多个克隆并行修改时互不影响，实测新增磁盘占用。准备对应架构的 Node.js、浏览器及中文字体；用真实项目验证文件读写、断网、截图、版本接续和取消后的清理。没有隔离环境时不可自动改用宿主 Shell。当前 Ubuntu x64 的验证不代表 macOS 或 ARM64 已适配。
+Apple M4、macOS 27.3、APFS 上已验证[同源克隆与隔离](evidence/macos-workspace-72.md)、[卷用量](evidence/macos-apfs-70/README.md)、[停止与异常清理](evidence/macos-cleanup-78.md)。[实机交付演练](evidence/macos-delivery-82.md)用回环模型完成并行开发与复核、离线构建、沙盒内浏览器点击与中文截图、重启后从旧版补充并验收。仅验证专用 arm64 工具链与单进程浏览器，不代表 Intel Mac 或其他系统版本已验证。没有隔离环境时不可自动改用宿主 Shell。
 
 ## 自主协作与持续推进
 

@@ -163,13 +163,15 @@ npm start
 
 **让负责人组织开发。** 转交后点 **请负责人推进**，负责人可以直接完成，也可以自行分工、等待回报并继续。每位成员都能在独立副本中编辑和运行命令。每轮可指定一位成员接续开发，负责人从其成功交回的版本继续。其他人验证同一轮开始时的版本，临时修改不会进入交付。私下咨询和公开复核同样使用各自的副本。
 
-**本机准备。** 项目文件操作需要 Git 和支持用户命名空间的 Linux bubblewrap，命令固定在副本里用 `/bin/bash` 执行。Windows 通过 WSL 2 进入 Ubuntu；Linux 可以直接启动隔离进程。当前准备脚本以 Ubuntu x64 为目标。macOS 原生项目执行尚未接入，不会回退到宿主 Shell。首次安装或本仓库锁文件变化后，用 Git Bash 运行 `bash scripts/prepare-development.sh`。脚本校验 Node.js 和 npm 包，按锁文件安装离线依赖，放在 Ubuntu 的 `/var/lib/pi-switchboard`，无需把宿主的 node_modules、登录信息或服务目录挂给模型。已运行的任务结束后再更新依赖。其他项目需要匹配的工具链。缺少隔离运行环境时，不会改在宿主机执行。
+**Apple 芯片 Mac。** 在 APFS 数据卷使用 Git、原生 Seatbelt 沙盒与同卷克隆。按[实机步骤](docs/evidence/macos-delivery-82.md)准备 arm64 Node、锁文件对应的离线依赖和专用浏览器，以同一环境启动工作台。项目命令默认限时 120 秒，可显式指定。网页验证在一条沙盒命令内用单进程 Headless Shell，经本副本 `page.sock` 访问页面，不开放宿主 TCP。没有隔离条件时不会回退到宿主 Shell。
 
-**浏览器和图片。** 在上述环境准备完毕后，用 Git Bash 运行 `bash scripts/prepare-browser.sh`（WSL Ubuntu 26.04 x64）。它将 Chrome Headless Shell、额外动态库和中文字体安装在工作台运行时下，不安装系统浏览器。副本中使用 `chromium.launch({ executablePath: process.env.CHROME })`，在同一条 Bash 命令内启动页面服务和浏览器，通过回环地址测试；用 `read` 查看截图，要交付的图片需保存在项目未忽略的目录。
+**Windows / Linux 准备。** 项目文件操作需要 Git 和支持用户命名空间的 Linux bubblewrap，命令固定在副本里用 `/bin/bash` 执行。Windows 通过 WSL 2 进入 Ubuntu；Linux 可以直接启动隔离进程。当前准备脚本以 Ubuntu x64 为目标。首次安装或本仓库锁文件变化后，用 Git Bash 运行 `bash scripts/prepare-development.sh`。脚本校验 Node.js 和 npm 包，按锁文件安装离线依赖，放在 Ubuntu 的 `/var/lib/pi-switchboard`，无需把宿主的 node_modules、登录信息或服务目录挂给模型。已运行的任务结束后再更新依赖。其他项目需要匹配的工具链。缺少隔离运行环境时，不会改在宿主机执行。
+
+**WSL 浏览器和图片。** 在上述环境准备完毕后，用 Git Bash 运行 `bash scripts/prepare-browser.sh`（WSL Ubuntu 26.04 x64）。它将 Chrome Headless Shell、额外动态库和中文字体安装在工作台运行时下，不安装系统浏览器。副本中使用 `chromium.launch({ executablePath: process.env.CHROME })`，在同一条 Bash 命令内启动页面服务和浏览器，通过回环地址测试；用 `read` 查看截图，要交付的图片需保存在项目未忽略的目录。
 
 「能力 → 内置工具」可开关 `image_gen`，成员和预设可分别覆盖。Pi 已配置 `openai-codex` 登录时，项目副本内可通过宿主 Pi 图片工具生成或编辑 PNG，使用模型代理设置并消耗订阅额度。仅发送已授权的提示和参考图，参考路径相对于当前副本，不直接接受宿主文件。生成结果写入副本 `generated_images/`，插件还会在 Pi 的个人生成目录保留原图。独立对话及未关联项目的工作不提供这个项目工具。
 
-命令只在断网的 Linux 环境中运行。可以执行 `npm run check`、`npm run build` 和不依赖宿主环境的测试。需要启动 WSL 的集成测试必须在 Windows 主机运行。副本中不能用宿主浏览器、访问正式入口或调用本机模型服务。工作副本隔离不等于能运行不可信代码。它与本机共享计算和磁盘资源，没有为恶意项目提供独立虚拟机或配额。
+项目命令只在断网的隔离副本中运行。可以执行 `npm run check`、`npm run build` 和不依赖宿主环境的测试。需要启动 WSL 的集成测试必须在 Windows 主机运行。副本中不能用宿主浏览器、访问正式入口或调用本机模型服务。工作副本隔离不等于能运行不可信代码。它与本机共享计算和磁盘资源，没有为恶意项目提供独立虚拟机或配额。
 
 使用本机准备好的开发环境，运行 `npm run build` 和 `npm run e2e:development` 可以复现网页验收。该测试使用本地脚本模拟模型决策，实际执行 Pi 工具、构建和测试，不代表真实模型已完成自举。
 

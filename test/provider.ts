@@ -531,6 +531,38 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('交付说明 ' + tag)
   }
 
+  if (history.includes('工作目标：交付项目工作导航')) {
+    const command = (script: string) => invoke('bash', { command: `echo "workspace=$PWD" && ${script}` })
+    const path = 'web/app.tsx'
+    const nav = (name: string) => `['desk', '${name}', BriefcaseBusiness]`
+    const edit = (from: string, to: string) => invoke('edit', { path, edits: [{ oldText: nav(from), newText: nav(to) }] })
+    if (lastTool === 'bash') {
+      const output = text(result?.content)
+      return stop(output.includes('独立工作') && !prompt.includes('补充要求：') ? `${output}\n截图：evidence/preview.png` : output)
+    }
+    if (prompt.includes('补充要求：另版')) {
+      if (!result) return edit('项目工作', '另一版导航')
+      return command('grep 另一版导航 web/app.tsx')
+    }
+    if (prompt.includes('补充要求：补充说明')) {
+      return command('test ! -e obsolete && grep 项目工作 web/app.tsx && test -s evidence/preview.png && echo 点击项目工作查看独立工作与项目 > 说明.md')
+    }
+    if (prompt.includes('本轮分工：')) {
+      const inspect = system.includes('验证副本')
+      if (!result) return edit('工作', inspect ? '复核实验' : '项目工作')
+      return command(inspect ? 'test -f obsolete && grep 复核实验 web/app.tsx' : 'rm obsolete && grep 项目工作 web/app.tsx')
+    }
+    if (prompt.includes('按计划继续：')) {
+      return command('test ! -e obsolete && npm run build && node test/macos-preview.mjs delivery')
+    }
+    if (result) return stop(text(result.content))
+    const [developer, inspector] = consultants(messages)
+    return invoke('dispatch_team', { developerId: developer.id, requests: [
+      { agentId: developer.id, question: '将工作入口改为项目工作，删除 obsolete' },
+      { agentId: inspector.id, question: '独立复核原入口，实验替换文案' },
+    ], nextStep: '从开发者版本构建，点击项目工作并截图' })
+  }
+
   if (history.includes('工作目标：原样交回开发分工')) {
     if (result) return stop(text(result.content))
     if (prompt.includes('本轮分工：')) {

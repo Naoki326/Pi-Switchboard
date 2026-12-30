@@ -9,9 +9,18 @@ import { historyFixture, pixel } from './version-fixture.ts'
 import type { Activity, Task } from '../src/model.ts'
 import { openWorkspace } from '../src/development.ts'
 
-const target = { skip: process.platform !== 'win32' }
+const target = { skip: !['win32', 'darwin'].includes(process.platform) }
 
-test('开发在当前源码的独立副本构建，不继承宿主数据；补充从选定版本开始', { skip: target.skip && process.platform !== 'darwin' }, async t => {
+test('项目命令默认可超过五秒，显式短时限仍生效', { skip: process.platform !== 'darwin' }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'command-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const box = await openWorkspace(dir, crypto.randomUUID(), process.cwd())
+  t.after(box.close)
+  assert.deepEqual(await box.command('sleep 6 && printf ready'), { code: 0, text: 'ready' })
+  await assert.rejects(box.command('sleep 6', undefined, 1), /timeout:1/)
+})
+
+test('开发在当前源码的独立副本构建，不继承宿主数据；补充从选定版本开始', target, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'development-'))
   const path = 'src/model.ts'
   const original = await readFile(path, 'utf8')
@@ -43,7 +52,7 @@ test('开发在当前源码的独立副本构建，不继承宿主数据；补�
   assert.equal((await first.command('test ! -e late')).code, 0)
 })
 
-test('开发保留暂存区和未提交源码，不带入私有文件、正式数据库、服务与环境变量', { skip: target.skip && process.platform !== 'darwin' }, async t => {
+test('开发保留暂存区和未提交源码，不带入私有文件、正式数据库、服务与环境变量', target, async t => {
   const project = await mkdtemp(join(tmpdir(), 'dev-input-'))
   t.after(() => rm(project, { recursive: true, force: true }))
   const dir = join(project, '.switchboard')
@@ -142,7 +151,7 @@ test('默认委派开发，下一轮复核开发者版本，负责人继续修�
   await app.request('/tasks/1/accept', { runId: final.id, revision: final.revision })
 })
 
-test('历史版本接续：直接委派、分工、复核、答复、补充与再次推进均读取对应文件', { skip: target.skip && process.platform !== 'darwin' }, async t => {
+test('历史版本接续：直接委派、分工、复核、答复、补充与再次推进均读取对应文件', target, async t => {
   const root = await mkdtemp(join(tmpdir(), 'history-round-'))
   const app = await launch(join(root, 'board'))
   t.after(app.close)
