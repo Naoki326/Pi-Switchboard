@@ -16,7 +16,10 @@ const settingsSchema = Type.Object({
   instructions: Type.String(), retry: Type.Boolean(), compaction: Type.Boolean(),
 }, { additionalProperties: false })
 export type PiSettings = Static<typeof settingsSchema>
-export type Skill = { name: string; description: string; markdown: string; enabled: boolean }
+export type Skill = {
+  name: string; description: string; markdown: string; enabled: boolean
+  source: '本机 Pi' | '文件' | '工作台'; version: string
+}
 export type Service = { name: string; transport: 'http' | 'stdio'; enabled: boolean; readOnly: string[] }
 type Profile = { settings: PiSettings; skills: Skill[]; disabled: string[]; extensions: InstalledExtension[] }
 export type Capabilities = Profile & { services: Service[]; revision: string; piVersion: string }
@@ -42,7 +45,7 @@ function save(dir: string, file: string, value: unknown) {
   } finally { rmSync(temp, { force: true }) }
 }
 
-function skill(markdown: string, enabled: boolean): Skill {
+function skill(markdown: string, enabled: boolean, source: Skill['source'] = '工作台'): Skill {
   if (typeof markdown !== 'string') throw Error('请提供 SKILL.md 内容')
   const { frontmatter, body } = parseFrontmatter(markdown)
   const { name, description } = frontmatter
@@ -50,14 +53,19 @@ function skill(markdown: string, enabled: boolean): Skill {
     throw Error('SKILL.md 需要在开头的 --- 区块中填写 name 和 description，并提供技能正文')
   }
   if (enabled && frontmatter['disable-model-invocation'] === true) throw Error('此技能声明仅供手动调用，不能自动加载')
-  return { name: name.trim(), description: description.trim(), markdown, enabled }
+  const metadata = frontmatter.metadata
+  const tag = frontmatter.version ?? (metadata && typeof metadata === 'object' && 'version' in metadata ? metadata.version : undefined)
+  const version = typeof tag === 'number' || typeof tag === 'string' && tag.trim()
+    ? '版本 ' + tag : '指纹 ' + createHash('sha256').update(markdown).digest('hex').slice(0, 12)
+  return { name: name.trim(), description: description.trim(), markdown, enabled, version,
+    source: source === '本机 Pi' || source === '文件' ? source : '工作台' }
 }
 
 function preferences(dir: string): Profile {
   const data = read(dir, profile)
   const settings = data.settings ?? defaults
   if (!Value.Check(settingsSchema, settings)) throw Error('请检查 Pi 运行设置')
-  const skills: Skill[] = (data.skills ?? []).map(({ markdown, enabled }: Skill) => skill(markdown, enabled))
+  const skills: Skill[] = (data.skills ?? []).map(({ markdown, enabled, source }: Skill) => skill(markdown, enabled, source))
   const disabled = data.disabled ?? []
   if (!Array.isArray(disabled) || disabled.some(name => !switches.includes(name))) throw Error('请检查内置工具配置')
   return { settings, skills, disabled, extensions: data.extensions ?? [] }
@@ -173,7 +181,7 @@ export function mountCapabilities(app: Express, dir: string) {
         if (action !== 'add' && !previous) throw Error('找不到该技能')
         if (action === 'remove') skills.delete(name)
         else {
-          const next = skill(markdown ?? previous?.markdown, enabled)
+          const next = skill(markdown ?? previous?.markdown, enabled, req.body.source ?? previous?.source)
           if (action === 'edit') skills.delete(name)
           if (skills.has(next.name)) throw Error('已有同名技能')
           skills.set(next.name, next)

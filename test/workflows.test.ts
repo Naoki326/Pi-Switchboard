@@ -1,0 +1,128 @@
+import test from 'node:test'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { setTimeout } from 'node:timers/promises'
+import { launch, prepare, calls } from './fixture.ts'
+
+const config = {
+  name: '发布核查', enabled: true, goal: '核对变更',
+  steps: [
+    { id: 'branch', kind: 'branch', field: 'build.result', equals: 'error', yes: '', no: 'end' },
+    { id: 'gate', kind: 'confirm', text: '确认核查范围' },
+    { id: 'first', kind: 'agent', agentId: 1, text: '整理' },
+    { id: 'check', kind: 'branch', field: '', equals: '已整理', yes: '', no: 'end' },
+    { id: 'second', kind: 'agent', agentId: 2, text: '复查' },
+  ],
+}
+const input = { build: { result: 'error' } }
+type App = Awaited<ReturnType<typeof launch>>
+async function until(app: App, id: number, status: string) {
+  const limit = Date.now() + 20000
+  let item
+  do {
+    item = (await app.request('/workflows')).instances.find((i: { taskId:number }) => i.taskId === id)
+    if (item?.status === status) return item
+    await setTimeout(70)
+  } while (Date.now() < limit)
+  throw Error(JSON.stringify(item))
+}
+
+test('工作流快照贯穿重启，手动启动去重，两条分支、人工确认、两人接续与停用', async t => {
+  const first = await launch()
+  t.after(first.close)
+  const { projectId } = await prepare(first)
+  await first.request('/agents', { name: '青禾', role: '核对', provider: 'lab', model: 'review' })
+  await assert.rejects(first.request('/workflows', { ...config, steps: [...config.steps, { id: 'loop', kind: 'confirm', text: '重复', next: 'gate' }] }), /后续/)
+  const definition = await first.request('/workflows', config)
+  const path = `/workflows/${definition.id}/start`
+  const start = { requestId: 'A', input, revision: definition.revision, projectId: null }
+  const { taskId } = await first.request(path, start)
+  assert.equal((await first.request(path, start)).taskId, taskId)
+  const other = await first.request(path, { ...start, requestId: 'B', input: {} })
+  await until(first, other.taskId, 'completed')
+  const pending = await until(first, taskId, 'approval')
+  await first.request('/tasks/' + taskId + '/project', { projectId })
+  assert.deepEqual(calls(first.dir), [])
+  const changed = await first.request('/workflows/' + definition.id, { ...definition, name: '已修订', enabled: false, steps: [config.steps[1]] })
+  await assert.rejects(first.request(path, { ...start, requestId: 'C', revision: changed.revision }), /停用/)
+  await first.close()
+  const app = await launch(first.dir)
+  t.after(app.close)
+  const decision = { action: 'approve', revision: pending.revision }
+  const approve = () => app.request(`/workflows/tasks/${taskId}`, decision)
+  await approve()
+  await assert.rejects(approve(), /刷新/)
+  const done = await until(app, taskId, 'completed')
+  assert.equal(done.definition.name, '发布核查')
+  const task = (await app.request('/tasks')).find((t: {id: number}) => t.id === taskId)
+  assert.deepEqual(task.runs.map((r: {executor:string}) => r.executor), ['青禾', '北辰'])
+  assert.match(task.runs[0].output, /复查成功/)
+  assert.equal(task.acceptedAt, null)
+  assert.ok(task.runs.every((r: { cwd: string | null }) => r.cwd === null))
+  assert.equal(calls(app.dir).length, 2)
+})
+
+test('事件只启动一次工作流，拒绝不唤醒，停用后保留事件工作且不派发', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const flow = await app.request('/workflows', { ...config, steps: config.steps.slice(0, 2) })
+  const { key, id } = await app.request('/events', { name: 'CI', goal: '处理 CI', enabled: true, projectId: null,
+    workflowId: flow.id, trigger: { kind: 'webhook', field: '', equals: '' } })
+  const send = async (delivery: string) => (await fetch(`${app.url}/api/hooks/${id}`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Switchboard-Key': key, 'Idempotency-Key': delivery }, body: JSON.stringify(input) })).json()
+  const { taskId } = await send('one')
+  assert.equal((await send('one')).taskId, taskId)
+  const gate = await until(app, taskId, 'approval')
+  await app.request(`/workflows/tasks/${taskId}`, { revision: gate.revision, action: 'reject' })
+  await until(app, taskId, 'stopped')
+  await app.request(`/workflows/${flow.id}`, { ...flow, enabled: false })
+  assert.equal((await send('two')).status, 'paused')
+  assert.equal((await app.request('/workflows')).instances.length, 1)
+  assert.equal((await app.request('/tasks')).length, 2)
+  assert.deepEqual(calls(app.dir), [])
+})
+
+test('成员失败停在当前步骤，修复后手动重试，不重复之前的交付；临时提问按黑板答复继续', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const agent = { name: '青禾', role: '核对', provider: 'lab', model: 'review' }
+  await app.request('/agents', agent)
+  const flow = await app.request('/workflows', { ...config, steps: [config.steps[2], config.steps[4], { ...config.steps[2], id: 'ask', text: '先提问' }] })
+  await app.request('/agents/2', { ...agent, model: 'missing' })
+  const { taskId } = await app.request(`/workflows/${flow.id}/start`, { requestId: 'test', revision: flow.revision, input: {}, projectId: null })
+  const failed = await until(app, taskId, 'failed')
+  assert.equal(failed.cursor, 1)
+  await app.request('/agents/2', agent)
+  await app.request(`/workflows/tasks/${taskId}`, { revision: failed.revision, action: 'retry' })
+  await until(app, taskId, 'question')
+  const [task] = await app.request('/tasks')
+  assert.equal(task.runs.filter((r: {output: string}) => r.output === '已整理').length, 1)
+  const entry = task.board.find((b: {kind:string}) => b.kind === 'question')
+  await app.request(`/board/${entry.id}/answer`, { text: '已核实', resume: true })
+  await until(app, taskId, 'completed')
+  assert.match((await app.request('/tasks'))[0].runs[0].output, /已处理答复/)
+})
+
+test('单次定时事件自动启动两位成员，工作流接续项目版本而不修改原目录', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId } = await prepare(app)
+  await app.request('/agents', { name: '青禾', role: '复查文件', provider: 'lab', model: 'review' })
+  const flow = await app.request('/workflows', { ...config, steps: [
+    { id: 'write', kind: 'agent', agentId: 1, text: '写入验证文件' },
+    { id: 'read', kind: 'agent', agentId: 2, text: '读取验证文件' },
+  ] })
+  await app.request('/events', { name: '定时核查', goal: '检查项目文件', projectId, enabled: true, workflowId: flow.id,
+    trigger: { kind: 'timer', start: new Date().toISOString(), every: null } })
+  const result = await until(app, 1, 'completed')
+  assert.equal(result.origin, '事件 · 定时核查')
+  const [task] = await app.request('/tasks')
+  assert.equal(task.runs.length, 2)
+  assert.match(task.runs[0].output, /pi-workflow-proof/)
+  assert.ok(task.runs[0].revision)
+  assert.equal(task.runs[0].revision, task.runs[1].revision)
+  assert.equal(existsSync(join(app.project, 'verification.txt')), false)
+  assert.equal((await app.request('/events')).history[0].taskId, task.id)
+})

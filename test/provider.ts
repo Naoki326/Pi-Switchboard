@@ -68,6 +68,23 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt.includes('工作流步骤：')) {
+    if (prompt.includes('工作流步骤：写入验证文件')) {
+      if (!result) return invoke('write', { path: 'verification.txt', content: 'pi-workflow-proof' })
+      return stop('已写入验证文件')
+    }
+    if (prompt.includes('工作流步骤：读取验证文件')) {
+      if (!result) return invoke('read', { path: 'verification.txt' })
+      return stop(text(result.content))
+    }
+    if (prompt.includes('工作流步骤：整理')) return stop('已整理')
+    if (prompt.includes('工作流步骤：复查')) return stop(prompt.includes('上一位成员的交付：已整理') ? '复查成功' : '缺少上次交付')
+    if (prompt.includes('工作流步骤：先提问')) {
+      if (prompt.includes('本次继续依据：')) return stop('已处理答复')
+      if (!result) return invoke('ask_human', { question: '请确认输入' })
+      return stop('等待答复')
+    }
+  }
   if (prompt.includes('检查脚本工具')) {
     if (result) return stop(text(result.content))
     if (!available.has('codemode')) return stop('没有脚本工具')

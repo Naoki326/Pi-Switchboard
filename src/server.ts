@@ -7,6 +7,8 @@ import type { Agent, Revision, Run } from './model.ts'
 import { post, type Collaboration } from './coordination.ts'
 import { taskTeam } from './team.ts'
 import { decide, pendingApprovals } from './mcp.ts'
+import { mountWorkflows } from './workflows.ts'
+import { mountEvents } from './events.ts'
 import { mountCapabilities } from './capabilities.ts'
 import { mountMail } from './mail.ts'
 import { mountBoard, sharedContext } from './board.ts'
@@ -261,7 +263,8 @@ app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
 })
 
 function listTasks(summary: boolean) {
-  const tasks = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all()
+  const tasks = db.prepare(`SELECT t.*,json_extract(w.state,'$.status') AS workflowStatus FROM tasks t
+    LEFT JOIN workflow_tasks w ON w.taskId=t.id ORDER BY t.id DESC`).all()
   const fields = summary
     ? 'id, taskId, access, revision, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
@@ -294,18 +297,29 @@ app.get('/api/desk', (_, res) => {
     agents: db.prepare('SELECT * FROM agents ORDER BY id').all(),
   })
 })
-app.post('/api/tasks', (req, res) => {
-  const goal = req.body?.goal
-  if (typeof goal !== 'string' || !goal.trim()) return res.status(400).send('请填写工作目标')
-  const { projectId = null, agentId = null, context = '', criteria = '', priority = '普通' } = req.body
-  if (typeof context !== 'string' || typeof criteria !== 'string' || !['普通','高','低'].includes(priority)) {
-    return res.status(400).send('请检查任务信息')
-  }
+function createTask(input: { goal: string; projectId?: number | null; agentId?: number | null; context?: string; criteria?: string; priority?: string }, creator: string) {
+  const goal = input?.goal
+  if (typeof goal !== 'string' || !goal.trim()) throw Error('请填写工作目标')
+  const { projectId = null, agentId = null, context = '', criteria = '', priority = '普通' } = input
+  if (typeof context !== 'string' || typeof criteria !== 'string' || !['普通','高','低'].includes(priority)) throw Error('请检查任务信息')
   const record = db.prepare(`INSERT INTO tasks(goal,creator,owner,createdAt,projectId,agentId,context,criteria,priority)
-    VALUES (?, '我', '我', ?, ?, ?, ?, ?, ?)`)
-    .run(goal.trim(), new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority)
-  res.status(201).json({ id: record.lastInsertRowid })
-})
+    VALUES (?, ?, '我', ?, ?, ?, ?, ?, ?)`)
+    .run(goal.trim(), creator, new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority)
+  return Number(record.lastInsertRowid)
+}
+app.post('/api/tasks', (req, res) => res.status(201).json({ id: createTask(req.body, '我') }))
+const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId, text, previous, scope) => {
+  const consultants = db.prepare('SELECT id FROM agents WHERE id<>? ORDER BY id').all(agentId).map(row => teams.member(Number(row.id)))
+  const job = schedule({ task: openTask(taskId), agent: teams.member(agentId), consultants, collaborate: true,
+    scope, question: null, requestId: crypto.randomUUID(), source: previous })
+  if (previous) {
+    const last = db.prepare('SELECT output FROM runs WHERE id=?').get(previous)!
+    job.prompt += '\n上一位成员的交付：' + last.output
+  }
+  job.prompt += '\n工作流步骤：' + text
+  return { id: job.id, start: () => { void execute(job) } }
+}, id => active.get(id)?.abort())
+mountEvents(app, db, transaction, createTask, flows)
 app.post('/api/tasks/:id/team', (req, res) => {
   const id = Number(req.params.id)
   openTask(id)
@@ -361,12 +375,16 @@ app.post('/api/tasks/:id/accept', (req, res) => {
     if (task.acceptedRunId === runId && db.prepare('SELECT revision FROM runs WHERE id=?').get(runId)?.revision === (req.body?.revision ?? null)) return res.json(task)
     return res.status(409).send('该任务已验收，不能更换成果')
   }
-  const record = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
+  const record = transaction(() => {
+    const accepted = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
     WHERE id=? AND EXISTS (SELECT 1 FROM deliveries WHERE taskId=tasks.id AND id=? AND rejectedAt IS NULL AND revision IS ?)
       AND NOT EXISTS (SELECT 1 FROM board WHERE taskId=tasks.id AND kind='question' AND answer IS NULL)
       AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=tasks.id)
       AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND status='running')
     RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, req.params.id, runId ?? null, req.body?.revision ?? null)
+    if (accepted) flows.accepted(Number(req.params.id))
+    return accepted
+  })
   if (!record) return res.status(400).send('请选择本任务成功交付的成果')
   res.json(record)
 })
@@ -586,7 +604,9 @@ app.post('/api/board/:id/answer', (req, res) => {
         .run(answer, new Date().toISOString(), entry.id)
     }
     if (!resume) return
-    return schedule({ ...continueAs(entry), replyTo: Number(entry.id) })
+    const resumed = schedule({ ...continueAs(entry), replyTo: Number(entry.id) })
+    flows.resume(Number(entry.taskId), String(entry.runId), resumed)
+    return resumed
   })
   if (job) void execute(job)
   res.json({ id: job?.id ?? null })

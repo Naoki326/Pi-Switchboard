@@ -1,0 +1,26 @@
+.automation .cap-item { align-items: flex-start; }
+.automation .cap-item > :last-child { flex: none; align-self: center; }
+.automation summary { cursor: pointer; color: var(--blue); margin: 6px 0; }
+.automation .cap-item a { color: var(--blue); }
+.automation details button { margin-top: 8px; }
+.cap-results label input { width: 100%; }
+.cap-nav { row-gap: 0; }
+.flow-step { padding: 14px; border-radius: 12px; background: var(--soft); display: grid; gap: 10px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.flow-step .cap-fields { margin: 0; }
+.flow-step .cap-controls strong { margin-right: auto; }
+.flow-add, .flow-instance header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.flow-add button, .flow-step .cap-controls button { padding: 7px; font-size: 13px; }
+.flow-order { padding-left: 22px; font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
+.flow-instance { padding: 16px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; font-size: 14px; }
+.flow-instance[data-focus=true] { border-top: 2px solid var(--accent); }
+.flow-instance header { justify-content: space-between; }
+.flow-instance a { color: var(--blue); }
+.flow-instance strong { display: block; margin-top: 8px; }
+.flow-instance > p { margin-top: 4px; }
+.flow-instance:last-child { padding-bottom: 0; }
+.automation .cap-item > .cap-controls { flex: 0 1 auto; }
+.automation .cap-item > div:first-child { flex: 1 1 200px; }
+@media (max-width: 600px) {
+  .cap-nav { justify-content: flex-start; gap: 0 16px; }
+  .automation .cap-item { flex-wrap: wrap; }
+}

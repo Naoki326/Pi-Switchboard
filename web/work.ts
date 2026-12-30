@@ -75,6 +75,9 @@ export function summarize(task: Task) {
       letter ? `${letter.fromName} 正在等 ${letter.toName} 回信` : `${last.executor} · ${last.lastActivity || '正在调查'}`,
     )
   }
+  if (task.workflowStatus === 'approval') return state('待答复', '工作流等待人工确认')
+  if (task.workflowStatus === 'failed') return state('需跟进', '工作流执行失败，可查看原因并重试')
+  if (task.workflowStatus === 'ready') return state('进行中', '工作流正在推进')
   if (last?.rejectedAt) return state('需跟进', '交付已退回，可以要求补充')
   if (last && deliveries(task).includes(last))
     return state('待复核', `${last.executor} 提交了${attempt(task, last.id)}成果`)

@@ -24,7 +24,7 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   mkdirSync(join(pi, 'extensions'))
   writeFileSync(file, code)
   mkdirSync(join(pi, 'skills', 'verify'), { recursive: true })
-  const markdown = '---\nname: verify\ndescription: 查验\n---\n按步骤查验'
+  const markdown = '---\nname: verify\ndescription: 查验\nmetadata:\n  version: 1.2.0\n---\n按步骤查验'
   writeFileSync(join(pi, 'skills', 'verify', 'SKILL.md'), markdown)
   let view = await request(path)
   assert.deepEqual(view.extensions, [])
@@ -43,7 +43,8 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   const discover = () => request(path + '/discover', { section, name: ext.name, revision: view.revision })
   await assert.rejects(discover(), /启用/)
   await save({ action: 'edit', name: ext.name, enabled: true })
-  await save({ section: 'skills', action: 'add', enabled: true, markdown })
+  await save({ section: 'skills', action: 'add', enabled: true, markdown, source: '本机 Pi' })
+  assert.equal(view.skills[0].version, '版本 1.2.0')
   assert.ok(!existsSync(marker))
   writeFileSync(file, 'throw Error("不得自动加载个人版本")')
   assert.deepEqual((await discover()).tools.map((t: {name: string}) => t.name), ['demo'])

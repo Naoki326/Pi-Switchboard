@@ -35,6 +35,7 @@ function brief(tasks: Task[]) {
   const review: Execution[] = []
   const running: Execution[] = []
   const followUp: Execution[] = []
+  const workflows: Task[] = []
   const unassigned: Task[] = []
   const ready: Task[] = []
   const independent: Task[] = []
@@ -49,7 +50,10 @@ function brief(tasks: Task[]) {
     const pending = waiting(task)
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
     let needsAction = pending.length > 0
-    if (!run || (run.status === 'succeeded' && !run.agentId)) {
+    if (task.workflowStatus === 'approval' || task.workflowStatus === 'failed') {
+      workflows.push(task)
+      needsAction = true
+    } else if (!run || (run.status === 'succeeded' && !run.agentId)) {
       if (task.ownerAgentId) ready.push(task)
       else if (task.projectId === null) independent.push(task)
       else unassigned.push(task)
@@ -64,7 +68,7 @@ function brief(tasks: Task[]) {
     }
     if (needsAction) count++
   }
-  return { questions, review, running, followUp, unassigned, independent, ready, count }
+  return { questions, workflows, review, running, followUp, unassigned, independent, ready, count }
 }
 
 export function attentionCount(tasks: Task[]): number {
@@ -143,12 +147,13 @@ function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'
 }
 
 export function Today({ desk, refresh, letters, openChat, create }: Props) {
-  const { questions, review, running, followUp, unassigned, independent, ready, count } = brief(desk.tasks)
+  const { questions, workflows, review, running, followUp, unassigned, independent, ready, count } = brief(desk.tasks)
   questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
   review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
   const empty = !count && !running.length && !unassigned.length && !independent.length && !ready.length
   const pending = questions.filter(({ entry }) => !entry.answer).length
   const shortcuts = [
+    ['workflows', '工作流', workflows.length],
     ['decisions', '待答复', pending],
     ['resume', '可继续', questions.length - pending],
     ['reviews', '待复核', review.length],
@@ -201,6 +206,12 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
         </div>
       )}
 
+      {workflows.map((task, i) => <section className="today-decision" key={task.id} id={i === 0 ? 'workflows' : undefined} tabIndex={-1}>
+        <div className="today-about"><strong>{task.workflowStatus === 'approval' ? '工作流待确认' : '工作流失败'}</strong>
+          <a href={'#capabilities/workflows/' + task.id}>{task.goal} <ArrowUpRight/></a>
+          <ProjectName task={task} desk={desk}/>
+        </div>
+      </section>)}
       {questions.map(({ task, entry, live }, index) => (
         <section
           className="today-decision"

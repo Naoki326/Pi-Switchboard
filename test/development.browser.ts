@@ -169,6 +169,7 @@ test('能力页：默认模型、运行指令和技能保存后生效，手机�
   await page.getByText('按照验收条件复核', { exact: true }).waitFor()
   await page.getByRole('switch', { name: 'verify' }).click()
   await page.getByText('verify 已停用').waitFor()
+  await page.getByText(/本机 Pi · 指纹/).waitFor()
   await page.setViewportSize({ width: 320, height: 690 })
   const extension = join(app.dir, 'extensions')
   mkdirSync(extension)

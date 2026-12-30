@@ -144,6 +144,9 @@ export function Board({
               </span>
             </div>
             <h1>{task.goal}</h1>
+            {task.workflowStatus && <a href={'#capabilities/workflows/' + task.id}>
+              {task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试' : '查看工作流进度'}
+            </a>}
             {task.context && <p>{task.context}</p>}
             <div className="line owner">
               <span>

@@ -56,6 +56,7 @@ export interface TeamChange {
 }
 
 export interface Task {
+  workflowStatus?: string | null
   ownerAgentId: number | null
   participantIds: number[]
   teamChanges: TeamChange[]

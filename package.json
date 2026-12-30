@@ -12,7 +12,8 @@
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "e2e": "node --test test/browser.ts",
-    "e2e:development": "node --test test/development.browser.ts"
+    "e2e:development": "node --test test/development.browser.ts",
+    "e2e:automation": "node --test test/automation.browser.ts"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.11.0",

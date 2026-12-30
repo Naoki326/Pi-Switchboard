@@ -1,21 +1,22 @@
 import { useEffect, useState } from 'react'
-import { BookOpen, Check, Cpu, FileText, Plug, Plus, Puzzle, SlidersHorizontal, Trash2, Wrench } from 'lucide-react'
+import { BookOpen, Check, Cpu, FileText, Plug, Plus, Puzzle, Radio, SlidersHorizontal, Trash2, Workflow, Wrench } from 'lucide-react'
 import type { Capabilities, PiSettings, Skill, Service } from '../src/capabilities.ts'
-import type { Model } from '../src/model.ts'
+import { Workflows } from './workflows.tsx'
+import { Events } from './events.tsx'
+import type { Desk, Model } from '../src/model.ts'
 import { api, Modal } from './forms.tsx'
 import { Builtins, Discover, Extensions, LocalSkills, Toggle } from './discovery.tsx'
 import './capabilities.css'
 
 const tabs = [['settings', '模型与运行', SlidersHorizontal], ['tools', '内置工具', Wrench],
-  ['skills', '技能', BookOpen], ['mcp', 'MCP 服务', Plug], ['extensions', '扩展', Puzzle]] as const
-type Section = typeof tabs[number][0]
+  ['skills', '技能', BookOpen], ['mcp', 'MCP 服务', Plug], ['extensions', '扩展', Puzzle], ['events', '事件', Radio], ['workflows', '工作流', Workflow]] as const
 type Editor = { section: 'skills' | 'mcp'; item?: Skill | Service; remove?: boolean }
 const thinking = { auto: 'Pi 默认', off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' }
 const modelId = ({ provider, model }: Model) => JSON.stringify({ provider, model })
 
-export function CapabilitiesPage() {
+export function CapabilitiesPage({ desk, tab, focus }: { desk: Desk; tab?: string; focus?: string }) {
   const [data, setData] = useState<Capabilities>()
-  const [section, select] = useState<Section>('settings')
+  const section = tabs.find(([name]) => name === tab)?.[0] ?? 'settings'
   const [editor, edit] = useState<Editor>()
   const [message, notify] = useState('')
   const [error, fail] = useState('')
@@ -42,10 +43,10 @@ export function CapabilitiesPage() {
   const items = skills ? data.skills : data.services
   const title = skills ? '技能' : 'MCP 服务'
   return <section className="capabilities">
-    <header><h1>能力</h1><p>管理所有成员共用的 Pi 配置。更改从新会话开始生效。</p></header>
+    <header><h1>能力</h1><p>管理成员共用的 Pi 配置和自动化。会话设置从新会话开始生效。</p></header>
     <div className="cap-nav" role="group" aria-label="能力类别">
       {tabs.map(([key, label, Icon]) => <button key={key} aria-pressed={key === section} disabled={busy}
-        onClick={() => { select(key); open() }}><Icon/>{label}</button>)}
+        onClick={() => { location.hash = 'capabilities/' + key; open() }}><Icon/>{label}</button>)}
     </div>
     {!editor && error && <div role="alert">{error}</div>}
     {message && <div className="cap-saved" role="status"><Check/>{message}</div>}
@@ -53,6 +54,8 @@ export function CapabilitiesPage() {
       <Runtime settings={data.settings} busy={busy} changed={() => notify('')}
         save={settings => save({ section: 'settings', settings }, '运行设置已保存')} />
     </div>
+    {section === 'workflows' && <Workflows desk={desk} focus={focus}/>}
+    {section === 'events' && <Events desk={desk}/>}
     {section === 'tools' && <Builtins data={data} busy={busy} save={save}/>}
     {section === 'extensions' && <Extensions data={data} busy={busy} save={save}/>}
     {(section === 'skills' || section === 'mcp') && <section className="panel cap-list">
@@ -65,7 +68,8 @@ export function CapabilitiesPage() {
         <span>{skills ? '把常用的工作方法整理成技能，供团队复用。' : '可接入 HTTP 或本地 stdio 服务。'}</span></div>}
       {items.map(item => <div className="cap-item" key={item.name}>
         <div><h3>{item.name}</h3><p>{'description' in item ? item.description :
-          `${item.transport === 'http' ? 'HTTP' : '本地 stdio'} · ${item.readOnly.length ? '只读免确认：' + item.readOnly.join('、') : '逐次确认'}`}</p></div>
+          `${item.transport === 'http' ? 'HTTP' : '本地 stdio'} · ${item.readOnly.length ? '只读免确认：' + item.readOnly.join('、') : '逐次确认'}`}</p>
+          {'markdown' in item && <small>{item.source} · {item.version}</small>}</div>
         <div className="cap-controls">
           <Toggle label={item.name} checked={item.enabled} busy={busy} update={enabled =>
             save({ section, name: item.name, action: 'edit', enabled }, `${item.name} 已${enabled ? '启用' : '停用'}`)} />
@@ -128,6 +132,7 @@ function CapabilityEditor({ editor, busy, close, save, error, fail }: {
   const skills = section === 'skills'
   const title = skills ? '技能' : ' MCP 服务'
   const [markdown, setMarkdown] = useState(item && 'markdown' in item ? item.markdown : '')
+  const [source, from] = useState<Skill['source']>(item && 'source' in item ? item.source : '工作台')
   const [enabled, enable] = useState(item?.enabled ?? true)
   const [replace, replacing] = useState(!item)
   const [transport, choose] = useState(item && 'transport' in item ? item.transport : 'http')
@@ -135,7 +140,7 @@ function CapabilityEditor({ editor, busy, close, save, error, fail }: {
     const name = item?.name ?? String(form.get('name') ?? '').trim()
     if (remove) return save({ section, name, action: 'remove' }, `已移除 ${name}`)
     const base = { section, name, action: item ? 'edit' : 'add', enabled: form.has('enabled') }
-    if (skills) return save({ ...base, markdown }, '技能已保存')
+    if (skills) return save({ ...base, markdown, source }, '技能已保存')
     const readOnly = String(form.get('readOnly')).split(/[,，\n]/).map(s => s.trim()).filter(Boolean)
     let connection
     if (replace) {
@@ -155,12 +160,12 @@ function CapabilityEditor({ editor, busy, close, save, error, fail }: {
       <fieldset disabled={busy}>
         {remove ? <p>确定移除「{item!.name}」？工作台将删除这项配置，不影响已经启动的会话。</p> : <>
           {skills ? <>
-            <LocalSkills fail={fail} select={(value, active) => { setMarkdown(value); enable(active) }}/>
+            <LocalSkills fail={fail} select={(value, active) => { setMarkdown(value); from('本机 Pi'); enable(active) }}/>
             <label>导入 SKILL.md<input type="file" accept=".md" onChange={async e => {
               const file = e.target.files?.[0]
-              if (file) try { setMarkdown(await file.text()); fail('') } catch { fail('无法读取文件') }
+              if (file) try { setMarkdown(await file.text()); from('文件'); fail('') } catch { fail('无法读取文件') }
             }}/></label>
-            <label>技能内容<textarea aria-label="技能内容" required rows={10} value={markdown} onChange={e => setMarkdown(e.target.value)}
+            <label>技能内容<textarea aria-label="技能内容" required rows={10} value={markdown} onChange={e => { setMarkdown(e.target.value); from('工作台') }}
               placeholder={'---\nname: 技能名称\ndescription: 何时使用\n---\n填写 Markdown 正文'}/></label>
             <small>仅保存文本，不会导入关联目录或脚本。技能正文会发送给调用它的模型。</small>
           </> : <>

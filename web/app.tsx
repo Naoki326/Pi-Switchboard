@@ -228,7 +228,7 @@ function App() {
           {active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask} />
           ) : active === 'capabilities' ? (
-            practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : <CapabilitiesPage />
+            practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : <CapabilitiesPage desk={desk} tab={key} focus={sub} />
           ) : active === 'agents' ? (
             <Team desk={desk} edit={edit} id={id} openChat={openChat} />
           ) : index && !selected ? (

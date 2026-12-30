@@ -137,7 +137,7 @@ export function Extensions({ data, busy, save }: Props) {
 }
 
 export function LocalSkills({ select, fail }: { select: (text: string, enabled: boolean) => void; fail: (message: string) => void }) {
-  const [skills, list] = useState<Omit<Skill, 'markdown'>[]>()
+  const [skills, list] = useState<Pick<Skill, 'name' | 'description' | 'enabled'>[]>()
   const [busy, loading] = useState(false)
   async function scan(index?: number) {
     loading(true)
