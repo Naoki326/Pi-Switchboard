@@ -25,6 +25,8 @@ if (name === 'inquiry') {
   edit('last','LAST'); write('b','two')
 } else if (name === 'dependent') {
   write('a', read('a','utf8') + ' then two')
+} else if (name === 'directory') {
+  unlinkSync('online'); mkdirSync('online'); write('online/page','child')
 } else if (name === 'left') {
   edit('first','LEFT'); unlinkSync('online'); write('image.bin',Buffer.from([0,1]))
 } else if (name === 'right') {
@@ -128,6 +130,39 @@ test('乙从甲接续，即使先采用乙也必须核实前置文件，再从�
   assert.deepEqual(merged.inputs.map((i: { runId: string }) => i.runId), [a.id, b.id])
 })
 
+test('步骤接续覆盖建档起点时也必须显式采用前置交付，不能把乙的基准当共同起点', async t => {
+  const { app, root, child, agentId, adopt, combine, show } = await lab(t)
+  const a = await child('a')
+  const other = await child('b')
+  const { id: target } = await app.request(root + '/children', { goal: '组合实验 dependent', startFrom: start(other) })
+  await app.request(root + '/dependencies', { requestId: 'step', agentId, target, step: '接续', action: '从甲修改',
+    inputs: [{ source: a.taskId, kind: 'version', runId: a.id }] })
+  const tasks: Task[] = await app.request('/tasks')
+  const next = tasks.find(t => t.id === target)!.runs[0]
+  const b = await waitRun(app, next.id, r => r.status === 'succeeded', 45000)
+  await adopt(b)
+  assert.match((await combine()).problem, new RegExp('前置.*' + a.id))
+  await adopt(a)
+  const joint = await combine()
+  assert.equal(joint.base, (await app.request(`/runs/${a.id}/report`)).changes.base)
+  assert.equal(show(joint, 'a'), 'one then two')
+})
+
+test('从父任务实际交回的候选再开发，仍按候选原始采用范围验证前置，不把父交付当另一份补丁', async t => {
+  const { app, root, child, agentId, adopt, combine, show } = await lab(t)
+  const a = await child('a')
+  await adopt(a, ['a'])
+  const first = await combine('test -f a')
+  const job = await app.request(root + '/runs', { agentId, requestId: 'first', candidateId: first.id })
+  const parent = await waitRun(app, job.id, r => r.status === 'succeeded', 45000)
+  const b = await child('dependent', start(parent))
+  await adopt(b)
+  const joint = await combine()
+  assert.equal(joint.base, first.base, joint.problem)
+  assert.equal(show(joint, 'a'), 'one then two')
+  assert.deepEqual(joint.files, ['a'])
+})
+
 test('重启后从部分采用的指定候选接续，保留依赖，但不夹带未选文件或漂移到新选择', async t => {
   const { app, root, child, adopt, combine, show, agentId } = await lab(t)
   const a = await child('a')
@@ -153,6 +188,17 @@ test('重启后从部分采用的指定候选接续，保留依赖，但不夹�
   const result = await request(root + '/candidates', {})
   assert.deepEqual(result.files, ['a'])
   assert.equal(show(result, 'a'), 'one then two')
+})
+
+test('部分采用文件变目录的子路径时，不得隐式删除未选的原文件', async t => {
+  const { child, adopt, combine, show } = await lab(t)
+  const source = await child('directory')
+  await adopt(source, ['online/page'])
+  const partial = await combine()
+  assert.equal(partial.tree, undefined)
+  assert.match(partial.problem, /online/)
+  await adopt(source)
+  assert.equal(show(await combine(), 'online/page'), 'child')
 })
 
 test('文本、删除和二进制冲突留下可定位的记录，不覆盖原交付或候选；修正后重新组合', async t => {
@@ -255,6 +301,18 @@ test('负责人在同一次父任务推进中按真实联调失败安排修正�
   assert.deepEqual(report.changes.files, ['docs/rules.md','feedback.cjs','inquiry.cjs'])
   const follow = await app.request(root + '/children', { goal: '继续复验', startFrom: start(run) })
   assert.ok(follow.id)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 360, height: 760 } })
+  page.setDefaultTimeout(8000)
+  await page.goto(`${app.url}/#desk/${id}/${run.id}`)
+  const basis = page.getByRole('region', { name: '本次交付依据' })
+  assert.match(await basis.innerText(), /联调通过[\s\S]*追问派发修改 0[\s\S]*正式意见回应 1/)
+  await page.getByRole('button', { name: '验收任务', exact: true }).click()
+  await page.getByRole('button', { name: '确认验收', exact: true }).click()
+  await page.getByRole('button', { name: '重新打开', exact: true }).waitFor()
+  const accepted: Task[] = await app.request('/tasks')
+  assert.deepEqual(accepted.flatMap(t => t.acceptances.map(a => a.revision)), [passed.tree])
 })
 
 test('本人从工作台指定旧候选交回，由父任务真实执行交付；只验收所选版，可再从其起点建子任务', async t => {
@@ -271,6 +329,10 @@ test('本人从工作台指定旧候选交回，由父任务真实执行交付�
   page.setDefaultTimeout(6000)
   await page.goto(`${app.url}/#desk/${id}`)
   const panel = page.getByRole('region', { name: '整体候选' })
+  assert.equal(await panel.getByLabel('集成记录').inputValue(), second.id)
+  const latest = await combine('test -f common')
+  await panel.locator(`option[value="${latest.id}"]`).waitFor({ state: 'attached' })
+  assert.equal(await panel.getByLabel('集成记录').inputValue(), second.id)
   await panel.getByLabel('集成记录').selectOption(first.id)
   await panel.getByLabel('交付人').selectOption(String(agentId))
   const button = (name: string) => page.getByRole('button', { name, exact: true })

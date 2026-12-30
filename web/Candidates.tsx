@@ -4,12 +4,13 @@ import { api } from './forms.tsx'
 import { time } from './work.ts'
 
 export function Candidates({ task, desk, refresh }: { task: Task; desk: Desk; refresh: () => Promise<void> }) {
-  const [selected, select] = useState('')
+  const [selected, select] = useState(task.candidates?.[0]?.id)
   const [diff, setDiff] = useState<{ id: string; patch: string }>()
   const [busy, saving] = useState(false)
   const [error, fail] = useState('')
   const versions = task.candidates ?? []
   const current = versions.find(c => c.id === selected) ?? versions[0]
+  if (current && current.id !== selected) select(current.id)
   const { reviews, requirements, reviewIds } = task.overall!
   const chosen = reviews.filter(r => reviewIds.includes(r.id) && !r.needsReview && r.paths.length &&
     (r.decision === 'full' || r.decision === 'part'))
@@ -52,6 +53,7 @@ export function Candidates({ task, desk, refresh }: { task: Task; desk: Desk; re
       <label>集成记录<select value={current.id} onChange={e => select(e.target.value)}>
         {versions.map((c, i) => <option key={c.id} value={c.id}>第 {versions.length - i} 次 · {time(c.createdAt)} · {c.tree?.slice(0, 12) ?? '未合成'}</option>)}
       </select></label>
+      {current !== versions[0] && <small>有更新的集成记录，仍在查看所选版本。</small>}
       {current.problem && <strong>{current.problem}</strong>}
       {current.tree && <div>共同起点 {current.base}<p>候选 {current.tree}</p>实际差异：{current.files!.join('、') || '无'}
         <button onClick={() => void api(`${path}/${current.id}`).then(({ patch }) => setDiff({ id: current.id, patch }))

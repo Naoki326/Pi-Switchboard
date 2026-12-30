@@ -18,7 +18,7 @@ export async function compose(dir: string, root: string, inputs: CandidateInput[
   const git = (...args: string[]) => run(args)
   function run(args: string[], input = '') {
     return new Promise<string>((resolve, reject) => {
-      const child = execFile('git', ['-c', 'core.quotePath=false', ...args], { cwd, env, maxBuffer: Infinity }, (error, out) => {
+      const child = execFile('git', ['-c', 'core.quotePath=false', '-c', 'merge.renames=false', ...args], { cwd, env, maxBuffer: Infinity }, (error, out) => {
         if (args[0] === 'merge-tree' && error?.code === 1) {
           const paths = out.split('\0').slice(1).filter(Boolean)
           reject(Error(`合并冲突：${paths.join('、')}。请从原交付安排修正，重新采用并联调`))
@@ -34,6 +34,8 @@ export async function compose(dir: string, root: string, inputs: CandidateInput[
   await mkdir(cwd)
   try {
     await git('init', '--bare', '--template=', '-q')
+    await git('config', 'core.filemode', 'true')
+    await git('config', 'core.ignorecase', 'false')
     await mkdir(join(cwd, 'info'), { recursive: true })
     // Do not let a project's union driver silently resolve overlapping edits.
     await writeFile(join(cwd, 'info', 'attributes'), '* !merge\n')
@@ -59,6 +61,10 @@ export async function compose(dir: string, root: string, inputs: CandidateInput[
       if (picked.size) throw Error('采用文件不在实际交付差异中')
       await run(['update-index', '-z', '--index-info'], entries.join(''))
       const selected = await oid('write-tree')
+      // update-index can silently drop a parent file when adding a path beneath it.
+      const actual = (await git('diff-tree', '--name-only', '-r', '-z', '--no-renames', revision.base, selected)).split('\0').filter(Boolean)
+      const extra = actual.filter(path => !paths.includes(path))
+      if (extra.length) throw Error(`路径冲突：需要同时采用 ${extra.join('、')} 的变更，请核对文件范围`)
       if (tree === revision.base) tree = selected
       else {
         const start = await commit(revision.base)

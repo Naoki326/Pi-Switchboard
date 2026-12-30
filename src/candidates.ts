@@ -55,6 +55,12 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
   function list(id: number): Candidate[] {
     return history.all(id).map(row => JSON.parse(String(row.summary)))
   }
+  // A scheduled step forks a new private history, including for subsequent revisions of that step.
+  const stepStart = db.prepare(`SELECT json_extract(i.value,'$.matched.id') AS runId
+    FROM task_dependencies p, json_each(p.plan,'$.inputs') i
+    WHERE p.runId=? AND json_extract(i.value,'$.kind')='version'`)
+  const parentStart = db.prepare(`SELECT json_extract(o.basis,'$.candidateId') AS candidateId
+    FROM overall_deliveries o JOIN deliveries d ON d.id=o.runId WHERE d.taskId=? AND d.id=? AND d.revision=?`)
   async function integrate(id: number, command?: string, signal?: AbortSignal) {
     if (command !== undefined && typeof command !== 'string') throw Error('请填写联调命令')
     const task = db.prepare(`SELECT projectId,cycle,path FROM tasks JOIN projects ON projects.id=projectId
@@ -69,8 +75,10 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
       const paths = [...new Set([...(existing?.paths ?? []), ...r.paths])]
       const child = db.prepare('SELECT * FROM tasks WHERE id=?').get(r.childTaskId)!
       const pinned = child.startRoot === revision.root && initialRevision(db, child)
-      const predecessor = pinned && child.startRunId ? String(child.startRunId) : undefined
-      const startCandidateId = pinned && child.startCandidateId ? String(child.startCandidateId) : undefined
+      const source = pinned ? child.startRunId : stepStart.get(revision.root)?.runId
+      const predecessor = source ? String(source) : undefined
+      const fromCandidate = predecessor ? parentStart.get(id, predecessor, revision.base)?.candidateId : pinned && child.startCandidateId
+      const startCandidateId = fromCandidate ? String(fromCandidate) : undefined
       inputs.set(runId, { runId, revision, paths, predecessor, startCandidateId, taskId: r.childTaskId, reviewIds: [...existing?.reviewIds ?? [], r.id] })
     }
     if (!inputs.size) throw Error('尚未采用子交付的变更文件')

@@ -349,7 +349,6 @@ app.post('/api/tasks/:id/requirements', (req, res) => {
   res.json(transaction(() => needs.change(id, req.body)))
 })
 const adoptions = mountAdoptions(app, db, needs.current)
-const candidates = mountCandidates(app, db, dir, adoptions.read)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -599,6 +598,7 @@ const dependencies = mountDependencies(app, db, {
     return job.id
   },
 })
+const candidates = mountCandidates(app, db, dir, adoptions.read)
 function invalid(message: string, status = 400): never {
   throw Object.assign(Error(message), { status })
 }
