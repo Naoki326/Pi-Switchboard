@@ -3,6 +3,7 @@ import { Activity, Archive, ArrowLeft, ArrowLeftRight, ChevronRight, FolderPlus,
 import type { Desk, Task, Project } from '../src/model.ts'
 import { CancelTask } from './CancelTask.tsx'
 import { Stream } from './board.tsx'
+import { ProjectGit } from './ProjectGit.tsx'
 import type { Chat } from './mail.tsx'
 import { changes, phases, prioritized, taskLink } from './work.ts'
 import './projects.css'
@@ -178,6 +179,7 @@ export function ChooseWork({ desk, mode, register }: { desk: Desk; mode: Shelf; 
 }
 
 export function ProjectShelf({
+  practice,
   project,
   mode,
   tasks,
@@ -187,6 +189,7 @@ export function ProjectShelf({
   openChat,
 }: {
   project: Project | null
+  practice: boolean
   mode: Shelf
   tasks: Task[]
   search: Filter
@@ -215,6 +218,7 @@ export function ProjectShelf({
             {key !== 'events' && <small aria-hidden="true">{key === 'archive' ? archive : tasks.length - archive}</small>}
           </a>
         ))}
+        {project && !practice && <ProjectGit project={project} />}
       </div>
       {mode === 'events' ? (
         <div className="events panel">

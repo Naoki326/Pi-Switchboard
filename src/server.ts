@@ -26,6 +26,7 @@ import { mountReportImages } from './report-image.ts'
 import { answerProject, attachDevelopment, developmentProject, environmentBlock, noRestart, remainingQuestion, repairPlan, type Repair } from './environment.ts'
 import { independentChoice, otherProject } from './workbench-project.ts'
 import { browse, projectRoot } from './project.ts'
+import { mountProjectGit } from './project-git.ts'
 
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
 mkdirSync(dir, { recursive: true })
@@ -369,6 +370,7 @@ app.post('/api/projects', (req, res) => {
     ON CONFLICT(path) DO UPDATE SET path=excluded.path RETURNING *`).get(basename(path) || path, path)
   res.status(201).json(project)
 })
+mountProjectGit(app, db)
 mountCapabilities(app, dir)
 app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
   const { name, role, provider, model } = req.body ?? {}

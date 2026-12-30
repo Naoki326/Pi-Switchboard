@@ -445,7 +445,21 @@
   }
 }
 @media (max-width: 380px) {
-  .shelf-tabs svg {
+  .shelf-tabs > :is(a, button) svg {
     display: none;
   }
 }
+
+.project-git pre {
+  margin: 0;
+  max-height: 30dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+  padding: 12px;
+  border-radius: 9px;
+  font: 13px/1.6 monospace;
+}
+.project-git .sb-origin p + p { margin-top: 6px; }
+.project-git input.flex { min-width: 120px; }

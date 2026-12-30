@@ -248,6 +248,7 @@ function App() {
             <ChooseWork desk={desk} mode={mode} register={() => edit({ kind: 'project' })} />
           ) : index && (project || scope === null) ? (
             <ProjectShelf
+              practice={practice}
               key={filterKey}
               project={project ?? null}
               mode={mode}
