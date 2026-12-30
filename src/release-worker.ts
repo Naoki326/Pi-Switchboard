@@ -1,13 +1,13 @@
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { cp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
-import { request } from 'node:https'
 import { join, resolve } from 'node:path'
 import { backup as copyDatabase, DatabaseSync } from 'node:sqlite'
 import { MergeConflict, prepareMerge } from './release-merge.ts'
 import { openWorkspace } from './development.ts'
 import { prepareBaseline, prepareIntegration } from './release-git.ts'
 import { checkStage } from './release-check.ts'
+import { checkGateway } from './release-gateway.ts'
 import { restoreSoftware, runtime, saveSoftware, sourceVersion, verifySoftware } from './service-version.ts'
 import { releaseStore, type Outcome, type ReleaseJob } from './releases.ts'
 
@@ -32,20 +32,6 @@ async function verifyBackup(source: string, copy: string) {
     if (item.isDirectory()) await verifyBackup(file, other)
     else if (!(await readFile(file)).equals(await readFile(other))) throw Error('备份内容不一致：' + item.name)
   }
-}
-
-function checkGateway() {
-  // No credentials or data are sent. Check the local gateway's auth challenge
-  // even when the machine's private CA isn't in Node's trust store.
-  return new Promise<void>((ok, fail) => {
-    const req = request({ host: '127.0.0.1', port: 443, servername: 'bs.pc', headers: { Host: 'bs.pc' },
-      path: '/switchboard/', method: 'HEAD', rejectUnauthorized: false, agent: false, timeout: 5000 }, res => {
-      res.resume()
-      if (res.statusCode === 401) ok()
-      else fail(Error('统一入口没有返回预期的登录保护'))
-    })
-    req.on('timeout', () => req.destroy(Error('网关超时'))).on('error', fail).end()
-  })
 }
 
 function checkTasks(desk: {tasks:{id:number}[]}, snapshot: DatabaseSync) {
@@ -277,7 +263,7 @@ async function publish(job: ReleaseJob) {
     })
     launched = true
     await start(job, { status:'succeeded', software: { version, previousId: job.previousId }, git: integration?.result, message: '已上线。构建、隔离浏览器、正式服务和数据核对通过。' +
-      (job.port === 4317 ? '统一入口登录保护正常，未代登录。https://bs.pc/switchboard/' : '') +
+      (job.port === 4317 ? '本机统一入口和登录保护核对通过，未代登录。' : '') +
       (integration ? ' 正式集成 ' + integration.result.commit.slice(0,12) + '，等待推送。' : '') }, project, snapshot, integration?.install)
   } catch (err) {
     console.error(err)

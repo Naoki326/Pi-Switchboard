@@ -1,6 +1,6 @@
 # 工作空间验收
 
-[正式入口](https://bs.pc/switchboard/) · [演练入口](https://bs.pc/switchboard/practice/) · [规格 #17](https://github.com/Naoki326/Pi-Switchboard/issues/17) · [协作模型](../../collaboration.md)
+[本机正式入口](../../../README.md#使用统一入口) · 演练入口（历史验证） · [规格 #17](https://github.com/Naoki326/Pi-Switchboard/issues/17) · [协作模型](../../collaboration.md)
 
 ## 为什么有这些页面
 

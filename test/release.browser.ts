@@ -11,7 +11,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
   t.after(() => browser.close())
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
-  const entry = 'https://desk.invalid/switchboard/'
+  const entry = 'https://desk.invalid:8443/apps/switchboard/'
   const now = new Date().toISOString()
   const revision = 'ab0123456789'.repeat(3) + 'abcd'
   const agent = { id: 1, name: '开发成员', role: '开发', provider: 'lab', model: 'mock' }
@@ -77,7 +77,7 @@ test('真实工作台：选择交付上线、补充指令分流、切换恢复�
   await note.fill('未发布的留言')
   await button('上线此版本').click()
   const text = await dialog.innerText()
-  for (const part of ['工作 #42', revision.slice(0, 12), 'https://bs.pc/switchboard/', '切换', '不会代你验收', '不调用模型']) {
+  for (const part of ['工作 #42', revision.slice(0, 12), entry, '切换', '不会代你验收', '不调用模型']) {
     assert.ok(text.includes(part), text)
   }
   assert.equal(await dialog.locator('select').count(), 0)

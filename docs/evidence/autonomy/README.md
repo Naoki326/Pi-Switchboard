@@ -1,6 +1,6 @@
 # 自主协作验证记录
 
-[规格 #44](https://github.com/Naoki326/Pi-Switchboard/issues/44) · [协作模型](../../collaboration.md) · [演练入口](https://bs.pc/switchboard/practice/)
+[规格 #44](https://github.com/Naoki326/Pi-Switchboard/issues/44) · [协作模型](../../collaboration.md) · 演练入口（历史验证，正式服务不开放）
 
 隔离工作区使用本地回环模型。Pi SDK 实际调用工具、保存会话。分工和选型判断由脚本给出，不证明真实模型能做出相同决定，也不是对候选框架的实测。手机画面来自 Chrome 模拟视口。
 

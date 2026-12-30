@@ -53,7 +53,7 @@ export function ReleaseNotice({ taskId, run, blocked, rollback, candidate, previ
         {preview && <p>正式基线 <code>{preview.head.slice(0,12)}</code> · {preview.conflict ?? (preview.files.length ? `预计变更：${preview.files.join('、')}` : '没有新增差异')}。合并后重新联调。</p>}
       </>}
       {run.release?.status === 'succeeded' && <p>此交付上次已上线成功。本次重新合并到当前源码，不恢复历史服务版本。</p>}
-      <p>正式入口：<code>https://bs.pc/switchboard/</code></p>
+      <p>正式入口：<code>{new URL('.', window.location.href).href}</code></p>
       <p>确认后将此交付合并到当前源码，验证合并结果后切换正式工作台，影响所有用户。切换期间可能短暂断开，页面会自动重连。</p>
       <p>正常上线不调用模型，不会代你验收或改变归档状态。</p>
     </>}

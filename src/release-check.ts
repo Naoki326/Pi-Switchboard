@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { openWorkspace, type MergeDraft, type Workspace } from './development.ts'
 import type { Revision } from './model.ts'
+import { gatewayPath } from './release-gateway.ts'
 
 // Executed only in the disconnected developer environment, against an empty
 // data directory. The proxy reproduces the public path, not production auth.
@@ -15,14 +16,15 @@ import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 const child = fork('src/server.ts', {execArgv:[],env:{...process.env,PORT:'0',SWITCHBOARD_DIR:'/tmp/release-check'}})
 const upstream = await Promise.race([once(child,'message').then(([url])=>url),once(child,'exit').then(()=>{throw Error('服务未就绪')})])
+const prefix = '${gatewayPath}'
 const proxy = createServer(async (req,res) => {
-  if (!req.url.startsWith('/switchboard/')) return res.writeHead(404).end()
-  const r = await fetch(upstream + req.url.slice('/switchboard'.length))
+  if (!req.url.startsWith(prefix)) return res.writeHead(404).end()
+  const r = await fetch(upstream + req.url.slice(prefix.length - 1))
   res.writeHead(r.status,{'content-type':r.headers.get('content-type') || 'text/plain'})
   res.end(Buffer.from(await r.arrayBuffer()))
 })
 proxy.listen(0,'127.0.0.1'); await once(proxy,'listening')
-const url = 'http://127.0.0.1:' + proxy.address().port + '/switchboard/'
+const url = 'http://127.0.0.1:' + proxy.address().port + prefix
 const browser = await chromium.launch({executablePath:process.env.CHROME})
 try {
   const page = await browser.newPage()
