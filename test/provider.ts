@@ -68,6 +68,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (available.has('read_mail_attachment')) {
+    const files = JSON.parse(prompt.split('\n').find(line => line.startsWith('{"current":'))!)
+    const requested = prompt.match(/本次问题：读取附件 (\d+)/)
+    const file = [...files.current, ...files.previous].find(f => f.mime === 'text/plain')
+    if (result) return stop('附件读取结果：' + text(result.content))
+    if (requested || file) return invoke('read_mail_attachment', { id: requested ? Number(requested[1]) : file.id })
+    return stop('收到附件：' + files.current.map((f: { name: string }) => f.name).join('、'))
+  }
   if (available.has('prepare_handoff') && (prompt.includes('验收的工作不能再改') || prompt.includes('工作台验收流程'))) {
     const question = prompt.split('本次问题：').at(-1)!
     if (question.includes('为什么') || question === '说说看') return stop('可以改进工作台的验收流程。')
@@ -482,7 +490,7 @@ export async function simulator(dir: string, unknownTool = false) {
     const { port } = server.address() as AddressInfo
     const lab = {
       api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'lab-test-key',
-      models: [{ id: 'scout' }, { id: 'review' }, { id: 'lead' }],
+      models: [{ id: 'scout', input: ['text', 'image'] }, { id: 'review' }, { id: 'lead' }],
     }
     writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
     return { agentDir, project, second, close }

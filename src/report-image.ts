@@ -6,7 +6,7 @@ import type { Express } from 'express'
 
 const git = promisify(execFile)
 
-function imageType(data: Buffer) {
+export function imageType(data: Buffer) {
   if (data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png'
   if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg'
   if (['GIF87a', 'GIF89a'].includes(data.toString('latin1', 0, 6))) return 'image/gif'

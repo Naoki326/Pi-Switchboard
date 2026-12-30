@@ -427,7 +427,7 @@
 }
 /* 小屏先留出核对空间；输入时仍展示本次追问的预设和费用。 */
 @media (max-height: 620px) {
-  .mail-composer[data-pending-handoff=true]:has(textarea:placeholder-shown):not(:focus-within) {
+  .mail-composer[data-pending-handoff=true]:has(textarea:placeholder-shown):not(:focus-within):not(:has(.mail-files)) {
     grid-template-columns: minmax(0, 1fr) auto;
     & :is(.preset-picker, .mail-hint) { display: none }
     & .mail-send { min-width: 70px }

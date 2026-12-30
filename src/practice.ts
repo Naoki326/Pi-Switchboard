@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import express, { type Express } from 'express'
 import type { Desk } from './model.ts'
 import { launch } from '../test/fixture.ts'
+import { uploadBody } from './mail-attachments.ts'
 
 async function start(dir: string) {
   const lab = await launch(join(dir, 'practice'))
@@ -25,13 +26,24 @@ async function start(dir: string) {
 
 export function mountPractice(app: Express, dir: string) {
   let workspace: ReturnType<typeof start> | undefined
+  app.post('/practice/api/mail', uploadBody)
   app.use('/practice/api', async (req, res) => {
     const path = req.path
-    const allowed = req.method === 'GET' ? /^\/(desk|tasks|mail|runs\/[\da-f-]+\/report)$/ :
+    const allowed = req.method === 'GET' ? /^\/(desk|tasks|mail|mail\/\d+\/attachments\/\d+|runs\/[\da-f-]+\/report)$/ :
       req.method === 'POST' ? /^\/(tasks|tasks\/\d+\/(board|runs|accept|after-accept|archive|project|team)|board\/\d+\/answer|runs\/[\da-f-]+\/stop|mail|mail\/\d+\/(wake|stop|handoff))$/ : null
     if (req.body?.develop || !allowed?.test(path)) return res.status(403).send('演练仅使用示例目录和模拟成员')
     workspace ??= start(dir).catch(error => { workspace = undefined; throw error })
     const lab = await workspace
+    const upload = path === '/mail' && Buffer.isBuffer(req.body)
+    if (upload || path.includes('/attachments/')) {
+      const target = lab.url + '/api' + path + (req.query.download === undefined ? '' : '?download=1')
+      const result = await fetch(target, upload ? { method: 'POST', headers: { 'Content-Type': req.get('Content-Type')! }, body: req.body } : undefined)
+      for (const key of ['content-type','content-disposition','content-security-policy','x-content-type-options','cross-origin-resource-policy']) {
+        const value = result.headers.get(key)
+        if (value) res.set(key, value)
+      }
+      return res.status(result.status).end(Buffer.from(await result.arrayBuffer()))
+    }
     const data = await lab.request(path, req.method === 'POST' ? req.body ?? {} : undefined)
     res.json(path === '/desk' ? { ...data, practice: 'active' } : data)
   })
