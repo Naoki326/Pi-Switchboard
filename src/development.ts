@@ -1,14 +1,14 @@
-import { execFile } from 'node:child_process'
+import { openApfsStorage } from './apfs-storage.ts'
+import { macosSandbox } from './macos-sandbox.ts'
+import { sourceFiles } from './source-files.ts'
 import { checkoutRevision, commitDelivery, historyPath, snapshotRevision } from './versions.ts'
 import { linuxRuntime } from './linux-runtime.ts'
 import { openWorkspaceDirectory } from './workspace-cleanup.ts'
-import { promisify } from 'node:util'
-import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { mkdir } from 'node:fs/promises'
+import { join, relative, resolve, sep } from 'node:path'
 import type { Revision } from './model.ts'
 
-const exec = promisify(execFile)
+export { sourceFiles }
 const runtime = '/var/lib/pi-switchboard'
 const node = '/runtime/bin/node'
 const box = [
@@ -19,42 +19,6 @@ const box = [
   '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--ro-bind', runtime + '/runtime', '/runtime',
   '--setenv', 'PATH', '/runtime/bin:/usr/bin', '--setenv', 'HOME', '/tmp', '--setenv', 'LANG', 'C.UTF-8',
 ]
-
-export async function* sourceFiles(project: string, dir: string) {
-  if (project === dir || project.startsWith(dir + sep)) throw Error('不能把 Switchboard 数据目录用作项目')
-  const mac = process.platform === 'darwin'
-  const git = async (...args: string[]) => (await exec(mac ? '/usr/bin/git' : 'git', ['-c', 'core.fsmonitor=false', ...args], {
-    cwd: project, ...(mac && { timeout: 30000, env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }),
-  })).stdout
-  let root = project
-  while (dirname(root) !== root && !existsSync(join(root, '.git'))) root = dirname(root)
-  const index = existsSync(join(root, '.git')) ? undefined : await mkdtemp(join(dir, 'source-'))
-  let names: string
-  try {
-    if (index) await git('init', '--bare', '-q', index)
-    names = await git(...index ? ['--git-dir=' + index, '--work-tree=' + project] : [],
-      'ls-files', '-z', '--stage', '--cached', '--others', '--exclude-standard', '--', '.')
-  } finally {
-    if (index) await rm(index, { recursive: true })
-  }
-  for (const record of names.split('\0').filter(Boolean)) {
-    // Only staged records have a mode, object ID and stage before the tab.
-    const header = /^(\d{6}) [0-9a-f]{40,64} [0-3]\t/.exec(record)
-    const mode = header?.[1] ?? '100644'
-    const name = record.slice(header?.[0].length ?? 0)
-    if (name.split('/').includes('..')) throw Error('项目文件路径无效')
-    if (mode === '160000' || mode === '120000') throw Error(`开发副本暂不支持子模块或链接：${name}`)
-    if (/(^|\/)(\.switchboard|\.scratch|\.pi|\.ssh|\.git|\.env(?:\..*)?|\.npmrc|auth\.json|[^/]+\.(pem|key|pfx))($|\/)/i.test(name)) continue
-    const file = join(project, name)
-    try {
-      if ((await realpath(file)) !== file) throw Error(`请先检查项目中的链接：${name}`)
-      if (file === dir || file.startsWith(dir + sep) || !(await stat(file)).isFile()) continue
-      yield { name, data: await readFile(file), mode: mode === '100755' ? 0o755 : 0o644 }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-  }
-}
 
 async function sourceInput(project: string, dir: string) {
   const files: [string, string, number][] = []
@@ -81,6 +45,31 @@ type DraftFile = { data: Buffer; mode: number }
 export type MergeDraft = { original: Map<string, DraftFile>; changes: { name: string; after?: DraftFile }[] }
 
 export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft) {
+  function local(path: string) {
+    const name = relative(project, resolve(project, path))
+    if (name === '..' || name.startsWith('..' + sep) || name.includes(':')) throw Error('路径超出开发工作区')
+    return process.platform === 'darwin' ? './' + name : '/work/' + name.replaceAll('\\', '/')
+  }
+  if (process.platform === 'darwin') {
+    if (draft) throw Error('macOS 工作区暂不支持合并冲突草稿，未导入当前项目')
+    const { work, git, base, snapshot, close } = await openApfsStorage(dir, id, project, prior)
+    try {
+      const sandbox = await macosSandbox(work, process.execPath)
+      return {
+        base, snapshot, close, command: sandbox.command, ...historyTools(git, id, prior),
+        read: async (path: string) => sandbox.read(local(path)),
+        readFile: async (path: string) => sandbox.readFile(local(path)),
+        write: async (path: string, data: string | Buffer) => sandbox.write(local(path), data),
+        access: async (path: string) => sandbox.access(local(path)),
+        mkdirParent: async (path: string) => sandbox.mkdirParent(local(path)),
+        list: async (path: string) => sandbox.list(local(path)),
+        grep: async (path: string, pattern: string) => sandbox.grep(local(path), pattern),
+      }
+    } catch (error) {
+      await close()
+      throw error
+    }
+  }
   const root = prior?.root ?? id
   const store = prior ? await historyPath(dir, root) : join(dir, 'development', root)
   const input = prior ? undefined : draft
@@ -133,11 +122,6 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     await close()
     throw error
   }
-  function local(path: string) {
-    const name = relative(project, resolve(project, path))
-    if (name === '..' || name.startsWith('..' + sep) || name.includes(':')) throw Error('路径超出开发工作区')
-    return '/work/' + name.replaceAll('\\', '/')
-  }
   function readFile(path: string) {
     return binary([...tools, '--', '/usr/bin/cat', '--', local(path)])
   }
@@ -151,12 +135,6 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     await run([...tools, '--', node, '-e', `const fs = require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0))`, local(path)], text)
   }
   const snapshot = () => snapshotRevision(git, id, root, base)
-  // A candidate handback pins the selected tree, not any files produced while checking it.
-  async function pin(revision: Revision) {
-    await git('update-ref', `refs/snapshots/${id}/${revision.tree}`, revision.tree)
-    return revision
-  }
-  const commit = (taskId: number, revision: Revision) => commitDelivery(git, taskId, id, revision, prior)
   function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
     return new Promise<{ code: number; text: string }>((ok, fail) => {
       signal?.throwIfAborted()
@@ -191,11 +169,21 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
       'grep', pattern, local(path)])
     return output.replaceAll(/^\/work\//gm, '')
   }
+  return { base, read, readFile, write, command, snapshot, close, access, list, grep, mkdirParent, ...historyTools(git, id, prior) }
+}
+
+function historyTools(git: (...args: string[]) => Promise<string>, id: string, prior?: Revision) {
+  // A candidate handback pins the selected tree, not any files produced while checking it.
+  async function pin(revision: Revision) {
+    await git('update-ref', `refs/snapshots/${id}/${revision.tree}`, revision.tree)
+    return revision
+  }
+  const commit = (taskId: number, revision: Revision) => commitDelivery(git, taskId, id, revision, prior)
   // Check the committed tree content, not a mutable working file or the host project.
   async function contains(tree: string, path: string, excerpt: string) {
     const entry = await git('--literal-pathspecs', 'ls-tree', '-z', tree, '--', path)
     if (!/^100(?:644|755) blob /.test(entry) || !entry.endsWith(`\t${path}\0`)) return false
     return (await git('cat-file', 'blob', `${tree}:${path}`)).includes(excerpt)
   }
-  return { base, read, readFile, write, command, snapshot, pin, commit, close, access, list, grep, mkdirParent, contains }
+  return { pin, commit, contains }
 }

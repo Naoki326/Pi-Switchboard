@@ -12,7 +12,7 @@ export function Toggle({ label, checked, busy, update }: { label: string; checke
 }
 
 const files = [
-  ['read', '读取文字、图片与截图'], ['ls', '列出目录'], ['grep', '搜索文本'], ['edit', '编辑文件'], ['write', '写入文件'], ['bash', '在断网 Linux 副本执行命令，可通过 CHROME 运行浏览器测试'],
+  ['read', '读取文字、图片与截图'], ['ls', '列出目录'], ['grep', '搜索文本'], ['edit', '编辑文件'], ['write', '写入文件'], ['bash', '在断网的独立副本执行命令，已配置 CHROME 时可运行浏览器测试'],
   ['image_gen', '用 Pi 的 ChatGPT 登录生成或编辑图片。提示词和所选参考图会发送到图像服务，消耗订阅额度。'],
 ]
 

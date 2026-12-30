@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { sourceFiles } from './development.ts'
+import { sourceFiles } from './source-files.ts'
 import { checkoutRevision, historyPath, snapshotRevision } from './versions.ts'
 import type { Revision } from './model.ts'
 
@@ -123,7 +123,7 @@ export async function openApfsStorage(dir: string, id: string, project: string, 
     await exec('/usr/bin/python3', ['-I', '-S', '-c', clone, source, work], options)
     const git = privateGit(store, temp)
     await git('read-tree', tree)
-    return { work, base, snapshot: () => snapshotRevision(git, id, root, base), close }
+    return { work, git, base, snapshot: () => snapshotRevision(git, id, root, base), close }
   } catch (error) {
     await close()
     if (!prior) await discard(store)

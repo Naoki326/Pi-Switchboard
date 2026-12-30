@@ -490,6 +490,15 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('已核实')
   }
 
+  if (history.includes('工作目标：核对副本读写')) {
+    const path = 'message.txt'
+    if (!result) return invoke('read', { path })
+    if (calls.length === 1) return invoke('bash', { command: 'cat message.txt' })
+    if (calls.length === 2) return invoke('edit', { path, edits: [{ oldText: '起点', newText: '工具修改' }] })
+    if (calls.length === 3) return invoke('bash', { command: 'cat message.txt && printf +shell >> message.txt' })
+    if (calls.length === 4) return invoke('read', { path })
+    return stop(text(result.content))
+  }
   if (history.includes('工作目标：复验变更')) {
     const path = 'probe.txt'
     if (prompt.includes('接续执行')) {

@@ -60,7 +60,10 @@ export async function macosSandbox(work: string, tools: string) {
   if (cwd === '/' || bin === '/' || workPath.startsWith(toolPath) || toolPath.startsWith(workPath)) {
     throw Error('沙盒初始化失败：共享工具与可写副本目录重叠')
   }
-  function command(script: string, args: string[] = [], input: string | Buffer = '', signal?: AbortSignal) {
+  // A workspace grants only its Node executable, not the other files in its bin directory.
+  const path = (await lstat(bin).catch(initFailure)).isFile() ? dirname(bin) : bin
+  function command(script: string, args: string[] = [], input: string | Buffer = '', signal?: AbortSignal,
+    timeout?: number, stream?: (data: Buffer) => void, binary?: Buffer[]) {
     return new Promise<{ code: number; text: string }>((resolve, reject) => {
       signal?.throwIfAborted()
       const identity = commandIdentity()
@@ -70,11 +73,12 @@ export async function macosSandbox(work: string, tools: string) {
         '/bin/bash', '--noprofile', '--norc', '-c', supervise, 'supervisor', script, 'work', ...args,
       ], {
         cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-        env: { PWD: cwd, HOME: cwd, TMPDIR: cwd, PATH: `/bin:/usr/bin:${bin}`, LANG: 'en_US.UTF-8' },
+        env: { PWD: cwd, HOME: cwd, TMPDIR: cwd, PATH: `/bin:/usr/bin:${path}`, LANG: 'en_US.UTF-8' },
       })
       const output: Buffer[] = []
-      child.stdout.on('data', data => output.push(data))
-      child.stderr.on('data', data => output.push(data))
+      const emit = (data: Buffer) => { if (stream) stream(data); else output.push(data) }
+      child.stdout.on('data', binary ? data => binary.push(data) : emit)
+      child.stderr.on('data', emit)
       child.stdin.on('error', reject).end(input)
       const control = child.stdio[3] as Duplex
       control.on('error', reject)
@@ -115,9 +119,9 @@ export async function macosSandbox(work: string, tools: string) {
       })
       signal?.addEventListener('abort', stop, { once: true })
       const timer = setTimeout(() => {
-        failure = Error('沙盒命令超时（5 秒）')
+        failure = Error(timeout ? `timeout:${timeout}` : '沙盒命令超时（5 秒）')
         stop()
-      }, 5000)
+      }, (timeout || 5) * 1000)
       child.on('error', reject)
       child.on('close', code => {
         clearTimeout(timer)
@@ -135,14 +139,26 @@ export async function macosSandbox(work: string, tools: string) {
   const probe = await command('printf ready').catch(initFailure)
   if (probe.code !== 0 || probe.text !== 'ready') initFailure(probe.text || `沙盒退出 ${probe.code}`)
 
-  async function file(script: string, path: string, input?: string | Buffer) {
-    const { code, text } = await command(script, [path], input)
+  async function file(script: string, path: string, input?: string | Buffer, pattern?: string) {
+    const stdout: Buffer[] = []
+    const { code, text } = await command(script, pattern === undefined ? [path] : [path, pattern], input,
+      undefined, undefined, undefined, stdout)
     if (code) throw Error(text || `沙盒文件操作失败：${code}`)
-    return text
+    return Buffer.concat(stdout)
   }
+  const readFile = (path: string) => file('cat -- "$1"', path)
   return {
-    command: (script: string, signal?: AbortSignal) => command(script, [], '', signal),
-    read: (path: string) => file('cat -- "$1"', path),
+    command: (script: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) =>
+      command(script, [], '', signal, timeout, stream),
+    readFile,
+    read: async (path: string) => (await readFile(path)).toString(),
     async write(path: string, data: string | Buffer) { await file('cat > "$1"', path, data) },
+    async access(path: string) { await file('test -f "$1"', path) },
+    async mkdirParent(path: string) { await file('mkdir -p "$1"', path) },
+    async list(path: string) { return (await file('ls -Ap "$1"', path)).toString() },
+    async grep(path: string, pattern: string) {
+      const output = await file('grep -rnIF -e "$2" "$1"; status=$?; if [ "$status" = 1 ]; then echo "未找到"; else exit "$status"; fi', path, '', pattern)
+      return output.toString().replaceAll(/^\.\//gm, '')
+    },
   }
 }
