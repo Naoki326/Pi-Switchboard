@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { sourceFiles } from './source-files.ts'
@@ -35,6 +35,15 @@ async function materialize(dir: string, store: string, project: string, prior?: 
   try {
     await mkdir(source)
     const git = privateGit(store, seed)
+    if (!prior) await exec('/usr/bin/git', ['init', '--bare', '--template=', '-q', store], options)
+    // info/attributes overrides project rules on both add and checkout, including
+    // histories from forkHistory. Publish atomically across parallel checkouts.
+    const info = join(store, 'info')
+    await mkdir(info, { recursive: true })
+    if (await realpath(info) !== info) throw Error('代码历史库属性路径已变化')
+    const attributes = join(seed, 'attributes')
+    await writeFile(attributes, '* -text -eol -crlf -filter -ident -working-tree-encoding\n')
+    await rename(attributes, join(info, 'attributes'))
     if (prior) {
       await checkoutRevision(git, prior)
       return { seed, source, base: prior.base, tree: prior.tree }
@@ -44,9 +53,6 @@ async function materialize(dir: string, store: string, project: string, prior?: 
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, data, { mode, flag: 'wx' })
     }
-    // Never persist the disposable seed as core.worktree: readers must be
-    // able to inspect the private history after the last clone is closed.
-    await exec('/usr/bin/git', ['init', '--bare', '--template=', '-q', store], options)
     await git('add', '--force', '.')
     const base = (await git('write-tree')).trim()
     await git('update-ref', 'refs/snapshots/base', base)

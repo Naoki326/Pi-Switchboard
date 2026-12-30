@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { openApfsStorage, prepareApfsStorage } from '../src/apfs-storage.ts'
 
+import { forkHistory } from '../src/versions.ts'
+
 const mac = { skip: process.platform !== 'darwin', timeout: 20000 }
 async function fixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'apfs-test-')))
@@ -84,6 +86,30 @@ test('同一快照并发三份：独立增改删、改名和二进制差异，�
   assert.equal(await readFile(join(one.work, 'left'), 'utf8'), 'rename me')
   assert.deepEqual(await readFile(join(two.work, 'pixel')), Buffer.from([0, 2]))
   await assert.rejects(readFile(join(one.work, 'new')), { code: 'ENOENT' })
+})
+
+test('项目属性不能转码：基线、修改和分叉版本重开保持实际字节', mac, async t => {
+  const { dir, project } = await fixture(t)
+  await writeFile(join(project, '.gitattributes'), '* text eol=lf ident\n')
+  const original = Buffer.from('first\r\n$Id$\r\n')
+  await writeFile(join(project, 'file'), original)
+  const id = crypto.randomUUID()
+  const first = await openApfsStorage(dir, id, project)
+  t.after(() => first.close())
+  const base = await first.snapshot()
+  const changed = Buffer.from('next\r\n$Id$\r\n')
+  await writeFile(join(first.work, 'file'), changed)
+  const saved = await first.snapshot()
+  await first.close()
+  const { root } = await forkHistory(dir, saved, id)
+  const fork = { root, base: saved.tree, tree: saved.tree, files: [], patch: '' }
+  for (const revision of [base, saved, fork]) {
+    const copy = await openApfsStorage(dir, crypto.randomUUID(), project, revision)
+    t.after(() => copy.close())
+    assert.deepEqual(await readFile(join(copy.work, 'file')), revision === base ? original : changed)
+    assert.deepEqual(await copy.snapshot(), revision)
+    await copy.close()
+  }
 })
 
 // Darwin sys/attr.h: request ATTR_CMN_RETURNED_ATTRS + ATTR_CMNEXT_CLONEID.
