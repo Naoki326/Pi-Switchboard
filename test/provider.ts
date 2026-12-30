@@ -517,6 +517,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('交付说明 ' + tag)
   }
 
+  if (history.includes('工作目标：历史交付回环')) {
+    if (result) return stop(text(result.content))
+    const command = prompt.includes('补充要求：新版') ? 'printf latest > version.txt && touch later.txt'
+      : prompt.includes('补充要求：摘录') ? 'cat version.txt && cp version.txt excerpt.txt'
+      : prompt.includes('补充要求：只读') ? 'cat version.txt'
+      : 'rm README.md && printf chosen > version.txt'
+    return invoke('bash', { command })
+  }
   if (history.includes('工作目标：接续版本回环')) {
     if (!result) return invoke('bash', { command: 'cat src/start.ts && base64 -w0 pixel.png && echo && ls -1' })
     if (lastTool !== 'bash') {

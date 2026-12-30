@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -32,6 +33,14 @@ test('同一 Agent 并行三次分工，从同一快照分别覆盖或保留同�
     assert.equal(run.revision, task.runs.at(-1)!.revision)
   }
   assert.deepEqual(task.reviews.map(r => r.output.trim()).sort(), ['A', 'B', 'base'])
-  assert.equal(task.runs[0].output.trim(), 'base')
+  const final = task.runs[0]
+  assert.equal(final.output.trim(), 'base')
+  assert.equal(final.revision, task.runs.at(-1)!.revision)
+  // The owner hands back the unchanged intermediate snapshot for the first time.
+  const { changes } = await app.request(`/runs/${final.id}/report`)
+  const store = join(app.dir, 'development', changes.root)
+  assert.ok(final.deliveryCommit)
+  const parent = execFileSync('git', ['--git-dir=' + store, 'rev-parse', `${final.deliveryCommit}^1^{tree}`], { encoding: 'utf8' })
+  assert.equal(parent.trim(), changes.base)
   await assert.rejects(readFile(join(app.project, 'parallel.txt')), { code: 'ENOENT' })
 })

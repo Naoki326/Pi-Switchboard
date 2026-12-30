@@ -186,7 +186,7 @@ test('同一快照并发首次检出只展开一次，最后关闭后可从历�
 })
 
 test('并行工作区的改名、删除、新增和二进制覆盖只出现在各自视图与版本中', async t => {
-  const { project, open, selected } = await savedSource(t)
+  const { project, history, open, selected } = await savedSource(t)
   const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' })
   git('add', 'source.txt')
   const index = git('ls-files', '--stage')
@@ -215,6 +215,17 @@ test('并行工作区的改名、删除、新增和二进制覆盖只出现在�
   assert.deepEqual(right.files, ['source.txt'])
   assert.match(right.patch, /\+B/)
   assert.deepEqual(unchanged, selected)
+  await Promise.all([a.close(), b.close(), original.close()])
+
+  const reopened = await open(left)
+  assert.equal(await reopened.read('.gitattributes'), 'source.txt filter=observe\n')
+  assert.equal(await reopened.read('source.txt'), 'A')
+  assert.equal(await reopened.read('moved.txt'), 'rename')
+  for (const path of ['asset.bin', 'new.bin']) assert.deepEqual(await reopened.readFile(path), bytes)
+  for (const path of ['remove.txt', 'rename.txt']) await assert.rejects(reopened.read(path))
+  assert.deepEqual(await reopened.snapshot(), left)
+  const paths = execFileSync('git', ['--git-dir=' + history, 'ls-tree', '--full-tree', '-r', '--name-only', left.tree], { encoding: 'utf8' })
+  assert.deepEqual(paths.trimEnd().split('\n'), ['.gitattributes', 'asset.bin', 'moved.txt', 'new.bin', 'source.txt'])
   assert.equal(await readFile(join(project, 'source.txt'), 'utf8'), 'host')
   assert.equal(git('ls-files', '--stage'), index)
 })
