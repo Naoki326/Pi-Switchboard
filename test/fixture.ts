@@ -21,11 +21,15 @@ export async function prepare(app: Awaited<ReturnType<typeof launch>>, path = ap
   return { projectId: project.id, agentId: agent.id }
 }
 
-export function messages(dir: string, sessionId: string) {
+export function sessionFile(dir: string, sessionId: string) {
   const folder = join(dir, 'sessions')
   const file = readdirSync(folder).find(f => f.endsWith(sessionId + '.jsonl'))
   if (!file) throw Error('未找到会话 ' + sessionId)
-  return readFileSync(join(folder, file), 'utf8').trim().split('\n')
+  return join(folder, file)
+}
+
+export function messages(dir: string, sessionId: string) {
+  return readFileSync(sessionFile(dir, sessionId), 'utf8').trim().split('\n')
     .map(line => JSON.parse(line).message).filter(Boolean)
 }
 
@@ -42,8 +46,8 @@ export async function waitRun(app: Awaited<ReturnType<typeof serve>>, id: string
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-')), options?: { unknownTool?: boolean; preload?: URL }) {
-  const lab = await simulator(dir, options?.unknownTool)
+export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-')), options?: { unknownTool?: boolean; preload?: URL; beforeReply?: () => Promise<void>; contextWindow?: number }) {
+  const lab = await simulator(dir, options?.unknownTool, options?.beforeReply, options?.contextWindow)
   const app = await serve(dir, lab.agentDir, true, false, undefined, options?.preload).catch(async error => {
     await lab.close()
     throw error

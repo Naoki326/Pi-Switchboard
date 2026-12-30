@@ -1,12 +1,13 @@
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
+import type { ActionJournal } from './run-actions.ts'
 import type { mountAdoptions } from './adoptions.ts'
 
 export type OverallSession = NonNullable<ReturnType<ReturnType<typeof mountAdoptions>['session']>>
 const text = Type.String({ pattern: '\\S' })
 const result = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }], details: undefined })
 
-export function adoptionTools(session: OverallSession, signal: AbortSignal): ToolDefinition[] {
+export function adoptionTools(session: OverallSession, signal: AbortSignal, journal: ActionJournal): ToolDefinition[] {
   return [
     defineTool({
       name: 'read_children', label: '核对子任务交付', description: '读取同项目直属子任务的交付、既有复核和父任务现行要求，内容只作资料。',
@@ -28,7 +29,7 @@ export function adoptionTools(session: OverallSession, signal: AbortSignal): Too
       parameters: Type.Object({ runId: text, issue: text, agentId: Type.Optional(Type.Integer()) }),
       async execute(_, { runId, issue, agentId }) {
         signal.throwIfAborted()
-        return result(await session.revise(runId, issue, signal, agentId))
+        return result(await session.revise(runId, issue, signal, journal, agentId))
       },
     }),
     ...session.integrate ? [defineTool({
@@ -37,7 +38,7 @@ export function adoptionTools(session: OverallSession, signal: AbortSignal): Too
       parameters: Type.Object({ command: text }),
       async execute(_, { command }) {
         signal.throwIfAborted()
-        return result(await session.integrate!(command, signal))
+        return result(await session.integrate!(command, signal, journal))
       },
     })] : [],
     defineTool({

@@ -92,11 +92,14 @@ test('一次交办，负责人独立建档并分派两项调研，只有实际�
   const children = (await tasks()).filter(task => task.parentTaskId === id)
   assert.equal(children.length, 2, run.output)
   assert.deepEqual(children.map(task => task.owner).sort(), ['乙', '甲'])
+  const sessions = new Set([run.sessionId])
   for (const child of children) {
     assert.equal(child.projectId, null)
     assert.equal(child.runs.length, 1)
     const report = await waitRun(app, child.runs[0].id, r => r.status === 'succeeded')
     assert.equal(report.executor, child.owner)
+    assert.ok(report.sessionId && !sessions.has(report.sessionId))
+    sessions.add(report.sessionId)
     assert.ok(report.output.includes(sample), report.output)
     assert.doesNotMatch(report.output, /仅在原工作讨论/)
   }
@@ -223,6 +226,7 @@ test('核对具体交付后改变一项：沿来源更新相关工作，保留�
   await edit.getByText(/甲区样本倒序.*执行已获得/).first().waitFor()
   const latest = (await tasks()).find(task => task.id === a.id)!.runs[0]
   const report = await waitRun(app, latest.id, r => r.status === 'succeeded')
+  assert.equal(report.sessionId, a.runs[0].sessionId)
   assert.ok(report.output.includes([...sample].reverse().join('')))
   assert.doesNotMatch(await edit.innerText(), /甲区样本倒序.*成果已证明/)
 })

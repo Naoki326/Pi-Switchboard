@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { join } from 'node:path'
@@ -130,16 +130,26 @@ test('乙从甲接续，即使先采用乙也必须核实前置文件，再从�
   assert.deepEqual(merged.inputs.map((i: { runId: string }) => i.runId), [a.id, b.id])
 })
 
-test('步骤接续覆盖建档起点时也必须显式采用前置交付，不能把乙的基准当共同起点', async t => {
+for (const recover of [false, true]) test(`${recover ? '投递前失败后重试：' : ''}步骤接续覆盖建档起点时也必须显式采用前置交付，不能把乙的基准当共同起点`, async t => {
   const { app, root, child, agentId, adopt, combine, show } = await lab(t)
   const a = await child('a')
   const other = await child('b')
   const { id: target } = await app.request(root + '/children', { goal: '组合实验 dependent', startFrom: start(other) })
+  const history = join(app.dir, 'development', a.id)
+  if (recover) renameSync(history, history + '.saved')
   await app.request(root + '/dependencies', { requestId: 'step', agentId, target, step: '接续', action: '从甲修改',
     inputs: [{ source: a.taskId, kind: 'version', runId: a.id }] })
   const tasks: Task[] = await app.request('/tasks')
   const next = tasks.find(t => t.id === target)!.runs[0]
-  const b = await waitRun(app, next.id, r => r.status === 'succeeded', 45000)
+  if (recover) {
+    const failed = await waitRun(app, next.id, r => r.status === 'failed')
+    assert.equal(failed.promptDeliveryState, 'unsent')
+    renameSync(history + '.saved', history)
+  }
+  const run = recover ? await app.request(`/runs/${next.id}/retry`, { requestId: 'recover' }) : next
+  const b = await waitRun(app, run.id, r => r.status === 'succeeded', 45000)
+  assert.notEqual(b.sessionId, a.sessionId)
+  assert.equal((await app.request(`/runs/${b.id}/report`)).changes.base, a.revision)
   await adopt(b)
   assert.match((await combine()).problem, new RegExp('前置.*' + a.id))
   await adopt(a)
@@ -313,6 +323,28 @@ test('负责人在同一次父任务推进中按真实联调失败安排修正�
   await page.getByRole('button', { name: '重新打开', exact: true }).waitFor()
   const accepted: Task[] = await app.request('/tasks')
   assert.deepEqual(accepted.flatMap(t => t.acceptances.map(a => a.revision)), [passed.tree])
+})
+
+test('指定候选在投递前缺失，补回后重试仍交回原树和采用依据，不跟随新选择', async t => {
+  const { app, root, child, adopt, combine, agentId } = await lab(t)
+  const a = await child('a')
+  await adopt(a, ['a'])
+  const first = await combine('test ! -f excluded')
+  const store = join(app.dir, 'development', first.id)
+  renameSync(store, store + '.saved')
+  const blocked = await app.request(root + '/runs', { requestId: 'old', agentId, candidateId: first.id })
+  const failed = await waitRun(app, blocked.id, r => r.status === 'failed')
+  assert.equal(failed.promptDeliveryState, 'unsent')
+  await adopt(a)
+  const newer = await combine('test -f excluded')
+  assert.notEqual(newer.tree, first.tree)
+  renameSync(store + '.saved', store)
+  const { id } = await app.request(`/runs/${blocked.id}/retry`, { requestId: 'retry' })
+  const run = await waitRun(app, id, r => r.status === 'succeeded', 45000)
+  assert.equal(run.revision, first.tree)
+  assert.equal(run.overall?.candidateId, first.id)
+  assert.deepEqual(run.overall?.reviewIds, first.reviewIds)
+  assert.deepEqual((await app.request(`/runs/${id}/report`)).changes.files, ['a'])
 })
 
 test('本人从工作台指定旧候选交回，由父任务真实执行交付；只验收所选版，可再从其起点建子任务', async t => {

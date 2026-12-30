@@ -25,8 +25,10 @@ test('不登记项目也能调研、补充和验收，不把服务目录当成�
   assert.match(first.output, /比较协作框架/)
   const next = await request(path + '/runs', { agentId, requestId: 'b', sourceRunId: first.id, question: '补充成本' })
   const last = await waitRun(app, next.id, r => r.status === 'succeeded')
-  assert.ok(calls(app.dir)[1].input.includes(first.output))
-  assert.match(calls(app.dir)[1].input, /内网部署.*列出取舍.*补充成本/s)
+  const followUp = calls(app.dir)[1]
+  assert.ok(followUp.messages.some((m: { role: string; content: string }) => m.role === 'assistant' && m.content === first.output))
+  assert.match(JSON.stringify(followUp.messages), /内网部署.*列出取舍.*补充成本/s)
+  assert.doesNotMatch(followUp.input, /模拟调研|内网部署|列出取舍/)
   for (const names of offered(app.dir)) assert.deepEqual(names.sort(), ['ask_human', 'codemode', 'mcp_call', 'mcp_list', 'post_board', 'read_board'])
   await request(path + '/accept', { runId: last.id })
   const desk = await request('/desk')

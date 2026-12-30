@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Workspace } from './development.ts'
+import { fingerprint, type ActionJournal } from './run-actions.ts'
 import type { mountCandidates } from './candidates.ts'
 import { candidateRevision, revisionFor } from './versions.ts'
 import type { Candidate, ChildReview, OverallCheck, OverallDelivery, ReviewInput } from './model.ts'
@@ -113,7 +114,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
     return row ? JSON.parse(String(row.basis)) as OverallDelivery : undefined
   }
   function session(id: number, runId: string, transferId: number | null, projectId: number | null, source: string | null,
-    startRevision: (child: number, source: string, question: string, signal: AbortSignal, agentId?: number) => Promise<string>,
+    startRevision: (child: number, source: string, question: string, signal: AbortSignal, journal: ActionJournal, agentId?: number) => Promise<string>,
     integration: ReturnType<typeof mountCandidates>, locked?: Candidate) {
     if (!children.get(id)) return
     const original = source ? basis(source) : undefined
@@ -155,7 +156,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
       checks = []
       return reviewId
     }
-    async function revise(childRunId: string, issue: string, signal: AbortSignal, agentId?: number) {
+    async function revise(childRunId: string, issue: string, signal: AbortSignal, journal: ActionJournal, agentId?: number) {
       ensureOwner()
       const child = db.prepare(`SELECT c.id FROM deliveries d JOIN tasks c ON c.id=d.taskId
         WHERE d.id=? AND d.agentId IS NOT NULL AND c.parentTaskId=? AND c.projectId IS ?
@@ -166,7 +167,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
         if (pinned.has(r.id) && r.runId === childRunId) pending.add(r.id)
       }
       const question = `父任务 #${id}${source ? ` 原交付 ${source}` : ''}：${issue}`
-      const next = await startRevision(Number(child.id), childRunId, question, signal, agentId)
+      const next = await startRevision(Number(child.id), childRunId, question, signal, journal, agentId)
       signal.throwIfAborted()
       ensureOwner()
       const delivery = db.prepare(`SELECT d.id,d.output,d.evidence,d.revision FROM deliveries d JOIN tasks c ON c.id=d.taskId
@@ -217,10 +218,17 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: num
       }
       return { requirements, reviewIds, checks, gaps, candidateId: candidate?.id }
     }
-    async function integrate(command: string, signal: AbortSignal) {
+    async function integrate(command: string, signal: AbortSignal, journal: ActionJournal) {
       ensureOwner()
       attempted = true
-      const result = await integration.integrate(id, command, signal)
+      // A corrected adoption or changed requirement needs its own verification, even with the same command.
+      const { requirements, reviewIds } = read(id)
+      const finish = journal.begin('integrate_candidate', fingerprint(['integrate_candidate', command, requirements, reviewIds]))
+      const result = await integration.integrate(id, command, signal).catch(error => {
+        finish('failed')
+        throw error
+      })
+      finish()
       signal.throwIfAborted()
       ensureOwner()
       return result

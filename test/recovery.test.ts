@@ -1,0 +1,555 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { setTimeout } from 'node:timers/promises'
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+
+type App = Awaited<ReturnType<typeof launch>>
+function publisher(app: App, state?: string) {
+  writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
+    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs'), 'recovery'], readOnly: ['operation_status'],
+  } } }))
+  if (state) writeFileSync(join(app.dir, 'status'), state)
+  return () => readFileSync(join(app.dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).name)
+}
+async function approveWrites(app: App) {
+  for (const approval of (await app.request('/desk')).approvals ?? []) {
+    await app.request(`/approvals/${approval.id}`, { approved: true })
+  }
+}
+
+async function until<T>(read: () => Promise<T | undefined>) {
+  const limit = Date.now() + 30000
+  while (Date.now() < limit) {
+    const value = await read()
+    if (value) return value
+    await setTimeout(70)
+  }
+  throw Error('未收到预期的工作状态')
+}
+
+async function startRound(app: App, goal: string, projectId?: number) {
+  await app.request('/agents', { name: '同事', role: '执行', provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal, projectId })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
+  return app.request(path, { ...dispatch, transferId: team.teamChanges[0].id })
+}
+
+test('分工回报后打开副本失败，补回历史库后从开发成员版本投递给原负责人', async t => {
+  let base = ''
+  const app = await launch(undefined, { async beforeReply() {
+    if (base && calls(app.dir).length === 2 && existsSync(base)) renameSync(base, base + '.saved')
+  } })
+  t.after(app.close)
+  const { projectId } = await prepare(app)
+  writeFileSync(join(app.project, 'start.txt'), '宿主')
+  const { id } = await startRound(app, '开发分工起点', projectId)
+  base = join(app.dir, 'development', id, 'refs', 'snapshots', 'base')
+  const original = await waitRun(app, id, r => r.status === 'succeeded', 40000)
+  const blocked = await until(async () => (await app.request('/tasks'))[0].runs.find((r: { status: string }) => r.status === 'failed'))
+  assert.match(blocked.error, /接续版本/)
+  assert.equal(calls(app.dir).length, 2)
+  const [developer] = (await app.request('/tasks'))[0].reviews
+  assert.ok(developer.revision)
+  renameSync(base + '.saved', base)
+  const run = await app.request(`/runs/${blocked.id}/retry`, retry)
+  const done = await waitRun(app, run.id, r => r.status === 'succeeded', 40000)
+  assert.equal(done.output, '成员版本')
+  assert.equal(done.revision, developer.revision)
+  assert.equal(done.sessionId, original.sessionId)
+})
+
+test('工作流重试不脱离步骤：回执未知时保留失败尝试，核实后关联接续且只写一次', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const actions = publisher(app, 'unknown')
+  const flow = await app.request('/workflows', { name: '发布', goal: '同轮重复发布', enabled: true,
+    steps: [{ id: 'publish', kind: 'agent', agentId: 1, text: '核对结果' }] })
+  await app.request(`/workflows/${flow.id}/start`, { requestId: 'start', revision: flow.revision })
+  const step = (status: string) => until(async () => {
+    await approveWrites(app)
+    const [item] = (await app.request('/workflows')).instances
+    return item.status === status ? item : undefined
+  })
+  const original = await step('failed')
+  await assert.rejects(app.request(`/runs/${original.runId}/retry`, retry), /工作流/)
+  const resume = (revision: number) => app.request('/workflows/tasks/1', { action: 'retry', revision })
+  await resume(original.revision)
+  const blocked = await step('failed')
+  const [task] = await app.request('/tasks')
+  assert.equal(task.runs[0].retryOf, original.runId)
+  assert.equal(task.runs[0].id, blocked.runId)
+  assert.equal(calls(app.dir).length, 1)
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  await resume(blocked.revision)
+  const done = await step('completed')
+  const [last] = (await app.request('/tasks'))[0].runs
+  assert.equal(last.id, done.previous)
+  assert.equal(last.retryOf, blocked.runId)
+  assert.equal(actions().filter(a => a === 'publish').length, 1)
+})
+
+test('本轮私信的写入也要查证，私信正文与回执标识不进共享记录或无关委派', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const actions = publisher(app, 'unknown')
+  const { id } = await startRound(app, '私信回执核对')
+  const blocked = await until(async () => {
+    await approveWrites(app)
+    const [run] = (await app.request('/tasks'))[0].runs
+    return run.resumedFrom === id && run.status !== 'running' ? run : undefined
+  })
+  assert.equal(blocked.status, 'failed')
+  assert.match(blocked.error, /定向咨询.*待核对/)
+  assert.equal(calls(app.dir).length, 2)
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  const run = await app.request(`/runs/${blocked.id}/retry`, retry)
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.match(calls(app.dir).at(-1)!.input, /原信标记/)
+  assert.doesNotMatch(calls(app.dir).at(-1)!.input, /private-receipt/)
+  const other = await app.request(path, { ...dispatch, requestId: 'unrelated' })
+  await waitRun(app, other.id, r => r.status === 'succeeded')
+  assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /原信标记|private-receipt/)
+  assert.doesNotMatch(JSON.stringify(await app.request('/tasks')), /原信标记|private-receipt/)
+  assert.equal(actions().filter(a => a === 'publish').length, 1)
+})
+
+test('分工写入后中断，负责人接续和后续重试先查证同轮动作，不把无关委派的回执串进来', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const actions = publisher(app)
+  const { id } = await startRound(app, '分工回执核对')
+  await until(async () => {
+    await approveWrites(app)
+    return existsSync(join(app.dir, 'calls.jsonl'))
+  })
+  await app.close()
+  writeFileSync(join(app.dir, 'status'), 'unknown')
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const resumed = await until(async () => (await next.request('/tasks'))[0].runs.find((r: { resumedFrom: string }) => r.resumedFrom === id))
+  await until(async () => actions().length > 1 || calls(app.dir).length > 2)
+  assert.equal(calls(app.dir).length, 2)
+  const blocked = await waitRun(next, resumed.id, r => r.status === 'failed')
+  assert.match(blocked.error!, /publish.*待核对/)
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  const run = await next.request(`/runs/${blocked.id}/retry`, retry)
+  const done = await waitRun(next, run.id, r => r.status === 'succeeded')
+  assert.match(done.output, /未重复执行/)
+  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  const other = await next.request(path, { ...dispatch, requestId: 'unrelated' })
+  await until(async () => (await next.request('/desk')).approvals?.length)
+  await next.request(`/runs/${other.id}/stop`, {})
+  await waitRun(next, other.id, r => r.status === 'stopped')
+})
+
+test('临时验证副本变更后可复验，复核改动不进入交付', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId } = await prepare(app)
+  writeFileSync(join(app.project, 'start.txt'), '初始版本')
+  const { id } = await startRound(app, '验证副本复验', projectId)
+  const done = await waitRun(app, id, r => r.status === 'succeeded', 40000)
+  assert.equal(done.output.trim(), '已变更')
+  assert.equal(done.revision, null)
+  assert.equal((await app.request('/tasks'))[0].reviews[0].revision, null)
+})
+
+test('同步复核的外部动作仍未核实，发起人不能把失败回报当成交付', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const actions = publisher(app, 'running')
+  await startRound(app, '复核外部回执')
+  const result = await until(async () => {
+    await approveWrites(app)
+    const [run] = (await app.request('/tasks'))[0].runs
+    return run.status !== 'running' ? run : undefined
+  })
+  assert.equal(result.status, 'failed')
+  assert.match(result.error, /publish.*仍在运行/)
+  assert.equal(actions().filter(a => a === 'publish').length, 1)
+})
+
+test('工作台写操作在执行前被拒绝，不残留结果未知的写入', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '内置管理测试，添加维护员并验证' })
+  const { id } = await app.request(path, dispatch)
+  const approval = await until(async () => (await app.request('/desk')).approvals?.[0])
+  await app.request(`/approvals/${approval.id}`, { approved: false })
+  const result = await waitRun(app, id, r => r.status === 'succeeded')
+  assert.match(result.output, /拒绝/)
+  assert.doesNotMatch(result.recovery ?? '', /待核对/)
+  assert.equal((await app.request('/desk')).agents.length, 1)
+})
+
+test('并发同一操作只发起一次，收到成功回执后同一执行也不再写', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
+    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs')],
+  } } }))
+  await app.request('/tasks', { goal: '并发同一操作' })
+  const { id } = await app.request(path, dispatch)
+  let requests = 0
+  const done = await until(async () => {
+    const desk = await app.request('/desk')
+    for (const approval of desk.approvals ?? []) {
+      requests++
+      await app.request(`/approvals/${approval.id}`, { approved: true })
+    }
+    const [run] = desk.tasks[0].runs
+    return run.status !== 'running' ? run : undefined
+  })
+  assert.equal(done.status, 'succeeded')
+  assert.match(done.output, /未重复执行/)
+  assert.equal(requests, 1)
+  assert.equal(readFileSync(join(app.dir, 'calls.jsonl'), 'utf8').trim().split('\n').length, 1)
+  assert.match(JSON.stringify((await app.request(`/runs/${id}/report`)).events), /已模拟发布/)
+})
+
+test('接续步骤重试与执行恢复沿同一条回执链核对，交接后不能再唤醒旧步骤', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const actions = publisher(app, 'unknown')
+  await app.request('/tasks', { goal: '汇总' })
+  const { id: source } = await app.request('/tasks/1/children', { goal: '调研' })
+  const { id: target } = await app.request('/tasks/1/children', { goal: '同轮重复发布', ownerAgentId: 1 })
+  const { id: planId } = await app.request('/tasks/1/dependencies', { requestId: 'start', target, step: '核实',
+    action: '核实回执', inputs: [{ source, kind: 'delivery' }] })
+  await app.request(`/tasks/${source}/runs`, dispatch)
+  const task = async () => (await app.request('/tasks')).find((item: { id: number }) => item.id === target)
+  const first = await until(async () => {
+    await approveWrites(app)
+    const [run] = (await task()).runs
+    return run?.status === 'failed' ? run : undefined
+  })
+  assert.match(first.error, /publish.*待核对/)
+  await app.request('/tasks/1/dependencies', { requestId: 'retry-step', op: 'retry', planId })
+  const [next] = (await task()).runs
+  assert.equal(next.retryOf, first.id)
+  await waitRun(app, next.id, r => r.status === 'failed')
+  const blocked = await app.request(`/runs/${next.id}/retry`, retry)
+  await waitRun(app, blocked.id, r => r.status === 'failed')
+  assert.ok((await task()).dependencies[1].attempts.includes(blocked.id))
+  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
+  await assert.rejects(app.request(`/runs/${blocked.id}/retry`, { requestId: 'late' }), /撤下|交接/)
+  assert.equal((await task()).runs.length, 3)
+})
+
+test('同轮重复发布：丢回执后不能再写，未知不能冒充交付，核实后才可继续', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const actions = publisher(app, 'unknown')
+  await app.request('/tasks', { goal: '同轮重复发布' })
+  const { id } = await app.request(path, dispatch)
+  const failed = await until(async () => {
+    await approveWrites(app)
+    return (await app.request('/tasks'))[0].runs.find((r: { status: string }) => r.status !== 'running')
+  })
+  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  assert.ok(actions().includes('operation_status'))
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error!, /publish.*待核对/)
+  await assert.rejects(app.request('/tasks/1/accept', { runId: id }))
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  const run = await app.request(`/runs/${id}/retry`, retry)
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.equal(actions().filter(a => a === 'publish').length, 1)
+})
+
+test('外部写入已生效但无回执：在用或未知时不唤醒，查证后模型再次要求同一操作也只发布一次', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const actions = publisher(app)
+  await app.request('/tasks', { goal: '核对发布回执' })
+  const { id } = await app.request(path, dispatch)
+  await until(async () => {
+    await approveWrites(app)
+    return existsSync(join(app.dir, 'calls.jsonl'))
+  })
+  const writes = () => actions().filter(a => a === 'publish').length
+  assert.equal(writes(), 1)
+  await app.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const lost = await waitRun(next, id, r => r.status === 'interrupted')
+  assert.match(lost.recovery!, /publish.*待核对/)
+  let previous = id
+  for (const state of ['running', 'unknown', 'completed']) {
+    if (state === 'completed') unlinkSync(sessionFile(app.dir, lost.sessionId!))
+    writeFileSync(join(app.dir, 'status'), state)
+    const run = await next.request(`/runs/${previous}/retry`, { requestId: state })
+    const result = await waitRun(next, run.id, r => r.status !== 'running', 7000)
+    if (state !== 'completed') {
+      assert.equal(result.status, 'failed')
+      assert.match(result.error!, /publish.*待核对/)
+      assert.equal(calls(app.dir).length, 1)
+    } else {
+      assert.equal(result.status, 'succeeded')
+      assert.match(result.output, /未重复发布/)
+      assert.match(result.recovery!, /publish.*已核实.*重建/)
+      assert.match(calls(app.dir).at(-1)!.input, /release-61/)
+    }
+    previous = run.id
+    assert.equal(writes(), 1)
+  }
+})
+
+test('复验变更：编辑缺文件、咨询预校验失败不阻塞恢复；修改后可再次执行相同验证', async t => {
+  let turns = 0
+  const app = await launch(undefined, { async beforeReply() { if (++turns === 5) await new Promise(() => {}) } })
+  t.after(app.close)
+  const config = await prepare(app)
+  await app.request('/agents', { name: '同事', role: '验证', provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { ...config, goal: '复验变更' })
+  const { id } = await app.request(path, dispatch)
+  await waitRun(app, id, () => turns === 5, 40000)
+  await app.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const { events } = await next.request(`/runs/${id}/report`)
+  assert.deepEqual(events.map((e: { failed: number }) => e.failed), [1, 1, 0, 0])
+  assert.equal(events.at(-1).result.trim(), 'old')
+  assert.deepEqual((await next.request('/tasks'))[0].consultations, [])
+  const run = await next.request(`/runs/${id}/retry`, retry)
+  const done = await waitRun(next, run.id, r => r.status === 'succeeded', 40000)
+  assert.equal(done.output.trim(), 'new')
+})
+
+test('写入后退出：保留阶段快照和私有过程，接续读取实际文件，不重复改写或交付旧尝试', async t => {
+  let turns = 0
+  const app = await launch(undefined, { async beforeReply() { if (++turns === 3) await new Promise(() => {}) } })
+  t.after(app.close)
+  const config = await prepare(app)
+  writeFileSync(join(app.project, 'private.txt'), '私有选项甲')
+  await app.request('/tasks', { ...config, goal: '接续阶段写入' })
+  const { id } = await app.request(path, dispatch)
+  await waitRun(app, id, () => turns === 3)
+  await app.close()
+  writeFileSync(join(app.project, 'version.txt'), '错误起点')
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const lost = await waitRun(next, id, r => r.status === 'interrupted')
+  assert.ok(lost.revision)
+  const report = await next.request(`/runs/${id}/report`)
+  assert.match(report.changes.patch, /阶段甲/)
+  await assert.rejects(next.request('/tasks/1/accept', { runId: id, revision: lost.revision }))
+  const run = await next.request(`/runs/${id}/retry`, retry)
+  const done = await waitRun(next, run.id, r => r.status === 'succeeded')
+  assert.equal(done.output, '阶段甲')
+  assert.equal(done.revision, lost.revision)
+  assert.match(JSON.stringify(calls(app.dir).at(-1)!.messages), /私有选项甲/)
+  const events = (await next.request(`/runs/${run.id}/report`)).events
+  assert.ok(!events.some((e: { tool: string; failed: number }) => e.tool === 'write' && !e.failed))
+  assert.deepEqual(await next.request(`/runs/${id}/report`), report)
+})
+
+test('写者占用时只重试恢复；停止不会迟到投递，释放后一次接续', async t => {
+  const app = await launch(undefined, { preload: new URL('./busy-session.ts', import.meta.url) })
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const a = await app.request(path, dispatch)
+  const first = await waitRun(app, a.id, r => r.status === 'succeeded')
+  const busy = join(app.dir, 'busy')
+  writeFileSync(busy, '')
+  const start = async (requestId: string) => {
+    const run = await app.request(path, { ...dispatch, requestId, sourceRunId: a.id, question: requestId })
+    return waitRun(app, run.id, r => !!r.lastActivity?.includes('稍后重试'))
+  }
+  const stopped = await start('不应送达')
+  await app.request(`/runs/${stopped.id}/stop`, {})
+  await waitRun(app, stopped.id, r => r.status === 'stopped')
+  const pending = await start('继续处理')
+  assert.equal(calls(app.dir).length, 1)
+  unlinkSync(busy)
+  assert.ok(!existsSync(busy))
+  const done = await waitRun(app, pending.id, r => r.status === 'succeeded')
+  assert.equal(done.sessionId, first.sessionId)
+  assert.equal(calls(app.dir).length, 2)
+  assert.doesNotMatch(JSON.stringify(calls(app.dir)), /不应送达/)
+})
+
+test('旧执行缺负责人批次时明确重建，不猜测旧会话；新执行跨批次则独立', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const first = await app.request(path, dispatch)
+  await waitRun(app, first.id, r => r.status === 'succeeded')
+  await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
+  const original = await app.request(path, { ...dispatch, requestId: 'owner', question: '旧版私有标记', sourceRunId: first.id })
+  const prior = await waitRun(app, original.id, r => r.status === 'succeeded')
+  assert.equal(prior.sessionMode, 'separate')
+  await app.close()
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  db.prepare('UPDATE runs SET ownerChangeId=NULL,sessionLeaf=NULL,promptDeliveryState=NULL WHERE id=?').run(prior.id)
+  db.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const follow = await next.request(path, { ...dispatch, requestId: 'legacy-owner', question: '继续', sourceRunId: prior.id })
+  const done = await waitRun(next, follow.id, r => r.status === 'succeeded')
+  assert.equal(done.sessionMode, 'rebuild')
+  assert.match(done.recovery!, /交接.*位置.*重建/)
+  assert.notEqual(done.sessionId, prior.sessionId)
+  assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /旧版私有标记/)
+})
+
+test('空白、部分 JSONL、循环、内容损坏和旧执行缺定位：保留原证据，仅按共享起点重建', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const source = await app.request(path, dispatch)
+  const a = await waitRun(app, source.id, r => r.status === 'succeeded')
+  const file = sessionFile(app.dir, a.sessionId!)
+  const raw = readFileSync(file, 'utf8')
+  const rows = raw.trim().split('\n').map(l => JSON.parse(l))
+  for (const [label, data] of [
+    ['空白', ''], ['部分 JSONL', raw + '{"type":'],
+    ['循环', raw + JSON.stringify({ type: 'custom', id: 'loop', parentId: 'loop' }) + '\n'],
+    ['内容损坏', rows.map(r => JSON.stringify(r.message?.role === 'assistant' ? { ...r, message: { role: 'assistant', content: null } } : r)).join('\n') + '\n'],
+  ]) {
+    writeFileSync(file, data)
+    const more = await app.request(path, { ...dispatch, requestId: label, question: label, sourceRunId: a.id })
+    const run = await waitRun(app, more.id, r => r.status !== 'running')
+    assert.equal(run.sessionMode, 'rebuild', label)
+    assert.equal(run.status, 'succeeded')
+    assert.equal(readFileSync(file, 'utf8'), data)
+  }
+  await app.close()
+  writeFileSync(file, raw)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  db.prepare('UPDATE runs SET sessionLeaf=NULL WHERE id=?').run(a.id)
+  db.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const more = await next.request(path, { ...dispatch, requestId: 'legacy', question: '旧版补充', sourceRunId: a.id })
+  const run = await waitRun(next, more.id, r => r.status === 'succeeded')
+  assert.equal(run.sessionMode, 'rebuild')
+  assert.match(run.recovery!, /未记录/)
+  assert.match(calls(app.dir).at(-1)!.input, /已有成果.*旧版补充/s)
+  assert.equal(readFileSync(file, 'utf8'), raw)
+})
+
+test('会话丢失后仍从指定旧版重建；历史库也丢失时不投递，补回原库才能接续', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const config = await prepare(app)
+  writeFileSync(join(app.project, 'version.txt'), '宿主')
+  for (const tag of 'ACXY') writeFileSync(join(app.project, `private-${tag}.txt`), `私有-${tag}`)
+  await app.request('/tasks', { ...config, goal: '接续私有尝试' })
+  const start = async (question?: string, sourceRunId?: string) => {
+    const run = await app.request(path, { ...dispatch, requestId: question ?? 'a', question, sourceRunId })
+    return waitRun(app, run.id, r => r.status !== 'running', 40000)
+  }
+  const a = await start()
+  assert.equal((await start('C', a.id)).status, 'succeeded')
+  unlinkSync(sessionFile(app.dir, a.sessionId!))
+  const x = await start('X', a.id)
+  assert.equal(x.sessionMode, 'rebuild')
+  assert.match(x.recovery!, /缺失/)
+  assert.equal((await app.request(`/runs/${x.id}/report`)).events[1].result, 'A')
+  assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /私有-C|交付说明 C/)
+  const history = join(app.dir, 'development', a.id)
+  renameSync(history, history + '.saved')
+  const blocked = await start('Y', a.id)
+  assert.equal(blocked.status, 'failed')
+  assert.match(blocked.error!, /历史库缺失/)
+  assert.equal(blocked.promptDeliveryState, 'unsent')
+  assert.equal(calls(app.dir).length, 3)
+  renameSync(history + '.saved', history)
+  const run = await app.request(`/runs/${blocked.id}/retry`, retry)
+  const done = await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.equal(done.sourceRunId, a.id)
+  assert.equal((await app.request(`/runs/${run.id}/report`)).events[1].result, 'A')
+})
+
+const dispatch = { agentId: 1, requestId: 'original' }
+const retry = { requestId: 'retry' }
+const path = '/tasks/1/runs'
+
+test('已写入但回执未到：按本次消息恢复，缺少证据时不把前次输入当成本次', async t => {
+  let hold = false
+  const app = await launch(undefined, { async beforeReply() { if (hold) await new Promise(() => {}) } })
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const a = await app.request(path, dispatch)
+  await waitRun(app, a.id, r => r.status === 'succeeded')
+  const follow = { ...dispatch, requestId: 'follow', sourceRunId: a.id, question: '原意见唯一标记' }
+  hold = true
+  const { id } = await app.request(path, follow)
+  const running = await waitRun(app, id, () => calls(app.dir).length === 2)
+  await app.close()
+  const file = sessionFile(app.dir, running.sessionId!)
+  const raw = readFileSync(file, 'utf8')
+  writeFileSync(file, raw.split('\n').filter(l => !l.includes('原意见唯一标记')).join('\n'))
+  const uncertain = await launch(app.dir)
+  t.after(uncertain.close)
+  const unknown = await waitRun(uncertain, id, r => r.status === 'interrupted')
+  assert.equal(unknown.promptDeliveryState, 'unknown')
+  await assert.rejects(uncertain.request(`/runs/${id}/retry`, retry), /送达.*核对/)
+  await uncertain.close()
+  writeFileSync(file, raw)
+  const busy = join(app.dir, 'busy')
+  writeFileSync(busy, '')
+  const next = await launch(app.dir, { preload: new URL('./busy-session.ts', import.meta.url) })
+  t.after(next.close)
+  const pending = await waitRun(next, id, r => r.status === 'interrupted')
+  assert.equal(pending.promptDeliveryState, 'unknown')
+  unlinkSync(busy)
+  assert.ok(!existsSync(busy))
+  const lost = await waitRun(next, id, r => r.promptDeliveryState === 'received', 5000)
+  assert.equal(lost.status, 'interrupted')
+  assert.equal((await next.request(path, follow)).id, id)
+  assert.equal(calls(app.dir).length, 2)
+  const run = await next.request(`/runs/${id}/retry`, retry)
+  const done = await waitRun(next, run.id, r => r.status === 'succeeded')
+  assert.equal(done.retryOf, id)
+  assert.equal(done.sessionId, lost.sessionId)
+  assert.equal(done.question, follow.question)
+  assert.equal(done.sourceRunId, a.id)
+  assert.equal(calls(app.dir).length, 3)
+  const last = calls(app.dir).at(-1)!
+  assert.doesNotMatch(last.input, /原意见唯一标记|已有成果/)
+  assert.equal(JSON.stringify(last.messages).split('原意见唯一标记').length, 2)
+})
+
+test('投递前退出：重发找回原状态，明确继续仅投递一次并关联中断记录', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const { id } = await app.request(path, dispatch)
+  await app.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const lost = await waitRun(next, id, r => r.status === 'interrupted')
+  assert.equal(lost.promptDeliveryState, 'unsent')
+  assert.equal((await next.request(path, dispatch)).status, 'interrupted')
+  assert.deepEqual(calls(app.dir), [])
+  const resume = () => next.request(`/runs/${id}/retry`, retry)
+  const run = await resume()
+  assert.notEqual(run.id, id)
+  assert.equal((await resume()).id, run.id)
+  const done = await waitRun(next, run.id, r => r.status === 'succeeded')
+  assert.equal(done.retryOf, id)
+  assert.equal(done.promptDeliveryState, 'received')
+  assert.deepEqual((await next.request('/tasks'))[0].runs, [done, lost])
+  assert.equal(calls(app.dir).length, 1)
+})

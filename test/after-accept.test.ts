@@ -97,6 +97,7 @@ test('继续推进：重试只启动一次，原负责人收到指定全文和�
   for (const part of [report, task.goal, task.context, task.criteria, '原始决定', '补充要求：' + advance.text]) {
     assert.ok(calls(app.dir)[0].input.includes(part))
   }
+  assert.equal(calls(app.dir)[0].input.split(advance.text).length, 2)
   const next = await read(app)
   assert.equal(next.acceptedAt, null)
   assert.equal(next.archivedAt, null)

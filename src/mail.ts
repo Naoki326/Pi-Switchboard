@@ -9,6 +9,7 @@ import {
 import type { Agent, Revision, RunSummary } from './model.ts'
 import type { Choice, Performer } from './choices.ts'
 import { performer } from './profiles.ts'
+import { actionJournal, fingerprint, type ActionJournal } from './run-actions.ts'
 import { developmentTools } from './pi.ts'
 import { openWorkspace, type Workspace } from './development.ts'
 import { sessionPreferences, networkConfig } from './capabilities.ts'
@@ -59,6 +60,7 @@ interface Address {
 }
 
 interface Consultation extends Address {
+  journal?: ActionJournal
   signal: AbortSignal
 }
 
@@ -98,7 +100,8 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, prompt: string
   }
   const mcp = mcpTools(dir, mail.toName + ' · 邮件 #' + mail.id, signal, saved?.options.flags, scope,
     control && !source && mail.fromId === null && mail.runId === null && mail.taskId === null
-      ? { ...control, kind: 'chat', onWork, repairPlan: plan, selection: handoff?.selection, actor: mail.agentId, taskIds: new Set(workIds), signal } : undefined)
+      ? { ...control, kind: 'chat', onWork, repairPlan: plan, selection: handoff?.selection, actor: mail.agentId, taskIds: new Set(workIds), signal } : undefined,
+    source && control ? actionJournal(db, source.runId, true) : undefined)
   let workspace: Workspace | undefined
   const modelRuntime = await sessionRuntime(networkConfig(dir))
   try {
@@ -273,7 +276,9 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   async function consult(input: Consultation) {
     input.signal.throwIfAborted()
     const key = JSON.stringify([input.runId, input.from.id, input.to.id, input.to.choice?.id, input.question])
-    const mail = deliver(key, input.to, input.question, null, input)
+    const action = fingerprint(['consult', input.to.id, input.to.choice?.id, input.question])
+    const send = () => deliver(key, input.to, input.question, null, input)
+    const mail = input.journal ? input.journal.dispatch('consult 投递', action, send) : send()
     await wake(mail, input, input.signal)
     const result = find(mail.id)!
     if (result.answer === null) throw Error(result.error || '咨询已停止或中断')

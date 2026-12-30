@@ -188,6 +188,26 @@ test('只提一次整体意见，负责人从所读版的原始子交付返工�
   assert.deepEqual(history.find(t => t.id === a.taskId)!.acceptances.map(r => r.runId), [a.id, later.id])
 })
 
+test('子任务返工已交回后父执行失败，恢复时再次请求同一补充只复核已有交付', async t => {
+  const { app, a, child, task, lead, root, advance } = await investigation(t, 1360)
+  await child('乙', '有缓存断网实验')
+  const original = await advance()
+  const first = await app.request(root + '/runs', { requestId: 'feedback', agentId: lead.id, sourceRunId: original.id,
+    question: '补测离线安装包，模拟返工后故障', transferId: original.transferId, autonomous: false })
+  const failed = await waitRun(app, first.id, r => r.status === 'failed')
+  assert.match(failed.error!, /模拟返工后故障/)
+  const [revised] = (await task(a.taskId)).runs
+  assert.equal(revised.sourceRunId, a.id)
+  assert.match(revised.output, /日志 C/)
+  const retry = await app.request(`/runs/${first.id}/retry`, { requestId: 'retry' })
+  const recovered = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  assert.match(recovered.recovery!, /revise_child.*不重复执行/)
+  assert.deepEqual((await task(a.taskId)).runs.map(r => r.id), [revised.id, a.id])
+  assert.match(recovered.output, /日志 C/)
+  const review = (await task()).overall!.reviews.find(r => r.runId === revised.id)!
+  assert.ok(recovered.overall?.reviewIds.includes(review.id))
+})
+
 test('新子交付尚未复核，不能把返工回报当作整体已落实', async t => {
   const { app, a, child, page, task, desk, advance, lead, root } = await investigation(t, 1360)
   await child('乙', '有缓存断网实验')

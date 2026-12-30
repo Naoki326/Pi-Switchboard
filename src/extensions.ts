@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import {
-  createCodemodeExtension, DefaultResourceLoader, getAgentDir, SettingsManager, type ToolDefinition,
+  createCodemodeExtension, DefaultResourceLoader, getAgentDir, SettingsManager, type ToolDefinition, type ExtensionFactory,
 } from '@earendil-works/pi-coding-agent'
 
 const projectTools = ['read', 'ls', 'grep', 'edit', 'write', 'bash']
@@ -53,7 +53,7 @@ export function discard(dir: string, item: InstalledExtension, remaining: Instal
 }
 
 export async function loadResources(dir: string, cwd: string, settingsManager: SettingsManager,
-  extensions: InstalledExtension[], codemode: boolean, systemPrompt: string, instructions: string) {
+  extensions: InstalledExtension[], codemode: boolean, systemPrompt: string, instructions: string, observer?: ExtensionFactory) {
   const enabled = extensions.filter(item => item.enabled)
   const additionalExtensionPaths = enabled.map(item => {
     const path = file(dir, item)
@@ -63,7 +63,7 @@ export async function loadResources(dir: string, cwd: string, settingsManager: S
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true,
     noSkills: true, noPromptTemplates: true, noThemes: true, additionalExtensionPaths,
-    extensionFactories: codemode ? [createCodemodeExtension({ models: false })] : [],
+    extensionFactories: [...codemode ? [createCodemodeExtension({ models: false })] : [], ...observer ? [observer] : []],
     systemPrompt, appendSystemPrompt: [], appendSystemPromptOverride: () => instructions.trim() ? [instructions] : [],
   })
   await resourceLoader.reload()

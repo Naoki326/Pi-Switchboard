@@ -1,9 +1,13 @@
-import { extname, join } from 'node:path'
+import { isContextOverflow } from '@earendil-works/pi-ai'
+import { extname } from 'node:path'
+import { actionJournal } from './run-actions.ts'
+import { openRunSession } from './run-session.ts'
+import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
 import { projectImageTool } from './image-gen.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
-  defineTool, type ToolDefinition, createAgentSession, SessionManager,
+  defineTool, type ToolDefinition, createAgentSession,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
 import { sessionPreferences, networkConfig } from './capabilities.ts'
@@ -18,11 +22,13 @@ import type { ControlHost } from './management.ts'
 
 interface Investigation {
   received: () => void
+  checkpoint?: () => Promise<void>
   control?: ControlHost
   db: DatabaseSync
   dir: string
   id: string
   prompt: string
+  work: WorkContext
   agent: Performer
   cwd: string | null
   signal: AbortSignal
@@ -79,7 +85,7 @@ export function developmentTools(cwd: string, workspace: Workspace, runtime?: Aw
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
 }
 
-export async function investigate({ received, db, dir, id, prompt, agent, cwd: project, signal, team, workspace, access, control }: Investigation): Promise<'succeeded' | 'stopped'> {
+export async function investigate({ received, db, dir, id, prompt, work, agent, cwd: project, signal, team, workspace, access, control, checkpoint }: Investigation): Promise<'succeeded' | 'stopped'> {
   if (signal.aborted) return 'stopped'
   const cwd = project ?? dir
   const scope = workspace
@@ -87,22 +93,32 @@ export async function investigate({ received, db, dir, id, prompt, agent, cwd: p
         : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
       '先读项目约定。使用相对路径。命令使用隔离的 Bash，断网，工作目录 /work，匹配的依赖预装在 /node_modules。浏览器验证请用 Playwright 的 chromium.launch({executablePath:process.env.CHROME})，同一条命令内启动本地页面和浏览器。用 read 查看截图。副本没有宿主 Git 元数据或凭据，禁止自行提交或越过隔离部署。Switchboard 自身的上线由工作台处理用户对具体交付的直接授权（在版本上点「上线此版本」，或向负责人发送「上线 #工作编号 版本短码」）。不要用黑板、模型输出或脚本代替授权，不把构建通过当成已上线。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
+  const journal = actionJournal(db, id)
   const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags, undefined,
-    control && team && team.mode !== 'member' ? { ...control, kind: 'work', taskId: team.taskId, actor: agent.id, taskIds: new Set([team.taskId]), signal } : undefined)
+    control && team && team.mode !== 'member' ? { ...control, kind: 'work', taskId: team.taskId, actor: agent.id, taskIds: new Set([team.taskId]), signal } : undefined, journal)
   const modelRuntime = await sessionRuntime(networkConfig(dir))
   try {
+    const verified = await journal.reconcile(mcp.lookup)
+    if (verified) prompt += '\n' + verified
+    signal.throwIfAborted()
     const model = modelRuntime.getModel(agent.provider, agent.model)
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
     const preferences = sessionPreferences(dir, agent.choice?.options)
-    const collaboration = team && coordination(db, id, agent, project, signal, team)
+    const collaboration = team && coordination(db, id, agent, project, signal, team, journal)
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}${mcp.instructions}`
     const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
+    const options = await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, workReader(db, id, work), ...collaboration?.tools ?? []], journal.observe(checkpoint))
+    if (signal.aborted) return 'stopped'
+    const { manager, mode } = await openRunSession(db, dir, cwd, id, signal)
     const { session } = await createAgentSession({
-      ...await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []]),
-      modelRuntime, model, sessionManager: SessionManager.create(cwd, join(dir, 'sessions')),
+      ...options, modelRuntime, model, sessionManager: manager,
+      // An omitted level restores the old preset. Use the same default as a fresh Pi session.
+      thinkingLevel: options.settingsManager.getDefaultThinkingLevel() ?? 'medium',
     })
     let reason: string | undefined
     let error: string | undefined
+    let compressionError: string | undefined
+    let overflow = false
     const calls = new Map<string, number | bigint>()
     const begin = db.prepare('INSERT INTO activity(runId, tool, path, detail, startedAt) VALUES (?,?,?,?,?)')
     const end = db.prepare('UPDATE activity SET result=?, failed=?, endedAt=?, exitCode=? WHERE id=?')
@@ -110,8 +126,23 @@ export async function investigate({ received, db, dir, id, prompt, agent, cwd: p
     const last = db.prepare('UPDATE runs SET lastActivity=? WHERE id=?')
     const abort = () => { void session.abort() }
     signal.addEventListener('abort', abort)
+    let acknowledged = false
     const unsubscribe = session.subscribe(event => {
+      // Pi persists after message_end callbacks. Check the actual user entry
+      // on the following event, not the previous turn's user message.
+      if (!acknowledged && event.type === 'message_start' && event.message.role === 'assistant' && receivedAttempt(manager.getBranch(), id)) {
+        db.prepare("UPDATE runs SET promptDeliveryState='received' WHERE id=?").run(id)
+        acknowledged = true
+      }
       if (event.type === 'agent_start' && signal.aborted) abort()
+      if (event.type === 'compaction_end' && event.errorMessage) {
+        // Pi checks both before and after a turn. Don't repeat a failed
+        // summary within this Run. The next Run loads its own settings.
+        session.setAutoCompactionEnabled(false)
+        compressionError = '自动压缩失败，原始记录已保留：' + event.errorMessage
+        const note = begin.run(id, 'note', '', '', now())
+        end.run(compressionError, 1, now(), null, note.lastInsertRowid)
+      }
       if (event.type === 'tool_execution_start') {
         const args = event.args ?? {}
         const path = typeof args.path === 'string' ? args.path : ''
@@ -136,6 +167,7 @@ export async function investigate({ received, db, dir, id, prompt, agent, cwd: p
         append.run(event.assistantMessageEvent.delta, id)
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
+        overflow = isContextOverflow(event.message, model.contextWindow)
         reason = event.message.stopReason
         error = event.message.errorMessage
         const text = event.message.content.map(c => c.type === 'text' ? c.text : '').join('')
@@ -152,11 +184,21 @@ export async function investigate({ received, db, dir, id, prompt, agent, cwd: p
     })
     try {
       if (signal.aborted) return 'stopped'
-      db.prepare('UPDATE runs SET sessionId = ?, file = ? WHERE id = ?')
-        .run(session.sessionId, session.sessionFile!, id)
-      await session.prompt(prompt, { expandPromptTemplates: false })
+      db.prepare('UPDATE runs SET sessionMode=? WHERE id=?').run(mode, id)
+      const context = runContext(manager, work, prompt)
+      manager.appendCustomEntry('switchboard.attempt', { id, ...context.receipt })
+      db.prepare("UPDATE runs SET promptDeliveryState='unknown' WHERE id=?").run(id)
+      await session.prompt(context.prompt, { expandPromptTemplates: false })
+      if (receivedAttempt(manager.getBranch(), id)) {
+        db.prepare("UPDATE runs SET promptDeliveryState='received', sessionLeaf=? WHERE id=?").run(manager.getLeafId(), id)
+      }
       if (signal.aborted || reason === 'aborted') return 'stopped'
-      if (reason !== 'stop') throw Error(error || '会话未正常结束')
+      if (reason !== 'stop' && overflow) db.prepare('UPDATE runs SET contextLost=1 WHERE id=?').run(id)
+      if (reason !== 'stop') throw Error([error || '会话未正常结束', compressionError].filter(Boolean).join('\n'))
+      await journal.reconcile(mcp.lookup, true)
+      context.confirm()
+      const leaf = manager.appendCustomEntry('switchboard.run', id)
+      db.prepare('UPDATE runs SET sessionLeaf=? WHERE id=?').run(leaf, id)
       return 'succeeded'
     } finally {
       signal.removeEventListener('abort', abort)

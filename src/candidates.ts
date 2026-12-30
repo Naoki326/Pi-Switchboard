@@ -57,8 +57,8 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
   }
   // A scheduled step forks a new private history, including for subsequent revisions of that step.
   const stepStart = db.prepare(`SELECT json_extract(i.value,'$.matched.id') AS runId
-    FROM task_dependencies p, json_each(p.plan,'$.inputs') i
-    WHERE p.runId=? AND json_extract(i.value,'$.kind')='version'`)
+    FROM dependency_runs c JOIN task_dependencies p ON p.id=c.planId, json_each(p.plan,'$.inputs') i
+    WHERE c.runId=? AND json_extract(i.value,'$.kind')='version'`)
   const parentStart = db.prepare(`SELECT json_extract(o.basis,'$.candidateId') AS candidateId
     FROM overall_deliveries o JOIN deliveries d ON d.id=o.runId WHERE d.taskId=? AND d.id=? AND d.revision=?`)
   async function integrate(id: number, command?: string, signal?: AbortSignal) {

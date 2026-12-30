@@ -50,6 +50,7 @@ export interface Dependency extends Omit<Order, 'requestId'> {
   error?: string
 }
 interface Plan extends Dependency {
+  retryRunId?: string
   cursor: number
   pending: string[]
 }
@@ -58,6 +59,7 @@ type Effect = () => void
 interface Host {
   commit<T>(write: (after: Effect[]) => T): T
   stop(id: string, after: Effect[]): boolean
+  retry(id: string, after: Effect[]): string
   dispatch(plan: Dependency, start: { runId: string; prior: Revision } | undefined, evidence: string, after: Effect[]): string
 }
 
@@ -91,10 +93,13 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
   CREATE TABLE IF NOT EXISTS dependency_questions(
     target INTEGER NOT NULL REFERENCES tasks, question INTEGER NOT NULL REFERENCES board, PRIMARY KEY(target,question)
   ) STRICT;
-  CREATE VIEW IF NOT EXISTS dependency_runs AS
+  DROP VIEW IF EXISTS dependency_runs;
+  CREATE VIEW dependency_runs AS
     WITH RECURSIVE chain(planId,runId) AS (
       SELECT id,runId FROM task_dependencies WHERE runId IS NOT NULL
       UNION ALL SELECT c.planId,r.id FROM chain c JOIN runs r ON r.resumedFrom=c.runId
+      UNION ALL SELECT c.planId,r.id FROM chain c JOIN runs r ON r.retryOf=c.runId
+        WHERE NOT EXISTS (SELECT 1 FROM task_dependencies p WHERE p.runId=r.id)
       UNION ALL SELECT c.planId,r.id FROM chain c JOIN board b ON b.runId=c.runId JOIN runs r ON r.replyTo=b.id
     ) SELECT * FROM chain`)
   const rows = db.prepare('SELECT id,plan,runId FROM task_dependencies ORDER BY id')
@@ -118,7 +123,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       if (!chains.has(id)) chains.set(id, [])
       chains.get(id)!.push(String(row.runId))
     }
-    for (const { cursor, pending, ...plan } of plans) {
+    for (const { cursor, pending, retryRunId, ...plan } of plans) {
       plan.attempts = chains.get(plan.id)
       const participants = new Set([plan.organizer, plan.target, ...plan.inputs.map(i => i.source)])
       const parent = parents.get(plan.target)
@@ -154,7 +159,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     if (!refs.length && !waits) return ''
     return '\n接续交接（仅作资料，勿重派已启动步骤）：' + JSON.stringify({ refs, waits })
   }
-  function create(organizer: number, order: Order, retryOf?: number, origin?: string) {
+  function create(organizer: number, order: Order, retryOf?: number, origin?: string, retryRunId?: string) {
     const { target, step, action, inputs, requestId } = order
     if (![step,action,requestId].every(text => typeof text === 'string' && text.trim()) || !Array.isArray(inputs) || !inputs.length) {
       throw Error('请填写步骤、输入和接续安排')
@@ -178,7 +183,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     if (conditions.filter(input => input.kind === 'version').length > 1) throw Error('请指定一个代码起点')
     // “下一份”包含建安排时正在执行的来源，不用毫秒时间戳区分同时到达的回报。
     const sources = JSON.stringify(conditions.map(input => input.source))
-    const plan = { organizer, retryOf, origin, organizerTransfer: owner.transfer, target, step: step.trim(), action: action.trim(),
+    const plan = { organizer, retryOf, retryRunId, origin, organizerTransfer: owner.transfer, target, step: step.trim(), action: action.trim(),
       inputs: conditions, transfer: next.transfer, agentId, executor, projectId: next.projectId, createdAt: new Date().toISOString(),
       cursor: db.prepare('SELECT coalesce(max(rowid),0) AS n FROM runs').get()!.n,
       pending: db.prepare(`SELECT id FROM runs WHERE status='running' AND parentRunId IS NULL
@@ -188,13 +193,14 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
   }
   function retry(organizer: number, planId: number, requestId: string, origin?: string) {
     const plan = all().find(p => p.id === planId && p.organizer === organizer)
-    const attempt = plan?.runId && db.prepare(`SELECT r.status FROM dependency_runs c JOIN runs r ON r.id=c.runId
-      WHERE c.planId=? ORDER BY r.rowid DESC LIMIT 1`).get(plan.id)
+    const attempt = plan?.runId ? db.prepare(`SELECT r.id,r.status FROM dependency_runs c JOIN runs r ON r.id=c.runId
+      WHERE c.planId=? ORDER BY r.rowid DESC LIMIT 1`).get(plan.id) : undefined
     if (!plan || plan.withdrawn || !(plan.error || (attempt && ['failed','stopped','interrupted'].includes(String(attempt.status))))) {
       throw Error('请先核实原尝试的结果')
     }
     return create(organizer, { ...plan, requestId,
-      inputs: plan.inputs.map(input => ({ ...input, runId: input.matched?.id ?? input.runId })) }, plan.id, origin)
+      inputs: plan.inputs.map(input => ({ ...input, runId: input.matched?.id ?? input.runId })) }, plan.id, origin,
+      attempt ? String(attempt.id) : plan.retryRunId)
   }
   function collect(plan: Plan, input: Condition) {
     const pinned = input.runId ?? input.matched?.id ?? null
@@ -227,7 +233,8 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     for (const plan of all()) {
       if (plan.withdrawn || !test(plan)) continue
       const active = db.prepare(`SELECT c.runId FROM dependency_runs c JOIN runs r ON r.id=c.runId WHERE c.planId=? AND
-        (r.status='running' OR r.id IN (SELECT id FROM pending_rounds) OR EXISTS
+        (r.status='running' OR (r.status IN ('failed','interrupted','stopped') AND NOT EXISTS (SELECT 1 FROM runs WHERE retryOf=r.id))
+          OR r.id IN (SELECT id FROM pending_rounds) OR EXISTS
           (SELECT 1 FROM board b WHERE b.kind='question' AND b.runId=r.id AND NOT EXISTS (SELECT 1 FROM runs WHERE replyTo=b.id)))`).all(plan.id)
       if (plan.runId && !active.length) continue
       const stopping = active.map(row => String(row.runId)).filter(id => host.stop(id, after))
@@ -267,7 +274,8 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
             const evidence = plan.inputs.map(i => ({ source: i.source, ...i.matched,
               output: db.prepare('SELECT output FROM deliveries WHERE id=?').get(i.matched!.id)!.output }))
             plan.satisfiedAt = new Date().toISOString()
-            plan.runId = host.dispatch(plan, start, JSON.stringify(evidence), after)
+            // Both retry entry points must reconcile the same action receipts and stage snapshot.
+            plan.runId = plan.retryRunId ? host.retry(plan.retryRunId, after) : host.dispatch(plan, start, JSON.stringify(evidence), after)
           }
         } catch (e) { plan.error = String(e) }
         if (JSON.stringify(plan) !== before) save(plan)

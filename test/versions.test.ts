@@ -226,7 +226,7 @@ test('历史起点与冲突补充并存：只认本工作授权的冲突库，�
   const stopped = await waitRun(app, id, run => run.status === 'failed')
   assert.match(stopped.error!, /仅观测工作区入参/)
   assert.deepEqual(JSON.parse(readFileSync(join(app.dir, 'observed.jsonl'), 'utf8')), { id, cwd, prior: version })
-  assert.deepEqual(await app.request(path + '/runs', request), { id })
+  assert.deepEqual(await app.request(path + '/runs', request), { id, status: 'failed' })
   await assert.rejects(app.request(path + '/runs', { ...request, sourceRunId: original.runId }), /已经提交/)
   assert.deepEqual(calls(app.dir), [])
 })

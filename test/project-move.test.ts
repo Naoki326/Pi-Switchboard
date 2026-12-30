@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { calls, launch, waitRun } from './fixture.ts'
+import { calls, launch, prepare, waitRun } from './fixture.ts'
 import { historyFixture } from './version-fixture.ts'
 
 const probe = { preload: new URL('./observe-workspace.ts', import.meta.url) }
@@ -43,7 +43,7 @@ test('跨项目移动已验收、归档的工作，不改历史或已派生的�
   assert.equal((await run('back')).prior.tree, selected.tree)
 })
 
-test('移动后负责人用目标目录推进，旧代码不能用补充或复核带入另一个项目', async t => {
+test('移动后重开不能用目标目录替换已验收版本，也不能用补充或复核带入旧代码', async t => {
   const app = await launch(undefined, probe)
   t.after(app.close)
   const { request } = app
@@ -61,9 +61,27 @@ test('移动后负责人用目标目录推进，旧代码不能用补充或复�
   const follow = { agentId, requestId: 'wrong', question: '修改', sourceRunId: latest.runId }
   await assert.rejects(request(path + '/runs', follow), /当前项目/)
   await assert.rejects(request(path + '/runs', { ...follow, review: { projectId: other, ownerChangeId: transferId, revision: latest.tree } }), /原代码树/)
-  const { id } = await request(path + '/runs', { agentId, transferId, requestId: 'advance', collaborate: true, consultantIds: [] })
+  await assert.rejects(request(path + '/runs', { agentId, transferId, requestId: 'advance', collaborate: true, consultantIds: [] }), /验收.*项目/)
+  await assert.rejects(request(path + '/runs', { agentId, requestId: 'direct' }), /验收.*项目/)
+  assert.deepEqual((await request('/tasks'))[0].runs, task.runs)
+  assert.deepEqual(calls(app.dir), [])
+})
+
+test('独立交付无指定代码快照，重开并关联项目后仍可从该项目开始', async t => {
+  const app = await launch(undefined, probe)
+  t.after(app.close)
+  const { agentId, projectId } = await prepare(app)
+  const { request } = app
+  await request('/tasks', { goal: '检查工具名单' })
+  const run = await request('/tasks/1/runs', { agentId, requestId: 'first' })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  await request('/tasks/1/accept', { runId: run.id })
+  const acceptanceId = (await request('/tasks'))[0].acceptances[0].id
+  await request('/tasks/1/after-accept', { action: 'reopen', acceptanceId, requestId: 'reopen' })
+  await request('/tasks/1/project', { projectId })
+  const { id } = await request('/tasks/1/runs', { agentId, requestId: 'advance' })
   await waitRun(app, id, r => r.status === 'failed')
-  assert.deepEqual(JSON.parse(readFileSync(join(app.dir, 'observed.jsonl'), 'utf8')), { id, cwd: realpathSync.native(app.second) })
+  assert.deepEqual(JSON.parse(readFileSync(join(app.dir, 'observed.jsonl'), 'utf8')), { id, cwd: realpathSync.native(app.project) })
 })
 
 test('移出项目后私聊旧卡失效，重新核对也不能用旧目录复核或补充', async t => {

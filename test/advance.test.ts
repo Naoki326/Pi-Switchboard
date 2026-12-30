@@ -62,7 +62,10 @@ test('负责人自行组织复核，回到原工作等待人工决定，恢复�
   const last = await waitRun(app, p.id, r => r.status === 'succeeded')
   assert.equal(last.transferId, first.transferId)
   assert.ok(last.output.includes(text))
-  assert.ok(calls(app.dir)[2].input.includes(JSON.stringify(evidence.text)))
+  const continuation = calls(app.dir)[2]
+  assert.match(JSON.stringify(continuation.messages), /断网启动与本地运行/)
+  assert.doesNotMatch(continuation.input, /断网启动与本地运行|先按本地推理/)
+  assert.equal(continuation.input.split(text).length, 2)
   assert.equal(calls(app.dir).length, 3)
   await app.request('/tasks/1/accept', { runId: last.id })
   assert.equal((await task()).acceptedRunId, last.id)
