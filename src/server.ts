@@ -193,15 +193,20 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
         prior = { root: id, base: prior.tree, tree: prior.tree, patch: '', files: [] }
       }
       workspace = await openWorkspace(dir, id, cwd!, prior)
-      save(prior ?? { root: id, base: workspace.base, tree: workspace.base, files: [], patch: '' })
-      if (prior) work.version = '接续版本：' + prior.tree
-      if (prior?.files.length) {
-        const { truncateHead } = await import('@earendil-works/pi-coding-agent')
-        const diff = truncateHead(prior.patch)
-        work.patch = '相对初始源码的差异：\n' + diff.content +
-          (diff.truncated ? '\n差异已截断，请用工具查看相关文件。' : '')
+      try {
+        save(prior ?? { root: id, base: workspace.base, tree: workspace.base, files: [], patch: '' })
+        if (prior) work.version = '接续版本：' + prior.tree
+        if (prior?.files.length) {
+          const { truncateHead } = await import('@earendil-works/pi-coding-agent')
+          const diff = truncateHead(prior.patch)
+          work.patch = '相对初始源码的差异：\n' + diff.content +
+            (diff.truncated ? '\n差异已截断，请用工具查看相关文件。' : '')
+        }
+        if (team) team.workspace = workspace
+      } catch (error) {
+        await workspace.close()
+        throw error
       }
-      if (team) team.workspace = workspace
     }
     try {
       status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control,
