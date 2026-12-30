@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { relative, resolve, sep } from 'node:path'
+import { locks } from 'node:worker_threads'
 import { linuxRuntime } from './linux-runtime.ts'
 import { acquireBaseline, openWorkspaceDirectory } from './workspace-cleanup.ts'
 import { checkoutRevision } from './versions.ts'
@@ -22,12 +23,14 @@ const importFiles = `
     require('fs').mkdirSync(require('path').dirname(name), {recursive:true})
     require('fs').writeFileSync(name, Buffer.from(data,'base64'), {mode})
   }`
-// Mark a successful sandbox launch before passing through project stderr.
+// Wait for a reply to the ready byte. EOF during startup must not run even
+// the first shell builtin. After launch, EOF exits PID 1 and stops its tree.
 const shell = `
   require('fs').writeSync(2, Buffer.of(0))
-  const cmd = require('child_process').spawn('/bin/bash', ['-c', process.argv[1]], {stdio:['ignore','inherit','inherit']})
-  process.stdin.resume().on('end', () => process.exit(130))
-  cmd.on('exit', code => process.exit(code ?? 1))`
+  process.stdin.on('end', () => process.exit(130)).once('data', () => {
+    const cmd = require('child_process').spawn('/bin/bash', ['-c', process.argv[1]], {stdio:['ignore','inherit','inherit']})
+    cmd.on('exit', code => process.exit(code ?? 1))
+  })`
 
 function isolationFailure(error: Error) {
   return Error(`无法启动项目隔离环境：${error.message}`, { cause: error })
@@ -52,6 +55,9 @@ async function startIsolation(store: string) {
 // Only the private Git process sees history and the per-workspace index.
 export async function openLinuxWorkspace(store: string, project: string) {
   const { history, launch, temp, start, close: closeRun } = await startIsolation(store)
+  // Queue before spawning: a process waiting inside flock cannot see an
+  // aborted command pipe. Each Run owns exactly one upper/work pair.
+  const lifetime = new AbortController()
   let work: string[]
   const control = ['--bind', history, '/history', '--bind', temp + '/index', '/index',
     '--setenv', 'GIT_INDEX_FILE', '/index/current', '--', '/usr/bin/git', '-c', 'core.quotePath=false',
@@ -61,7 +67,7 @@ export async function openLinuxWorkspace(store: string, project: string) {
     return (await binary(args, data)).toString()
   }
   function binary(args: string[], data: string | Buffer = '') {
-    return new Promise<Buffer>((ok, fail) => {
+    return locks.request(temp, { signal: lifetime.signal }, () => new Promise<Buffer>((ok, fail) => {
       const child = start(args)
       const bytes: Buffer[] = []
       let err = ''
@@ -75,7 +81,7 @@ export async function openLinuxWorkspace(store: string, project: string) {
         if (/^(bwrap|flock):/m.test(err)) return fail(launchFailure(Error(err)))
         fail(pipeError ?? Error(err || `隔离环境退出 ${code}`))
       })
-    })
+    }))
   }
   const git = (...args: string[]) => run([...work, ...control, ...args])
   let baseline: Awaited<ReturnType<typeof acquireBaseline>> | undefined
@@ -90,8 +96,8 @@ export async function openLinuxWorkspace(store: string, project: string) {
         throw error
       }
     })
-    // Each bwrap owns a short-lived mount. Never mount the same upper/work
-    // pair twice concurrently, including for file tools and private Git.
+    // Keep the kernel lock for the actual mount lifetime, independent of
+    // the WSL launcher and its pipes.
     work = baseline.lock(['/usr/bin/flock', '--exclusive', '--close', temp + '/overlay/', ...box,
       '--overlay-src', baseline.lower, '--overlay', temp + '/work', temp + '/overlay', '/work', '--chdir', '/work'])
   }
@@ -112,7 +118,9 @@ export async function openLinuxWorkspace(store: string, project: string) {
     }
   }
   async function close() {
-    try { await closeRun() }
+    // End command pipes before the keeper waits for their shared locks.
+    lifetime.abort(Error('aborted'))
+    try { await locks.request(temp, closeRun) }
     finally {
       const held = baseline
       baseline = undefined
@@ -143,14 +151,19 @@ export async function openLinuxWorkspace(store: string, project: string) {
   async function write(path: string, text: string | Buffer) {
     await run([...tools, '--', node, '-e', `const fs = require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0))`, local(path)], text)
   }
-  function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
-    return new Promise<{ code: number; text: string }>((ok, fail) => {
-      signal?.throwIfAborted()
+  async function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
+    signal?.throwIfAborted()
+    const signals = [lifetime.signal]
+    if (signal) signals.push(signal)
+    const deadline = timeout ? AbortSignal.timeout(timeout * 1000) : undefined
+    if (deadline) signals.push(deadline)
+    const stop = AbortSignal.any(signals)
+    return locks.request(temp, { signal: stop }, () => new Promise<{ code: number; text: string }>((ok, fail) => {
       const child = start([...tools, '--as-pid-1', '--', node, '-e', shell, '--', command])
       const abort = () => child.stdin.end()
-      signal?.addEventListener('abort', abort)
-      let timedOut = false
-      const timer = timeout ? setTimeout(() => { timedOut = true; abort() }, timeout * 1000) : undefined
+      let pipeError: Error | undefined
+      child.stdin.on('error', error => { pipeError = error })
+      stop.addEventListener('abort', abort)
       let text = ''
       const output = (chunk: Buffer) => { if (stream) stream(chunk); else text += chunk }
       let started = false, diagnostic = ''
@@ -160,17 +173,20 @@ export async function openLinuxWorkspace(store: string, project: string) {
         const marker = chunk.indexOf(0)
         if (marker < 0) { diagnostic += chunk; return }
         started = true
+        if (!stop.aborted) child.stdin.write('1')
         if (marker + 1 < chunk.length) output(chunk.subarray(marker + 1))
       })
       child.on('error', error => fail(isolationFailure(error)))
       child.on('close', code => {
-        signal?.removeEventListener('abort', abort)
-        clearTimeout(timer)
-        if (signal?.aborted) fail(Error('aborted'))
-        else if (timedOut) fail(Error(`timeout:${timeout}`))
+        stop.removeEventListener('abort', abort)
+        if (stop.aborted) fail(stop.reason)
         else if (!started) fail(launchFailure(Error(diagnostic || text || `退出 ${code}`)))
+        else if (pipeError) fail(pipeError)
         else ok({ code: code ?? 1, text })
       })
+    })).catch(error => {
+      if (stop.aborted) throw Error(deadline && stop.reason === deadline.reason ? `timeout:${timeout}` : 'aborted')
+      throw error
     })
   }
   async function access(path: string) {
