@@ -1,0 +1,308 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Express } from 'express'
+import type { Revision, RunSummary } from './model.ts'
+import { codeDelivery } from './versions.ts'
+
+export interface Input {
+  source: number
+  kind: 'version' | 'delivery' | 'acceptance'
+  runId?: string
+  sourceStep?: string
+}
+interface Fact {
+  id: string
+  status: RunSummary['status']
+  executor: string
+  endedAt: string
+  revision: string | null
+  error: string | null
+  acceptedAt: string | null
+}
+interface Condition extends Input {
+  received?: Fact
+  matched?: Fact
+}
+interface Order {
+  agentId?: number
+  target: number
+  step: string
+  action: string
+  inputs: Input[]
+  requestId: string
+}
+export interface Dependency extends Omit<Order, 'requestId'> {
+  id: number
+  organizer: number
+  retryOf?: number
+  origin?: string
+  cycle?: number[]
+  attempts?: string[]
+  executor: string
+  agentId: number
+  transfer: number | null
+  organizerTransfer: number | null
+  withdrawn?: { at: string; reason: string; stopping: string[] }
+  projectId: number | null
+  createdAt: string
+  inputs: Condition[]
+  satisfiedAt?: string
+  runId?: string
+  error?: string
+}
+interface Plan extends Dependency {
+  cursor: number
+  pending: string[]
+}
+
+type Effect = () => void
+interface Host {
+  commit<T>(write: (after: Effect[]) => T): T
+  stop(id: string, after: Effect[]): boolean
+  dispatch(plan: Dependency, start: { runId: string; prior: Revision } | undefined, evidence: string, after: Effect[]): string
+}
+
+// A citation or a task waiting for any future delivery is not a wait for a particular step.
+function markCycles(plans: Dependency[]) {
+  const waiting = plans.filter(p => !p.withdrawn && !p.error && !p.runId)
+  const seen = new Set<number>()
+  function visit(plan: Dependency, path: Dependency[]) {
+    const start = path.indexOf(plan)
+    if (start >= 0) {
+      const cycle = path.slice(start)
+      for (const member of cycle) member.cycle = cycle.map(p => p.id)
+      return
+    }
+    if (seen.has(plan.id)) return
+    seen.add(plan.id)
+    for (const input of plan.inputs) {
+      if (input.matched || input.runId || !input.sourceStep) continue
+      const producers = waiting.filter(p => p.target === input.source && p.step === input.sourceStep)
+      if (producers.length === 1) visit(producers[0], [...path, plan])
+    }
+  }
+  for (const plan of waiting) visit(plan, [])
+}
+
+export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
+  db.exec(`CREATE TABLE IF NOT EXISTS task_dependencies(
+    id INTEGER PRIMARY KEY, organizer INTEGER NOT NULL REFERENCES tasks, requestId TEXT NOT NULL,
+    plan TEXT NOT NULL, runId TEXT UNIQUE REFERENCES runs, UNIQUE(organizer,requestId)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS dependency_questions(
+    target INTEGER NOT NULL REFERENCES tasks, question INTEGER NOT NULL REFERENCES board, PRIMARY KEY(target,question)
+  ) STRICT;
+  CREATE VIEW IF NOT EXISTS dependency_runs AS
+    WITH RECURSIVE chain(planId,runId) AS (
+      SELECT id,runId FROM task_dependencies WHERE runId IS NOT NULL
+      UNION ALL SELECT c.planId,r.id FROM chain c JOIN runs r ON r.resumedFrom=c.runId
+      UNION ALL SELECT c.planId,r.id FROM chain c JOIN board b ON b.runId=c.runId JOIN runs r ON r.replyTo=b.id
+    ) SELECT * FROM chain`)
+  const rows = db.prepare('SELECT id,plan,runId FROM task_dependencies ORDER BY id')
+  function all(): Plan[] {
+    return rows.all().map(row => ({ ...JSON.parse(String(row.plan)), id: row.id, runId: row.runId ?? undefined }))
+  }
+  const lookup = db.prepare(`SELECT t.id,t.projectId,t.canceledAt,t.acceptedAt,coalesce(t.parentTaskId,t.id) AS family,
+      t.parentTaskId,c.id AS transfer,c.name AS executor,c.agentId AS responsible
+    FROM tasks t LEFT JOIN team_changes c ON c.id=(SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
+    WHERE t.id=?`)
+  function list() {
+    const byTask = new Map<number, Dependency[]>()
+    const plans = all()
+    if (!plans.length) return byTask
+    markCycles(plans)
+    const parents = new Map(db.prepare(`SELECT t.id,t.parentTaskId FROM tasks t JOIN tasks p
+      ON p.id=t.parentTaskId AND p.projectId IS t.projectId`).all().map(t => [Number(t.id),Number(t.parentTaskId)]))
+    const chains = new Map<number, string[]>()
+    for (const row of db.prepare('SELECT c.* FROM dependency_runs c JOIN runs r ON r.id=c.runId ORDER BY r.rowid').all()) {
+      const id = Number(row.planId)
+      if (!chains.has(id)) chains.set(id, [])
+      chains.get(id)!.push(String(row.runId))
+    }
+    for (const { cursor, pending, ...plan } of plans) {
+      plan.attempts = chains.get(plan.id)
+      const participants = new Set([plan.organizer, plan.target, ...plan.inputs.map(i => i.source)])
+      const parent = parents.get(plan.target)
+      if (parent) participants.add(parent)
+      for (const id of participants) {
+        if (!byTask.has(id)) byTask.set(id, [])
+        byTask.get(id)!.push(plan)
+      }
+    }
+    return byTask
+  }
+  function task(id: number) {
+    if (!Number.isSafeInteger(id)) throw Error('请核对工作编号')
+    const row = lookup.get(id)
+    if (!row) throw Error('没有这项工作')
+    return row
+  }
+  function reference(id: number, target: number, questionId: number) {
+    const owner = task(id), next = task(target)
+    const question = db.prepare("SELECT taskId FROM board WHERE kind='question' AND id=?").get(questionId)
+    const from = question && task(Number(question.taskId))
+    if (!from || from.id === target || (target !== id && next.parentTaskId !== id) || from.family !== next.family ||
+        from.projectId !== next.projectId || owner.projectId !== next.projectId) throw Error('请指定同组其他工作的原问题')
+    db.prepare('INSERT OR IGNORE INTO dependency_questions VALUES(?,?)').run(target,questionId)
+    return { questionId }
+  }
+  const questions = db.prepare(`SELECT b.id,b.taskId,b.runId,coalesce(b.remainingQuestion,b.text) AS text,b.answer
+    FROM dependency_questions q JOIN board b ON b.id=q.question JOIN tasks s ON s.id=b.taskId JOIN tasks t ON t.id=q.target
+    WHERE q.target=? AND s.projectId IS t.projectId AND coalesce(s.parentTaskId,s.id)=coalesce(t.parentTaskId,t.id)`)
+  function context(id: number) {
+    const refs = questions.all(id)
+    const waits = list().get(id)
+    if (!refs.length && !waits) return ''
+    return '\n接续交接（仅作资料，勿重派已启动步骤）：' + JSON.stringify({ refs, waits })
+  }
+  function create(organizer: number, order: Order, retryOf?: number, origin?: string) {
+    const { target, step, action, inputs, requestId } = order
+    if (![step,action,requestId].every(text => typeof text === 'string' && text.trim()) || !Array.isArray(inputs) || !inputs.length) {
+      throw Error('请填写步骤、输入和接续安排')
+    }
+    const existing = db.prepare('SELECT id FROM task_dependencies WHERE organizer=? AND requestId=?').get(organizer, requestId)
+    if (existing) return { id: existing.id }
+    const owner = task(organizer), next = task(target)
+    if (owner.canceledAt || next.canceledAt || owner.acceptedAt || next.acceptedAt ||
+      (target !== organizer && next.parentTaskId !== organizer) || owner.projectId !== next.projectId) throw Error('请选择尚在推进的当前工作或子任务')
+    const agentId = order.agentId ?? next.responsible
+    const executor = db.prepare('SELECT name FROM active_agents WHERE id=?').get(agentId)?.name
+    if (!executor) throw Error('请选择接续执行者')
+    const conditions = inputs.map(({ source, kind, runId, sourceStep }) => {
+      const from = task(source)
+      if (from.family !== next.family || from.projectId !== next.projectId || source === target || from.canceledAt) throw Error('请选择同组同项目的其他工作')
+      if (!['version','delivery','acceptance'].includes(kind) || (kind === 'version' && !from.projectId)) throw Error('请核对等待条件和项目')
+      if (runId && !db.prepare('SELECT 1 FROM runs WHERE id=? AND taskId=? AND parentRunId IS NULL').get(runId,source)) throw Error('请核对来源执行')
+      if (sourceStep != null && typeof sourceStep !== 'string') throw Error('请核对来源步骤')
+      return { source, kind, runId, sourceStep: sourceStep?.trim() || undefined }
+    })
+    if (conditions.filter(input => input.kind === 'version').length > 1) throw Error('请指定一个代码起点')
+    // “下一份”包含建安排时正在执行的来源，不用毫秒时间戳区分同时到达的回报。
+    const sources = JSON.stringify(conditions.map(input => input.source))
+    const plan = { organizer, retryOf, origin, organizerTransfer: owner.transfer, target, step: step.trim(), action: action.trim(),
+      inputs: conditions, transfer: next.transfer, agentId, executor, projectId: next.projectId, createdAt: new Date().toISOString(),
+      cursor: db.prepare('SELECT coalesce(max(rowid),0) AS n FROM runs').get()!.n,
+      pending: db.prepare(`SELECT id FROM runs WHERE status='running' AND parentRunId IS NULL
+        AND taskId IN (SELECT value FROM json_each(?))`).all(sources).map(r => r.id) }
+    const row = db.prepare('INSERT INTO task_dependencies(organizer,requestId,plan) VALUES(?,?,?)').run(organizer,requestId,JSON.stringify(plan))
+    return { id: Number(row.lastInsertRowid) }
+  }
+  function retry(organizer: number, planId: number, requestId: string, origin?: string) {
+    const plan = all().find(p => p.id === planId && p.organizer === organizer)
+    const attempt = plan?.runId && db.prepare(`SELECT r.status FROM dependency_runs c JOIN runs r ON r.id=c.runId
+      WHERE c.planId=? ORDER BY r.rowid DESC LIMIT 1`).get(plan.id)
+    if (!plan || plan.withdrawn || !(plan.error || (attempt && ['failed','stopped','interrupted'].includes(String(attempt.status))))) {
+      throw Error('请先核实原尝试的结果')
+    }
+    return create(organizer, { ...plan, requestId,
+      inputs: plan.inputs.map(input => ({ ...input, runId: input.matched?.id ?? input.runId })) }, plan.id, origin)
+  }
+  function collect(plan: Plan, input: Condition) {
+    const pinned = input.runId ?? input.matched?.id ?? null
+    const acceptance = input.kind === 'acceptance'
+    const reports = db.prepare(`SELECT r.id,r.status,r.executor,r.endedAt,r.revision,r.error,d.id AS delivery,a.acceptedAt
+      FROM runs r JOIN tasks t ON t.id=r.taskId AND t.cycle=r.cycle
+      LEFT JOIN deliveries d ON d.id=r.id AND d.agentId IS NOT NULL AND d.rejectedAt IS NULL
+      LEFT JOIN acceptances a ON a.taskId=r.taskId AND a.cycle=r.cycle AND a.runId=r.id
+      WHERE r.taskId=? AND r.parentRunId IS NULL AND r.status<>'running'
+        AND (r.id=? OR (? IS NULL AND (? OR r.rowid>? OR r.id IN (SELECT value FROM json_each(?)))))
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM dependency_runs c JOIN task_dependencies p ON p.id=c.planId
+          WHERE c.runId=r.id AND json_extract(p.plan,'$.step')=?))
+      ORDER BY r.endedAt,r.rowid`).all(input.source,pinned,pinned,Number(acceptance),plan.cursor,JSON.stringify(plan.pending),
+        input.sourceStep ?? null,input.sourceStep ?? null)
+    delete input.matched
+    for (const { delivery, ...row } of reports) {
+      const fact = row as unknown as Fact
+      input.received = fact
+      if (delivery && (input.kind !== 'version' || fact.revision) && (!acceptance || fact.acceptedAt)) {
+        input.matched = fact
+        break
+      }
+    }
+  }
+  function save({ id, runId, ...plan }: Plan) {
+    db.prepare('UPDATE task_dependencies SET plan=?,runId=? WHERE id=?').run(JSON.stringify(plan),runId ?? null,id)
+  }
+  function withdraw(test: (p: Plan) => boolean, reason: string, after: Effect[]) {
+    const withdrawn: number[] = []
+    for (const plan of all()) {
+      if (plan.withdrawn || !test(plan)) continue
+      const active = db.prepare(`SELECT c.runId FROM dependency_runs c JOIN runs r ON r.id=c.runId WHERE c.planId=? AND
+        (r.status='running' OR r.id IN (SELECT id FROM pending_rounds) OR EXISTS
+          (SELECT 1 FROM board b WHERE b.kind='question' AND b.runId=r.id AND NOT EXISTS (SELECT 1 FROM runs WHERE replyTo=b.id)))`).all(plan.id)
+      if (plan.runId && !active.length) continue
+      const stopping = active.map(row => String(row.runId)).filter(id => host.stop(id, after))
+      plan.withdrawn = { at: new Date().toISOString(), reason, stopping }
+      save(plan)
+      withdrawn.push(plan.id)
+    }
+    return { withdrawn }
+  }
+  function requireActive(id: string) {
+    if (db.prepare(`SELECT 1 FROM dependency_runs r JOIN task_dependencies p ON p.id=r.planId
+      WHERE r.runId=? AND json_extract(p.plan,'$.withdrawn') IS NOT NULL`).get(id)) throw Error('原接续已撤下，请重新安排')
+  }
+  function reconcile() {
+    // 原安排与新 Run 在同一写事务内绑定。提交后才执行；重启只核查未启动的安排，不重放中断尝试。
+    const waiting = all().filter(p => !p.runId && !p.error && !p.withdrawn)
+    if (!waiting.length) return
+    host.commit(after => {
+      for (const plan of waiting) {
+        const before = JSON.stringify(plan)
+        try {
+          if (plan.origin) {
+            const author = db.prepare('SELECT status FROM runs WHERE id=?').get(plan.origin)
+            if (author?.status === 'running') continue
+            if (author?.status !== 'succeeded') throw Error('原负责人本轮未完成，未派发')
+          }
+          const owner = task(plan.organizer), target = task(plan.target)
+          if (owner.transfer !== plan.organizerTransfer || target.transfer !== plan.transfer || owner.acceptedAt || target.acceptedAt ||
+              [owner, target, ...plan.inputs.map(i => task(i.source))].some(t => t.canceledAt || t.projectId !== plan.projectId || t.family !== target.family)) {
+            throw Error('责任、工作状态或归属已变化，请重新安排')
+          }
+          for (const input of plan.inputs) collect(plan, input)
+          if (plan.inputs.every(input => input.matched)) {
+            const input = plan.inputs.find(i => i.kind === 'version')
+            const code = input && { taskId: input.source, runId: input.matched!.id, tree: input.matched!.revision! }
+            const start = code && { runId: code.runId, prior: codeDelivery(db, plan.projectId!, code) }
+            const evidence = plan.inputs.map(i => ({ source: i.source, ...i.matched,
+              output: db.prepare('SELECT output FROM deliveries WHERE id=?').get(i.matched!.id)!.output }))
+            plan.satisfiedAt = new Date().toISOString()
+            plan.runId = host.dispatch(plan, start, JSON.stringify(evidence), after)
+          }
+        } catch (e) { plan.error = String(e) }
+        if (JSON.stringify(plan) !== before) save(plan)
+      }
+    })
+  }
+  function manage(id: number, command: unknown, origin?: string) {
+    const order = command as Order & { op?: string; questionId: number; planId: number }
+    const { op, planId, target, questionId } = order
+    if (origin) {
+      requireActive(origin)
+      const owner = task(id)
+      if (!db.prepare("SELECT 1 FROM runs WHERE taskId=? AND id=? AND transferId=? AND status='running'").get(id,origin,owner.transfer)) {
+        throw Error('原负责人已交接或已停止')
+      }
+      if (op === 'list') {
+        const family = db.prepare(`SELECT id,goal FROM tasks WHERE coalesce(parentTaskId,id)=? AND projectId IS ?`).all(owner.family,owner.projectId)
+        return { waits: list().get(id), tasks: family.map(t => ({ ...t, owner: task(Number(t.id)).executor ?? '我',
+          questions: db.prepare("SELECT id FROM board WHERE taskId=? AND kind='question'").all(t.id),
+          runs: db.prepare(`SELECT id,executor,status,revision,endedAt FROM runs WHERE taskId=? AND parentRunId IS NULL
+            AND cycle=(SELECT cycle FROM tasks WHERE id=?)`).all(t.id,t.id) })) }
+      }
+      order.requestId = JSON.stringify([origin,op,planId,target,order.agentId,order.step,order.inputs])
+    }
+    const result = host.commit(after => {
+      if (op === 'reference') return reference(id,target,questionId)
+      if (op === 'retry') return retry(id,planId,order.requestId,origin)
+      if (op === 'pause' && !origin) return withdraw(p => p.organizer === id, `#${id} 暂停接续`, after)
+      if (op === 'withdraw') return withdraw(p => p.id === planId && (p.organizer === id || p.target === id), '撤下安排', after)
+      if (op && op !== 'arrange') throw Error('未知的接续操作')
+      return create(id,order,undefined,origin)
+    })
+    reconcile()
+    return result
+  }
+  app.post('/api/tasks/:id/dependencies', (req,res) => res.json(manage(Number(req.params.id),req.body)))
+  return { list, reconcile, withdraw, requireActive, questions, context, manage }
+}

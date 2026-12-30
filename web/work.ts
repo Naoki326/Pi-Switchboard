@@ -38,7 +38,8 @@ export function waitingForTeam(task: Task, run: RunSummary) {
 
 export const transferFor = (task: Task) => task.teamChanges.findLast(c => c.kind === 'transfer')
 export function mayResume(task: Task, run: RunSummary) {
-  return run.cycle === task.cycle && !run.agentDeleted && (!run.transferId || run.transferId === transferFor(task)?.id)
+  return run.cycle === task.cycle && !run.agentDeleted && (!run.transferId || run.transferId === transferFor(task)?.id) &&
+    !task.dependencies?.some(p => p.withdrawn && p.attempts?.includes(run.id))
 }
 export const waiting = (task: Task) =>
   task.acceptedAt || task.canceledAt ? [] : task.board.filter(e => e.kind === 'question' && !e.environmentResolvedAt && !e.continuationId &&
@@ -89,6 +90,12 @@ export function summarize(task: Task) {
   if (task.workflowStatus === 'approval') return state('待答复', '工作流等待人工确认')
   if (task.workflowStatus === 'failed') return state('需跟进', '工作流执行失败，可查看原因并重试')
   if (task.workflowStatus === 'ready' || task.workflowStatus === 'running') return state('进行中', '工作流正在推进')
+  const wait = task.dependencies?.find(p => p.target === task.id && !p.withdrawn && !p.runId)
+  if (wait) {
+    const missing = wait.inputs.filter(i => !i.matched).map(i => `#${i.source} ${i.sourceStep ?? ''}${i.kind === 'version' ? '代码版本' : i.kind === 'acceptance' ? '用户验收' : '交付'}`)
+    if (wait.error) return state('需跟进', `${wait.step} · ${wait.error}`)
+    return state(wait.cycle ? '需跟进' : '进行中', `${wait.step} · ${wait.cycle ? '相互等待' : '等'} ${missing.join('、')}，随后${wait.executor}接续`)
+  }
   if (last?.rejectedAt) return state('需跟进', '交付已退回，可以要求补充')
   if (last && deliveries(task).includes(last))
     return state('待复核', `${last.executor} 提交了${attempt(task, last.id)}成果`)

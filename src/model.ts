@@ -84,6 +84,8 @@ export interface Acceptance {
 }
 
 export interface Task {
+  dependencies?: import('./dependencies.ts').Dependency[]
+  questionRefs?: Pick<BoardEntry, 'id' | 'taskId' | 'text' | 'answer' | 'runId'>[]
   parentTaskId?: number | null
   advanceProject?: { id: number; name: string }
   cycle: number
