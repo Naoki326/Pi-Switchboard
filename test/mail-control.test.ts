@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 import type { Mail } from '../src/mail.ts'
 import type { Task } from '../src/model.ts'
-import { localWork, workReference } from '../src/mail-work.ts'
+import { workReference } from '../src/mail-work.ts'
 
 const key = () => crypto.randomUUID()
 async function setup(model = 'scout') {
@@ -53,7 +53,6 @@ test('限定原分支、按名消歧、多工作与后置工单限定；答复�
   assert.deepEqual(calls(app.dir), [])
   for (const q of ['查 #2（GitHub Issue）的进度', '查一下 #2 在 GitHub 上的原始要求是什么','GitHub 上的 #1、#2','工单 #2']) {
     assert.deepEqual(workReference(q, undefined, () => undefined).ids, [])
-    assert.equal(localWork(q, undefined, () => undefined, () => []), undefined)
   }
   await ask('查一下 #2 在 GitHub 上的原始要求是什么')
   for (let i = 0; !calls(app.dir).length && i < 100; i++) await delay(40)

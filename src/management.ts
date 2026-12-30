@@ -25,7 +25,7 @@ export interface ControlHost {
 export type ControlSession = ControlHost & {
   actor: number; taskIds: Set<number>; signal: AbortSignal
   expectedProjectId?: number | null
-} & ({ kind: 'chat'; repairPlan?: Repair; selection?: ReturnType<typeof projectSelection> } | { kind: 'work'; taskId: number })
+} & ({ kind: 'chat'; onWork?: (ids: number[], search: boolean) => void; repairPlan?: Repair; selection?: ReturnType<typeof projectSelection> } | { kind: 'work'; taskId: number })
 // Server-derived preview, not a project selector in the model's schema. Keep
 // the same expectation through approval and the subsequent local HTTP write.
 export function executionScope(ctx: ControlSession, name: string, args: Record<string, unknown>) {
@@ -179,12 +179,17 @@ export const commands = [
     db.prepare("SELECT id,CASE WHEN name=path OR instr(name,'/') OR instr(name,'\\') THEN '登记项目' ELSE name END AS name FROM projects").all()),
   command('task_search', '按用户指定的目标关键词选择工作，返回匹配编号和标题。', 'chat', { keyword: text }, (ctx, a) => {
     const rows = ctx.db.prepare('SELECT id,goal,projectId FROM tasks WHERE instr(goal,?) ORDER BY id DESC').all(a.keyword.trim())
-    for (const row of rows) ctx.taskIds.add(Number(row.id))
+    const matches = rows.map(row => Number(row.id))
+    for (const id of matches) ctx.taskIds.add(id)
+    if (ctx.kind === 'chat') ctx.onWork?.(matches, true)
     return rows
   }),
-  command('task_get', '查指定工作状态、负责人、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。', 'read', { taskId: id }, ({ db, teams }, { taskId }) => {
+  command('task_get', '查指定工作状态、负责人、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。', 'read', { taskId: id }, (ctx, { taskId }) => {
+    const { db, teams } = ctx
+    const task = db.prepare('SELECT projectId,canceledAt FROM tasks WHERE id=?').get(taskId)
+    if (!task) throw Error('找不到工作 #' + taskId)
     const team = teams.read(taskId)
-    const task = db.prepare('SELECT projectId,canceledAt FROM tasks WHERE id=?').get(taskId)!
+    if (ctx.kind === 'chat') ctx.onWork?.([taskId], false)
     return { summary: workFact(db, taskId), projectId: task.projectId, ownerAgentId: team.ownerAgentId, participantIds: team.participantIds,
       revision: team.teamChanges.at(-1)?.id ?? 0, transferId: team.teamChanges.findLast(c => c.kind === 'transfer')?.id,
       workflow: db.prepare(`SELECT json_extract(state,'$.revision') AS revision,json_extract(state,'$.status') AS status

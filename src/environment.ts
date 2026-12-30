@@ -2,8 +2,6 @@ import type { DatabaseSync } from 'node:sqlite'
 import { deferExecution, developmentGoal, independentChoice, otherProject, workbenchProject } from './workbench-project.ts'
 import { repairRequest } from './mail-work.ts'
 
-// The classifier is pure and shared with the browser (it must not classify a
-// repair request as a local lookup there either); keep the server-side entry.
 export { repairRequest }
 
 // Before independent_choices existed the originating card could omit this

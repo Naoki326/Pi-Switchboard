@@ -58,7 +58,7 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
   function source(mailId: number, taskId: number) {
     const m = host.find(mailId)
     if (!m?.work?.ids.includes(taskId) || m.fromId !== null || m.runId !== null || m.taskId !== null ||
-        m.sessionId !== null || m.status !== 'succeeded') throw Error('请从原话题选定工作')
+        m.status !== 'succeeded') throw Error('请从原话题选定工作')
     host.member(m.agentId)
     return { agentId: m.agentId, work: m.work }
   }

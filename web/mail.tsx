@@ -9,7 +9,6 @@ import { HandoffCard } from './HandoffCard.tsx'
 import { handoffCommand } from '../src/handoff-command.ts'
 import { addressedRelease } from '../src/release-command.ts'
 import { MailWork } from './MailWork.tsx'
-import { localWork, workReference } from '../src/mail-work.ts'
 import type { Agent, Desk, Model } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import { selected } from '../src/choices.ts'
@@ -280,15 +279,11 @@ function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail
   )
 }
 
-type WorkRef = ReturnType<typeof workReference>
-
-function Activation({ model, prior, lab, work }: { model: Model; prior: boolean; lab: boolean; work: WorkRef }) {
-  if (work.lookup) return <small className="mail-cost"><strong>只查工作台记录，不调用模型，不执行上线。</strong></small>
+function Activation({ model, prior, lab }: { model: Model; prior: boolean; lab: boolean }) {
   return (
     <small className="mail-cost">
-      将本次问题{prior && '及本分支的历史问答'}{!!work.ids.length && '、工作 #' + work.ids.join('、#') + ' 的状态摘要'}发给 {model.provider} / {model.model}，
+      将本次问题{prior && '及本分支的历史问答'}发给 {model.provider} / {model.model}，
       <strong>{lab ? '模拟演练，不产生实际费用。' : '可能产生费用。'}</strong>
-      {!!work.ids.length && '可按需读取上述工作的交办背景与验收要求。'}
     </small>
   )
 }
@@ -301,14 +296,12 @@ function Composer({
   agent,
   prior,
   lab,
-  work,
   draft,
   write,
   send,
 }: {
   agent: Agent
   prior?: Mail
-  work: WorkRef
   lab: boolean
   draft: Draft
   write: (draft: Draft) => void
@@ -378,7 +371,7 @@ function Composer({
           : files.length ? <small className="mail-cost">图片随消息发给模型，文本按需读取，其他格式仅供下载。{lab ? '模拟演练，不计费。' : '可能产生费用。'}</small>
           : confirm ? <small className="mail-cost"><strong>{confirmationHint}</strong></small>
           : command ? <ReleaseHint command={command}/>
-          : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} work={work} />}
+          : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} />}
       </div>
       {draft.error && <div role="alert">{draft.error}</div>}
       <div className="mail-send-row">
@@ -482,7 +475,7 @@ function Thread({
   path.reverse()
   const task = desk.tasks.find((t) => t.id === current.taskId)
   const refs = current.taskId === null && !current.handoff && current.status !== 'queued'
-    ? current.work?.ids ?? workReference(current.question, path.at(-2), id => index.byId.get(id)).ids : []
+    ? current.work?.ids ?? [] : []
   return (
     <>
       {current.taskId !== null && (
@@ -517,7 +510,7 @@ function Thread({
                 <strong>{m.toName}</strong>
                 <MailState desk={desk} mail={m} />
               </div>
-              {m.work && !m.work.candidates && !!m.work.ids.length && <small>查询时的记录</small>}
+              {!m.sessionId && m.work && !m.work.candidates && !!m.work.ids.length && <small>查询时的记录</small>}
               {m.answer && <div className="mail-answer">{m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}</div>}
               {(m === current ? refs : m.work?.receipts?.map(r => r.taskId) ?? []).map(id => {
                 const work = desk.tasks.find(t => t.id === id)
@@ -609,7 +602,6 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
     let sent: Mail
     try {
       sent = await sendMail({ requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: current?.id,
-        localOnly: !!local && !addressedRelease(draft.text),
         handoffRevision: handoffCommand(draft.text) ? draft.handoffRevision : undefined,
         confirmTools: current ? undefined : draft.confirmTools }, draft.files)
     } catch (e) {
@@ -650,13 +642,6 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   const pending = current && actions[current.id]
   const approvals = current && !current.handoff?.taskId ? desk.approvals?.filter(item => item.mailId === current.id) ?? [] : []
   const release = current && addressedRelease(current.question)
-  const queued = current?.status === 'queued' ? current : undefined
-  const question = queued?.question ?? draft.text
-  const prior = queued ? index.byId.get(queued.replyTo ?? -1) : current
-  const find = (id: number) => index.byId.get(id)
-  const local = (queued ? queued.attachments : draft.files)?.length ? undefined : queued?.work ?? localWork(question, prior, find, () => desk.tasks)
-  const work = local ? { ids: local.ids, lookup: true } : workReference(question, prior, find)
-  if (queued?.attachments) work.lookup = false
   const action = pending?.command === (current?.status === 'queued' ? 'wake' : 'stop') ? pending : undefined
   const topics = index.topics.filter(([m]) => m.taskId === null && m.agentId === (agent?.id ?? current?.agentId))
   return (
@@ -717,7 +702,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
           <ReadingPane key={key} current={current}>
             {current && !taskMail && !agent && <p className="mail-scope"><LockKeyhole /> 成员已删除，对话仅供查看。</p>}
             {!taskMail && agent && (
-              <p className="mail-scope"><LockKeyhole /> 输入“查工作：名称”或 #编号，可在这里核对并处理。</p>
+              <p className="mail-scope"><LockKeyhole /> 直接提问，或请成员按名称、编号查找和处理工作。</p>
             )}
             {current && (
               <Thread
@@ -756,7 +741,6 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               key={`composer:${key}`}
               agent={agent}
               prior={current}
-              work={work}
               lab={desk.lab}
               draft={savingTools ? { ...draft, sending: true } : draft}
               write={next => write({ ...next, handoffRevision: draft.text ? draft.handoffRevision :
@@ -767,7 +751,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
           {current?.status === 'queued' && !taskMail && agent && (
             <div className="mail-pending">
               <strong>{action && !action.error ? '正在发送…' : '消息已保存，尚未处理。'}</strong>
-              {release ? <ReleaseHint command={release}/> : <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} work={work} />}
+              {release ? <ReleaseHint command={release}/> : <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} />}
               {action?.error && <div role="alert">{action.error}</div>}
               <button disabled={savingTools || (!!action && !action.error)} onClick={() => act(current, 'wake')}>
                 <Send /> {release ? '确认上线' : '继续发送'}

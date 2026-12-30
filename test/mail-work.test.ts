@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { calls, launch, prepare } from './fixture.ts'
 import { setTimeout as delay } from 'node:timers/promises'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { localWork, repairRequest, workFact, workReference } from '../src/mail-work.ts'
+import { repairRequest, workFact, workReference } from '../src/mail-work.ts'
 import type { Mail } from '../src/mail.ts'
 
 async function waitForReply(app: Awaited<ReturnType<typeof launch>>, id: number) {
@@ -17,44 +18,46 @@ async function waitForReply(app: Awaited<ReturnType<typeof launch>>, id: number)
   throw Error('等待模拟回信超时')
 }
 
-test('独立私聊按工作编号查上线状态，无须链接、不唤醒模型或执行发布；原话题能追问', async t => {
+test('上线按钮咨询与连续追问都交给成员；升级前被拦截的原话保留，本地结果不转发', async t => {
   const app = await launch()
   t.after(app.close)
-  const { agentId, projectId } = await prepare(app)
-  const goal = '同一项目从指定代码版本新建工作'
-  for (let i = 1; i <= 7; i++) await app.request('/tasks', { goal: i === 7 ? goal : '其他工作', projectId })
-  await app.request('/tasks/7/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '不相关的工作标题' })
   const ask = async (question: string, replyTo?: number) => {
-    const mail = await app.request('/mail', { question, agentId, replyTo, requestId: crypto.randomUUID() })
-    assert.equal(mail.status, 'queued')
-    return app.request(`/mail/${mail.id}/wake`, {})
+    const { id } = await app.request('/mail', { question, agentId, replyTo, requestId: crypto.randomUUID() })
+    await app.request(`/mail/${id}/wake`, {})
+    return waitForReply(app, id)
   }
-  const reply = await ask('#7 已经上线了吗')
-  assert.ok(reply.answer?.includes(goal), `未认出 #7，状态=${reply.status}，回复=${reply.answer}`)
-  assert.match(reply.answer, /没有上线记录/)
-  assert.equal(reply.sessionId, null)
-  assert.equal(reply.taskId, null)
-  assert.match((await ask('现在呢？', reply.id)).answer, /#7.*同一项目/)
-  assert.match((await ask('＃7 是哪个工作？')).answer, /同一项目/)
-  assert.match((await ask('#71 上线了吗？')).answer, /找不到.*#71/)
-  assert.equal(calls(app.dir).length, 0)
-  const task = (await app.request('/tasks')).find((item: { id: number }) => item.id === 7)
-  assert.equal(task.runs.length, 0)
-  assert.equal(task.board.length, 0)
-  const analysis = await ask('根据这个工作的状态，下一步建议怎么做？', reply.id)
-  await waitForReply(app, analysis.id)
-  const input = calls(app.dir)[0].input
-  assert.ok(input.includes(goal) && input.includes('工作台没有上线记录'))
-  assert.ok(!input.includes(app.project) && !input.includes('其他工作'))
+  const original = '我点击某个工作里面的上线此版本，实际上是上线的历史版本吗？'
+  const first = await ask(original)
+  assert.ok(first.sessionId, first.answer ?? '')
+  assert.equal(first.work, undefined)
+  const second = await ask('我就问问，不是要看哪个工作啊', first.id)
+  const third = await ask('那你回答我', second.id)
+  const fourth = await ask(original, third.id)
+  assert.ok(fourth.sessionId)
+  assert.equal(calls(app.dir).length, 4)
+  for (const { input } of calls(app.dir)) {
+    assert.ok(input.includes(original))
+    assert.doesNotMatch(input, /不相关的工作标题|项候选/)
+  }
+  assert.ok(calls(app.dir)[2].input.includes(second.answer!))
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  db.prepare('UPDATE mail SET sessionId=NULL,work=?,answer=? WHERE id=?')
+    .run(JSON.stringify({ ids: [1], candidates: true }), '不应转发的本地结果', first.id)
+  await ask('继续回答最初的问题', first.id)
+  const input = calls(app.dir).at(-1)!.input
+  assert.ok(input.includes(original))
+  assert.doesNotMatch(input, /不应转发的本地结果|不相关的工作标题|那你回答我/)
+  assert.equal(db.prepare('SELECT count(*) n FROM releases').get()!.n, 0)
 })
 
 test('只引用当前分支用户的编号，换编号覆盖旧编号，不从模型回复、颜色或链接锚点选工作', () => {
   const ref = (q: string) => workReference(q, undefined, () => undefined)
-  assert.deepEqual(ref('工作 ＃７ 上线了没？'), { ids: [7], lookup: true })
-  assert.deepEqual(ref('请对比 #5 和 #7 的进展'), { ids: [5,7], lookup: false })
+  assert.deepEqual(ref('工作 ＃７ 上线了没？'), { ids: [7] })
+  assert.deepEqual(ref('请对比 #5 和 #7 的进展'), { ids: [5,7] })
   assert.deepEqual(ref('https://example.org/#7 #123abc').ids, [])
-  assert.equal(ref('先不要上线 #7').lookup, false)
-  assert.equal(ref('#7 为什么合并失败？').lookup, false)
   const prior: Mail = {
     id: 1, agentId: 1, replyTo: null, taskId: null, runId: null, fromId: null, fromName: '我', toName: '北辰',
     provider: 'lab', model: 'scout', status: 'succeeded', createdAt: '', sessionId: null, error: null,
@@ -122,26 +125,9 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
   assert.match(workFact(db,7), /进行中/)
 })
 
-test('合并路由：工作台开发请求和环境修复请求交给收件成员；对现有工作的查找与控制仍本地答复', () => {
-  const local = (q: string) => localWork(q, undefined, () => undefined, () => [])
-  const titles = [{ id: 9, goal: '推进工作台验收流程改进：验收只锁定当次交付版本' }]
-  const named = (q: string) => localWork(q, undefined, () => undefined, () => titles)
-  // “工作台” contains “工作”. A request to develop the workbench itself must reach
-  // the recipient for a handoff card instead of a lookup or control receipt.
-  for (const q of ['推进工作台验收流程改进：验收只锁定当次交付版本，已验收工作可补充意见、重新打开或继续推进。', '改进工作台验收流程，项目先不要选',
-    '只调研工作台验收流程', '改进库存查询项目的工作台验收流程', '优化客服工作台验收流程', '工作台验收流程优化，先建个档，等通知再开始',
-    '请改进工作台验收流程', '工作 #1 工作台验收流程按交接推进']) assert.equal(local(q), undefined, q)
-  // Explicit searches, status checks and unambiguous control verbs keep their free local answer.
-  assert.match(JSON.stringify(local('查工作：工作台验收流程')), /"candidates":false/)
-  assert.equal(named('把工作台验收流程改进转交给青禾')?.action, 'transfer')
-  assert.equal(named('归档工作台验收流程改进')?.action, 'archive')
-  assert.ok(named('工作台验收流程改进的进度')?.candidates)
-  assert.equal(local('验收工作 #5')?.action, 'accept')
-  assert.deepEqual(local('工作 ＃７ 上线了没？'), { ids: [7], action: undefined, questionId: undefined })
-  // A repair request needs the recipient's repair path, never a "continue" receipt.
+test('环境修复工具限定在用户指定的工作', () => {
   for (const q of ['帮我修好这项工作的环境，让原负责人接着做。', '帮工作 #5 修好环境让原负责人继续', '工作 #5 请修好环境继续推进']) {
     assert.equal(repairRequest(q), true, q)
-    assert.equal(local(q), undefined, q)
   }
   // A repair addressed in a letter keeps selecting that work for follow-ups, like a handoff card.
   const repaired = { id: 3, fromId: null, runId: null, replyTo: null, repairTaskId: 5, question: '帮工作 #5 修好环境让原负责人继续', answer: '已核对并关联。' } as Mail
