@@ -2,7 +2,7 @@
 
 **实机已完成页面交互、中文截图和快照复取。** Apple M4 macOS 27.3 (26C62)、APFS、Node v26.15.1、Playwright Core 1.66.1、Headless Shell 1260（Mach-O arm64，实跑 161.0.8219.4）。打开 [540×260 原始 PNG](macos-browser-81.png) 目检「工作台 · 网页验证」「已完成交互」清晰无缺字。副本内 `evidence/preview.png` 是唯一变更，关闭后按该版本重开，读取字节完全一致。
 
-实机红→绿：缺 CHROME；多进程报 `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer.<pid>: Permission denied (1100)`。不开放 Mach 服务，使用单进程、进程内 GPU、明确子程序路径和临时浏览器资料，整个命令仍由 Seatbelt 隔离。真实宿主 TCP 有阳性对照，浏览器未挂路由时访问宿主、测试网段和宿主标记均失败，Node 连接宿主、192.0.2.1:443、邻居 page.sock 均 EPERM。取消后页面及 CDP 浏览器 PID 27312、27313 均 ESRCH，邻居可重新交互。两个工作区用例 2/2。没有验证多进程 Chromium。
+实机红→绿：缺 CHROME；多进程报 `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer.<pid>: Permission denied (1100)`。不开放 Mach 服务，使用单进程、进程内 GPU、明确子程序路径和临时浏览器资料，整个命令仍由 Seatbelt 隔离。真实宿主 TCP 有阳性对照，浏览器未挂路由时访问宿主、测试网段和宿主标记均失败，Node 连接宿主、192.0.2.1:443、邻居 page.sock 均 EPERM。取消后页面及 CDP 浏览器 PID 27312、27313 均 ESRCH，邻居可重新交互。最终实机 3/3、0 跳过（8.31 秒）。回环工作台用例先红（没有交付提交），接入后取得私有交付提交，按 `/api/runs/<id>/image?path=evidence/preview.png` 返回 200，PNG SHA256 与副本、仓库证据相同。没有验证多进程 Chromium。
 
 ## #82 复用
 
