@@ -408,11 +408,12 @@ function confirmedTask(input: { goal: string; context: string; criteria: string;
   if (input.projectId === null) db.prepare('INSERT INTO independent_choices VALUES (?)').run(id)
   return id
 }
-const control = controlHost(db, dir, teams, transaction, { create: confirmedTask, repair: repairEnvironment }, () => {
+function servicePort() {
   const address = server.address()
   if (!address || typeof address === 'string') throw Error('工作台未就绪')
   return address.port
-})
+}
+const control = controlHost(db, dir, teams, transaction, { create: confirmedTask, repair: repairEnvironment }, servicePort)
 const mail = mountMail(app, db, dir, letter => {
   try { return transaction(() => releases.direct(letter)) }
   catch (error) {
@@ -434,7 +435,7 @@ const mail = mountMail(app, db, dir, letter => {
   },
 }, control)
 const occupied = () => !!(active.size || mail.active() || writes)
-const releases = mountReleases(app, db, dir, transaction, () => occupied() || !!control.storage?.busy(), maintenance, value => { paused = value }, scheduleRepair)
+const releases = mountReleases(app, db, dir, transaction, () => occupied() || !!control.storage?.busy(), maintenance, value => { paused = value }, scheduleRepair, servicePort)
 control.storage = mountStorage(app, db, dir, () => !maintenance() && !occupied())
 
 function scheduleRepair(taskId: number, source: string, transferId: number, prior: Revision, paths: string[]) {
@@ -1352,7 +1353,7 @@ app.use((error: Error, _req: express.Request, res: express.Response, _next: expr
   res.status('status' in error && typeof error.status === 'number' ? error.status : 400).type('text').send(error.message)
 })
 app.use(express.static(join(runtime,'dist')))
-const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
+const server = app.listen(Number(process.env.PORT ?? 0), '127.0.0.1', () => {
   if (!paused) {
     for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
     dependencies.reconcile()

@@ -8,12 +8,14 @@ import type { Release, Revision, ServiceVersion } from './model.ts'
 import { runtime, softwareEvidence, verifySoftware } from './service-version.ts'
 import { followupQueue, gitTarget, releasePlan, sameTarget } from './release-followup.ts'
 import type { GitPlan } from './release-git.ts'
+import { readGateway, type Gateway } from './release-gateway.ts'
 import type { GitRelease } from './model.ts'
 import { previewCandidate, releaseCandidate, releaseHead } from './release-candidate.ts'
 import { addressedRelease } from './release-command.ts'
 
 export type ReleaseJob = {
   id: string; taskId: number; port: number; revision: Revision; previousId?: string; previousVersion?: string
+  gateway?: Gateway
   candidate?: CandidateSelection & { command: string }
   rollback?: { id: string; version: string; from: string }; git?: GitPlan; repair?: boolean
 }
@@ -233,7 +235,8 @@ function practiceBusy(dir: string) {
 
 export function mountReleases(app: Express, db: DatabaseSync, dir: string, transaction: <T>(write: () => T) => T,
   busy: () => boolean, maintenance: () => boolean, pause: (value: boolean) => void,
-  repair: (taskId: number, source: string, transferId: number, prior: Revision, paths: string[]) => { name: string; start: () => void }) {
+  repair: (taskId: number, source: string, transferId: number, prior: Revision, paths: string[]) => { name: string; start: () => void },
+  servicePort: () => number) {
   const project = dir === resolve('.switchboard') && process.env.SWITCHBOARD_PRACTICE !== '1' && process.env.SWITCHBOARD_LAB !== '1'
     ? realpathSync.native(process.cwd()) : undefined
   const target = () => {
@@ -310,6 +313,7 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
         if (commit) revision.commit = String(commit)
         if (revision.tree !== next!.revision) return failed('交付与源码快照不一致。')
         store.update(id, 'checking', rollback ? '正在核实完整历史软件和工作数据兼容性。' : '正在三方合并，并在隔离副本中构建和测试。')
+        const port = servicePort(), gateway = readGateway(dir)
         const work = join(project!, '.scratch/releases', id)
         mkdirSync(work, { recursive: true })
         const log = openSync(join(work, 'release.log'), 'a')
@@ -321,7 +325,7 @@ export function mountReleases(app: Express, db: DatabaseSync, dir: string, trans
         const previous = store.running()
         const job: ReleaseJob = { id, git, rollback, candidate: selection && { ...selection, command:selected!.command },
           previousId:previous?.releaseId, previousVersion:previous?.version, taskId:Number(next!.taskId),
-          revision:{ ...revision, patch:'' }, port:Number(process.env.PORT ?? 4317), repair:!!next!.repairTransferId }
+          revision:{ ...revision, patch:'' }, port, gateway, repair:!!next!.repairTransferId }
         current = { id, ready: false, grant(checked = false) {
           if (selection && !checked) {
             this.ready = false

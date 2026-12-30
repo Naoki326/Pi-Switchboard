@@ -4,11 +4,11 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { openWorkspace, type MergeDraft, type Workspace } from './development.ts'
 import type { Revision } from './model.ts'
-import { gatewayPath } from './release-gateway.ts'
+import { readGateway, type Gateway } from './release-gateway.ts'
 
 // Executed only in the disconnected developer environment, against an empty
 // data directory. The proxy reproduces the public path, not production auth.
-const smoke = `
+const smoke = (prefix: string) => `
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -16,7 +16,7 @@ import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 const child = fork('src/server.ts', {execArgv:[],env:{...process.env,PORT:'0',SWITCHBOARD_DIR:'/tmp/release-check'}})
 const upstream = await Promise.race([once(child,'message').then(([url])=>url),once(child,'exit').then(()=>{throw Error('服务未就绪')})])
-const prefix = '${gatewayPath}'
+const prefix = ${JSON.stringify(prefix)}
 const proxy = createServer(async (req,res) => {
   if (!req.url.startsWith(prefix)) return res.writeHead(404).end()
   const r = await fetch(upstream + req.url.slice(prefix.length - 1))
@@ -39,9 +39,10 @@ try {
 } finally { await browser.close(); proxy.close(); child.disconnect() }
 `
 
-async function validate(box: Workspace, signal?: AbortSignal) {
+async function validate(box: Workspace, gateway?: Gateway, signal?: AbortSignal) {
+  const prefix = gateway ? new URL(gateway.entry).pathname : '/'
   const checks = 'npm run check && npm run build && node --test test/mindmap.test.ts test/release.test.ts'
-  const result = await box.command(`${checks} && node --input-type=module <<'SMOKE'\n${smoke}\nSMOKE`, signal, 300, bytes => process.stdout.write(bytes))
+  const result = await box.command(`${checks} && node --input-type=module <<'SMOKE'\n${smoke(prefix)}\nSMOKE`, signal, 300, bytes => process.stdout.write(bytes))
   if (result.code) throw Error('隔离类型检查、构建、回归或浏览器验证失败。')
 }
 
@@ -53,11 +54,11 @@ export async function verifyRepair(dir: string, project: string, revision: Revis
     const markers = await box.command("grep -rlIE '^([<]{7} SWITCHBOARD_CURRENT|[|]{7} SWITCHBOARD_BASE|[>]{7} SWITCHBOARD_DELIVERY)' -- .", signal)
     if (markers.code === 0) throw Error('仍有未解决的合并标记：' + markers.text.trim())
     if (markers.code !== 1) throw Error('未能核对合并标记')
-    await validate(box, signal)
+    await validate(box, readGateway(dir), signal)
   } finally { await box.close() }
 }
 
-export async function checkStage(stage: string, work: string, source?: MergeDraft['original']) {
+export async function checkStage(stage: string, work: string, source?: MergeDraft['original'], gateway?: Gateway) {
   // The serving process uses the installed dependencies. Never run a new
   // package lifecycle script on the host or start with a stale dependency set.
   const lock = source ? source.get('package-lock.json')?.data : await readFile(join(stage,'package-lock.json'))
@@ -70,7 +71,7 @@ export async function checkStage(stage: string, work: string, source?: MergeDraf
   const box = await openWorkspace(join(work, 'validation'), crypto.randomUUID(), stage, undefined,
     source && { original:source, changes:[] })
   try {
-    await validate(box)
+    await validate(box, gateway)
     const list = await box.command('find dist -type f -print0')
     if (list.code) throw Error('未找到构建结果')
     const files = list.text.split('\0').filter(Boolean)

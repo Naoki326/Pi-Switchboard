@@ -7,7 +7,7 @@ import { MergeConflict, prepareMerge } from './release-merge.ts'
 import { openWorkspace } from './development.ts'
 import { prepareBaseline, prepareIntegration } from './release-git.ts'
 import { checkStage } from './release-check.ts'
-import { checkGateway } from './release-gateway.ts'
+import { checkGateway, type Gateway } from './release-gateway.ts'
 import { restoreSoftware, runtime, saveSoftware, sourceVersion, verifySoftware } from './service-version.ts'
 import { releaseStore, type Outcome, type ReleaseJob } from './releases.ts'
 
@@ -40,7 +40,7 @@ function checkTasks(desk: {tasks:{id:number}[]}, snapshot: DatabaseSync) {
   if (JSON.stringify(expected) !== JSON.stringify(returned)) throw Error('工作台未能完整读出现有工作')
 }
 
-async function verify(url: string, snapshot: string, gateway: boolean, root: string) {
+async function verify(url: string, snapshot: string, gateway: Gateway | undefined, root: string) {
   async function get(path: string, status = 200) {
     const res = await fetch(url + path, { signal: AbortSignal.timeout(10000), redirect: 'manual' })
     if (res.status !== status) throw Error(`${path} 状态异常：${res.status}`)
@@ -71,7 +71,7 @@ async function verify(url: string, snapshot: string, gateway: boolean, root: str
     }
   }
   await get('/practice/',404); await get('/practice/api/desk',404)
-  if (gateway) await checkGateway()
+  if (gateway) await checkGateway(gateway)
 }
 
 class Unverified extends Error {}
@@ -100,7 +100,7 @@ async function start(job: ReleaseJob, outcome: Outcome | undefined, root: string
       return
     }
     if (url !== 'http://127.0.0.1:' + job.port) throw Error('启动端口不匹配')
-    if (snapshot) await verify(url, snapshot, job.port === 4317,root)
+    if (snapshot) await verify(url, snapshot, job.gateway, root)
     if (outcome.status === 'rolled_back') {
       const previous = job.rollback?.from ?? job.previousVersion
       if (!previous || !verifySoftware(project,previous,root)) {
@@ -125,7 +125,7 @@ async function start(job: ReleaseJob, outcome: Outcome | undefined, root: string
 }
 
 async function handoff(job: ReleaseJob, check?: () => Promise<void>) {
-  if (job.port === 4317) await checkGateway()
+  if (job.gateway) await checkGateway(job.gateway)
   const disconnected = once(process, 'disconnect')
   let response = 'ready'
   for (;;) {
@@ -229,7 +229,7 @@ async function publish(job: ReleaseJob) {
       if (code !== 0) throw Error(`合并后联调失败（退出码 ${code}），请核对组合并修正。`)
     } finally { await box.close() }
   }
-  await checkStage(stage,work,job.candidate && merge.merged)
+  await checkStage(stage,work,job.candidate && merge.merged,job.gateway)
   const version = saveSoftware(project,merge.merged,join(work,'dist'))
   // The old process can still serve its loaded code even when the checkout
   // has drifted. Detect edits while waiting for idle before it gives up the port.
@@ -263,7 +263,7 @@ async function publish(job: ReleaseJob) {
     })
     launched = true
     await start(job, { status:'succeeded', software: { version, previousId: job.previousId }, git: integration?.result, message: '已上线。构建、隔离浏览器、正式服务和数据核对通过。' +
-      (job.port === 4317 ? '本机统一入口和登录保护核对通过，未代登录。' : '') +
+      (job.gateway ? '本机统一入口和登录保护核对通过，未代登录。' : '') +
       (integration ? ' 正式集成 ' + integration.result.commit.slice(0,12) + '，等待推送。' : '') }, project, snapshot, integration?.install)
   } catch (err) {
     console.error(err)

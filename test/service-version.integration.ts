@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, fork } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -63,18 +63,15 @@ const server = app.listen`))
   git('commit','-qm','base')
   git('init','--bare','-q','.scratch/local.git')
   git('remote','add','origin',join(project,'.scratch/local.git'))
-  const socket = createServer().listen(0, '127.0.0.1')
-  await once(socket, 'listening')
-  const port = (socket.address() as { port: number }).port
-  await socket[Symbol.asyncDispose]()
-  assert.notEqual(port,4317)
-  const url = `http://127.0.0.1:${port}`
+  let url = ''
   async function start() {
     const proc = fork(join(project,'src/server.ts'), { cwd: project, execArgv: [], env: {
       SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir,
-      TEMP: dir, TMP: dir, PI_CODING_AGENT_DIR: lab.agentDir, PORT: String(port), SWITCHBOARD_DIR: dir,
+      TEMP: dir, TMP: dir, PI_CODING_AGENT_DIR: lab.agentDir, PORT: url ? new URL(url).port : '0', SWITCHBOARD_DIR: dir,
     } })
-    assert.equal(await Promise.race([once(proc,'message').then(([value]) => value), once(proc,'exit')]),url)
+    const ready = await Promise.race([once(proc,'message').then(([value]) => value), once(proc,'exit')])
+    if (url) assert.equal(ready, url)
+    else { assert.match(ready, /^http:\/\/127\.0\.0\.1:\d+$/); url = ready }
   }
   async function stop() {
     const flag = join(project,'.scratch/stop')
@@ -261,6 +258,30 @@ test('整体候选：从父任务交付核对来源与合并目标', async t => 
   assert.match(readFileSync(draft,'utf8'),/draft/)
   assert.equal(await pid(),oldPid)
   assert.equal(await probe(),'A')
+})
+
+test('上线沿用实际监听端口和宿主网关路径，切换前后都核对登录保护', async t => {
+  const { dir, request, wait, deliver, probe, pid } = await labServer(t, true)
+  rmSync(join(dir, 'release-git.json'))
+  const seen: string[] = []
+  const gateway = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`)
+    res.writeHead(401).end()
+  }).listen(0, '127.0.0.1')
+  t.after(() => { gateway.close() })
+  await once(gateway, 'listening')
+  const address = gateway.address()
+  assert.ok(address && typeof address !== 'string')
+  const path = `/test/${crypto.randomUUID()}/`
+  writeFileSync(join(dir, 'release-gateway.json'), JSON.stringify({ entry: `http://localhost:${address.port}${path}` }))
+  const before = await pid()
+  const a = await deliver('A')
+  const { releaseId } = await request(`/tasks/${a.taskId}/release`, { runId:a.id, revision:a.revision, requestId:crypto.randomUUID() })
+  const result = await wait(a.id, r => r.release?.id === releaseId && !['queued','checking','switching'].includes(r.release!.status))
+  assert.equal(result.release!.status, 'succeeded', result.release!.message)
+  assert.notEqual(await pid(), before)
+  assert.equal(await probe(), 'A')
+  assert.deepEqual(seen, [`HEAD ${path}`, `HEAD ${path}`])
 })
 
 test('普通首次上线失败：恢复进程可访问但没有原服务快照，运行版本待核实', async t => {

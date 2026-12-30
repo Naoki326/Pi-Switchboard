@@ -1,16 +1,49 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { checkGateway } from '../src/release-gateway.ts'
+import { checkGateway, readGateway } from '../src/release-gateway.ts'
 
-test('发布只连接回环网关，既核对本机入口，也拒绝外部入口缺少登录保护', async t => {
+test('部署沿用宿主入口，路径和端口不取自项目；仅连接回环且不发送凭据', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gateway-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  assert.equal(readGateway(dir), undefined)
+  let status = 401
+  const server = createServer((req, res) => {
+    assert.equal(req.method, 'HEAD')
+    assert.equal(req.headers.host, `portal.invalid:${port}`)
+    assert.equal(req.headers.authorization, undefined)
+    assert.equal(req.headers.cookie, undefined)
+    assert.equal(req.url, '/tools/desk/')
+    res.writeHead(status).end()
+  })
+  server.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const port = address.port
+  const file = join(dir, 'release-gateway.json')
+  await writeFile(file, JSON.stringify({ entry: `http://portal.invalid:${port}/tools/desk/` }))
+  const gateway = readGateway(dir)!
+  await checkGateway(gateway)
+  status = 200
+  await assert.rejects(checkGateway(gateway), /登录保护/)
+  await writeFile(file, '{}')
+  assert.throws(() => readGateway(dir))
+})
+
+test('原本本机免登录的网关仍须同时核对入口和外部登录质询', async t => {
   let local = 200, external = 401, challenge = true
   const server = createServer((req, res) => {
-    if (req.method !== 'HEAD' || req.url !== '/apps/switchboard/' || req.headers.authorization || req.headers.cookie) {
+    if (req.method !== 'HEAD' || req.url !== '/' || req.headers.authorization || req.headers.cookie) {
       return res.writeHead(400).end()
     }
-    if (req.headers.host === `127.0.0.1:${port}`) return res.writeHead(local).end()
+    if (req.headers.host === `localhost:${port}`) return res.writeHead(local).end()
+    if (req.headers.host !== 'external.invalid') return res.writeHead(400).end()
     if (challenge) res.setHeader('WWW-Authenticate', 'Basic realm="test"')
     res.writeHead(external).end()
   })
@@ -20,13 +53,14 @@ test('发布只连接回环网关，既核对本机入口，也拒绝外部入�
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const port = address.port
-  await checkGateway(port)
+  const gateway = { entry: `http://localhost:${port}/`, externalHost: 'external.invalid' }
+  await checkGateway(gateway)
   external = 200
-  await assert.rejects(checkGateway(port), /登录保护/)
+  await assert.rejects(checkGateway(gateway), /登录保护/)
   external = 401
   challenge = false
-  await assert.rejects(checkGateway(port), /登录保护/)
+  await assert.rejects(checkGateway(gateway), /登录保护/)
   challenge = true
   local = 502
-  await assert.rejects(checkGateway(port), /502/)
+  await assert.rejects(checkGateway(gateway), /502/)
 })

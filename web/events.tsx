@@ -92,7 +92,7 @@ function Endpoint({ id }: { id: number }) {
   const address = new URL('./api/hooks/' + id, location.href).href
   return <>
     <p>POST <code>{address}</code></p>
-    {location.protocol === 'https:' && <p>统一入口需登录态和同源 Origin。同机程序可直接投递到 <code>http://127.0.0.1:4317/api/hooks/{id}</code></p>}
+    <p>通过门户投递时沿用该入口的登录和同源要求。同机程序可在服务启动时显示的本机地址后加 <code>/api/hooks/{id}</code>。</p>
     <p>发送 JSON 对象，请求头 X-Switchboard-Key 填接收密钥。重试时沿用同一 Idempotency-Key，避免重复创建工作。</p>
   </>
 }
