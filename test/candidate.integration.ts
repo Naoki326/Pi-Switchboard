@@ -111,6 +111,24 @@ async function lab(t: TestContext, criteria = '') {
 
 function start(r: RunSummary): CodeStart { return { taskId: r.taskId, runId: r.id, tree: r.revision! } }
 
+test('单份代码被采用不等于交回：父交付未含选定文件只能算阶段成果，交回联调树才成立', async t => {
+  const { app, id, root, child, run, adopt, combine, agentId, show } = await lab(t)
+  const a = await child('a')
+  await adopt(a, ['a'])
+  const candidate = await combine('test -f a && test ! -f excluded')
+  assert.equal(candidate.verification.code, 0)
+  const stage = await run(id)
+  const changes = (await app.request(`/runs/${stage.id}/report`)).changes
+  assert.notEqual(stage.revision, candidate.tree)
+  assert.ok(!changes?.files.includes('a'))
+  assert.match(stage.overall!.gaps.join('；'), /联调/)
+  const job = await app.request(root + '/runs', { agentId, requestId: 'pin', candidateId: candidate.id })
+  const final = await waitRun(app, job.id, r => r.status === 'succeeded', 45000)
+  assert.equal(final.revision, candidate.tree)
+  assert.equal(show(candidate, 'a'), 'one')
+  assert.deepEqual(final.overall!.gaps, [])
+})
+
 test('取消、改写再改回原文不复活旧采用；新候选只含仍有效的文件，旧树和依据不变', async t => {
   const { app, root, id, child, adopt, combine, show, agentId } = await lab(t, '附加样本')
   const a = await child('a')

@@ -6,7 +6,7 @@ import type { mountCandidates } from './candidates.ts'
 import { candidateRevision, revisionFor } from './versions.ts'
 import type { Candidate, ChildReview, OverallCheck, OverallDelivery, RequirementVersion, ReviewInput } from './model.ts'
 import type { requirements as taskRequirements } from './requirements.ts'
-import { sameRequirements } from './adoption-state.ts'
+import { isAdopted, sameRequirements } from './adoption-state.ts'
 
 function resolveRequirement(items: RequirementVersion[], input: { requirement: string; requirementId?: string }) {
   const matches = items.filter(i => i.text === input.requirement && (input.requirementId === undefined || input.requirementId === i.id))
@@ -181,7 +181,9 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       if (!delivery) throw Error('未取得修订交付，请核对子任务进展和缺口')
       return delivery
     }
-    async function verifyDocuments(workspace: Workspace, tree: string) {
+    let deliveredTree: string | undefined
+    async function verifyDelivery(workspace: Workspace, tree: string) {
+      deliveredTree = tree
       for (const check of checks) for (const doc of check.documents ?? []) {
         if (await workspace.contains(tree, doc.path, doc.excerpt)) doc.verifiedTree = tree
       }
@@ -190,6 +192,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       const { items, requirements, reviews } = read(id)
       const reviewIds = [...pinned]
       const selected = reviews.filter(r => pinned.has(r.id))
+      const document = (path: string) => /^(GLOSSARY\.md|docs\/.*\.md)$/i.test(path)
       const gaps = items.flatMap(({ id: key, text: requirement }) => {
         const own = checks.filter(c => c.requirementId === key)
         const sources = selected.filter(r => r.requirementId === key && r.decision !== 'replace')
@@ -199,7 +202,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
         const documents = own.flatMap(c => c.documents ?? [])
         const paths = sources.flatMap(r => r.paths)
         for (const path of new Set(paths)) {
-          if (/^(GLOSSARY\.md|docs\/.*\.md)$/i.test(path) && !documents.some(d => d.path === path)) {
+          if (document(path) && !documents.some(d => d.path === path)) {
             missing.push(`待核对项目文档 ${path}`)
           }
         }
@@ -211,10 +214,11 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       })
       if (selected.some(r => !items.some(i => i.id === r.requirementId))) gaps.push('原采用对应的要求已变化，需重新复核')
       if (selected.length !== reviewIds.length) gaps.push('来源已移出当前项目，需复核')
-      if (!candidate && (attempted || new Set(selected.filter(r => r.paths.length).map(r => r.runId)).size > 1)) {
-        gaps.push('尚未交回联调通过的整体候选')
-      }
+      const code = selected.filter(r => isAdopted(r) && r.paths.some(path => !document(path)))
+      if (!candidate && (attempted || code.length)) gaps.push('尚未交回联调通过的整体候选')
       if (candidate) {
+        if (final && (!deliveredTree || deliveredTree !== candidate.tree)) gaps.push('实际交回版本与联调候选不符')
+        if (code.some(r => !candidate!.inputs.some(input => input.reviewIds.includes(r.id)))) gaps.push('候选未包含选定的代码交付')
         if (candidate.verification?.code !== 0 || candidate.problem) gaps.push('候选联调尚未通过，请修正并复验')
         if (candidate.cycle !== parent.get(id)?.cycle || !sameRequirements(items, candidate.items)) {
           gaps.push('要求或验收周期已变化，请重新联调')
@@ -262,7 +266,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(runId, JSON.stringify(snapshot(true)))
     }
     return { adopted, get candidate() { return candidate }, integrate: projectId && !locked ? integrate : undefined,
-      reports, review, revise, conclude, verifyDocuments, finish }
+      reports, review, revise, conclude, verifyDelivery, finish }
   }
   return { summary, session, basis, read }
 }

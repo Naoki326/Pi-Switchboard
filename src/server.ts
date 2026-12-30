@@ -218,7 +218,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
           const output = handback ?? workspace
           const result = access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot()
           save(result)
-          if (overall && status === 'succeeded') await overall.verifyDocuments(output, result.tree)
+          if (overall && status === 'succeeded') await overall.verifyDelivery(output, result.tree)
           const delivery = access === 'develop' && result.files.length && status === 'succeeded' &&
             !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
           if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
