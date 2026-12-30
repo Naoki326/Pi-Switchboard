@@ -44,7 +44,9 @@ async function materialize(dir: string, store: string, project: string, prior?: 
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, data, { mode, flag: 'wx' })
     }
-    await git('init', '--template=', '-q')
+    // Never persist the disposable seed as core.worktree: readers must be
+    // able to inspect the private history after the last clone is closed.
+    await exec('/usr/bin/git', ['init', '--bare', '--template=', '-q', store], options)
     await git('add', '--force', '.')
     const base = (await git('write-tree')).trim()
     await git('update-ref', 'refs/snapshots/base', base)

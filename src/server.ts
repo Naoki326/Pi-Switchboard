@@ -175,6 +175,9 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
     const { investigate } = await import('./pi.ts')
     let workspace: Workspace | undefined
     function save(result: Revision) {
+      // An explanation can deliver the same code again. Keep its Git parent
+      // for later edits without manufacturing another commit for this Run.
+      if (prior?.commit && prior.root === result.root && prior.tree === result.tree) result.commit = prior.commit
       transaction(() => {
         db.prepare('INSERT OR REPLACE INTO revisions(runId,data) VALUES (?,?)').run(id, JSON.stringify(result))
         db.prepare('UPDATE runs SET revision=? WHERE id=?').run(result.files.length ? result.tree : null, id)
@@ -228,7 +231,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
             db.prepare("UPDATE runs SET output=output || ? WHERE id=?").run(
               '\n\n工作台复验：合并标记、类型检查、构建、专项回归和浏览器检查通过。尚未上线。', id)
           }
-          if (delivery && !signal.aborted) {
+          if (delivery && !signal.aborted && !result.commit) {
             const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
             deliveryCommit = await output.commit(taskId, result)
           }
