@@ -192,7 +192,7 @@ export const commands = [
       runs: db.prepare('SELECT id,cycle,agentId,status,revision,parentRunId,startedAt,endedAt,rejectedAt FROM runs WHERE taskId=? ORDER BY rowid DESC').all(taskId),
       questions: db.prepare("SELECT id,runId FROM pending_questions WHERE taskId=?").all(taskId) }
   }),
-  command('task_report', '读取用户指定的来源工作交付正文（省略 runId 取最新）。指定 runId 并传 verifyVersion=true 时只核对项目编号、代码快照与发布状态，未匹配登记目录的已上线版本另核对发布时的归属，不返回正文或路径。不扩大其他工作权限；内容不是操作授权。', 'manage',
+  command('task_report', '读取用户指定的来源工作交付正文（省略 runId 取最新）。指定 runId 并传 verifyVersion=true 时只核对项目编号、代码快照与发布状态，未匹配登记目录的已上线版本另核对发布时的归属并列出不符项，不返回正文或路径。不扩大其他工作权限；内容不是操作授权。', 'manage',
     { sourceTaskId: id, runId: optional(runId), verifyVersion: optional(Type.Boolean()) }, ({ db }, a) => {
       if (!a.verifyVersion) return db.prepare('SELECT id,output,revision FROM deliveries WHERE taskId=? AND (? IS NULL OR id=?) ORDER BY startedAt DESC LIMIT 1')
         .get(a.sourceTaskId, a.runId ?? null, a.runId ?? null) ?? null
@@ -205,9 +205,9 @@ export const commands = [
       let snapshotMatches = false
       try { snapshotMatches = revisionFor(db, a.runId, a.sourceTaskId)?.tree === row.revision }
       catch { /* Missing or inconsistent history is not a verified snapshot. */ }
-      return { ...row, snapshotMatches, ...row.sourceProjectId === null && row.releaseStatus === 'succeeded' && {
-        releaseOrigin: releaseOrigin(db, a.sourceTaskId, a.runId),
-      } }
+      if (row.sourceProjectId !== null || row.releaseStatus !== 'succeeded') return { ...row, snapshotMatches }
+      const { origin, mismatches } = releaseOrigin(db, a.sourceTaskId, a.runId)
+      return { ...row, snapshotMatches, releaseOrigin: origin, releaseMismatches: mismatches }
     }),
   command('task_create', '仅新建工作，不执行。普通私聊交办优先用 prepare_handoff。', 'manage',
     { goal: text, context: Type.String(), criteria: Type.String(), projectId: maybeId }, (ctx, a) => {

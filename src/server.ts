@@ -865,7 +865,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
         invalid('无法确认原代码树，未启动补充', 409)
       }
       if (source.cwd !== task.path) {
-        if (releaseOrigin(db, taskId, body.sourceRunId!) !== 'verified') invalid('无法确认原代码树所属项目，未启动补充', 409)
+        if (releaseOrigin(db, taskId, body.sourceRunId!).origin !== 'verified') invalid('无法确认原代码树所属项目，未启动补充', 409)
         relocateFrom = body.sourceRunId
       }
     }
@@ -950,7 +950,7 @@ app.post('/api/board/:id/answer', (req, res) => {
 })
 mountReportImages(app, db, dir)
 app.get('/api/tasks/:id/release-origin/:runId', (req, res) => {
-  res.json({ origin: releaseOrigin(db, Number(req.params.id), req.params.runId) })
+  res.json(releaseOrigin(db, Number(req.params.id), req.params.runId))
 })
 app.get('/api/runs/:id/report', (req, res) => {
   const run = db.prepare('SELECT taskId, output, evidence, file, revision FROM runs WHERE id=?').get(req.params.id)

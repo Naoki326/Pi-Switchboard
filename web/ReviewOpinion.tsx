@@ -50,18 +50,18 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   // against live state; this result never travels back as a grant.
   const inspectRelease = mode === 'modify' && current?.sourceProjectId === null && current.release?.status === 'succeeded' &&
     current.release.revision === run.revision && project && scope.projectId === task.projectId
-  const [origin, setOrigin] = useState<string>()
+  const [proof, setProof] = useState<{ origin: string; mismatches?: string[] }>()
   useEffect(() => {
-    setOrigin(undefined)
+    setProof(undefined)
     if (!inspectRelease) return
     let closed = false
     api(`/tasks/${task.id}/release-origin/${run.id}`).then(
-      result => { if (!closed) setOrigin(result.origin) },
-      () => { if (!closed) setOrigin('unverified') },
+      result => { if (!closed) setProof(result) },
+      () => { if (!closed) setProof({ origin: 'unverified' }) },
     )
     return () => { closed = true }
   }, [inspectRelease, task.id, run.id, current?.release?.id])
-  const verified = inspectRelease && origin === 'verified'
+  const verified = inspectRelease && proof?.origin === 'verified'
   const agent = desk.agents.find(a => a.id === assignment.agentId)
   const target = `${attempt(task, run.id)}成果 · ${run.executor}`
   const blocked = task.acceptedAt ? '工作已验收，不能再提交成果意见。'
@@ -77,8 +77,11 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const cannotModify = scope.ownerChangeId !== (transfer?.id ?? null) || scope.projectId !== task.projectId
     ? '负责人或项目已变更，请重新打开表单核对。'
     : needsProject && !project ? '此代码版本没有关联项目，无法从原代码树启动补充。'
-    : inspectRelease && !origin ? '正在核对发布时的项目归属…'
-    : inspectRelease && !verified ? '历史目录未登记，发布备份也未能证实同一项目，不能接续原代码。'
+    : inspectRelease && !proof ? '正在核对发布时的项目归属…'
+    : inspectRelease && proof?.origin === 'backup-mismatch' && proof.mismatches?.length
+      ? `历史目录未登记，发布备份核对不符：${proof.mismatches.join('、')}。不能接续原代码。`
+    : inspectRelease && proof?.origin === 'backup-missing' ? '历史目录未登记，未找到该次发布的切换前备份，不能接续原代码。'
+    : inspectRelease && !verified ? '历史目录未登记，未能核实发布时的项目归属，不能接续原代码。'
     : needsProject && !verified && current?.sourceProjectId == null ? '无法核实此版本的来源项目，请核对执行记录和项目登记。'
     : needsProject && !verified && current?.sourceProjectId !== task.projectId ? `此版本来自其他项目（来源 #${current?.sourceProjectId}，当前 #${task.projectId}），不能在当前项目接续原代码。`
     : !agent ? assignment.agentId ? '该成员已不可用，请重新选择执行者。' : '请先选择执行者。'

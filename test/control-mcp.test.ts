@@ -1,6 +1,8 @@
 import test from 'node:test'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { backup, DatabaseSync } from 'node:sqlite'
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { taskTeam } from '../src/team.ts'
 import { seed, codeId, revision } from './artifact-fixture.ts'
 import { releaseStore } from '../src/releases.ts'
@@ -145,7 +147,8 @@ test('私聊经固定工作台接口处理用户指定工作；不读无关工�
 })
 
 test('指定交付的版本核对走原报告授权，只返回归属和校验结果，不扩展工作范围', async t => {
-  const app = await launch()
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'origin-report-')))
+  const app = await launch(join(root, '.switchboard'))
   t.after(app.close)
   await seed(app)
   const project = await app.request('/projects', { path: app.project })
@@ -154,7 +157,12 @@ test('指定交付的版本核对走原报告授权，只返回归属和校验�
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
   const store = releaseStore(db, project.path)
-  store.update(String(store.enqueue(1, codeId, revision.tree, 'local')), 'succeeded', '模拟回执')
+  const release = String(store.enqueue(1, codeId, revision.tree, 'local'))
+  store.update(release, 'switching', '模拟切换')
+  const folder = join(root, '.scratch', 'backups', 'release-' + release, '.switchboard')
+  mkdirSync(folder, { recursive: true })
+  await backup(db, join(folder, 'board.sqlite'))
+  store.update(release, 'succeeded', '模拟回执')
   const client = new McpClient({ name: 'test', version: '1' })
   t.after(() => client.close())
   const forbidden = () => { throw Error('不应执行写操作') }
@@ -178,6 +186,17 @@ test('指定交付的版本核对走原报告授权，只返回归属和校验�
   assert.equal(await check(2), null)
   db.prepare('UPDATE projects SET path=? WHERE id=?').run(project.path + '-moved', project.id)
   assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'not-workbench' })
+  // Exercise the host-only branch in this test process, never in the real workbench.
+  const previous = process.cwd()
+  try {
+    process.chdir(root)
+    db.prepare('UPDATE projects SET path=? WHERE id=?').run(root, project.id)
+    assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'verified' })
+    db.prepare('UPDATE runs SET cwd=? WHERE id=?').run(join(root, 'other-history'), codeId)
+    assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'backup-mismatch',
+      releaseMismatches: ['备份与现存记录中的执行目录'] })
+    db.prepare('UPDATE runs SET cwd=? WHERE id=?').run(project.path, codeId)
+  } finally { process.chdir(previous) }
   db.prepare('UPDATE projects SET path=? WHERE id=?').run(project.path, project.id)
   await app.request('/tasks/1/project', { fromProjectId: project.id, projectId: other.id })
   assert.deepEqual(await check(), { ...expected, projectId: other.id })
