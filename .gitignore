@@ -2,3 +2,4 @@ node_modules/
 dist/
 .switchboard/
 .scratch/
+/check-*/
