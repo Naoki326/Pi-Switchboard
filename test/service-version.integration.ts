@@ -263,6 +263,19 @@ test('整体候选：从父任务交付核对来源与合并目标', async t => 
   assert.equal(await probe(),'A')
 })
 
+test('普通首次上线失败：恢复进程可访问但没有原服务快照，运行版本待核实', async t => {
+  const { request, wait, deliver, probe, pid, project } = await labServer(t, true)
+  const before = await pid()
+  const c = await deliver('C')
+  const { releaseId } = await request(`/tasks/${c.taskId}/release`, { runId:c.id, revision:c.revision, requestId:crypto.randomUUID() })
+  const result = await wait(c.id, r => r.release?.id === releaseId && ['failed','rolled_back'].includes(r.release!.status))
+  assert.notEqual(await pid(), before, readFileSync(join(project, '.scratch/releases', releaseId, 'release.log'), 'utf8'))
+  assert.equal(await probe(), '')
+  assert.equal(result.runningService, undefined)
+  assert.equal(result.release!.status, 'failed', result.release!.message)
+  assert.match(result.release!.message, /恢复.*待核实/)
+})
+
 test('整体候选：切换失败且恢复进程不再是原服务时不能声称已恢复', async t => {
   const { project, git, deliver, publish, probe, plan, submit, finish } = await overall(t)
   const a = await publish(await deliver('A'),'A')

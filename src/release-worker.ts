@@ -116,8 +116,9 @@ async function start(job: ReleaseJob, outcome: Outcome | undefined, root: string
     if (url !== 'http://127.0.0.1:' + job.port) throw Error('启动端口不匹配')
     if (snapshot) await verify(url, snapshot, job.port === 4317,root)
     if (outcome.status === 'rolled_back') {
-      if (job.rollback && !verifySoftware(project,job.rollback.from,root)) throw new Unverified('恢复后的运行内容与原服务快照不符')
-      if (job.candidate && (!job.previousVersion || !verifySoftware(project,job.previousVersion,root))) {
+      const previous = job.rollback?.from ?? job.previousVersion
+      if (!previous || !verifySoftware(project,previous,root)) {
+        if (job.rollback) throw new Unverified('恢复后的运行内容与原服务快照不符')
         outcome.status = 'failed'
         outcome.message += '恢复进程可用，但运行版本待核实。请核对现场和原服务快照，未自动重试。'
       } else outcome.message += '已自动恢复并核实原服务。'
