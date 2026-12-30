@@ -358,11 +358,18 @@ function Composer({
         {!!files.length && <DraftFiles files={files} disabled={!!draft.sending} change={files => update({ files })}/>}
         <textarea
           aria-label="对话内容"
+          title={command ? '请点击「确认上线」' : 'Enter 发送，Shift + Enter 换行'}
+          enterKeyHint={command ? 'enter' : 'send'}
           rows={2}
           required={!files.length}
           value={draft.text}
           disabled={draft.sending}
           placeholder={prior ? '接着聊…' : `和${agent.name}聊点什么？`}
+          onKeyDown={e => {
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || command) return
+            e.preventDefault()
+            if (!disabled && !e.repeat) e.currentTarget.form?.requestSubmit()
+          }}
           onChange={(e) => update({ text: e.target.value })}
         />
       </div>
