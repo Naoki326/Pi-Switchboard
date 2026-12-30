@@ -94,7 +94,7 @@ test('未唤醒邮件和工作流提问接续保留投递时的预设，重启�
   assert.deepEqual(await request('/mail', send), mail)
   await request('/mail/1/wake', {})
   const answer = await until(async () => ((await request('/mail')) as Mail[])[0].answer ?? undefined)
-  assert.equal(answer, 'codemode')
+  assert.equal(answer, 'codemode,prepare_handoff')
   const { id } = await request('/board/' + question.id + '/answer', { text: '继续', resume: true })
   const run = await waitRun(next, id, r => r.status === 'succeeded')
   assert.equal(run.presetName, '联调')

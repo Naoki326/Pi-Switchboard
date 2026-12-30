@@ -397,3 +397,38 @@
   .mail-panel button.mail-topic { gap: 9px }
   .mail-question, .mail-answer { padding: 9px 11px }
 }
+
+.handoff-card {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin-top: 12px;
+  padding: 12px; border: 1px solid var(--control); border-radius: 14px;
+  background: var(--raised); font-size: 13px; line-height: 1.5;
+}
+.handoff-card > strong { font-size: 15px }
+.handoff-card > :is(strong, span) { white-space: pre-wrap }
+.handoff-card > small:first-child { font-weight: 600; color: var(--blue) }
+.handoff-card [role=alert] { color: var(--red) }
+.handoff-card :is(label, select, textarea) { display: grid; gap: 4px; width: 100%; min-width: 0 }
+.handoff-card .handoff-member { display: flex; align-items: center; min-height: 40px }
+.handoff-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px }
+.handoff-actions button { flex: 1; padding: 6px; min-height: 42px; white-space: normal }
+.handoff-actions .primary { flex-basis: 100% }
+.handoff-result > span { white-space: pre-wrap; font-size: 13px }
+
+/* Editing is local to the card: do not let the composer confirm an unsaved version. */
+.mail-panel:has(.handoff-card[data-editing=true]) .mail-composer { display: none }
+@media (max-height: 700px) {
+  .mail-panel:has(.handoff-card) .mail-composer { gap: 4px; padding-block: 6px }
+  .mail-panel:has(.handoff-card) .mail-composer textarea { min-height: 42px; height: 42px }
+  .mail-panel:has(.handoff-card) .mail-replying { display: none }
+  .mail-panel:has(.handoff-card) .mail-detail { padding-bottom: 7px }
+  .handoff-card { gap: 3px; padding: 8px; line-height: 1.35 }
+  .handoff-actions { gap: 4px }
+}
+/* 小屏先留出核对空间；输入时仍展示本次追问的预设和费用。 */
+@media (max-height: 620px) {
+  .mail-composer[data-pending-handoff=true]:has(textarea:placeholder-shown):not(:focus-within) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    & :is(.preset-picker, .mail-hint) { display: none }
+    & .mail-send { min-width: 70px }
+  }
+}

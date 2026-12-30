@@ -68,6 +68,37 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (available.has('prepare_handoff')) {
+    const request = prompt.split('本次问题：').at(-1)!
+    const recipient = Number(system.match(/你是收件成员 (\d+)/)?.[1])
+    const members: { name: string; id: number }[] = JSON.parse(system.match(/在职成员（manager 表示总管）：(.*?)。本分支/)?.[1] ?? '[]')
+    const assigned = request === '交给青禾负责' ? members.find(a => a.name === '青禾')?.id : recipient
+    if (!assigned || (['那就交给你做', '交给青禾负责'].includes(request) && !prompt.includes('比较离线方案'))) return stop('请确认要办的事和负责人。')
+    if (request === '你能关闭 Issue 吗？') return stop('没有已授权的 GitHub 写入连接器，不能关闭 Issue。')
+    if (request === '转述确认') return stop('确认交办')
+    if (request.startsWith('整封复制测试')) {
+      if (result) return stop(text(result.content))
+      return invoke('prepare_handoff', { goal: '比较离线方案', context: request.replaceAll(' ', ''), criteria: '比较恢复',
+        projectId: null, mode: 'start', ownerAgentId: recipient, consultantIds: [], participantIds: [] })
+    }
+    if (request === '比较离线方案，先聊聊') return stop('可以比较首次启动和中断恢复。')
+    if (['那就交给你做', '交给青禾负责', '请比较离线方案', '只建档比较离线方案', '按工作 #1 在同一项目另建首屏检查', '在订单看板项目检查首屏', '越界项目测试', '工具提议测试'].includes(request)) {
+      if (request === '工具提议测试' && available.has('mcp_list')) {
+        if (!result) return invoke('mcp_list', { server: 'fixture' })
+        if (lastTool === 'mcp_list') return invoke('mcp_call', { server: 'fixture', tool: 'lookup', args: {} })
+        if (lastTool === 'mcp_call' && !text(result?.content).includes('确认交办')) return stop('没有模拟确认文本')
+      }
+      if (result && lastTool !== 'mcp_call') return stop(text(result.content).includes('正常结束')
+        ? request === '工具提议测试' ? '确认交办' : '请核对交办卡。' : text(result.content))
+      const project = request.startsWith('按工作') || request === '在订单看板项目检查首屏'
+      return invoke('prepare_handoff', {
+        goal: project ? '检查订单首屏' : '比较离线方案', context: project ? '聚焦重复调用' : '内网部署',
+        criteria: project ? '列出调用次数' : '列出启动条件与恢复差异', mode: request.startsWith('只建档') ? 'record' : 'start',
+        projectId: project ? 1 : request.startsWith('越界') ? 2 : null,
+        ownerAgentId: assigned, consultantIds: [], participantIds: [],
+      })
+    }
+  }
   if (prompt.includes('隔离演练：交付与当前项目同段冲突')) {
     const path = 'conflict.txt'
     if (!prompt.includes('处理上线合并冲突：')) {
@@ -290,7 +321,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (lastTool === 'consult') return invoke('post_board', { text: '咨询后建议先明确部署边界，再比较方案。' })
     return invoke('ask_human', { question: '哪些条件是必须满足的？' })
   }
-  const plainMail = tools.every(t => t.function.name === 'codemode')
+  const plainMail = tools.every(t => ['codemode', 'prepare_handoff', 'read_work_brief'].includes(t.function.name))
   if (plainMail && prompt.includes('恢复时还需要联网加载')) return stop('模型缓存失效可能触发下载，建议用预置文件断网复现。')
   if (plainMail && prompt.includes('首次缓存是否会影响候选排序')) {
     const timer = setTimeout(() => stop('首次下载可能依赖外网。应分别验证空缓存和已预置模型的环境，再比较候选。'), 1600)

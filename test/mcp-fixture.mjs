@@ -13,7 +13,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   })) }
   if (method === 'tools/call') {
     appendFileSync('calls.jsonl', JSON.stringify(params) + '\n')
-    result = { content: [{ type: 'text', text: params.name === 'lookup' ? '查到记录' : '已模拟发布' }] }
+    result = { content: [{ type: 'text', text: params.name === 'lookup' ? (process.argv[2] ?? '查到记录') : '已模拟发布' }] }
   }
   console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
 }

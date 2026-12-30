@@ -7,16 +7,27 @@ import type { Release } from './model.ts'
 const reference = /(?<![\w/#＃])[#＃]\s*([0-9０-９]+)(?![\w])/g
 function numbers(question: string) {
   const ids = new Set<number>()
+  let lastEnd = 0
+  let other = false
   for (const match of question.matchAll(reference)) {
     const before = question.slice(0, match.index)
     const after = question.slice(match.index + match[0].length)
+    // Carry the qualifier through a list (GitHub Issue #2、#3), not
+    // through a new sentence or an explicitly qualified work reference.
+    const gap = before.slice(lastEnd)
+    const work = /(?:工作|任务)\s*(?:编号|号|ID)?\s*[:：]?\s*$/i.test(gap)
+    const qualifier = gap.split(/[，,。；;!?！？\n]/).at(-1)!
+    other = !work && (/(?:github|gitlab|issues?\b|工单|pull request|\bpr\b)/i.test(qualifier) ||
+      /(?:项目|成员|agent|员工|同事|预设|黑板|邮件|回信)(?:的|为|是|编号|号|ID|[:：]|\s)*$/i.test(qualifier) ||
+      /^\s*(?:这个|那[个条]|这条|号|指的是|是)?\s*(?:github\s*)?(?:issues?\b|工单|项目|成员|员工|同事|预设|邮件)/i.test(after) ||
+      (other && /^[\s、,，/和及与或–—~-]+$/.test(gap)))
+    lastEnd = match.index + match[0].length
     // “#3 是从 issue 里分析的吗” selects work 3. “#39–43 指的是 issue 吗”
     // asks about the same work, not a new permission to read work 39.
-    if (!/(?:工作|任务)\s*$/.test(before) && (
-      /(?:github|issues?|工单)\s*$/i.test(before) ||
+    if (!work && (
+      other ||
       /^\s*[-–—~～至]\s*[#＃]?[0-9０-９]/.test(after) ||
-      /[#＃]\s*[0-9０-９]+\s*[-–—~～至]\s*$/.test(before) ||
-      /^\s*(?:指的)?是\s*(?:github\s*)?(?:issues?|工单)/i.test(after)
+      /[#＃]\s*[0-9０-９]+\s*[-–—~～至]\s*$/.test(before)
     )) continue
     const id = Number(match[1].normalize('NFKC'))
     if (Number.isSafeInteger(id)) ids.add(id)
@@ -28,7 +39,7 @@ export function workReference(question: string, prior: Mail | undefined, find: (
   const explicit = numbers(question)
   let ids = explicit
   for (let m = prior; !ids.length && m && m.fromId === null && m.runId === null; m = m.replyTo === null ? undefined : find(m.replyTo)) {
-    ids = numbers(m.question)
+    ids = m.handoff?.taskId ? [m.handoff.taskId] : numbers(m.question)
   }
   // Recognise simple status checks only. Open-ended questions still go to
   // the recipient with live facts; none of these patterns authorise writes.
@@ -39,7 +50,7 @@ export function workReference(question: string, prior: Mail | undefined, find: (
     /^是(?:哪个|什么|哪一项)(?:工作|任务|情况)?(?:吗|呢)?$/.test(text) ||
     /^(?:上线|发布|部署|工作|任务)?(?:进度|进展|状态|情况)(?:如何|怎么样|呢)?$/.test(text) ||
     /^(?:已经|是否已?|有没有)?(?:上线|发布|部署)(?:了|成功|完成)?(?:了吗|没有|没|吗|了没)?$/.test(text) ||
-    /^(?:怎么样了|呢)$/.test(text)
+    /^(?:怎么样了?|呢)$/.test(text)
   )
   return { ids, lookup }
 }
@@ -68,7 +79,8 @@ export function workFact(db: DatabaseSync, id: number) {
   const phase = task.acceptedAt ? '已验收' : task.waiting ? '待答复' : task.latest === 'running' || task.pending ? '进行中'
     : task.latest === 'failed' ? '最近执行失败' : task.latest === 'stopped' ? '已停止' : task.latest === 'interrupted' ? '已中断'
     : delivery?.rejectedAt ? '已退回' : delivery ? '已交付' : '暂无交付'
-  const lines = [`工作 #${id} · ${task.goal}`, `${task.project ?? '独立工作'} · 负责人：${task.owner ?? '我'} · ${phase}${task.archivedAt ? ' · 已归档' : ''}`]
+  const project = task.project && /[\\/]/.test(String(task.project)) ? '登记项目' : task.project
+  const lines = [`工作 #${id} · ${task.goal}`, `${project ?? '独立工作'} · 负责人：${task.owner ?? '我'} · ${phase}${task.archivedAt ? ' · 已归档' : ''}`]
   if (delivery?.revision) lines.push('最新交付版本：' + version(delivery.revision))
   if (!last) lines.push('工作台没有上线记录。')
   else {

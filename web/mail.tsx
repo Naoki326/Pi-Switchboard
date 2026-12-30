@@ -4,6 +4,8 @@ import {
   Reply, Search, Send, Square, X,
 } from 'lucide-react'
 import type { Mail } from '../src/mail.ts'
+import { HandoffCard } from './HandoffCard.tsx'
+import { handoffCommand } from '../src/handoff-command.ts'
 import { addressedRelease } from '../src/release-command.ts'
 import { releaseLabels, workReference } from '../src/mail-work.ts'
 import type { Agent, Desk, Model } from '../src/model.ts'
@@ -172,7 +174,7 @@ function Envelope() {
   )
 }
 
-type Draft = { text: string; confirmTools?: boolean; presetId?: string; requestId?: string; sending?: boolean; error?: string }
+type Draft = { text: string; handoffRevision?: string; confirmTools?: boolean; presetId?: string; requestId?: string; sending?: boolean; error?: string }
 
 function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail' | 'select'> & {
   index: ReturnType<typeof indexMail>
@@ -310,18 +312,26 @@ function Composer({
   write: (draft: Draft) => void
   send: () => void
 }) {
-  const disabled = draft.sending || !draft.text.trim()
   const command = addressedRelease(draft.text)
+  const confirm = draft.handoffRevision && handoffCommand(draft.text)
+  const card = prior?.handoff
+  const blocked = confirm && (!card || card.revision !== draft.handoffRevision || (card.status !== 'pending' && card.status !== confirm)
+    ? '交办卡已变更，请清空这条消息并重新核对。'
+    : confirm === 'start' && card.brief.mode === 'record' ? '此卡仅建档，请回复「仅建档」或先修改交办方式。' : '')
+  const disabled = !!(draft.sending || !draft.text.trim() || blocked)
+  const confirmationHint = blocked || (confirm === 'cancel' ? '取消交办，未建档。'
+    : confirm === 'record' ? '仅建档，不启动。'
+    : `发送即授权${card?.owner}按「${card?.preset}」自主推进，${lab ? '模拟演练，不计费' : '可能多次计费'}。`)
   return (
     <form
-      className="mail-composer"
+      className="mail-composer" data-pending-handoff={card?.status === 'pending'}
       onSubmit={(e) => {
         e.preventDefault()
         if (!disabled) send()
       }}
     >
-      <PresetPicker agent={agent} value={draft.presetId} disabled={draft.sending}
-        change={presetId => write({ text: draft.text, presetId, confirmTools: draft.confirmTools })}/>
+      {!confirm && <PresetPicker agent={agent} value={draft.presetId} disabled={draft.sending}
+        change={presetId => write({ text: draft.text, presetId, confirmTools: draft.confirmTools })}/>}
       <div className="mail-editor">
         {prior && (
           <small className="mail-cut mail-replying" title={prior.question}>
@@ -339,7 +349,9 @@ function Composer({
         />
       </div>
       <div className="mail-hint">
-        {command ? <ReleaseHint command={command}/> : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} work={work} />}
+        {confirm ? <small className="mail-cost"><strong>{confirmationHint}</strong></small>
+          : command ? <ReleaseHint command={command}/>
+          : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} work={work} />}
       </div>
       {draft.error && <div role="alert">{draft.error}</div>}
       <button className="primary mail-send" type="submit" disabled={disabled}>
@@ -420,9 +432,11 @@ function Thread({
   current,
   index,
   select,
+  reload,
   reply,
 }: Pick<Props, 'desk' | 'refresh' | 'select'> & {
   current: Mail
+  reload: () => void
   index: ReturnType<typeof indexMail>
   reply?: (m: Mail) => void
 }) {
@@ -435,7 +449,7 @@ function Thread({
   }
   path.reverse()
   const task = desk.tasks.find((t) => t.id === current.taskId)
-  const refs = current.taskId === null
+  const refs = current.taskId === null && !current.handoff
     ? workReference(current.question, path.at(-2), id => index.byId.get(id)).ids : []
   return (
     <>
@@ -492,6 +506,8 @@ function Thread({
               )}
             </div>
           </div>
+          {m.handoff && <HandoffCard key={m.handoff.revision + m.handoff.status} mailId={m.id} card={m.handoff} agentId={m.agentId}
+            desk={desk} active={!!reply && m === current} sync={() => { reload(); void refresh() }}/>}
           {index.children
             .get(m.id)
             ?.filter((child) => child !== path[i + 1])
@@ -561,6 +577,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
     let sent: Mail
     try {
       sent = await api('/mail', { requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: current?.id,
+        handoffRevision: handoffCommand(draft.text) ? draft.handoffRevision : undefined,
         confirmTools: current ? undefined : draft.confirmTools })
     } catch (e) {
       write({ ...draft, requestId, error: String(e) })
@@ -671,6 +688,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                 refresh={refresh}
                 current={current}
                 index={index}
+                reload={reload}
                 select={select}
                 reply={agent ? reply : undefined}
               />
@@ -703,7 +721,8 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               work={work}
               lab={desk.lab}
               draft={savingTools ? { ...draft, sending: true } : draft}
-              write={write}
+              write={next => write({ ...next, handoffRevision: draft.text ? draft.handoffRevision :
+                current?.handoff?.status === 'pending' ? current.handoff.revision : undefined })}
               send={() => void send(agent.id)}
             />
           )}

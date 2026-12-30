@@ -278,6 +278,19 @@ const mail = mountMail(app, db, dir, letter => {
     db.prepare("UPDATE mail SET status='failed',error=? WHERE id=? AND status='queued'").run(String(error), letter.id)
     return true
   }
+}, {
+  transaction,
+  create(mailId, brief, start) {
+    const { goal, context, criteria, projectId, ownerAgentId, presetId, participantIds, consultantIds } = brief
+    const taskId = createTask({ goal, context, criteria, projectId }, '我')
+    if (!start) return { taskId }
+    const team = teams.update(taskId, { revision: 0, ownerAgentId, participantIds, presetId })
+    const transferId = team.teamChanges.find(c => c.kind === 'transfer')!.id
+    const job = schedule({ task: openTask(taskId), requestId: 'handoff:' + mailId, transferId,
+      agent: performer(db, teams.member(ownerAgentId), presetId), consultants: consultantIds.map(member),
+      collaborate: true, autonomous: true, question: null, source: null })
+    return { taskId, runId: job.id, launch: () => { void execute(job) } }
+  },
 })
 const releases = mountReleases(app, db, dir, transaction, () => !!(active.size || mail.active() || writes), maintenance, value => { paused = value }, scheduleRepair)
 
