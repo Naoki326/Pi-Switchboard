@@ -1,9 +1,141 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { execFileSync } from 'node:child_process'
+import type { Activity, RunSummary, Task } from '../src/model.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+
+test('OverlayFS 网页交付：并行分工、复核、重启后从非最新版本补充并验收', async t => {
+  const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trimEnd()
+  const source = () => [git('rev-parse', 'HEAD'), git('ls-files', '--stage'), git('status', '--short'),
+    readFileSync('web/today.tsx', 'utf8')]
+  const original = source()
+  let app = await launch()
+  t.after(() => app.close())
+  const { projectId, agentId } = await prepare(app, process.cwd())
+  for (const name of ['青禾', '小林']) await app.request('/agents', { name, role: '协作', model: 'scout', provider: 'lab' })
+  const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 }, locale: 'zh-CN' })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const dialog = page.getByRole('dialog')
+  const task = async (): Promise<Task> => (await app.request('/tasks'))[0]
+  await page.goto(app.url)
+  await button('交代工作').click()
+  await page.getByLabel('工作目标').fill('首页标题回环 · 并行核对今日工作安排，交回中文截图')
+  await page.getByLabel('项目', { exact: true }).selectOption(String(projectId))
+  await button('仅记录').click()
+  await button('转交与参与').click()
+  await dialog.getByLabel('负责人', { exact: true }).selectOption(String(agentId))
+  await button('确认转交').click()
+  await button('请北辰推进').click()
+  await button('开始推进').click()
+  await button('验收任务').waitFor({ timeout: 120000 })
+  const { runs, reviews } = await task()
+  const [first, follow, start] = runs
+  const developer = reviews.find(r => r.access === 'develop')!
+  const parallel = reviews.find(r => r.parentRunId === start.id && r.access === 'inspect')!
+  const review = reviews.find(r => r.parentRunId === follow.id)!
+  assert.equal(developer.parentRunId, start.id)
+  assert.ok(developer.startedAt < parallel.endedAt! && parallel.startedAt < developer.endedAt!)
+  assert.equal(parallel.revision, start.revision)
+  assert.equal(review.revision, developer.revision)
+  for (const r of reviews) {
+    assert.equal(r.deliveryCommit, undefined)
+    assert.match(r.output, /^overlayfs\s/)
+  }
+  const report = (r: RunSummary) => app.request(`/runs/${r.id}/report`)
+  const { changes } = await report(first)
+  const repo = '--git-dir=' + join(app.dir, 'development', changes.root)
+  const history = (...args: string[]) => git(repo, ...args)
+  assert.equal(history('rev-parse', `${first.deliveryCommit}^1^{tree}`), developer.revision)
+  assert.match(history('show', `${developer.revision}:web/today.tsx`), /<h1>今日工作安排<\/h1>/)
+  assert.match(review.output, /复核实验/)
+  assert.match(parallel.output, /并行实验/)
+  const out = '.scratch/screens/overlayfs'
+  mkdirSync(out, { recursive: true })
+  const shot = 'evidence/today.png'
+  const previews: string[] = []
+  async function checkDelivery(run: RunSummary, name: string, files: string[]) {
+    const { changes, events } = await report(run)
+    assert.deepEqual(changes.files, files)
+    assert.equal(history('diff', '--name-only', changes.base, changes.tree), files.join('\n'))
+    assert.equal(changes.tree, run.revision)
+    assert.ok(run.deliveryCommit)
+    assert.equal(history('rev-parse', 'refs/deliveries/' + run.id), run.deliveryCommit)
+    assert.equal(history('rev-parse', `${run.deliveryCommit}^{tree}`), run.revision)
+    if (run !== first) {
+      assert.equal(run.sourceRunId, first.id)
+      assert.equal(history('rev-parse', `${run.deliveryCommit}^`), first.deliveryCommit)
+    }
+    if (name === 'later') return
+    const build = events.find((e: Activity) => e.tool === 'bash' && e.detail.includes('npm run build'))
+    assert.equal(build.exitCode, 0, build.result)
+    assert.match(build.result, /dist\/app.js/)
+    assert.match(build.result, /overlayfs lo .* 今日工作安排/)
+    previews.push(build.result.trim().split('\n').at(-1))
+    const response = await fetch(`${app.url}/api/runs/${run.id}/image?path=${shot}`)
+    assert.equal(response.headers.get('content-type'), 'image/png')
+    const png = Buffer.from(await response.arrayBuffer())
+    assert.deepEqual(png, execFileSync('git', [repo, 'show', `${run.deliveryCommit}:${shot}`]))
+    writeFileSync(`${out}/${name}.png`, png)
+    await page.locator('.art-site img[alt="今日工作安排"]').evaluate((img: HTMLImageElement) => img.decode())
+  }
+  const files = [shot, 'web/today.tsx']
+  await checkDelivery(first, 'first', files)
+  async function supplement(question: string) {
+    await button('提出意见').click()
+    await dialog.getByLabel('你的意见').fill(question)
+    const response = page.waitForResponse('**/api/tasks/1/runs')
+    await button('确认启动补充').click()
+    const { id } = await (await response).json()
+    await button('查看执行').click()
+    return waitRun(app, id, r => r.status === 'succeeded', 90000)
+  }
+  const later = await supplement('另做候选，标记新版')
+  await checkDelivery(later, 'later', [shot, 'later.txt', 'web/today.tsx'])
+  const beforeRestart = app.url
+  await page.goto('about:blank')
+  await app.close()
+  app = await launch(app.dir)
+  await page.goto(app.url + '/#desk/1')
+  const selector = page.getByLabel('切换执行记录')
+  await selector.locator(`option[value="${later.id}"]`).waitFor({ state: 'attached' })
+  assert.equal(await selector.inputValue(), later.id)
+  await selector.selectOption(first.id)
+  await page.locator('.art-site img[alt="今日工作安排"]').waitFor()
+  const more = await supplement('沿用首版，补充空状态说明')
+  await checkDelivery(more, 'accepted', files)
+  assert.match(history('show', `${more.revision}:web/today.tsx`), /今日暂无待办，可以交代新工作/)
+  assert.notDeepEqual(readFileSync(`${out}/first.png`), readFileSync(`${out}/accepted.png`))
+  await button('验收任务').click()
+  await dialog.getByText(more.revision!).waitFor()
+  await button('确认验收').click()
+  await page.locator('.verdict').waitFor()
+  await page.reload()
+  await page.locator('.verdict').waitFor()
+  const final = await task()
+  assert.equal(final.acceptedRunId, more.id)
+  for (const run of [...final.runs, ...final.reviews]) {
+    assert.equal(run.status, 'succeeded', run.error ?? '')
+    assert.equal(run.release, undefined)
+    for (const event of (await report(run)).events) assert.equal(event.failed, 0, event.result)
+  }
+  assert.deepEqual(source(), original)
+  await page.screenshot({ path: `${out}/verdict.png` })
+  const records = [start, parallel, developer, follow, review, first, later, more].map(r => ({
+    id: r.id, executor: r.executor, startedAt: r.startedAt, endedAt: r.endedAt, revision: r.revision,
+    parentRunId: r.parentRunId, sourceRunId: r.sourceRunId, assignment: r.assignment, commit: r.deliveryCommit,
+    result: r.assignment ? r.output.trim() : undefined,
+    parentTree: r.deliveryCommit && history('rev-parse', r.deliveryCommit + '^1^{tree}'),
+    diff: r.deliveryCommit && history('diff', '--stat', changes.base, r.deliveryCommit),
+    pngBlob: r.deliveryCommit && history('rev-parse', r.deliveryCommit + ':' + shot),
+  }))
+  const evidence = { beforeRestart, afterRestart: app.url, previews, records, acceptedRunId: final.acceptedRunId }
+  writeFileSync(`${out}/runs.json`, JSON.stringify(evidence, null, 2) + '\n')
+})
 
 test('模拟模型从网页开发本仓库，关页后修复并构建，退回、补充并验收指定代码版本', async t => {
   const app = await launch()

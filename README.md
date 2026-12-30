@@ -163,7 +163,7 @@ npm start
 
 **让负责人组织开发。** 转交后点 **请负责人推进**，负责人可以直接完成，也可以自行分工、等待回报并继续。每位成员都能在独立副本中编辑和运行命令。每轮可指定一位成员接续开发，负责人从其成功交回的版本继续。其他人验证同一轮开始时的版本，临时修改不会进入交付。私下咨询和公开复核同样使用各自的副本。
 
-**本机准备。** 项目文件操作需要 Git 和支持用户命名空间的 Linux bubblewrap，命令固定在副本里用 `/bin/bash` 执行。Windows 通过 WSL 2 进入 Ubuntu；Linux 可以直接启动隔离进程。当前准备脚本以 Ubuntu x64 为目标。macOS 原生项目执行尚未接入，不会回退到宿主 Shell。首次安装或本仓库锁文件变化后，用 Git Bash 运行 `bash scripts/prepare-development.sh`。脚本校验 Node.js 和 npm 包，按锁文件安装离线依赖，放在 Ubuntu 的 `/var/lib/pi-switchboard`，无需把宿主的 node_modules、登录信息或服务目录挂给模型。已运行的任务结束后再更新依赖。其他项目需要匹配的工具链。缺少隔离运行环境时，不会改在宿主机执行。
+**本机准备。** 需要 Git、允许非特权用户命名空间和 OverlayFS 挂载的 Linux 内核，以及支持 `--overlay-src`、`--overlay`、`--disable-userns` 的 Bubblewrap。`/var/tmp` 须可写且支持 OverlayFS 修改层和文件锁（实测 ext4）。同一工作台进程内并行使用同一快照时共享只读基线，各次执行独立写入。命令固定在副本里用 `/bin/bash` 执行。Windows 通过 WSL 2 进入 `Ubuntu`；原生 Linux 直接启动隔离进程，尚未独立验收。当前准备脚本以 Ubuntu x64 为目标。macOS 原生项目执行尚未接入。首次安装或本仓库锁文件变化后，用 Git Bash 运行 `bash scripts/prepare-development.sh`。脚本校验 Node.js 和 npm 包，按锁文件安装离线依赖，放在 Ubuntu 的 `/var/lib/pi-switchboard`，无需把宿主的 node_modules、登录信息或服务目录挂给模型。已运行的任务结束后再更新依赖。其他项目需要匹配的工具链。缺少隔离运行环境时，不会改在宿主机执行。
 
 **浏览器和图片。** 在上述环境准备完毕后，用 Git Bash 运行 `bash scripts/prepare-browser.sh`（WSL Ubuntu 26.04 x64）。它将 Chrome Headless Shell、额外动态库和中文字体安装在工作台运行时下，不安装系统浏览器。副本中使用 `chromium.launch({ executablePath: process.env.CHROME })`，在同一条 Bash 命令内启动页面服务和浏览器，通过回环地址测试；用 `read` 查看截图，要交付的图片需保存在项目未忽略的目录。
 
@@ -173,7 +173,7 @@ npm start
 
 在准备好环境的 Windows（WSL 2）或 Linux 主机上，从仓库根目录运行 `node --test test/workspace-contract.test.ts`，用同一套 [openWorkspace 用例](test/workspace-contract.test.ts) 验证独立副本、离线构建、隔离失败和关闭后的快照接续。环境缺失或跳过不算通过。
 
-使用本机准备好的开发环境，运行 `npm run build` 和 `npm run e2e:development` 可以复现网页验收。该测试使用本地脚本模拟模型决策，实际执行 Pi 工具、构建和测试，不代表真实模型已完成自举。
+[Windows + WSL 2 实测与复现](evidence/overlayfs/README.md)：在宿主安装 Chrome（或设置 `CHROME`），准备好上述副本运行时和浏览器，运行 `npm run build` 和 `npm run e2e:development`。临时工作台用回环模型组织并行分工和复核，实际执行编辑、离线构建和浏览器检查，重启后从非最新交付补充并验收。附中文截图、私有提交关系、卷占用对照及异常回收结果，不代表真实模型决策。
 
 ## 存储维护
 

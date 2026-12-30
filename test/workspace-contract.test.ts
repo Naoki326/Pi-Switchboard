@@ -289,6 +289,16 @@ test('文件工具与命令子进程不能访问宿主文件、私有历史或�
     await assert.rejects(ws.read('link'))
     await assert.rejects(ws.write('link', 'outside'))
   }
+  // Inspect the command's network namespace without sending any external packets.
+  const network = await ws.command(`node -e '
+    const rows = name => require("node:fs").readFileSync("/proc/net/" + name, "utf8").trimEnd().split("\\n")
+    console.log(JSON.stringify({
+      interfaces: rows("dev").slice(2).map(line => line.split(":")[0].trim()),
+      ipv4: rows("route").slice(1).filter(line => !/^lo\\s/.test(line)),
+      ipv6: rows("ipv6_route").filter(line => line && !/\\slo$/.test(line.trimEnd())),
+    }))'`)
+  assert.equal(network.code, 0, network.text)
+  assert.deepEqual(JSON.parse(network.text), { interfaces: ['lo'], ipv4: [], ipv6: [] })
   const isolated = await ws.command(`node -e "${connect}.on('connect',()=>process.exit(1)).on('error',e=>process.exit(e.code==='ECONNREFUSED'?0:2))"`)
   assert.equal(isolated.code, 0, isolated.text)
   assert.equal((await run(node, '-e', `${connect}.pipe(process.stdout)`)).stdout, 'host')
