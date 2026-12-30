@@ -41,7 +41,8 @@ async function research(t: TestContext, scenario = '', secondLayer = false) {
   const agents = []
   for (const name of ['林深', '甲', '乙']) agents.push(await request('/agents', { name, provider: 'lab', model: 'scout', role: '调研' }))
   const sample = crypto.randomUUID()
-  const { id: root } = await request('/tasks', { goal: '分解演练：对比两地样本' + scenario, context: `样本=${sample}`, criteria: '只调查\n分别列出来源\n甲区专有数据' })
+  const projectId = scenario === '版本提升演练' ? (await request('/projects', { path: app.project })).id : null
+  const { id: root } = await request('/tasks', { projectId, goal: '分解演练：对比两地样本' + scenario, context: `样本=${sample}`, criteria: '只调查\n分别列出来源\n甲区专有数据' })
   const { id } = secondLayer ? await request(`/tasks/${root}/children`, { goal: '分解演练：对比两地样本' + scenario, criteria: `样本=${sample}` }) : { id: root }
   await request(`/tasks/${id}/board`, { kind: 'note', text: '仅在原工作讨论', requestId: 'local' })
   await request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: agents[0].id, participantIds: [] })
@@ -187,6 +188,21 @@ test('首次推进中建档、读取并采用实际交付；最后一个子任�
   const project = await app.request('/projects', { path: app.project })
   await app.request(`/tasks/${child.id}/project`, { projectId: project.id, fromProjectId: null })
   assert.ok(!(await tasks()).find(task => task.id === id)!.overall?.reviews.length)
+})
+
+test('提升没有文件差异的项目调查：原树不重派，修改后同人同题可以再次核对', async t => {
+  const { app, page, tasks, id, finished } = await research(t, '版本提升演练')
+  await finished()
+  await page.getByRole('region', { name: '拆分安排' }).getByText(/提升自/).first().waitFor({ timeout: 45000 })
+  await page.getByRole('button', { name: '请林深推进', exact: true }).waitFor({ timeout: 45000 })
+  const source = (await tasks()).find(task => task.id === id)!
+  assert.equal(source.reviews.length, 2)
+  const [second, first] = source.reviews
+  assert.equal(second.executor, first.executor)
+  assert.equal(first.revision, null)
+  assert.ok(second.revision)
+  const result = await app.request(`/runs/${second.id}/report`)
+  assert.match(result.changes.patch, /新版采样/)
 })
 
 test('提升只阻止原分工重派，不拦另一位成员独立核对同一问题', async t => {

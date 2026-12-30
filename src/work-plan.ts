@@ -259,8 +259,10 @@ export function workPlans(db: DatabaseSync, host: Host) {
       return requirements.verify(sourceId, run, input)
     }
     function promoted(agentId: number, question: string, develop: boolean) {
-      return db.prepare(`SELECT origin.revision FROM runs continuation JOIN runs origin ON origin.id=continuation.resumedFrom
-        JOIN runs r ON r.parentRunId=origin.id JOIN work_plans p ON p.promotedRun=r.id
+      // runs.revision is empty for an unchanged checkout, but the dispatched tree is still pinned.
+      return db.prepare(`SELECT json_extract(snapshot.data,'$.tree') AS tree FROM runs continuation
+        JOIN runs r ON r.parentRunId=continuation.resumedFrom JOIN work_plans p ON p.promotedRun=r.id
+        LEFT JOIN revisions snapshot ON snapshot.runId=r.parentRunId
         WHERE continuation.id=? AND r.agentId=? AND r.assignment=? AND (r.access IS 'develop')=?
           AND p.taskId IS NOT NULL AND p.retired IS NULL`).get(run, agentId, question, Number(develop))
     }
