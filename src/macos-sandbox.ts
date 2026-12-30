@@ -175,7 +175,8 @@ export async function macosSandbox(work: string, tools: string) {
   }
   const readFile = (path: string) => file('cat -- "$1"', path)
   return {
-    command: (script: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) =>
+    // Builds need longer than the five-second startup and file probes.
+    command: (script: string, signal?: AbortSignal, timeout = 120, stream?: (data: Buffer) => void) =>
       command(script, { signal, timeout, stream }),
     readFile,
     read: async (path: string) => (await readFile(path)).toString(),

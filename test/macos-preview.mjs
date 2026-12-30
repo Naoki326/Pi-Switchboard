@@ -8,7 +8,22 @@ import { once } from 'node:events'
 import { chromium } from 'playwright-core'
 
 assert.ok(process.env.CHROME, '缺少工作区浏览器 CHROME')
+const delivery = process.argv[2] === 'delivery'
+// Serve only the current build and an empty test desk, never a host service.
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']], ['/app.css', ['app.css', 'text/css']],
+  ['/app.js', ['app.js', 'text/javascript']], ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
+])
 const server = http.createServer((req, res) => {
+  if (delivery) {
+    const asset = assets.get(req.url)
+    if (asset) return res.writeHead(200, { 'Content-Type': asset[1] }).end(readFileSync('dist/' + asset[0]))
+    if (req.url === '/api/desk' || req.url === '/api/mail') {
+      const data = req.url === '/api/desk' ? { lab: true, tasks: [], projects: [], agents: [] } : []
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
+    }
+    return res.writeHead(404).end()
+  }
   res.setHeader('Content-Type', 'text/html; charset=utf-8')
   res.end(`<!doctype html><html lang="zh-CN"><style>
     body{background:#eff6fa;color:#10354a;font:26px 'Heiti SC',sans-serif;padding:32px}
@@ -19,7 +34,7 @@ server.listen('page.sock')
 await once(server, 'listening')
 try {
   const browser = await chromium.launchPersistentContext('', { executablePath: process.env.CHROME, timeout: 6000,
-    viewport: { width: 540, height: 260 },
+    viewport: delivery ? { width: 960, height: 640 } : { width: 540, height: 260 },
     args: ['--disable-gpu', '--in-process-gpu', '--single-process', `--browser-subprocess-path=${process.env.CHROME}`] })
   try {
     const page = browser.pages()[0]
@@ -44,11 +59,17 @@ try {
       const response = await new Promise((resolve, reject) => http.get({ socketPath: 'page.sock', path: url.pathname, agent: false }, resolve).on('error', reject))
       const chunks = []
       for await (const chunk of response) chunks.push(chunk)
-      await route.fulfill({ contentType: response.headers['content-type'], body: Buffer.concat(chunks) })
+      await route.fulfill({ status: response.statusCode, contentType: response.headers['content-type'], body: Buffer.concat(chunks) })
     })
     await page.goto('http://preview.invalid/')
-    await page.getByText('查看结果').click()
-    await page.getByText('已完成交互').waitFor()
+    if (delivery) {
+      await page.getByRole('link', { name: '项目工作', exact: true }).click()
+      await page.getByRole('heading', { name: '独立工作' }).waitFor()
+      assert.equal(new URL(page.url()).hash, '#desk')
+    } else {
+      await page.getByText('查看结果').click()
+      await page.getByText('已完成交互').waitFor()
+    }
     await page.screenshot({ path: 'evidence/preview.png' })
     console.log(browser.browser().version(), await page.locator('body').innerText())
     if (process.argv[2] === 'hold') {
