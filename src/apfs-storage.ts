@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { sourceFiles } from './source-files.ts'
@@ -29,24 +29,30 @@ function privateGit(store: string, temp: string) {
 
 const discard = (path: string) => rm(path, { recursive: true, force: true })
 
-async function materialize(dir: string, store: string, project: string, prior?: Revision) {
+async function materialize(dir: string, store: string, project: string, prior?: Revision, excludes?: string) {
   const seed = await mkdtemp(join(dir, 'apfs-'))
   const source = join(seed, 'work')
   try {
     await mkdir(source)
     const git = privateGit(store, seed)
+    if (!prior) await exec('/usr/bin/git', ['init', '--bare', '--template=', '-q', store], options)
+    // info/attributes overrides project rules on both add and checkout, including
+    // histories from forkHistory. Publish atomically across parallel checkouts.
+    const info = join(store, 'info')
+    await mkdir(info, { recursive: true })
+    if (await realpath(info) !== info) throw Error('代码历史库属性路径已变化')
+    const attributes = join(seed, 'attributes')
+    await writeFile(attributes, '* -text -eol -crlf -filter -ident -working-tree-encoding\n')
+    await rename(attributes, join(info, 'attributes'))
     if (prior) {
       await checkoutRevision(git, prior)
       return { seed, source, base: prior.base, tree: prior.tree }
     }
-    for await (const { name, data, mode } of sourceFiles(await realpath(project), dir)) {
+    for await (const { name, data, mode } of sourceFiles(await realpath(project), dir, excludes)) {
       const path = join(source, name)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, data, { mode, flag: 'wx' })
     }
-    // Never persist the disposable seed as core.worktree: readers must be
-    // able to inspect the private history after the last clone is closed.
-    await exec('/usr/bin/git', ['init', '--bare', '--template=', '-q', store], options)
     await git('add', '--force', '.')
     const base = (await git('write-tree')).trim()
     await git('update-ref', 'refs/snapshots/base', base)
@@ -63,7 +69,8 @@ function storageFailure(error: unknown): never {
 
 // Reserve before awaiting checkout: concurrent opens share the in-flight tree.
 const active = new Map<string, { ready: ReturnType<typeof materialize>; users: number }>()
-async function acquire(dir: string, id: string, project: string, prior?: Revision) {
+export type MacOpen = [dir: string, id: string, project: string, prior?: Revision, excludes?: string]
+async function acquire(...[dir, id, project, prior, excludes]: MacOpen) {
   if (process.platform !== 'darwin') throw Error('需要 macOS 的 APFS 卷')
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)) throw Error('执行标识无效')
   if (prior && !/^[\da-f]{40}$/.test(prior.tree)) throw Error('接续版本标识无效')
@@ -79,7 +86,7 @@ async function acquire(dir: string, id: string, project: string, prior?: Revisio
   let key = prior ? store + ':' + prior.tree : store
   let entry = active.get(key)
   if (!entry) {
-    entry = { ready: materialize(dir, store, project, prior), users: 0 }
+    entry = { ready: materialize(dir, store, project, prior, excludes), users: 0 }
     active.set(key, entry)
   }
   entry.users++
@@ -113,22 +120,27 @@ export async function prepareApfsStorage(dir: string, id: string, project: strin
 }
 
 // Storage only. The caller must provide isolation before exposing work to tools.
-export async function openApfsStorage(dir: string, id: string, project: string, prior?: Revision) {
-  const lease = await acquire(dir, id, project, prior).catch(storageFailure)
+export async function openApfsStorage(...args: MacOpen) {
+  const [, id, , prior] = args
+  const lease = await acquire(...args).catch(storageFailure)
   const { store, root, base, tree, source, release } = lease
   let temp: string | undefined
   let closing: Promise<void> | undefined
   const close = () => closing ??= (temp ? discard(temp) : Promise.resolve()).finally(release)
+  // Only the exclusive creator owns an unpublished history. Never roll back a prior.
+  const rollback = async () => {
+    await close()
+    if (!prior) await discard(store)
+  }
   try {
     temp = await mkdtemp(join(lease.dir, 'apfs-'))
     const work = join(temp, 'work')
     await exec('/usr/bin/python3', ['-I', '-S', '-c', clone, source, work], options)
     const git = privateGit(store, temp)
     await git('read-tree', tree)
-    return { work, git, base, snapshot: () => snapshotRevision(git, id, root, base), close }
+    return { work, git, base, snapshot: () => snapshotRevision(git, id, root, base), close, rollback }
   } catch (error) {
-    await close()
-    if (!prior) await discard(store)
+    await rollback()
     storageFailure(error)
   }
 }

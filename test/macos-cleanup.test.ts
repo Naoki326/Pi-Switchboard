@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { fork, spawnSync } from 'node:child_process'
+import processes, { fork, spawnSync } from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
@@ -70,6 +71,25 @@ test('创建中检出缺失树失败，不留临时占用；同一起点可重�
   assert.deepEqual(await readdir(dir), durable)
 })
 
+test('并行初始化失败只回收新库，已有版本可继续读取', mac, async t => {
+  const { dir, project, start, open } = await fixture(t)
+  const histories = join(dir, 'development')
+  const before = await readdir(histories)
+  const previous = process.env.SWITCHBOARD_MAC_BROWSERS
+  try {
+    process.env.SWITCHBOARD_MAC_BROWSERS = join(dir, 'missing-browsers')
+    await Promise.all([undefined, start].map(prior => assert.rejects(
+      openWorkspace(dir, crypto.randomUUID(), project, prior), /沙盒初始化失败.*ENOENT.*missing-browsers/)))
+  } finally {
+    if (previous === undefined) delete process.env.SWITCHBOARD_MAC_BROWSERS
+    else process.env.SWITCHBOARD_MAC_BROWSERS = previous
+  }
+  assert.deepEqual(await readdir(histories), before)
+  const again = await open()
+  assert.equal(await again.read('source'), 'start')
+  assert.deepEqual(await again.snapshot(), start)
+})
+
 test('工作台初始化保存失败时也释放已经打开的副本，不等服务退出', mac, async t => {
   const { launch, prepare, waitRun } = await import('./fixture.ts')
   const { DatabaseSync } = await import('node:sqlite')
@@ -92,6 +112,54 @@ test('工作台初始化保存失败时也释放已经打开的副本，不等�
   assert.equal(paths.filter(name => name.endsWith('/' + marker)).length, 0)
   assert.equal(await readFile(join(app.project, marker), 'utf8'), 'only original should remain')
 })
+
+// Inject a host Python outage only after the real detached writer is live.
+async function interruptScan(t: TestContext, persistent: boolean) {
+  const { open, dir } = await fixture(t)
+  const marker = join(dir, 'python-offline')
+  const preload = `
+    import cp from 'node:child_process'
+    import { existsSync, unlinkSync } from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    const marker = ${JSON.stringify(marker)}
+    const run = cp.execFileSync
+    cp.execFileSync = (file, ...args) => {
+      if (file === '/usr/bin/python3' && existsSync(marker)) {
+        if (!${persistent}) unlinkSync(marker)
+        throw Error('ETIMEDOUT')
+      }
+      return run(file, ...args)
+    }
+    syncBuiltinESMExports()`
+  const launch = processes.fork
+  t.mock.method(processes, 'fork', (file: URL, args: string[], options: import('node:child_process').ForkOptions) =>
+    launch(file, args, { ...options, execArgv: ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] }))
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const box = await open()
+  const stop = new AbortController()
+  const ready = Promise.withResolvers<string>()
+  const done = box.command(writer, stop.signal, 5, data => ready.resolve(data.toString().trim()))
+  const pids = await Promise.race([ready.promise, done.then(() => { throw Error('未启动写入') })])
+  assert.equal(live(pids).length, 2)
+  await writeFile(marker, '')
+  const at = performance.now()
+  stop.abort()
+  try {
+    if (persistent) await assert.rejects(done, /沙盒进程回收未能确认/)
+    else {
+      await assert.rejects(done, { name: 'AbortError' })
+      assert.ok(performance.now() - at < 2500, '必须在写入者自行过期前完成回收')
+      assert.deepEqual(live(pids), [])
+    }
+  } finally {
+    if (live(pids).length) await delay(4000) // bounded self-expiry, never signal by PID
+    assert.deepEqual(live(pids), [])
+  }
+}
+
+test('取消时一次身份扫描超时仍回收独立写入者', mac, t => interruptScan(t, false))
+test('取消时持续身份扫描失败不能误报正常取消', mac, t => interruptScan(t, true))
 
 test('命令非零退出保留退出码，后台写入者已回收，关闭后无临时占用', mac, async t => {
   const { dir, durable, open } = await fixture(t)

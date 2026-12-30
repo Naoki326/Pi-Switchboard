@@ -1,12 +1,29 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
 
-export async function* sourceFiles(project: string, dir: string) {
+// Trusted host only. Read one pathname outside the project, never forward
+// login settings, credentials or Git configuration to the keeper or tools.
+export async function hostExcludes() {
+  const { HOME = homedir(), XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL } = process.env
+  try {
+    const { stdout } = await exec('/usr/bin/git', ['config', '--global', '--includes', '--path', '--null', '--get', 'core.excludesFile'], {
+      cwd: '/', timeout: 5000,
+      env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', HOME, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL },
+    })
+    return stdout.slice(0, -1)
+  } catch (error) {
+    if ((error as { code?: number }).code !== 1) throw error
+    return join(XDG_CONFIG_HOME || join(HOME, '.config'), 'git/ignore')
+  }
+}
+
+export async function* sourceFiles(project: string, dir: string, excludes?: string) {
   if (project === dir || project.startsWith(dir + sep)) throw Error('不能把 Switchboard 数据目录用作项目')
   const mac = process.platform === 'darwin'
   const git = async (...args: string[]) => (await exec(mac ? '/usr/bin/git' : 'git', ['-c', 'core.fsmonitor=false', ...args], {
@@ -18,7 +35,8 @@ export async function* sourceFiles(project: string, dir: string) {
   let names: string
   try {
     if (index) await git('init', '--bare', '-q', index)
-    names = await git(...index ? ['--git-dir=' + index, '--work-tree=' + project] : [],
+    const ignore = mac ? ['-c', 'core.excludesFile=' + (excludes ?? await hostExcludes())] : []
+    names = await git(...ignore, ...index ? ['--git-dir=' + index, '--work-tree=' + project] : [],
       'ls-files', '-z', '--stage', '--cached', '--others', '--exclude-standard', '--', '.')
   } finally {
     if (index) await rm(index, { recursive: true })
