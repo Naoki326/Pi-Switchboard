@@ -38,6 +38,30 @@ function numbers(question: string) {
   return [...ids]
 }
 
+// A direct request to repair a work's development environment. It belongs to
+// the recipient's topic-scoped repair path (src/mail.ts, src/environment.ts),
+// never to a local receipt: a receipt could only suggest "continue" and would
+// leave the owner blocked without a project. Pure classification only; the
+// repair itself still needs a verified plan and the topic's tool approval.
+const repairAction = /修好|修复|修一下|改一下|解决|纠正|改正|解阻|补齐|补上|补好|补关联|挂上|挂到|重新关联|关联到|(?:关联|绑定).{0,10}(?:接着|继续)|(?:帮|请|只|仅).{0,12}(?:关联|绑定)/
+const repairSubject = /环境|补关联|挂错|独立工作|未挂|缺项目|开发入口|项目.{0,5}(?:遗漏|缺失|挂|绑|选错|补|关联)|(?:补|挂|绑|关联).{0,12}项目/
+const repairNotNow = /打算|计划|明天|明日|改天|稍后再|以后再|等我.{0,6}再|什么也?别做|别动|不用动|先不动|暂不操作|不必修|不用修|无需修|不要操作/
+const repairReported = /(?:之前|曾经|上次).{0,4}(?:修|关联)|已经修|修好过|修复过|修好了|解决了|失败了|只(?:是|想)?(?:问|咨询|讨论|看看)|举例|例如|据说|他说|转述|引用/
+const repairInquiry = /[?“”「」『』"`？]|如果|假如|怎么|什么|能否|是否|为什么|可以吗|如何|进度|进展|怎么样|(?:吗|么|没有|了没)[。！!]*$/
+// Require a current, direct request, never a quoted instruction, progress
+// lookup or a decision inferred from earlier letters or model output.
+export function repairRequest(request: string) {
+  const text = request.replace(/《[^》]+》/g, '')
+  if (repairNotNow.test(text) || repairReported.test(text) || repairInquiry.test(text)) return false
+  if (/(?:不|别|禁止)[^，,。；;]{0,10}(?:修|补|关联|挂|绑定)|(?:项目|仓库)\s*#|换项目/.test(text)) return false
+  if (!repairSubject.test(text) || !repairAction.test(text)) return false
+  // Require an imperative, either directed at the recipient or following
+  // the work reference. A mere mention of an environment is not authority.
+  const command = text.replace(/(?:工作|任务)?\s*[#＃]\s*[0-9０-９]+/g, '').trim()
+  return /帮|请|麻烦|给我|替我|让原负责人|让负责人|你来|接着做|继续(?:推进|开发)/.test(command) ||
+    /^(?:把|给|为|先|只|仅|现在|直接|马上|这项工作|这个工作|任务|工作|的|环境|项目|[，,。：:\s])*(?:修好|修复|修一下|改一下|解决|纠正|改正|解阻|补|关联|绑定|挂上|挂到)/.test(command)
+}
+
 export function workReference(question: string, prior: Mail | undefined, find: (id: number) => Mail | undefined) {
   const explicit = numbers(targetText(question))
   let ids = explicit
@@ -48,7 +72,9 @@ export function workReference(question: string, prior: Mail | undefined, find: (
       ids = selectedWork(m.work)
       break
     }
-    ids = m.handoff?.taskId ? [m.handoff.taskId] : numbers(targetText(m.question))
+    // A repair request in that letter keeps selecting the same work for the
+    // follow-ups on its branch, the way a handoff card does.
+    ids = m.repairTaskId ? [m.repairTaskId] : m.handoff?.taskId ? [m.handoff.taskId] : numbers(targetText(m.question))
   }
   // Recognise simple status checks only. Open-ended questions still go to
   // the recipient with live facts; none of these patterns authorise writes.
@@ -78,7 +104,7 @@ export function workFact(db: DatabaseSync, id: number) {
     (SELECT status FROM runs WHERE taskId=t.id AND parentRunId IS NULL ORDER BY rowid DESC LIMIT 1) AS latest,
     EXISTS(SELECT 1 FROM runs WHERE taskId=t.id AND status='running') AS active,
     EXISTS(SELECT 1 FROM pending_rounds WHERE taskId=t.id) AS pending,
-    EXISTS(SELECT 1 FROM board WHERE taskId=t.id AND kind='question' AND answer IS NULL) AS waiting
+    EXISTS(SELECT 1 FROM pending_questions WHERE taskId=t.id) AS waiting
     FROM tasks t LEFT JOIN projects p ON p.id=t.projectId WHERE t.id=?`).get(id)
   if (!task) return `工作台找不到工作 #${id}。`
   const delivery = db.prepare(`SELECT revision,rejectedAt FROM deliveries WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(id)
@@ -125,6 +151,11 @@ const verbs: [RegExp, WorkAction][] = [
   [/复核|复审/, 'review'], [/分工|委派|派给|分给/, 'delegate'], [/继续|接着做/, 'resume'], [/启动|推进|开工|开始执行/, 'start'],
 ]
 const statusWords = /进度|进展|状态|情况|怎么样|到哪|如何了|谁(?:在)?负责|负责人是谁|待决|待答复|有什么问题|在等|交付|成果|发布|上线|部署|做完|完成了|做好了|处理完|卡在哪|还要我|需要我|查工作|找工作|查找|搜索|找一下|哪些工作|工作列表/
+// Same subject as src/workbench-project.ts (kept here because that module is
+// not browser-safe). Control verbs have no development meaning of their own.
+const workbench = /工作台|(?:pi[- ]?)?switchboard/i
+const control = /归档|恢复|停止|停掉|停下|中止|终止|暂停|转交|移交|接手负责|改由|退回|打回|按答复继续|答复|回答|回复|返工|修改成果|复核|复审|分工|委派|派给|分给|验收(?:工作|任务|#|＃)/
+const asks = /[?？]|如何|怎么样|吗|呢/
 const compact = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
 // A proposed answer, delegation or opinion may itself contain quotes, names
 // and numbers. Only the addressing part can select work.
@@ -148,6 +179,9 @@ export function localWork(question: string, prior: Mail | undefined, find: (id: 
   const header = targetText(question)
   const q = compact(header)
   if (!q) return
+  // An explicit repair request must reach the recipient's repair path; a
+  // local "continue" receipt would only restate the blocked state.
+  if (repairRequest(question)) return
   const explicit = numbers(header)
   const external = /github|gitlab|\bissues?\b|工单|pull request|\bpr\b/i.test(header)
   if (external && !explicit.length) return
@@ -162,6 +196,12 @@ export function localWork(question: string, prior: Mail | undefined, find: (id: 
   const status = statusWords.test(q) || ref.lookup || /在做什么|进行得|做得怎样|还在跑|到哪一步|待确认|有结果|有回复|完成没|有更新/.test(q) ||
     (ref.ids.length && /结果|报告|做到|完成|在做|还在|搞定|待处理|决定|版本|进到|卡住|要我选|谁在做|在跑|有哪些问题|还差什么/.test(q))
   const search = directSearch || /(?:查|找|搜|列出|看看).*(?:工作|任务)|(?:工作|任务)(?:名|叫)|^(?:找|查|搜)(?:一下|下|看|找|索)?/.test(q)
+  // “工作台” contains “工作”. A request to develop the workbench itself must
+  // still reach the recipient for a handoff card (see workbench-project.ts),
+  // not be answered as a lookup or a control suggestion on existing work.
+  // Explicit searches, status checks, questions and unambiguous control verbs
+  // on a work keep their free local answer.
+  if (workbench.test(q) && !directSearch && !status && !ref.lookup && !asks.test(q) && !control.test(q)) return
   const quoted = [...q.matchAll(/[「“《"『]([^」”》"』]+)[」”》"』]/g)].map(m => m[1])
   const subject = q.replace(searchPrefix, '')
   if (explicit.length && /^(?:工作|任务)(?:编号|号|id):?\d+$/.test(q)) return { ids: explicit }

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { calls, launch, prepare } from './fixture.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
-import { workFact, workReference } from '../src/mail-work.ts'
+import { localWork, repairRequest, workFact, workReference } from '../src/mail-work.ts'
 import type { Mail } from '../src/mail.ts'
 
 async function waitForReply(app: Awaited<ReturnType<typeof launch>>, id: number) {
@@ -98,7 +98,7 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
     CREATE TABLE projects(id,name); INSERT INTO projects VALUES(1,'项目名');
     CREATE TABLE agents(id,name); INSERT INTO agents VALUES(1,'负责人甲');
     CREATE TABLE team_changes(id,taskId,kind,agentId); INSERT INTO team_changes VALUES(1,7,'transfer',1);
-    CREATE TABLE board(taskId,kind,answer); CREATE TABLE pending_rounds(taskId);
+    CREATE TABLE pending_questions(taskId,kind,answer); CREATE TABLE pending_rounds(taskId);
     CREATE TABLE runs(id,taskId,status,revision,startedAt,rejectedAt,parentRunId); CREATE VIEW deliveries AS SELECT * FROM runs;
     INSERT INTO runs VALUES('r1',7,'succeeded','12345678',1,null,null),('r2',7,'succeeded','abcdef01',2,null,null);
     CREATE TABLE releases(runId,revision,status,message); INSERT INTO releases VALUES('r1','12345678','succeeded','私有信息');`)
@@ -108,4 +108,33 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
   db.exec("INSERT INTO releases VALUES('r2','abcdef01','succeeded','私有信息')")
   assert.match(workFact(db,7), /abcdef01 已上线/)
   assert.doesNotMatch(workFact(db,7), /合并冲突|私有信息/)
+})
+
+test('合并路由：工作台开发请求和环境修复请求交给收件成员；对现有工作的查找与控制仍本地答复', () => {
+  const local = (q: string) => localWork(q, undefined, () => undefined, () => [])
+  const titles = [{ id: 9, goal: '推进工作台验收流程改进：验收只锁定当次交付版本' }]
+  const named = (q: string) => localWork(q, undefined, () => undefined, () => titles)
+  // “工作台” contains “工作”. A request to develop the workbench itself must reach
+  // the recipient for a handoff card instead of a lookup or control receipt.
+  for (const q of ['推进工作台验收流程改进：验收只锁定当次交付版本，已验收工作可补充意见、重新打开或继续推进。', '改进工作台验收流程，项目先不要选',
+    '只调研工作台验收流程', '改进库存查询项目的工作台验收流程', '优化客服工作台验收流程', '工作台验收流程优化，先建个档，等通知再开始',
+    '请改进工作台验收流程', '工作 #1 工作台验收流程按交接推进']) assert.equal(local(q), undefined, q)
+  // Explicit searches, status checks and unambiguous control verbs keep their free local answer.
+  assert.match(JSON.stringify(local('查工作：工作台验收流程')), /"candidates":false/)
+  assert.equal(named('把工作台验收流程改进转交给青禾')?.action, 'transfer')
+  assert.equal(named('归档工作台验收流程改进')?.action, 'archive')
+  assert.ok(named('工作台验收流程改进的进度')?.candidates)
+  assert.equal(local('验收工作 #5')?.action, 'accept')
+  assert.deepEqual(local('工作 ＃７ 上线了没？'), { ids: [7], action: undefined, questionId: undefined })
+  // A repair request needs the recipient's repair path, never a "continue" receipt.
+  for (const q of ['帮我修好这项工作的环境，让原负责人接着做。', '帮工作 #5 修好环境让原负责人继续', '工作 #5 请修好环境继续推进']) {
+    assert.equal(repairRequest(q), true, q)
+    assert.equal(local(q), undefined, q)
+  }
+  // A repair addressed in a letter keeps selecting that work for follow-ups, like a handoff card.
+  const repaired = { id: 3, fromId: null, runId: null, replyTo: null, repairTaskId: 5, question: '帮工作 #5 修好环境让原负责人继续', answer: '已核对并关联。' } as Mail
+  assert.deepEqual(workReference('现在怎么样？', repaired, () => undefined).ids, [5])
+  // A failed or ambiguous search remains a boundary, before any earlier repair or card.
+  const boundary = { ...repaired, repairTaskId: null, work: { ids: [], candidates: true } } as Mail
+  assert.deepEqual(workReference('现在怎么样？', boundary, () => undefined).ids, [])
 })

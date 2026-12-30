@@ -143,7 +143,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         if (editor.kind === 'project') route = 'project/' + projectId
         else {
           const { goal, context, criteria, priority } = data
-          const { id } = await api('/tasks', { goal, context, criteria, priority, projectId, startFrom, ...assignment })
+          const { id } = await api('/tasks', { goal, context, criteria, priority, projectId, independent: projectId === null || undefined, startFrom, ...assignment })
           route = 'desk/' + id
           if (action === 'delegate') {
             try {

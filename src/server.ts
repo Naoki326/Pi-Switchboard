@@ -19,6 +19,8 @@ import { controlHost } from './control-host.ts'
 import { canReview, mountBoard, sharedContext } from './board.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { mountReportImages } from './report-image.ts'
+import { answerProject, attachDevelopment, developmentProject, environmentBlock, noRestart, remainingQuestion, repairPlan, type Repair } from './environment.ts'
+import { independentChoice, otherProject } from './workbench-project.ts'
 import { browse, projectRoot } from './project.ts'
 
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
@@ -274,7 +276,14 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 9) {
 }
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
-const control = controlHost(db, dir, teams, transaction, () => {
+function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
+  const id = createTask(input, '我')
+  // An independent card (including a manual edit) is an actual decision,
+  // not a legacy missing association to be overridden on the next run.
+  if (input.projectId === null) db.prepare('INSERT INTO independent_choices VALUES (?)').run(id)
+  return id
+}
+const control = controlHost(db, dir, teams, transaction, { create: confirmedTask, repair: repairEnvironment }, () => {
   const address = server.address()
   if (!address || typeof address === 'string') throw Error('工作台未就绪')
   return address.port
@@ -289,7 +298,7 @@ const mail = mountMail(app, db, dir, letter => {
   transaction,
   create(mailId, brief, start) {
     const { goal, context, criteria, projectId, ownerAgentId, presetId, participantIds, consultantIds } = brief
-    const taskId = createTask({ goal, context, criteria, projectId }, '我')
+    const taskId = confirmedTask({ goal, context, criteria, projectId })
     if (!start) return { taskId }
     const team = teams.update(taskId, { revision: 0, ownerAgentId, participantIds, presetId })
     const transferId = team.teamChanges.find(c => c.kind === 'transfer')!.id
@@ -371,7 +380,15 @@ function listTasks(summary: boolean, only?: number) {
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
-    return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...teams.read(Number(task.id)), board: board(Number(task.id)), consultations: envelopes.all(task.id),
+    const entries = board(Number(task.id))
+    for (const entry of entries) {
+      if (entry.kind !== 'question' || !entry.runId || entry.continuationId || entry.environmentResolvedAt) continue
+      const project = answerProject(db, entry.runId)
+      if (project !== undefined) entry.developmentProjectId = project?.id ?? null
+    }
+    const team = teams.read(Number(task.id))
+    const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
+    return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...team, advanceProject, board: entries, consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
 }
@@ -409,8 +426,12 @@ function createTask(input: { goal: string; projectId?: number | null; agentId?: 
 }
 app.post('/api/tasks', async (req, res) => {
   const input = req.body ?? {}
-  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom']
+  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent']
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error('请核对工作信息，不能指定路径或自定义快照')
+  if (input.independent !== undefined) {
+    if (input.independent !== true || input.projectId !== null || input.startFrom !== undefined) throw Error('请核对独立工作范围')
+    return res.status(201).json({ id: transaction(() => confirmedTask(input)) })
+  }
   if (input.startFrom === undefined) return res.status(201).json({ id: createTask(input, '我') })
   const start: CodeStart = input.startFrom
   const source = codeDelivery(db, input.projectId, start)
@@ -517,7 +538,7 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
   }
   const accepted = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
     WHERE id=? AND EXISTS (SELECT 1 FROM deliveries WHERE taskId=tasks.id AND id=? AND rejectedAt IS NULL AND revision IS ?)
-      AND NOT EXISTS (SELECT 1 FROM board WHERE taskId=tasks.id AND kind='question' AND answer IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM pending_questions WHERE taskId=tasks.id)
       AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=tasks.id)
       AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND status='running')
     RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, id, runId ?? null, body?.revision ?? null)
@@ -607,7 +628,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (review) prompt += '\n公开复核请求：' + review.question + '\n请独立分析，结论和依据将署名发布到本任务黑板。'
   if (replyTo) {
     const entry = entries.find(e => e.id === replyTo)!
-    prompt += `\n本轮答复的是黑板 #${entry.id}：${entry.text}\n本次继续依据：${entry.answer}`
+    if (entry.environmentResolvedAt) prompt += `\n系统已解除黑板 #${entry.id} 的环境阻塞。请在新副本继续原开发，不再询问项目入口。`
+    else prompt += `\n本轮答复的是黑板 #${entry.id}：${entry.text}\n本次继续依据：${entry.answer}`
   }
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
@@ -676,6 +698,43 @@ function continueAs(origin: Record<string, unknown>) {
   }
 }
 
+function repairEnvironment(plan: Repair) {
+  const { taskId, runId, projectId, questionId, resume } = plan
+  const result = transaction(() => {
+    const current = repairPlan(db, taskId, resume)
+    if (!current || current.runId !== runId || current.questionId !== questionId || current.projectId !== projectId || current.resume !== resume) {
+      throw Error('工作状态或授权已变化，未重复启动')
+    }
+    const origin = db.prepare('SELECT * FROM runs WHERE id=?').get(runId)!
+    const entry = db.prepare('SELECT text FROM pending_questions WHERE id=?').get(questionId)!
+    const pure = environmentBlock(String(entry.text)) === 'environment'
+    attachDevelopment(db, taskId, projectId)
+    const now = new Date().toISOString()
+    if (pure) db.prepare('UPDATE board SET environmentResolvedAt=? WHERE id=?').run(now, questionId)
+    else db.prepare('UPDATE board SET remainingQuestion=? WHERE id=?').run(remainingQuestion(String(entry.text)), questionId)
+    const message = `工作 #${taskId} 已核对并关联工作台项目 #${projectId}。` +
+      (resume ? '原负责人在新的隔离副本继续开发。' : pure ? '已解除环境阻塞，未启动执行。' : '环境已就绪，业务问题仍待答复。')
+    db.prepare(`INSERT OR IGNORE INTO board(taskId,runId,requestId,author,kind,text,createdAt)
+      VALUES (?,?,?,'工作台','note',?,?)`).run(taskId, runId, 'environment:' + questionId, message, now)
+    return { message, job: resume ? scheduleDevelopment(origin, questionId) : undefined }
+  })
+  if (result.job) void execute(result.job)
+  return result.message
+}
+
+function scheduleDevelopment(origin: Record<string, unknown>, replyTo: number) {
+  const next = continueAs(origin)
+  const taskId = Number(origin.taskId)
+  const id = next.agent.choice?.id ?? 'base'
+  const current = performer(db, teams.member(next.agent.id), id)
+  if (!next.task.path || current.provider !== next.agent.provider || current.model !== next.agent.model ||
+      (next.agent.choice && JSON.stringify(current.choice) !== JSON.stringify(next.agent.choice))) {
+    throw Error('项目或负责人预设已变更，未启动开发')
+  }
+  if (!canReview(db, taskId)) throw Error('仍有待答复问题或执行，未重复启动')
+  return schedule({ ...next, agent: current, scope: String(next.task.path), develop: true, replyTo })
+}
+
 function failRun(id: string, error: unknown) {
   db.prepare("UPDATE runs SET status='failed',error=?,endedAt=? WHERE id=?")
     .run(error instanceof Error ? error.message : String(error), new Date().toISOString(), id)
@@ -734,7 +793,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
     return { id: String(previous.id), created: false }
   }
   const task = openTask(taskId)
-  if ((task.projectId && body.cwd !== undefined) || ('projectId' in body && body.projectId !== task.projectId)) {
+  if (task.projectId && body.cwd !== undefined) {
     throw Error('执行不能更换工作所属项目或指定路径')
   }
   if (question !== null && (typeof question !== 'string' || !question.trim())) {
@@ -776,8 +835,17 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
     if (id === agent.id) throw Error('请选择可咨询的其他成员')
     return member(id)
   })
-  const job = schedule({ task, agent, consultants, collaborate, question, requestId, prior, transferId: body.transferId,
-    autonomous: body.transferId != null && body.autonomous !== false,
+  // Resolve once, before invoking the owner. Never restart a Run in place
+  // or grant project tools to reviews, consultations or downstream rounds.
+  const project = transfer && !question ? developmentProject(db, taskId) : undefined
+  const effectiveId = task.projectId ?? project?.id ?? null
+  if (('projectId' in body && body.projectId !== effectiveId) || (project && body.cwd !== undefined)) {
+    throw Error('执行不能更换工作所属项目或指定路径，请核对项目范围')
+  }
+  if (project && !canReview(db, taskId)) invalid('请先处理原工作中的待答复或进行中的执行')
+  if (project && !task.projectId) attachDevelopment(db, taskId, project.id)
+  const job = schedule({ task: project ? openTask(taskId) : task, agent, consultants, collaborate, question, requestId, prior,
+    transferId: body.transferId, autonomous: body.transferId != null && body.autonomous !== false,
     source: question ? body.sourceRunId ?? null : null, instruction })
   after.push(() => { void execute(job) })
   return { id: job.id, created: true }
@@ -787,7 +855,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   res.status(created ? 201 : 200).json({ id })
 })
 
-function answerQuestion(id: number, body: { text: string; resume: boolean }, after: Effect[]) {
+function answerQuestion(id: number, body: { text: string; resume: boolean; developmentProjectId?: number | null }, after: Effect[]) {
   const { text, resume } = body ?? {}
   if (typeof text !== 'string' || !text.trim() || typeof resume !== 'boolean') {
     invalid('请填写答复，并选择是否继续')
@@ -796,7 +864,7 @@ function answerQuestion(id: number, body: { text: string; resume: boolean }, aft
   const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, r.agentId, r.executor, r.role, r.provider, r.model,
     b.runId, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
-    WHERE b.kind='question' AND b.id=?`).get(id)
+    WHERE b.kind='question' AND b.environmentResolvedAt IS NULL AND b.id=?`).get(id)
   if (!entry) invalid('未找到该问题', 404)
   if (entry.answer && entry.answer !== answer) invalid('该问题已答复，请刷新', 409)
   if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
@@ -805,8 +873,24 @@ function answerQuestion(id: number, body: { text: string; resume: boolean }, aft
       .run(answer, new Date().toISOString(), entry.id)
   }
   if (!resume) return null
-  const resumed = schedule({ ...continueAs(entry), replyTo: Number(entry.id) })
-  flows.resume(Number(entry.taskId), String(entry.runId), resumed)
+  // Undefined is an ordinary answer that keeps the old scope. A verified
+  // development grant opens a new isolated copy; null means the grant can no
+  // longer be confirmed and must not fall back to the old empty environment.
+  const project = answerProject(db, String(entry.runId))
+  if (project !== undefined && (noRestart(answer) || independentChoice(answer))) return null
+  if ('developmentProjectId' in body && body.developmentProjectId !== (project?.id ?? null)) {
+    throw Error('开发项目已变化，请重新核对答复范围')
+  }
+  if (project === null) throw Error('无法核对原开发授权或工作台登记项目，未启动执行')
+  let resumed: Job
+  if (project) {
+    if (otherProject(db, answer, project.id)) throw Error('答复指向其他项目，不能据此更换开发范围')
+    attachDevelopment(db, Number(entry.taskId), project.id)
+    resumed = scheduleDevelopment(entry, Number(entry.id))
+  } else {
+    resumed = schedule({ ...continueAs(entry), replyTo: Number(entry.id) })
+    flows.resume(Number(entry.taskId), String(entry.runId), resumed)
+  }
   after.push(() => { void execute(resumed) })
   return resumed.id
 }

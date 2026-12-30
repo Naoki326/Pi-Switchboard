@@ -36,7 +36,7 @@ export function mayResume(task: Task, run: RunSummary) {
   return !run.agentDeleted && (!run.transferId || run.transferId === transferFor(task)?.id)
 }
 export const waiting = (task: Task) =>
-  task.acceptedAt ? [] : task.board.filter(e => e.kind === 'question' && !e.continuationId &&
+  task.acceptedAt ? [] : task.board.filter(e => e.kind === 'question' && !e.environmentResolvedAt && !e.continuationId &&
     (!e.answer || mayResume(task, task.runs.find(r => r.id === e.runId)!)))
 export const statuses = {
   running: '调查中',
@@ -64,7 +64,7 @@ export function summarize(task: Task) {
   }
   if (task.acceptedAt)
     return state('已验收', accepted ? `${accepted.executor} 的${attempt(task, accepted.id)}成果` : '工作已验收')
-  if (open) return state('待答复', `${open.author} 问：${open.text}`)
+  if (open) return state('待答复', `${open.author} 问：${open.remainingQuestion ?? open.text}`)
   const round = task.runs.find(r => awaitingTeam(task, r))
   if (round) return state('进行中', waitingForTeam(task, round))
   if (last?.status === 'running') {

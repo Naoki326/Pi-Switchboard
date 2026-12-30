@@ -68,6 +68,31 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (available.has('prepare_handoff') && (prompt.includes('验收的工作不能再改') || prompt.includes('工作台验收流程'))) {
+    const question = prompt.split('本次问题：').at(-1)!
+    if (question.includes('为什么') || question === '说说看') return stop('可以改进工作台的验收流程。')
+    if (result) return stop(text(result.content))
+    const brief = { goal: '推进工作台验收流程改进：验收只锁定当次交付版本，已验收工作可补充意见、重新打开或继续推进。',
+      context: '验收与推进分开', criteria: '覆盖重新打开', projectId: null }
+    if (question.includes('按交接推进')) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_start',
+      args: { taskId: 1, agentId: 2, transferId: 1, consultantIds: [] } })
+    if (question.includes('直接创建')) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_create', args: brief })
+    return invoke('prepare_handoff', { ...brief, mode: 'start', ownerAgentId: 2, participantIds: [1], consultantIds: [1] })
+  }
+  if (prompt.startsWith('工作目标：推进工作台验收流程改进')) {
+    if (!available.has('read')) {
+      if (!result) return invoke('ask_human', { question: prompt.includes('一句混合') ? '请提供项目入口并确定默认保留天数？' : '请提供工作台仓库路径或项目入口？' })
+      if (prompt.includes('混合提问') && calls.length === 1) return invoke('ask_human', { question: '是否允许普通参与者重新打开？' })
+      return stop('等待入口。')
+    }
+    if (!result) return invoke('read', { path: 'marker.txt' })
+    const marker = text(result.content).match(/isolated-source-[0-9a-f-]{36}/)?.[0]
+    if (lastTool === 'read' && marker) {
+      return invoke('write', { path: 'probe.test.cjs', content: `require('node:assert').equal(require('node:fs').readFileSync('marker.txt','utf8'),${JSON.stringify(marker)})` })
+    }
+    if (lastTool === 'write') return invoke('bash', { command: 'node --test probe.test.cjs' })
+    return stop(text(result.content))
+  }
   if (prompt === '模拟工单：启动异常') {
     return stop(!available.size && system.includes('先核实复现步骤') ? '模拟回报：请提供复现步骤和版本。' : '工具或配置不符合要求')
   }

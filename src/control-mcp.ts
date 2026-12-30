@@ -1,7 +1,7 @@
 import { isJsonRpcRequest, LATEST_PROTOCOL_VERSION, type JsonRpcRequest } from '@earendil-works/pi-mcp'
 import { createInMemoryTransportPair } from '@earendil-works/pi-mcp/testing'
 import { Value } from 'typebox/value'
-import { commands, type ControlSession } from './management.ts'
+import { commands, executionScope, type ControlSession } from './management.ts'
 
 export const controlName = 'pi-switchboard'
 export const readOnlyCommands = commands.filter(t => t.readOnly).map(t => t.name)
@@ -11,7 +11,8 @@ export const readOnlyCommands = commands.filter(t => t.readOnly).map(t => t.name
 type Permission = (name: string, description: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<void>
 export async function controlTransport(session?: ControlSession, permit?: Permission) {
   const { client, server } = createInMemoryTransportPair()
-  const tools = commands.filter(t => !session || !t.chatOnly || session.kind === 'chat')
+  const tools = commands.filter(t => !session || !t.chatOnly || (session.kind === 'chat' &&
+    (t.name !== 'task_repair_environment' || session.repairPlan)))
   const pending = new Map<string | number, AbortController>()
   async function handle({ method, params, id }: JsonRpcRequest) {
     if (method === 'initialize') return {
@@ -32,12 +33,25 @@ export async function controlTransport(session?: ControlSession, permit?: Permis
     pending.set(id, controller)
     try {
       signal.throwIfAborted()
+      // Resolve *before* asking permission: approval and execution see identical arguments.
+      if (session.kind === 'chat' && session.selection) {
+        if (tool.name === 'task_create') {
+          const brief = args as { projectId: number | null; goal: string; context: string; criteria: string }
+          brief.projectId = session.selection.resolve(brief.projectId, brief.goal, brief.context, brief.criteria)
+        }
+        if (session.selection.recordOnly && (['task_start', 'task_followup', 'task_team'].includes(tool.name) ||
+            (tool.name === 'task_answer' && (args as { resume: boolean }).resume))) throw Error('本次只建档，不启动执行')
+      }
+      const inputArgs = args as Record<string, unknown>
+      const expectedProjectId = executionScope(session, tool.name, inputArgs)
       if (!tool.readOnly) {
         if (!permit) throw Error('未提供工作台操作授权入口')
-        await permit(tool.name, tool.description, args as Record<string, unknown>, signal)
+        const scopeKey = tool.name === 'task_answer' ? 'developmentProjectId' : 'projectId'
+        const preview = expectedProjectId === undefined ? inputArgs : { ...inputArgs, [scopeKey]: expectedProjectId }
+        await permit(tool.name, tool.description, preview, signal)
       }
       signal.throwIfAborted()
-      const result = await tool.run({ ...session, signal }, args)
+      const result = await tool.run({ ...session, signal, expectedProjectId }, args)
       return { content: body(JSON.stringify(result)) }
     } catch (e) {
       return { isError: true, content: body(e instanceof Error ? e.message : '工作台操作失败') }

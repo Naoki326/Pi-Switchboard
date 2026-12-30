@@ -50,6 +50,9 @@ export interface BoardEntry {
   createdAt: string
   answer: string | null
   answeredAt: string | null
+  remainingQuestion?: string | null
+  environmentResolvedAt?: string | null
+  developmentProjectId?: number | null
   continuationId: string | null
 }
 
@@ -70,6 +73,7 @@ export interface CodeStart {
 }
 
 export interface Task {
+  advanceProject?: { id: number; name: string }
   startFrom?: CodeStart
   startDetached?: boolean
   presetId?: string | null

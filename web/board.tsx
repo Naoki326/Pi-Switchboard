@@ -157,10 +157,14 @@ export function Board({
     </div>}
     {reply && (
       <div className="connection">
-        <a href={taskLink(task, reply.runId!)}>依据你的答复继续</a>
+        <a href={taskLink(task, reply.runId!)}>{reply.environmentResolvedAt ? '系统解除项目阻塞后继续' : '依据你的答复继续'}</a>
         <p>{reply.answer}</p>
       </div>
     )}
+    {asked?.environmentResolvedAt && <div className="connection">
+      {asked.text}<p>工作台已解除环境阻塞</p>
+      {asked.continuationId && <a href={taskLink(task, asked.continuationId)}>查看接续开发</a>}
+    </div>}
     {asked?.answer && !questions.includes(asked) && (
       <div className="connection">
         {asked.text}
@@ -488,7 +492,7 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
     fail('')
     try {
       const origin = location.hash
-      const { id } = await api(`/board/${entry.id}/answer`, { text: entry.answer ?? text, resume })
+      const { id } = await api(`/board/${entry.id}/answer`, { text: entry.answer ?? text, resume, developmentProjectId: entry.developmentProjectId ?? null })
       write('')
       await refresh()
       if (id && location.hash === origin && origin.endsWith('/' + source.id) && !document.querySelector('dialog[open]')) {
@@ -511,7 +515,8 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
         {entry.author} {entry.answer ? '已收到答复，尚未继续' : '等你答复'}
       </h2>
       {!answerFirst && references}
-      <p>{entry.text}</p>
+      {entry.remainingQuestion && <small>工作台已核对项目，以下问题仍需要你答复。</small>}
+      <p>{entry.remainingQuestion ?? entry.text}</p>
       {entry.answer ? (
         <p>你的答复：{entry.answer}</p>
       ) : (
@@ -525,7 +530,7 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
         />
       )}
       <small>
-        {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} 与原工作范围{source.cwd !== (desk.projects.find(p => p.id === task.projectId)?.path ?? null) && `（${source.cwd ?? '独立工作'}，不是当前归属）`}
+        {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} {entry.developmentProjectId ? `，在工作台项目 #${entry.developmentProjectId} 的新隔离副本开发和执行命令` : entry.developmentProjectId === null ? '，需先核对登记项目及开发授权' : <>与原工作范围{source.cwd !== (desk.projects.find(p => p.id === task.projectId)?.path ?? null) && `（${source.cwd ?? '独立工作'}，不是当前归属）`}</>}
         {source.access === 'develop' && `，可在${(source.revision ?? task.startFrom?.tree)?.slice(0, 12) || '原副本'} 中继续修改和执行命令`}
         {consultants.length > 0 && `，可与 ${consultants.map((a) => a.name).join('、')} 协作`}。
         {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}</> : source.agentDeleted ? '提问成员已删除。答复将留在黑板，可以另行委派。' : '负责人已变更。答复将留在黑板，请由当前负责人安排下一步。'}
@@ -566,6 +571,10 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
 }) {
   const run = 'run' in intent ? intent.run : undefined
   const advance = intent.action === 'advance'
+  // Frozen when the form opens: a later move of this task must be rejected by
+  // the server, not silently adopted; the same applies to the pending attach.
+  const [attach] = useState(advance && !task.projectId ? task.advanceProject : undefined)
+  const [projectId] = useState(task.projectId ?? attach?.id ?? null)
   const [assignment, set] = useState(() => {
     if (advance) return initialAssignment(intent.agentId, task.teamChanges.find(c => c.id === intent.transferId)?.presetId)
     const id = run?.agentId ?? task.agentId
@@ -588,7 +597,6 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const disabled = release ? !!blocked :
     unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
   const prior = more ? run : advance ? deliveries(task)[0] : task.runs.find(r => r.id === run?.sourceRunId)
-  const [projectId] = useState(task.projectId)
   const path = desk.projects.find(p => p.id === projectId)?.path
   const revision = (path && prior?.cwd === path ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
   async function submit() {
@@ -683,7 +691,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
                 </span>
               </label>}
             </> : <>
-              <small>{path ? '项目目录：' + path : '独立工作 · 不访问项目目录'}
+              <small>{attach ? `启动时关联工作台项目：${attach.name} #${attach.id}` : path ? '项目目录：' + path : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
               <Assignment revision={revision}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}

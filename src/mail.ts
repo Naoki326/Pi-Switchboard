@@ -16,11 +16,13 @@ import { decide, mcpTools, pendingApprovals } from './mcp.ts'
 import { decideHandoff, prepareHandoff, type Handoff, type HandoffHost } from './handoff.ts'
 import { addressedRelease } from './release-command.ts'
 import { handoffCommand } from './handoff-command.ts'
+import { repairResume, repairPlan, repairRequest } from './environment.ts'
 import { localWork, workFact, workReference, type WorkLookup } from './mail-work.ts'
 import type { ControlHost } from './management.ts'
 
 export interface Mail {
   work?: WorkLookup
+  repairTaskId?: number | null
   handoff?: Handoff
   // Only the root letter owns the topic setting.
   confirmTools?: number
@@ -81,9 +83,16 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, prompt: string
   const scope = source ? { mailId: mail.id } : {
     mailId: mail.id, topicId, allowAll: () => policy.get(topicId)?.confirmTools === 0,
   }
+  const repairing = handoff && workIds.length === 1 && repairRequest(mail.question)
+  const plan = repairing ? repairPlan(db, workIds[0], repairResume(mail.question), mail.question) : undefined
   const mcp = mcpTools(dir, mail.toName + ' · 邮件 #' + mail.id, signal, saved?.options.flags, scope,
     control && !source && mail.fromId === null && mail.runId === null && mail.taskId === null
-      ? { ...control, kind: 'chat', actor: mail.agentId, taskIds: new Set(workIds), signal } : undefined)
+      ? { ...control, kind: 'chat', repairPlan: plan, selection: handoff?.selection, actor: mail.agentId, taskIds: new Set(workIds), signal } : undefined)
+  if (repairing) {
+    try {
+      return plan ? await mcp.repair() : workFact(db, workIds[0]) + '\n未发现可自动解除的独立开发环境阻塞，未变更项目或启动执行。'
+    } finally { await mcp.close() }
+  }
   let workspace: Workspace | undefined
   const modelRuntime = await sessionRuntime(networkConfig(dir))
   try {
@@ -144,10 +153,14 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   if (!db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name='handoff'").get()) {
     db.exec('ALTER TABLE mail ADD COLUMN handoff TEXT')
   }
+  db.exec(`CREATE INDEX IF NOT EXISTS mail_by_handoff_task ON mail(json_extract(handoff,'$.taskId'))`)
   if (!db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name='work'").get()) {
     db.exec('ALTER TABLE mail ADD COLUMN work TEXT')
   }
-  const fields = `id, work, handoff, replyTo, taskId, runId, fromId, fromName, agentId, toName, provider, model, confirmTools,
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name='repairTaskId'").get()) {
+    db.exec('ALTER TABLE mail ADD COLUMN repairTaskId INTEGER REFERENCES tasks')
+  }
+  const fields = `id, work, repairTaskId, handoff, replyTo, taskId, runId, fromId, fromName, agentId, toName, provider, model, confirmTools,
     json_extract(choice,'$.id') AS presetId, json_extract(choice,'$.name') AS presetName,
     question, answer, status, createdAt, sessionId, error`
   const get = db.prepare(`SELECT ${fields} FROM mail WHERE id=?`)
@@ -229,7 +242,38 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     if (mail.status === 'queued') {
       const direct = !source && mail.fromId === null && mail.runId === null && mail.taskId === null
       const prior = mail.replyTo === null ? undefined : find(mail.replyTo)
-      const work = direct && (mail.work ?? lookup(mail.question, prior))
+      const repair = direct && repairRequest(mail.question)
+      let repaired: number[] = []
+      if (repair) {
+        // The work named in THIS message outranks inherited numbers. Conflicting
+        // explicit references must never fall back to the previous task.
+        const text = mail.question.replace(/《[^》]+》/g, '')
+        const current = workReference(text, undefined, find).ids
+        const titles = [...mail.question.matchAll(/《([^》]+)》/g)].map(m => m[1].trim())
+        const matches = titles.length
+          ? db.prepare('SELECT id FROM tasks WHERE goal=?').all(titles[0])
+          : db.prepare('SELECT id,goal FROM tasks WHERE length(goal)>=4 AND instr(?,goal)>0').all(text)
+        // No substring selection: an unquoted title must occupy a complete
+        // object position. A partial match must not revive an inherited ID.
+        const partial = !titles.length && matches.some(row => {
+          const [prefix, suffix, duplicate] = text.split(String(row.goal))
+          return duplicate !== undefined || !/(?:^|[，,。；;：:\s]|修好|修复|解决|工作|任务|把|给|为)$/.test(prefix) ||
+            !/^(?:$|[，,。；;：:\s]|的环境|的项目|这项工作|这个任务)/.test(suffix)
+        })
+        const targets = new Set([...current, ...matches.map(m => Number(m.id))])
+        repaired = workReference(mail.question, prior, find).ids
+        if (targets.size) repaired.splice(0, repaired.length, ...targets)
+        if (partial || titles.length > 1 || (titles.length && matches.length !== 1) || /[《》]/.test(text) ||
+            repaired.length > 1 || (!targets.size && /[#＃]/.test(mail.question))) {
+          db.prepare("UPDATE mail SET status='succeeded',answer=? WHERE id=? AND status='queued'")
+            .run('请指明要修复的那一项工作，可用完整标题或工作编号。尚未关联或启动。', mail.id)
+          return
+        }
+        if (matches.length) db.prepare('UPDATE mail SET repairTaskId=? WHERE id=?').run(repaired[0], mail.id)
+      }
+      // A local lookup answers from the workbench record without the model. It
+      // never covers a repair request, which needs the recipient's repair path.
+      const work = !repair && direct && (mail.work ?? lookup(mail.question, prior))
       if (work) {
         const facts = work.candidates ? [] : work.ids.map(id => factsForUser(id, mail.question))
         const answer = !work.ids.length ? '没找到匹配的工作。可以发「查工作」浏览，或用「查工作：关键词」缩小范围。'
@@ -239,7 +283,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
           .run(answer, JSON.stringify(work), mail.id)
         return
       }
-      const ids = direct ? workReference(mail.question, prior, find).ids : []
+      const ids = repair ? repaired : direct ? workReference(mail.question, prior, find).ids : []
       db.prepare("UPDATE mail SET status='running' WHERE id=?").run(mail.id)
       const controller = new AbortController()
       const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
