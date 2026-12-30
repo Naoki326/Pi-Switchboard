@@ -418,7 +418,7 @@ export function Board({
           {reviewFirst && prompts}
           {delivery && responsibility}
           {delivery && correspondence}
-          <WorkPlan {...props} key={task.id} />
+          <WorkPlan {...props} key={`plan:${task.id}`} />
           {!task.parentTaskId && <TaskFamily {...props} />}
           <Dependencies key={task.id} {...props} />
         </section>
