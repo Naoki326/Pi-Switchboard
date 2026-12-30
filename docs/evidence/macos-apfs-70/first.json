@@ -1,0 +1,350 @@
+{
+  "macOS": "ProductName:\t\tmacOS\nProductVersion:\t\t27.3\nBuildVersion:\t\t26C62",
+  "chip": "Apple M4",
+  "node": "v26.15.1",
+  "arch": "arm64",
+  "git": "git version 2.50.1 (Apple Git-155)",
+  "python": "Python 3.9.6",
+  "device": "/dev/disk3s5",
+  "sizesMiB": {
+    "atlas.bin": 128,
+    "video.bin": 128,
+    "textures.bin": 128,
+    "a.dat": 4,
+    "b.dat": 4
+  },
+  "samples": [
+    {
+      "stage": "empty",
+      "time": "2026-12-30T14:13:20.322Z",
+      "usedKiB": 615989832,
+      "raw": [
+        "/dev/disk3s5  1948455240 615989832 1295014996    33% 2548507 12950149960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 615989832 1295014996    33% 2548507 12950149960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 615989832 1295014996    33% 2548507 12950149960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 615989832 1295014996    33% 2548507 12950149960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 615989832 1295014996    33% 2548507 12950149960    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "source",
+      "time": "2026-12-30T14:13:22.334Z",
+      "usedKiB": 616391200,
+      "raw": [
+        "/dev/disk3s5  1948455240 616391200 1294613628    33% 2548512 12946136280    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616391200 1294613628    33% 2548512 12946136280    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616391200 1294613628    33% 2548512 12946136280    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616391200 1294613628    33% 2548512 12946136280    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616391200 1294613628    33% 2548512 12946136280    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "prepared",
+      "time": "2026-12-30T14:13:30.209Z",
+      "usedKiB": 617207424,
+      "raw": [
+        "/dev/disk3s5  1948455240 617207424 1293797404    33% 2548544 12937974040    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207424 1293797404    33% 2548544 12937974040    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207424 1293797404    33% 2548544 12937974040    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207432 1293797396    33% 2548544 12937973960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207432 1293797396    33% 2548544 12937973960    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneBefore",
+      "time": "2026-12-30T14:13:31.808Z",
+      "usedKiB": 617207432,
+      "raw": [
+        "/dev/disk3s5  1948455240 617207432 1293797396    33% 2548544 12937973960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207432 1293797396    33% 2548544 12937973960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207432 1293797396    33% 2548544 12937973960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207432 1293797396    33% 2548544 12937973960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207432 1293797396    33% 2548544 12937973960    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneOne",
+      "time": "2026-12-30T14:13:33.306Z",
+      "usedKiB": 617207460,
+      "raw": [
+        "/dev/disk3s5  1948455240 617207460 1293797368    33% 2548552 12937973680    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207460 1293797368    33% 2548552 12937973680    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207460 1293797368    33% 2548552 12937973680    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207460 1293797368    33% 2548552 12937973680    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207460 1293797368    33% 2548552 12937973680    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneMany",
+      "time": "2026-12-30T14:13:35.910Z",
+      "usedKiB": 617207488,
+      "raw": [
+        "/dev/disk3s5  1948455240 617207488 1293797340    33% 2548576 12937973400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207488 1293797340    33% 2548576 12937973400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207488 1293797340    33% 2548576 12937973400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207488 1293797340    33% 2548576 12937973400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207492 1293797336    33% 2548576 12937973360    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneEdit1",
+      "time": "2026-12-30T14:13:37.468Z",
+      "usedKiB": 617216688,
+      "raw": [
+        "/dev/disk3s5  1948455240 617216688 1293788140    33% 2548576 12937881400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617216688 1293788140    33% 2548576 12937881400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617216688 1293788140    33% 2548576 12937881400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617216700 1293788128    33% 2548576 12937881280    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617216704 1293788124    33% 2548576 12937881240    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneEdit2",
+      "time": "2026-12-30T14:13:38.999Z",
+      "usedKiB": 617225872,
+      "raw": [
+        "/dev/disk3s5  1948455240 617225872 1293778956    33% 2548576 12937789560    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617225872 1293778956    33% 2548576 12937789560    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617225872 1293778956    33% 2548576 12937789560    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617225888 1293778940    33% 2548576 12937789400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617225888 1293778940    33% 2548576 12937789400    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneEdit3",
+      "time": "2026-12-30T14:13:40.209Z",
+      "usedKiB": 617235164,
+      "raw": [
+        "/dev/disk3s5  1948455240 617235124 1293769704    33% 2548579 12937697040    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617235128 1293769700    33% 2548579 12937697000    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617235164 1293769664    33% 2548588 12937696640    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617235172 1293769656    33% 2548588 12937696560    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617235192 1293769636    33% 2548588 12937696360    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneEdit4",
+      "time": "2026-12-30T14:13:41.767Z",
+      "usedKiB": 617244332,
+      "raw": [
+        "/dev/disk3s5  1948455240 617244332 1293760500    33% 2548588 12937605000    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617244332 1293760500    33% 2548588 12937605000    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617244332 1293760496    33% 2548576 12937604960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617244332 1293760496    33% 2548576 12937604960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617244332 1293760496    33% 2548576 12937604960    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneEdited",
+      "time": "2026-12-30T14:13:43.975Z",
+      "usedKiB": 617244340,
+      "raw": [
+        "/dev/disk3s5  1948455240 617244340 1293760488    33% 2548576 12937604880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617244340 1293760488    33% 2548576 12937604880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617244340 1293760488    33% 2548576 12937604880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617244340 1293760488    33% 2548576 12937604880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617244340 1293760488    33% 2548576 12937604880    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "cloneClosed",
+      "time": "2026-12-30T14:13:45.414Z",
+      "usedKiB": 617207476,
+      "raw": [
+        "/dev/disk3s5  1948455240 617207468 1293797360    33% 2548544 12937973600    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207468 1293797360    33% 2548544 12937973600    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207476 1293797352    33% 2548544 12937973520    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617207476 1293797352    33% 2548544 12937973520    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208440 1293796388    33% 2548544 12937963880    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullBefore",
+      "time": "2026-12-30T14:13:46.890Z",
+      "usedKiB": 617208448,
+      "raw": [
+        "/dev/disk3s5  1948455240 617208440 1293796388    33% 2548544 12937963880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208440 1293796388    33% 2548544 12937963880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208448 1293796380    33% 2548544 12937963800    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208448 1293796380    33% 2548544 12937963800    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208448 1293796380    33% 2548544 12937963800    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullOne",
+      "time": "2026-12-30T14:13:48.479Z",
+      "usedKiB": 617609876,
+      "raw": [
+        "/dev/disk3s5  1948455240 617609872 1293394956    33% 2548550 12933949560    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617609872 1293394956    33% 2548550 12933949560    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617609876 1293394952    33% 2548550 12933949520    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617609876 1293394952    33% 2548550 12933949520    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617609880 1293394948    33% 2548550 12933949480    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullMany",
+      "time": "2026-12-30T14:13:51.131Z",
+      "usedKiB": 618814248,
+      "raw": [
+        "/dev/disk3s5  1948455240 618814248 1292190580    33% 2548580 12921905800    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618814248 1292190580    33% 2548580 12921905800    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618814248 1292190580    33% 2548580 12921905800    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618814248 1292190580    33% 2548580 12921905800    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618814212 1292190616    33% 2548568 12921906160    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullEdit1",
+      "time": "2026-12-30T14:13:52.623Z",
+      "usedKiB": 618815208,
+      "raw": [
+        "/dev/disk3s5  1948455240 618815208 1292189620    33% 2548568 12921896200    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618815208 1292189620    33% 2548568 12921896200    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618815208 1292189620    33% 2548568 12921896200    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618815208 1292189620    33% 2548568 12921896200    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618815208 1292189620    33% 2548568 12921896200    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullEdit2",
+      "time": "2026-12-30T14:13:54.133Z",
+      "usedKiB": 618816200,
+      "raw": [
+        "/dev/disk3s5  1948455240 618816200 1292188632    33% 2548568 12921886320    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618816200 1292188632    33% 2548568 12921886320    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618816200 1292188632    33% 2548568 12921886320    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618816200 1292188632    33% 2548568 12921886320    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618816200 1292188632    33% 2548568 12921886320    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullEdit3",
+      "time": "2026-12-30T14:13:55.720Z",
+      "usedKiB": 618817264,
+      "raw": [
+        "/dev/disk3s5  1948455240 618817244 1292187584    33% 2548568 12921875840    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618817252 1292187576    33% 2548568 12921875760    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618817264 1292187564    33% 2548568 12921875640    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618817264 1292187564    33% 2548568 12921875640    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618817264 1292187564    33% 2548568 12921875640    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullEdit4",
+      "time": "2026-12-30T14:13:57.272Z",
+      "usedKiB": 618818248,
+      "raw": [
+        "/dev/disk3s5  1948455240 618818248 1292186584    33% 2548568 12921865840    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618818248 1292186584    33% 2548568 12921865840    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618818248 1292186584    33% 2548568 12921865840    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618818248 1292186584    33% 2548568 12921865840    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618818248 1292186584    33% 2548568 12921865840    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullEdited",
+      "time": "2026-12-30T14:13:59.255Z",
+      "usedKiB": 618818256,
+      "raw": [
+        "/dev/disk3s5  1948455240 618818256 1292186572    33% 2548568 12921865720    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618818256 1292186572    33% 2548568 12921865720    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618818264 1292186564    33% 2548568 12921865640    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618818288 1292186540    33% 2548568 12921865400    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 618818256 1292186576    33% 2548568 12921865760    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "fullClosed",
+      "time": "2026-12-30T14:14:00.679Z",
+      "usedKiB": 617208536,
+      "raw": [
+        "/dev/disk3s5  1948455240 617208528 1293796300    33% 2548544 12937963000    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208536 1293796292    33% 2548544 12937962920    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208536 1293796292    33% 2548544 12937962920    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208536 1293796292    33% 2548544 12937962920    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 617208536 1293796292    33% 2548544 12937962920    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "historyOnly",
+      "time": "2026-12-30T14:14:02.050Z",
+      "usedKiB": 616807136,
+      "raw": [
+        "/dev/disk3s5  1948455240 616807136 1294197692    33% 2548536 12941976920    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616807136 1294197692    33% 2548536 12941976920    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616807136 1294197692    33% 2548536 12941976920    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616807136 1294197692    33% 2548536 12941976920    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616807136 1294197692    33% 2548536 12941976920    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "sourceOnly",
+      "time": "2026-12-30T14:14:03.506Z",
+      "usedKiB": 616392340,
+      "raw": [
+        "/dev/disk3s5  1948455240 616392284 1294612544    33% 2548511 12946125440    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616392284 1294612544    33% 2548511 12946125440    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616392340 1294612488    33% 2548511 12946124880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616392348 1294612480    33% 2548511 12946124800    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 616392348 1294612480    33% 2548511 12946124800    0%   /System/Volumes/Data"
+      ]
+    },
+    {
+      "stage": "clean",
+      "time": "2026-12-30T14:14:05.008Z",
+      "usedKiB": 615990940,
+      "raw": [
+        "/dev/disk3s5  1948455240 615990932 1295013896    33% 2548505 12950138960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 615990932 1295013896    33% 2548505 12950138960    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 615990940 1295013888    33% 2548505 12950138880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 615990940 1295013888    33% 2548505 12950138880    0%   /System/Volumes/Data",
+        "/dev/disk3s5  1948455240 615990944 1295013884    33% 2548505 12950138840    0%   /System/Volumes/Data"
+      ]
+    }
+  ],
+  "original": {
+    "atlas.bin": "6c02ca3c36216ffdaf903df97535d189a9ad1791d3251d2ea5ad1729d6d532fd",
+    "video.bin": "bc3cbbba268d7796dc55ba3941173d999fb2aa7a4318806458f5404edee20aa3",
+    "textures.bin": "443a8324f320d5364fdd1126db8a364aa2321b197f6736c3cc46b9575217b817",
+    "a.dat": "42ed311e818caf194e879bc08d1d966384fe261a5597e679281596c4fad39ea8",
+    "b.dat": "33fc7402c55facfc6908fbe674e0132cbab852db3e14f08052c0313df5af63cc"
+  },
+  "tree": "0db7ebcd17236d189125af4882ed1dec4c944d70",
+  "clone": [
+    {
+      "a": "a50a0a0b39111863d67de94c4599697432f54477e603dc5229beccd5da6ae5ab",
+      "b": "331bcdfbc89f87af320eb2550b4eb1c0aa449568fc1378c25e228cd7f0247b7b"
+    },
+    {
+      "a": "4b60e59cc2cd5c97bdc5c8ab6f9d86276488339d37c6fb680299bcc3cbbc781d",
+      "b": "fd684ef3dfc5fd41ec19556f88954d86f860b48b2569c6eefd165c728fa89053"
+    },
+    {
+      "a": "3c8bc3320089bc6452b4be90220da7c59375808f9374b7c9ae2ad88c2999909c",
+      "b": "3da9679c2bcb0727b764268a0235eb07da679320bbd904cdfa2caa9944fac2c2"
+    },
+    {
+      "a": "525bcd961ef49f1c456d7136a168c0ffae47222677410804b85c57a9aa00904f",
+      "b": "1ae8c08ae43e55a4f64962a21dde7ffa6b81e04a982e8580d14b464de2e038f4"
+    }
+  ],
+  "full": [
+    {
+      "a": "a50a0a0b39111863d67de94c4599697432f54477e603dc5229beccd5da6ae5ab",
+      "b": "331bcdfbc89f87af320eb2550b4eb1c0aa449568fc1378c25e228cd7f0247b7b"
+    },
+    {
+      "a": "4b60e59cc2cd5c97bdc5c8ab6f9d86276488339d37c6fb680299bcc3cbbc781d",
+      "b": "fd684ef3dfc5fd41ec19556f88954d86f860b48b2569c6eefd165c728fa89053"
+    },
+    {
+      "a": "3c8bc3320089bc6452b4be90220da7c59375808f9374b7c9ae2ad88c2999909c",
+      "b": "3da9679c2bcb0727b764268a0235eb07da679320bbd904cdfa2caa9944fac2c2"
+    },
+    {
+      "a": "525bcd961ef49f1c456d7136a168c0ffae47222677410804b85c57a9aa00904f",
+      "b": "1ae8c08ae43e55a4f64962a21dde7ffa6b81e04a982e8580d14b464de2e038f4"
+    }
+  ]
+}
