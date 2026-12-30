@@ -357,6 +357,17 @@
 .bucket[data-phase='已验收'] {
   --phase: var(--green);
 }
+.work-group + .work-group { border-top: 1px solid var(--line); }
+.work-group.child { margin-left: 16px; border-left: 3px solid var(--line); }
+.work-group.child strong { font-weight: 500; }
+.work-row .flex { min-width: 0; overflow-wrap: anywhere; }
+.row-detail { display: block; color: var(--muted); font-size: 14px; margin-top: 3px; }
+.family-toggle { margin: 0 14px 12px; min-height: 44px; color: var(--blue); }
+.family-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+.family-blocked, .family-requests { margin: 0 14px 12px; overflow-wrap: anywhere; font-size: 14px; }
+.family-blocked { color: var(--muted); }
+.family-requests { color: var(--amber); background: var(--amber-bg); border-radius: 8px; padding: 10px 12px; }
+.bucket .family-requests a { color: var(--blue); padding: 8px 0; min-height: 44px; }
 .library .bucket a:focus-visible {
   outline-offset: -3px;
 }

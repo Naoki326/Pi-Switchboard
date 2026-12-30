@@ -13,6 +13,7 @@
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "e2e": "node --test test/browser.ts",
+    "e2e:children": "node --test test/children.browser.ts",
     "e2e:development": "node --test test/development.browser.ts test/artifact-images.browser.ts",
     "e2e:release": "node --test test/release.browser.ts test/repair.integration.ts",
     "e2e:automation": "node --test test/automation.browser.ts",

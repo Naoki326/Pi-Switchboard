@@ -84,6 +84,7 @@ export interface Acceptance {
 }
 
 export interface Task {
+  parentTaskId?: number | null
   advanceProject?: { id: number; name: string }
   cycle: number
   acceptances: Acceptance[]

@@ -305,6 +305,12 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 11) {
     PRAGMA user_version = 12;
     COMMIT;`)
 }
+if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
+  db.exec(`BEGIN;
+    ALTER TABLE tasks ADD COLUMN parentTaskId INTEGER REFERENCES tasks;
+    PRAGMA user_version = 13;
+    COMMIT;`)
+}
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -461,6 +467,20 @@ function createTask(input: { goal: string; projectId?: number | null; agentId?: 
       start?.taskId ?? null, start?.runId ?? null, start?.tree ?? null, start?.root ?? null)
   return Number(record.lastInsertRowid)
 }
+app.post('/api/tasks/:id/children', (req, res) => {
+  const parentTaskId = Number(req.params.id)
+  const { goal, criteria = '', ownerAgentId = null } = req.body ?? {}
+  const id = transaction(() => {
+    const parent = db.prepare('SELECT projectId, parentTaskId FROM tasks WHERE id=?').get(parentTaskId)
+    if (!parent) invalid('找不到父任务', 404)
+    if (parent.parentTaskId !== null) invalid('父子任务只允许两层')
+    const id = confirmedTask({ goal, criteria, context: '', projectId: parent.projectId as number | null })
+    db.prepare('UPDATE tasks SET parentTaskId=? WHERE id=?').run(parentTaskId, id)
+    teams.update(id, { revision: 0, ownerAgentId, participantIds: [] })
+    return id
+  })
+  res.status(201).json({ id })
+})
 app.post('/api/tasks', async (req, res) => {
   const input = req.body ?? {}
   const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent']

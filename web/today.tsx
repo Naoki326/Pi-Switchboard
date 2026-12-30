@@ -20,7 +20,7 @@ import { canCancelTask } from '../src/task-state.ts'
 import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
-import { activeRuns, attempt, deliveries, reopened, statuses, taskLink, time, waiting, waitingForTeam } from './work.ts'
+import { activeRuns, attempt, deliveries, familyProgress, reopened, statuses, taskLink, time, waiting, waitingForTeam } from './work.ts'
 import './today.css'
 
 type Props = {
@@ -42,40 +42,59 @@ function brief(tasks: Task[]) {
   const unassigned: Task[] = []
   const ready: Task[] = []
   const independent: Task[] = []
-  let count = 0
+  const byId = new Map(tasks.map(task => [task.id, task]))
+  const families = new Map<Task, Task[]>()
+  const parents = new Map<Task, Task>()
+  for (const child of tasks) {
+    if (!child.parentTaskId || child.archivedAt) continue
+    const parent = byId.get(child.parentTaskId)
+    if (!parent || parent.projectId !== child.projectId) continue
+    parents.set(child, parent)
+    if (!families.has(parent)) families.set(parent, [])
+    families.get(parent)!.push(child)
+  }
+  for (const [parent, children] of families) {
+    if ([parent, ...children].every(task => task.archivedAt || task.acceptedAt || task.canceledAt)) families.delete(parent)
+  }
 
   for (const task of tasks) {
     if (task.archivedAt || task.acceptedAt || task.canceledAt) continue
+    const grouped = families.has(task) || parents.has(task)
     if (reopened(task)) {
-      running.push({ task })
+      if (!grouped) running.push({ task })
       continue
     }
     const [run] = task.runs
     const active = activeRuns(task)
-    for (const current of active) running.push({ task, run: current })
-    // 早先的待决问题与最新交付可以并存，但角标只算一件工作。
+    if (!grouped) for (const current of active) running.push({ task, run: current })
+    // 只从原黑板收集请求。父任务的进展引用不是另一份待办。
     const pending = waiting(task)
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
-    let needsAction = pending.length > 0
     if (task.workflowStatus === 'approval' || task.workflowStatus === 'failed') {
       workflows.push(task)
-      needsAction = true
+    } else if (parents.has(task)) {
+      // 子项成果与内部阻塞在整体进展中展示，仍可进现场单独验收。
+      continue
     } else if (!run || (run.status === 'succeeded' && !run.agentId)) {
+      if (grouped) continue
       if (task.ownerAgentId) ready.push(task)
       else if (task.projectId === null) independent.push(task)
       else unassigned.push(task)
     } else if (deliveries(task).includes(run) && !run.rejectedAt) {
       review.push({ task, run })
-      needsAction = true
     } else if (canCancelTask(task)) {
       followUp.push({ task, run })
-      needsAction = true
-    } else if (run.status === 'succeeded' && !active.length && !pending.length) {
+    } else if (!grouped && run.status === 'succeeded' && !active.length && !pending.length) {
       ready.push(task)
     }
-    if (needsAction) count++
   }
-  return { questions, workflows, review, running, followUp, unassigned, independent, ready, count }
+  const requests = [
+    ...questions.filter(q => !q.entry.answer).map(q => q.task), ...workflows,
+    ...review.map(r => r.task), ...followUp.map(r => r.task),
+  ]
+  const workCount = new Set(requests.map(task => parents.get(task) ?? task)).size
+  return { questions, workflows, review, running, followUp, unassigned, independent, ready, count: requests.length,
+    workCount, families, parents }
 }
 
 export function attentionCount(tasks: Task[]): number {
@@ -154,10 +173,10 @@ function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'
 }
 
 export function Today({ desk, refresh, letters, openChat, create }: Props) {
-  const { questions, workflows, review, running, followUp, unassigned, independent, ready, count } = brief(desk.tasks)
+  const { questions, workflows, review, running, followUp, unassigned, independent, ready, count, workCount, families, parents } = brief(desk.tasks)
   questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
   review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
-  const empty = !count && !running.length && !unassigned.length && !independent.length && !ready.length
+  const empty = !count && !questions.length && !families.size && !running.length && !unassigned.length && !independent.length && !ready.length
   const pending = questions.filter(({ entry }) => !entry.answer).length
   const shortcuts = [
     ['workflows', '工作流', workflows.length],
@@ -165,6 +184,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
     ['resume', '可继续', questions.length - pending],
     ['reviews', '待复核', review.length],
     ['follow', '需跟进', followUp.length],
+    ['families', '整体进展', families.size],
     ['running', '进行中', running.length],
     ['ready', '待推进', ready.length],
     ['assign', '待委派', unassigned.length],
@@ -185,9 +205,11 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
         <p>
           {count ? (
             <>
-              <b>{count}</b> 件工作等你处理
+              <b>{workCount}</b> 件工作有 <b>{count}</b> 项等你处理
             </>
-          ) : running.length ? (
+          ) : questions.length ? (
+            '已记录答复，可按需继续'
+          ) : running.length || families.size ? (
             '工作进行中，暂无待复核或待答复事项'
           ) : ready.length ? (
             `有 ${ready.length} 件工作待推进`
@@ -230,7 +252,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
           <div className="today-about">
             <strong className={entry.answer ? 'answered' : undefined}>{entry.answer ? '可继续' : '待答复'}</strong>
             <a href={taskLink(task, entry.runId ?? undefined)}>
-              {task.goal} <ArrowUpRight />
+              {parents.has(task) && `${parents.get(task)!.goal} › `}{task.goal} <ArrowUpRight />
             </a>
             <ProjectName desk={desk} task={task} />
           </div>
@@ -310,6 +332,16 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
           ))}
         </section>
       )}
+
+      {families.size > 0 && <section className="today-section" id="families" tabIndex={-1}>
+        <h2><Hourglass />整体进展</h2>
+        {[...families].map(([parent, children]) => <a key={parent.id} className="today-entry" href={taskLink(parent)}>
+          <strong>{parent.goal}</strong><ProjectName desk={desk} task={parent} />
+          <span>{parent.archivedAt ? '父任务已归档' : familyProgress(parent)}</span>
+          {children.map(child => <span key={child.id}>#{child.id} {child.goal} · {child.owner} 负责 · {familyProgress(child, parent)}</span>)}
+          <ArrowUpRight />
+        </a>)}
+      </section>}
 
       {running.length > 0 && (
         <section className="today-section" id="running" tabIndex={-1}>

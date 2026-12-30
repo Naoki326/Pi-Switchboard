@@ -73,7 +73,7 @@ export function summarize(task: Task) {
   if (reopened(task)) return state('进行中', `已重新打开，仍由${task.owner}负责，尚未启动执行`)
   if (open) return state('待答复', `${open.author} 问：${open.remainingQuestion ?? open.text}`)
   const round = task.runs.find(r => awaitingTeam(task, r))
-  if (round) return state('进行中', waitingForTeam(task, round))
+  if (round) return state('进行中', `${waitingForTeam(task, round)}，随后${round.nextStep}`)
   const running = task.runs.find(r => r.status === 'running')
   if (running) {
     const reviewer = task.reviews.find(r => r.parentRunId === running.id && r.status === 'running')
@@ -98,6 +98,13 @@ export function summarize(task: Task) {
   if (task.ownerAgentId) return state('待推进', `${task.owner} 负责，尚未启动本轮推进`)
   if (task.projectId === null) return state('已记录', task.board.at(-1)?.text || task.context || '在黑板上记录进展和决定')
   return state('待委派', task.board.at(-1)?.text || task.context || '尚未开始调查')
+}
+
+export function familyProgress(task: Task, parent?: Task) {
+  const { phase, description } = summarize(task)
+  if (phase === '待复核' && parent) return `已交回，待${parent.owner}核对`
+  if (phase === '需跟进') return `受阻，待${task.owner}跟进 · ${description}`
+  return description
 }
 
 export function prioritized(tasks: Task[]) {

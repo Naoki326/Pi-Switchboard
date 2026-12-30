@@ -1,15 +1,15 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Activity, Archive, ArrowLeft, ArrowLeftRight, ChevronRight, FolderPlus, Layers, Search, X } from 'lucide-react'
 import type { Desk, Task, Project } from '../src/model.ts'
 import { CancelTask } from './CancelTask.tsx'
 import { Stream } from './board.tsx'
 import { ProjectGit } from './ProjectGit.tsx'
 import type { Chat } from './mail.tsx'
-import { changes, phases, prioritized, taskLink } from './work.ts'
+import { activeRuns, changes, familyProgress, phases, prioritized, taskLink, waiting } from './work.ts'
 import './projects.css'
 
 export type Shelf = 'work' | 'events' | 'archive'
-export type Filter = { phase: string; query: string }
+type Reading = { search: { phase: string; query: string }; expanded: number[]; focus?: string; y?: number }
 const modes = [
   ['work', '工作', Layers],
   ['events', '动态', Activity],
@@ -67,6 +67,7 @@ function SearchField({
         <Search />
         <input
           ref={input}
+          data-reading="search"
           autoFocus={window.matchMedia('(pointer: fine)').matches}
           autoComplete="off"
           aria-label={label}
@@ -99,10 +100,10 @@ const directoryKey = (text: string) => text.toLowerCase().replaceAll('\\', '/')
 
 export function ChooseWork({ desk, mode, register }: { desk: Desk; mode: Shelf; register: () => void }) {
   const [query, setQuery] = useState('')
-  const counts = new Map<number | null, { work: number; archive: number }>()
+  const counts = new Map<number | null, { work: number; children: number; archive: number }>()
   for (const task of desk.tasks) {
-    const count = counts.get(task.projectId) ?? { work: 0, archive: 0 }
-    count[task.archivedAt ? 'archive' : 'work']++
+    const count = counts.get(task.projectId) ?? { work: 0, children: 0, archive: 0 }
+    count[task.archivedAt ? 'archive' : task.parentTaskId ? 'children' : 'work']++
     counts.set(task.projectId, count)
   }
   const independent = counts.get(null)
@@ -122,7 +123,7 @@ export function ChooseWork({ desk, mode, register }: { desk: Desk; mode: Shelf; 
           <p>不依赖项目的调研、讨论和日常事务</p>
         </div>
         <span>
-          {independent?.work ?? 0} 件工作 · {independent?.archive ?? 0} 件归档
+          {independent?.work ?? 0} 件工作{!!independent?.children && ` · ${independent.children} 个子任务`} · {independent?.archive ?? 0} 件归档
         </span>
         <ChevronRight />
       </a>
@@ -144,7 +145,7 @@ export function ChooseWork({ desk, mode, register }: { desk: Desk; mode: Shelf; 
       <div className="project-grid">
         {matches.map((p) => {
           const id = p.id
-          const { work, archive } = counts.get(id) ?? { work: 0, archive: 0 }
+          const { work, children, archive } = counts.get(id) ?? { work: 0, children: 0, archive: 0 }
           return (
             <a key={id} href={shelfLink(mode, id)} className="project-card" title={p.path}>
               <FolderArt id={id} />
@@ -153,7 +154,7 @@ export function ChooseWork({ desk, mode, register }: { desk: Desk; mode: Shelf; 
                 <bdi dir="ltr">{p.path}</bdi>
               </span>
               <footer>
-                <span>{work} 件工作</span>
+                <span>{work} 件工作{!!children && ` · ${children} 个子任务`}</span>
                 {archive > 0 && <span>{archive} 件归档</span>}
                 <ChevronRight />
               </footer>
@@ -183,18 +184,14 @@ export function ProjectShelf({
   project,
   mode,
   tasks,
-  search,
   refresh,
-  filter,
   openChat,
 }: {
   project: Project | null
   practice: boolean
   mode: Shelf
   tasks: Task[]
-  search: Filter
   refresh: () => Promise<void>
-  filter: (v: Filter) => void
   openChat: (chat: Chat) => void
 }) {
   const id = project?.id ?? null
@@ -215,7 +212,8 @@ export function ProjectShelf({
           <a key={key} href={shelfLink(key, id)} aria-current={mode === key ? 'page' : undefined}>
             <Icon />
             {label}
-            {key !== 'events' && <small aria-hidden="true">{key === 'archive' ? archive : tasks.length - archive}</small>}
+            {key !== 'events' && !tasks.some(t => t.parentTaskId && !!t.archivedAt === (key === 'archive')) &&
+              <small aria-hidden="true">{key === 'archive' ? archive : tasks.length - archive}</small>}
           </a>
         ))}
         {project && !practice && <ProjectGit project={project} />}
@@ -231,7 +229,7 @@ export function ProjectShelf({
           />
         </div>
       ) : (
-        <Library independent={!project} tasks={tasks} archived={mode === 'archive'} refresh={refresh} search={search} filter={filter} />
+        <Library independent={!project} tasks={tasks} archived={mode === 'archive'} refresh={refresh} />
       )}
     </section>
   )
@@ -241,25 +239,59 @@ function Library({
   independent,
   tasks,
   archived,
-  search,
   refresh,
-  filter,
 }: {
   independent: boolean
   tasks: Task[]
   archived: boolean
-  search: Filter
   refresh: () => Promise<void>
-  filter: (v: Filter) => void
 }) {
+  const list = useRef<HTMLElement>(null)
+  const key = 'library:' + location.pathname + location.hash
+  const [reading] = useState<Reading>(() => JSON.parse(sessionStorage.getItem(key) ?? 'null') ?? {
+    search: { query: '', phase: '' }, expanded: [],
+  })
+  const [search, filter] = useState(reading.search)
+  const [expanded, expand] = useState(reading.expanded)
+  useLayoutEffect(() => {
+    const route = location.hash
+    const container = list.current!
+    if (reading.focus) {
+      const target = [...container.querySelectorAll<HTMLElement>('[data-reading]')]
+        .find(el => el.dataset.reading === reading.focus)
+      target?.focus({ preventScroll: true })
+    }
+    if (reading.y !== undefined) window.scrollTo(0, reading.y)
+    function remember() {
+      if (location.hash !== route) return
+      const focused = document.activeElement as HTMLElement
+      if (container.contains(focused)) reading.focus = focused.dataset.reading
+      reading.y = window.scrollY
+      sessionStorage.setItem(key, JSON.stringify(reading))
+    }
+    container.addEventListener('focusin', remember)
+    window.addEventListener('scroll', remember)
+    window.addEventListener('pagehide', remember)
+    return () => {
+      container.removeEventListener('focusin', remember)
+      window.removeEventListener('scroll', remember)
+      window.removeEventListener('pagehide', remember)
+    }
+  }, [])
+  useLayoutEffect(() => {
+    Object.assign(reading, { search, expanded })
+    sessionStorage.setItem(key, JSON.stringify(reading))
+  }, [search, expanded])
   const visiblePhases = phases.filter((p) => p !== (independent ? '待委派' : '已记录'))
-  const rows = prioritized(tasks.filter((t) => !!t.archivedAt === archived))
+  const all = prioritized(tasks)
+  const rows = all.filter(r => !!r.task.archivedAt === archived)
   const term = search.query.trim().toLowerCase()
   const matches = rows.filter((r) => {
     if (search.phase && r.phase !== search.phase) return false
     if (!term) return true
     return [
       r.title,
+      r.phase,
       r.description,
       r.task.owner,
       ...r.task.teamChanges.map(c => c.name),
@@ -273,9 +305,74 @@ function Library({
       .toLowerCase()
       .includes(term)
   })
-  const filtering = term || search.phase
+  const filtering = !!(term || search.phase)
+  const byId = new Map(all.map(row => [row.task.id, row]))
+  const hits = new Set(matches.map(row => row.task.id))
+  const children = new Map<number, typeof rows>()
+  let childCount = 0
+  for (const row of matches) {
+    const parent = row.task.parentTaskId
+    if (!parent) continue
+    childCount++
+    if (!byId.has(parent)) continue
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent)!.push(row)
+  }
+  const roots = all.filter(({ task }) => children.has(task.id) ||
+    (hits.has(task.id) && !(task.parentTaskId && byId.has(task.parentTaskId))))
+  function groupPhase(row: typeof rows[number]) {
+    const items = children.get(row.task.id)
+    if (!items) return row.phase
+    if (items.some(child => child.phase === '待答复')) return '待答复'
+    if (['已记录', '待委派', '待推进'].includes(row.phase) && items.some(child => child.phase === '进行中')) return '进行中'
+    return row.phase
+  }
+  function renderRow({ task, phase, description }: typeof rows[number], parent?: Task) {
+    const items = children.get(task.id) ?? []
+    const questions = items.flatMap(({ task: child }) => waiting(child).filter(q => !q.answer).map(q => ({ child, q })))
+    const blocked = items.filter(row => row.phase === '需跟进' || row.phase === '进行中')
+    const open = filtering || expanded.includes(task.id)
+    return <div className={parent ? 'work-group child' : 'work-group'} key={task.id}>
+      <div className="work-row">
+        <a data-reading={`task-${task.id}`} href={task.projectId === null ? taskLink(task) : shelfLink('work', task.projectId) + '/' + task.id}>
+          <span className="flex">
+            <strong>{task.goal}</strong>
+            <span className="row-detail">
+              {task.archivedAt && !archived && '父任务已归档 · '}
+              {!task.archivedAt && archived && '父任务未归档 · '}
+              {task.parentTaskId && `${parent ? '' : '子任务 · '}${phase} · `}
+              {phase !== '待推进' && `${task.owner} 负责 · `}
+              {items.length ? `整体下一步：${familyProgress(task)}` : parent ? familyProgress(task, parent) : description}
+            </span>
+          </span>
+          <small>{task.priority === '高' && <span className="task-priority">优先</span>} #{task.id}</small>
+          <ChevronRight />
+        </a>
+        {phase === '需跟进' && hits.has(task.id) && <CancelTask task={task} refresh={refresh} />}
+      </div>
+      {!!questions.length && <div className="family-requests">
+        <strong>{questions.length} 项等你答复</strong>
+        {questions.map(({ child, q }) => <a key={q.id} data-reading={`question-${q.id}`} href={taskLink(child, q.runId!)}>
+          答复 #{child.id} · {child.goal}：{q.remainingQuestion ?? q.text}
+        </a>)}
+      </div>}
+      {!open && blocked.map(({ task: child, phase, description }) => {
+        const handling = activeRuns(child).some(run => run.transferId && run.agentId === child.ownerAgentId)
+        return <div key={child.id} className="family-blocked">
+          #{child.id} {child.goal} · {phase === '需跟进' ? `受阻，待${child.owner}跟进`
+            : `${handling ? `${child.owner}正在处理 · ` : ''}${description}`}
+        </div>
+      })}
+      {!!items.length && !filtering && <button className="family-toggle" data-reading={`expand-${task.id}`} aria-expanded={open}
+        aria-label={`${open ? '收起' : '展开'} ${task.goal}`}
+        onClick={() => expand(open ? expanded.filter(id => id !== task.id) : [...expanded, task.id])}>
+        <ChevronRight />{items.length} 个子任务
+      </button>}
+      {open && items.map(item => renderRow(item, task))}
+    </div>
+  }
   return (
-    <section className="library">
+    <section ref={list} className="library" aria-label="工作列表">
       <div className="filters">
         <SearchField
           label="搜索工作"
@@ -284,7 +381,7 @@ function Library({
           change={(query) => filter({ ...search, query })}
         />
         <select
-          aria-label="按状态筛选"
+          aria-label="按状态筛选" data-reading="phase"
           data-active={!!search.phase}
           value={search.phase}
           onChange={(e) => filter({ ...search, phase: e.target.value })}
@@ -295,10 +392,11 @@ function Library({
           ))}
         </select>
       </div>
+      {!!matches.length && <p role="status">{filtering && '找到 '}{matches.length - childCount} 件工作 · {childCount} 个子任务</p>}
       {(filtering || !rows.length) && (
         <div className={matches.length ? 'filter-result' : 'welcome panel'}>
           {rows.length ? (
-            <p role="status">{matches.length ? `找到 ${matches.length} 件，共 ${rows.length} 件` : '没有匹配的工作'}</p>
+            !matches.length && <p role="status">没有匹配的工作</p>
           ) : (
             <>
               {archived ? <Archive /> : <Layers />}
@@ -309,33 +407,15 @@ function Library({
         </div>
       )}
       {visiblePhases.map((phase) => {
-        const group = matches.filter((r) => r.phase === phase)
+        const group = roots.filter((r) => groupPhase(r) === phase)
         return (
           group.length > 0 && (
             <section key={phase} className="bucket" data-phase={phase}>
               <h2>
-                {phase} <small>{group.length}</small>
+                {phase} {group.every(row => hits.has(row.task.id)) && <small>{group.length}</small>}
               </h2>
               <div className="panel">
-                {group.map(({ task, description }) => (
-                  <div className="work-row" key={task.id}>
-                    <a
-                      href={task.projectId === null ? taskLink(task) : shelfLink('work', task.projectId) + '/' + task.id}
-                    >
-                      <span className="flex">
-                        <strong>{task.goal}</strong>
-                        <span className="cut" title={description}>
-                          {task.ownerAgentId && phase !== '待推进' && `${task.owner} 负责 · `}{description}
-                        </span>
-                      </span>
-                      <small>
-                        {task.priority === '高' && <span className="task-priority">优先</span>} #{task.id}
-                      </small>
-                      <ChevronRight />
-                    </a>
-                    {phase === '需跟进' && <CancelTask task={task} refresh={refresh} />}
-                  </div>
-                ))}
+                {group.map(row => renderRow(row))}
               </div>
             </section>
           )

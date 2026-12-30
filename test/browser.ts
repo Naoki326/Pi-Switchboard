@@ -835,7 +835,7 @@ test('会话搜索按内容定位，长消息独立滚动，手机追问时底�
   assert.equal(calls(app.dir).length,2)
 })
 
-test('我的一天：同一工作有两个待决问题和一份成果，分别处理，角标只计一件', async t=>{
+test('我的一天：同一工作有两个待决问题和一份成果，分别处理，角标按请求计数', async t=>{
   const app=await launch()
   t.after(app.close)
   const config=await prepare(app,app.project,'lead')
@@ -853,7 +853,7 @@ test('我的一天：同一工作有两个待决问题和一份成果，分别�
   await page.goto(app.url)
   const questions=page.locator('.today-decision')
   await questions.nth(1).waitFor()
-  assert.equal(await page.locator('nav b').innerText(),'1')
+  assert.equal(await page.locator('nav b').innerText(),'3')
   assert.equal(await questions.first().locator('a').getAttribute('href'),'#desk/1/'+ids[1])
   await questions.first().getByLabel('答复内容').fill('还要核对网络行为')
   await questions.last().getByLabel('答复内容').fill('先查看源码')
@@ -861,7 +861,7 @@ test('我的一天：同一工作有两个待决问题和一份成果，分别�
   await questions.last().getByText('按答复继续').waitFor()
   assert.equal(await questions.first().getByLabel('答复内容').inputValue(),'先查看源码')
   assert.equal(calls(app.dir).length,3)
-  assert.equal(await page.locator('nav b').innerText(),'1')
+  assert.equal(await page.locator('nav b').innerText(),'2')
   await page.locator('.today-review').click()
   await page.waitForURL('**/#desk/1/'+ids[2])
   assert.equal(await page.getByLabel('切换执行记录').inputValue(),ids[2])

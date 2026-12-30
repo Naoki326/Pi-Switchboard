@@ -16,7 +16,7 @@ import { Avatar } from './avatar.tsx'
 import type { Envelope } from './guild.ts'
 import { GuildHall } from './guild-hall.tsx'
 import { PixelHall } from './pixel-hall.tsx'
-import { ChooseWork, ProjectShelf, type Shelf, type Filter, shelfLink } from './projects.tsx'
+import { ChooseWork, ProjectShelf, type Shelf, shelfLink } from './projects.tsx'
 import { prioritized, runLabel, taskLink, time } from './work.ts'
 
 type Props = { desk: Desk; edit: (editor: Editor) => void }
@@ -39,7 +39,6 @@ function App() {
   const [[view, key, sub, detail], navigate] = useState(readRoute)
   const [editor, edit] = useState<Editor>()
   const [error, fail] = useState('')
-  const [filters, filter] = useState<Record<string, Filter>>({})
   const mail = useMail()
   const [chat, select] = useState<Chat>(() => (view === 'mail' ? chatLink(readRoute()) : { kind: 'people' }))
   const [narrow, resize] = useState(compact.matches)
@@ -207,7 +206,7 @@ function App() {
               >
                 <Icon />
                 {name}
-                {path === 'home' && count > 0 && <b title={count + ' 件工作需要关注'}>{count}</b>}
+                {path === 'home' && count > 0 && <b title={count + ' 项请求需要关注'}>{count}</b>}
               </a>
             ))}
             <button ref={toggle} aria-expanded={shown} onClick={() => (shown ? hideChat() : openChat(chat))}>
@@ -254,8 +253,6 @@ function App() {
               mode={mode}
               tasks={projectTasks}
               refresh={refresh}
-              search={filters[filterKey] ?? { query: '', phase: '' }}
-              filter={(v) => filter((prev) => ({ ...prev, [filterKey]: v }))}
               openChat={openChat}
             />
           ) : current ? (

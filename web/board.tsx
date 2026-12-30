@@ -28,6 +28,7 @@ import { ReviewOpinion } from './ReviewOpinion.tsx'
 import { Report } from './Artifact.tsx'
 import type { Chat } from './mail.tsx'
 import { Responsibility } from './responsibility.tsx'
+import { TaskFamily } from './TaskFamily.tsx'
 import { Avatar } from './avatar.tsx'
 import {
   activeRuns,
@@ -92,6 +93,7 @@ export function Board({
   const [error, fail] = useState('')
   const [busy, setBusy] = useState(false)
   const project = desk.projects.find((p) => p.id === task.projectId)
+  const parent = desk.tasks.find(t => t.id === task.parentTaskId && t.projectId === task.projectId)
   const { phase, description } = summarize(task)
   const [last] = task.runs
   // Polling may insert a later run while the reader is open on the unversioned route.
@@ -198,7 +200,7 @@ export function Board({
     </small>}
   </span>
   const reviewFirst = delivery && canAct && run.cycle === task.cycle
-  const prompts = questions.toSorted((a, b) => Number(!!a.answer) - Number(!!b.answer))
+  const prompts = questions.toSorted((a, b) => Number(b.runId === runId) - Number(a.runId === runId) || Number(!!a.answer) - Number(!!b.answer))
     .map(q => <Question key={q.id} {...props} entry={q} live={!!live} answerFirst />)
   return (
     <article className="workspace">
@@ -215,7 +217,9 @@ export function Board({
                 ? '项目工作'
                 : '独立工作'}
         </a>
-        {next && (
+        {parent ? <a className="end back-parent" href={taskLink(parent)}>
+          父任务 #{parent.id} · {parent.goal}
+        </a> : next && (
           <a className="end" href={taskLink(next.task)}>
             下一件 · {next.phase}
             <span className="cut">{next.task.goal}</span>
@@ -400,6 +404,7 @@ export function Board({
           {reviewFirst && prompts}
           {delivery && responsibility}
           {delivery && correspondence}
+          {!task.parentTaskId && <TaskFamily {...props} />}
         </section>
         <section className="blackboard" aria-label="任务黑板" ref={blackboard}>
           <div className="line">
