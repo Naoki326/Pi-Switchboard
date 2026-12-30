@@ -588,6 +588,16 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
           [name, fs.existsSync(name) ? fs.readFileSync(name, name === 'asset' ? 'hex' : 'utf8') : null]))))"` })
   }
 
+  if (history.includes('工作目标：历史交付回环')) {
+    if (prompt.includes('接续执行')) return stop('只读核对已完成')
+    if (result) return stop(text(result.content))
+    const command = prompt.includes('补充要求：新版') ? 'printf latest > version.txt && touch later.txt'
+      : prompt.includes('补充要求：摘录') ? 'cat version.txt && cp version.txt excerpt.txt'
+      : prompt.includes('补充要求：只读') ? 'cat version.txt'
+      : 'rm README.md && printf chosen > version.txt'
+    return invoke('bash', { command })
+  }
+
   if (history.includes('工作目标：接续版本回环')) {
     if (!result) return invoke('bash', { command: `cat src/start.ts && node -e "console.log(require('fs').readFileSync('pixel.png').toString('base64'))" && ls -1` })
     if (lastTool !== 'bash') {
@@ -605,6 +615,60 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (owner) return invoke('dispatch_team', { developerId: member.id,
       requests: [{ agentId: member.id, question: '写入新文件' }], nextStep: '检查并询问' })
     return stop('只检查，不修改')
+  }
+
+  if (history.includes('工作目标：并行副本回环')) {
+    const path = 'parallel.txt'
+    const part = prompt.match(/本轮分工：(A|B|base)/)?.[1]
+    if (owner && !prompt.includes('按计划继续：')) {
+      if (!result) return invoke('write', { path, content: 'base' })
+      if (lastTool === 'write') return invoke('dispatch_team', {
+        requests: ['A', 'B', 'base'].map(question => ({ agentId: consultants(messages)[0].id, question })),
+        nextStep: '核对原文件',
+      })
+    } else if (!result) {
+      return invoke('bash', { command: `test "$(cat parallel.txt)" = base && ${part && part !== 'base' ? `printf ${part} > parallel.txt && ` : ''}cat parallel.txt` })
+    }
+    return stop(text(result?.content))
+  }
+
+  if (history.includes('工作目标：首页标题回环')) {
+    const path = 'web/today.tsx'
+    const edit = (oldText: string, newText: string) => invoke('edit', { path, edits: [{ oldText, newText }] })
+    const original = '<h1>我的一天</h1>'
+    const title = '<h1>今日工作安排</h1>'
+    if (prompt.includes('本轮分工：')) {
+      const develop = prompt.includes('本轮分工：修改标题')
+      const review = prompt.includes('本轮分工：复核标题')
+      if (!result) return edit(review ? title : original, develop ? title : review ? '复核实验' : '并行实验')
+      if (lastTool === 'edit') {
+        const check = develop ? `rm draft.txt && grep '${title}' ${path}`
+          : `test ${review ? '!' : ''} -f draft.txt && touch probe.txt && grep 实验 ${path}`
+        return invoke('bash', { command: `stat -f -c %T . && ${check}` })
+      }
+      return stop(text(result.content))
+    }
+    const more = prompt.includes('补充要求：沿用首版')
+    if (prompt.includes('补充要求：另做候选')) {
+      if (!result) return invoke('write', { path: 'later.txt', content: '仅新版' })
+      return stop('已标记另一个候选。')
+    }
+    if (more || prompt.includes('按计划继续：交回截图')) {
+      if (more && !result) return edit('目前没有待处理的工作', '今日暂无待办，可以交代新工作')
+      const label = more ? '今日暂无待办，可以交代新工作' : '目前没有待处理的工作'
+      if (lastTool !== 'bash') return invoke('bash', { command: `npm run build && node test/overlay-preview.ts ${label}` })
+      return stop(`首页标题：今日工作安排。空状态：${label}。\n\n![今日工作安排](evidence/today.png)`)
+    }
+    const [developer, reviewer] = consultants(messages)
+    if (lastTool === 'dispatch_team') return stop(text(result?.content))
+    if (prompt.includes('按计划继续：复核')) return invoke('dispatch_team', {
+      requests: [{ agentId: reviewer.id, question: '复核标题，临时修改' }], nextStep: '交回截图',
+    })
+    if (!result) return invoke('write', { path: 'draft.txt', content: '修改后移除' })
+    return invoke('dispatch_team', { developerId: developer.id, requests: [
+      { agentId: developer.id, question: '修改标题，移除草稿' },
+      { agentId: reviewer.id, question: '并行验证原标题' },
+    ], nextStep: '复核' })
   }
 
   if (history.includes('工作目标：开发工具回环')) {

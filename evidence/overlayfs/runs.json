@@ -1,0 +1,106 @@
+{
+  "beforeRestart": "http://127.0.0.1:63293",
+  "afterRestart": "http://127.0.0.1:50759",
+  "previews": [
+    "overlayfs lo 161.0.8219.4 今日工作安排 目前没有待处理的工作",
+    "overlayfs lo 161.0.8219.4 今日工作安排 今日暂无待办，可以交代新工作"
+  ],
+  "records": [
+    {
+      "id": "83b49ef6-cd1a-4857-864e-1110333d9480",
+      "executor": "北辰",
+      "startedAt": "2026-12-30T14:57:18.713Z",
+      "endedAt": "2026-12-30T14:57:34.906Z",
+      "revision": "4dbd8b09ab64f0b57d5b14cab8d13b08dbe50b39",
+      "parentRunId": null,
+      "sourceRunId": null,
+      "assignment": null
+    },
+    {
+      "id": "df82addf-7e93-4bc2-a60b-a37ca6dab09b",
+      "executor": "小林",
+      "startedAt": "2026-12-30T14:57:34.909Z",
+      "endedAt": "2026-12-30T14:57:38.153Z",
+      "revision": "4dbd8b09ab64f0b57d5b14cab8d13b08dbe50b39",
+      "parentRunId": "83b49ef6-cd1a-4857-864e-1110333d9480",
+      "sourceRunId": null,
+      "assignment": "并行验证原标题",
+      "result": "overlayfs\n        并行实验"
+    },
+    {
+      "id": "bd33ee75-da7d-45e1-b0e1-6e3e2223db65",
+      "executor": "青禾",
+      "startedAt": "2026-12-30T14:57:34.909Z",
+      "endedAt": "2026-12-30T14:57:43.475Z",
+      "revision": "4ef87d24f376c2abc37a4003e78a4a74bea6aaa9",
+      "parentRunId": "83b49ef6-cd1a-4857-864e-1110333d9480",
+      "sourceRunId": null,
+      "assignment": "修改标题，移除草稿",
+      "result": "overlayfs\n        <h1>今日工作安排</h1>"
+    },
+    {
+      "id": "5592cd0f-e4ee-4ccf-b6a0-a837995d1da5",
+      "executor": "北辰",
+      "startedAt": "2026-12-30T14:57:43.484Z",
+      "endedAt": "2026-12-30T14:57:48.763Z",
+      "revision": "4ef87d24f376c2abc37a4003e78a4a74bea6aaa9",
+      "parentRunId": null,
+      "sourceRunId": null,
+      "assignment": null
+    },
+    {
+      "id": "c55d9933-bf38-4eec-ad75-a97030634cc5",
+      "executor": "小林",
+      "startedAt": "2026-12-30T14:57:48.764Z",
+      "endedAt": "2026-12-30T14:57:51.708Z",
+      "revision": "4ef87d24f376c2abc37a4003e78a4a74bea6aaa9",
+      "parentRunId": "5592cd0f-e4ee-4ccf-b6a0-a837995d1da5",
+      "sourceRunId": null,
+      "assignment": "复核标题，临时修改",
+      "result": "overlayfs\n        复核实验"
+    },
+    {
+      "id": "28a283cd-c842-4712-b9e8-d5250d0aa31a",
+      "executor": "北辰",
+      "startedAt": "2026-12-30T14:57:51.715Z",
+      "endedAt": "2026-12-30T14:58:00.848Z",
+      "revision": "b6983b6746fe68a948efee2f117e698efd859e73",
+      "parentRunId": null,
+      "sourceRunId": null,
+      "assignment": null,
+      "commit": "f4fa44ea022eca486e9e78a27dfa86baa8a60dd8",
+      "parentTree": "4ef87d24f376c2abc37a4003e78a4a74bea6aaa9",
+      "diff": " evidence/today.png | Bin 0 -> 102762 bytes\n web/today.tsx      |   2 +-\n 2 files changed, 1 insertion(+), 1 deletion(-)",
+      "pngBlob": "a780ed89aef048c0a4580e95766ab5a412c0d9c5"
+    },
+    {
+      "id": "c27fa870-95bd-4f2e-b816-0a714f837dd4",
+      "executor": "北辰",
+      "startedAt": "2026-12-30T14:58:02.158Z",
+      "endedAt": "2026-12-30T14:58:08.468Z",
+      "revision": "0d6e324892f97ea153c230ff22c4f5e241870ffc",
+      "parentRunId": null,
+      "sourceRunId": "28a283cd-c842-4712-b9e8-d5250d0aa31a",
+      "assignment": null,
+      "commit": "578483f3148f95f8c851d1c9ee8ca21074a91060",
+      "parentTree": "b6983b6746fe68a948efee2f117e698efd859e73",
+      "diff": " evidence/today.png | Bin 0 -> 102762 bytes\n later.txt          |   1 +\n web/today.tsx      |   2 +-\n 3 files changed, 2 insertions(+), 1 deletion(-)",
+      "pngBlob": "a780ed89aef048c0a4580e95766ab5a412c0d9c5"
+    },
+    {
+      "id": "3e5877ca-7321-48cf-b098-7bf36c1d823b",
+      "executor": "北辰",
+      "startedAt": "2026-12-30T14:58:11.155Z",
+      "endedAt": "2026-12-30T14:58:21.510Z",
+      "revision": "51dbbfdb2602a69b793ad4d5fff4201ea5f5caf6",
+      "parentRunId": null,
+      "sourceRunId": "28a283cd-c842-4712-b9e8-d5250d0aa31a",
+      "assignment": null,
+      "commit": "306a1a9b5beadc49b38c38ea99a1dc8c77dc9e2a",
+      "parentTree": "b6983b6746fe68a948efee2f117e698efd859e73",
+      "diff": " evidence/today.png | Bin 0 -> 103688 bytes\n web/today.tsx      |   4 ++--\n 2 files changed, 2 insertions(+), 2 deletions(-)",
+      "pngBlob": "0b951abcd1677c44753f133a6373db8fa5adc9ec"
+    }
+  ],
+  "acceptedRunId": "3e5877ca-7321-48cf-b098-7bf36c1d823b"
+}

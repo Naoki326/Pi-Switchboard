@@ -38,7 +38,7 @@ test('创建者直接退出：只回收它的副本，不跟随副本中的链�
   const exit = once(owner, 'exit')
   const [path] = await Promise.race([once(owner.stdout, 'data'), exit.then(() => { throw Error('创建者未就绪') })])
   const temp = path.toString()
-  assert.match(temp, /^\/tmp\/switchboard\.[a-f0-9-]{36}$/)
+  assert.match(temp, /^\/var\/tmp\/switchboard\.[a-f0-9-]{36}$/)
   await run('/usr/bin/ln', '-s', active.temp, temp + '/work/link')
   assert.ok(await exists(temp + '/work/link/work/keep'))
   owner.stdin.end()

@@ -8,6 +8,15 @@ import { launch, prepare } from './fixture.ts'
 export const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=', 'base64')
 export const white = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4/x8AAwAB//wl3FEAAAAASUVORK5CYII=', 'base64')
 
+export function privateHistory(dir: string, root: string) {
+  const repo = '--git-dir=' + join(dir, 'development', root)
+  const read = (...args: string[]) => execFileSync('git', [repo, ...args])
+  return {
+    history: (...args: string[]) => read(...args).toString().trimEnd(),
+    blob: (revision: string, path: string) => read('show', `${revision}:${path}`),
+  }
+}
+
 // Synthetic deliveries in the same storage format as development.ts. No host sandbox required.
 export async function historyFixture(app: Awaited<ReturnType<typeof launch>>, options: {
   firstFailed?: boolean
