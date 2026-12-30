@@ -198,6 +198,7 @@ export interface RunSummary {
   provider: string | null
   model: string | null
   cwd: string | null
+  sourceProjectId?: number | null
   lastActivity: string | null
   id: string
   taskId: number

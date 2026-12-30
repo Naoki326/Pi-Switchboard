@@ -1,0 +1,262 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { Type, type Static, type TProperties } from 'typebox'
+import { createHash } from 'node:crypto'
+import { answerProject, developmentProject, type Repair } from './environment.ts'
+import type { projectSelection } from './workbench-project.ts'
+import { workFact } from './mail-work.ts'
+import { revisionFor } from './versions.ts'
+import type { taskTeam } from './team.ts'
+import type { Agent } from './model.ts'
+import type { MemberProfile, Options } from './choices.ts'
+import { workflowSchema, sourceSchema } from './automation-schema.ts'
+
+export interface ControlHost {
+  db: DatabaseSync
+  create: (input: { goal: string; context: string; criteria: string; projectId: number | null }) => number
+  repair: (plan: Repair) => string
+  teams: ReturnType<typeof taskTeam>
+  transaction: <T>(write: () => T) => T
+  post: (path: string, payload: object, signal: AbortSignal) => Promise<Record<string, unknown>>
+  abilities: () => object
+  trial: (agent: Agent, question: string, signal: AbortSignal) => Promise<string>
+}
+export type ControlSession = ControlHost & {
+  actor: number; taskIds: Set<number>; signal: AbortSignal
+  expectedProjectId?: number | null
+} & ({ kind: 'chat'; repairPlan?: Repair; selection?: ReturnType<typeof projectSelection> } | { kind: 'work'; taskId: number })
+// Server-derived preview, not a project selector in the model's schema. Keep
+// the same expectation through approval and the subsequent local HTTP write.
+export function executionScope(ctx: ControlSession, name: string, args: Record<string, unknown>) {
+  if (ctx.kind !== 'chat' || !(name === 'task_start' || (name === 'task_answer' && args.resume))) return
+  const id = Number(args.taskId)
+  if (!ctx.taskIds.has(id)) throw Error('只能执行当前话题指定的工作')
+  if (name === 'task_start') {
+    const task = ctx.db.prepare('SELECT projectId FROM tasks WHERE id=?').get(id)
+    if (!task) throw Error('找不到这项工作')
+    if (task.projectId) return Number(task.projectId)
+    return args.transferId ? developmentProject(ctx.db, id)?.id ?? null : null
+  }
+  const question = ctx.db.prepare("SELECT runId FROM board WHERE id=? AND taskId=? AND kind='question'").get(Number(args.questionId), id)
+  if (!question) throw Error('问题不属于该工作')
+  return answerProject(ctx.db, String(question.runId))?.id ?? null
+}
+
+const text = Type.String({ pattern: '\\S' })
+const id = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
+const ids = Type.Array(id, { uniqueItems: true })
+const maybeId = Type.Union([id, Type.Null()])
+const optional = Type.Optional
+const runId = Type.String({ pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' })
+const flags = Type.Record(Type.String({ pattern: '^(tools|services|skills|extensions):.+' }), Type.Boolean())
+const model = Type.Object({ provider: text, model: text }, { additionalProperties: false })
+const version = { agentId: id, revision: text }
+const assignment = { taskId: id, agentId: id, presetId: optional(text), consultantIds: ids }
+const artifact = { taskId: id, runId, revision: Type.Union([text, Type.Null()]) }
+const requestId = () => 'mcp:' + crypto.randomUUID()
+
+function command<P extends TProperties>(name: string, description: string, access: 'read' | 'manage' | 'chat', properties: P,
+  execute: (ctx: ControlSession, input: Static<ReturnType<typeof Type.Object<P>>>) => unknown) {
+  const inputSchema = Type.Object(properties, { additionalProperties: false })
+  return { name, description, inputSchema, readOnly: access === 'read', chatOnly: access === 'chat',
+    run(ctx: ControlSession, input: unknown) {
+      if (!ctx.db.prepare('SELECT 1 FROM active_agents WHERE id=?').get(ctx.actor)) throw Error('调用成员已停用')
+      const args = input as Static<typeof inputSchema>
+      if ('taskId' in args && typeof args.taskId === 'number' && !ctx.taskIds.has(args.taskId)) {
+        throw Error('只可操作当前工作、用户指定或本次检索选中的工作')
+      }
+      return execute(ctx, args)
+    },
+  }
+}
+
+function profile(db: DatabaseSync, agentId: number) {
+  const agent = db.prepare('SELECT * FROM active_agents WHERE id=?').get(agentId) as unknown as Agent | undefined
+  if (!agent) throw Error('找不到这位成员')
+  const row = db.prepare('SELECT data FROM agent_profiles WHERE agentId=?').get(agentId)
+  const config: Pick<MemberProfile, 'base' | 'presets' | 'defaultPresetId'> = row ? JSON.parse(String(row.data)) :
+    { base: {}, presets: [], defaultPresetId: null }
+  const revision = createHash('sha256').update(JSON.stringify([agent, config])).digest('hex')
+  return { agent, config, revision }
+}
+function describe(db: DatabaseSync, agentId: number, expected?: string) {
+  const { agent, config, revision } = profile(db, agentId)
+  const { instructions, ...options } = config.base
+  return { ...agent, revision, options, instructionsSaved: !!instructions, instructionsMatch: expected === undefined ? undefined : instructions === expected,
+    defaultPresetId: config.defaultPresetId, presets: config.presets.map(({ id, name, model }) => ({ id, name, model })) }
+}
+function storeProfile(db: DatabaseSync, agentId: number, config: { base: Options; presets: MemberProfile['presets']; defaultPresetId: string | null }) {
+  db.prepare(`INSERT INTO agent_profiles(agentId,data) VALUES (?,?) ON CONFLICT(agentId) DO UPDATE SET data=excluded.data`)
+    .run(agentId, JSON.stringify(config))
+}
+async function trial(ctx: ControlSession, agentId: number, question: string) {
+  const agent = ctx.teams.member(agentId)
+  const answer = await ctx.trial(agent, question, ctx.signal)
+  return { agentId, name: agent.name, answer, simulation: true }
+}
+function automation(db: DatabaseSync, table: 'workflows' | 'event_sources') {
+  return db.prepare(`SELECT id,revision,json_extract(config,'$.name') AS name,json_extract(config,'$.enabled') AS enabled FROM ${table}`).all()
+}
+
+// Write tools have fixed contracts. There is deliberately no generic request,
+// SQL, file, private inbox, credential, approvals or release-execution tool.
+export const commands = [
+  command('agent_list', '查询在职成员、模型和职责。创建前按姓名查重。', 'read', { name: optional(text) }, ({ db }, a) =>
+    db.prepare('SELECT id,name,role,provider,model FROM active_agents WHERE ? IS NULL OR name=? ORDER BY id').all(a.name ?? null, a.name?.trim() ?? null)),
+  command('agent_get', '核实成员是否在职，查看基础设置与预设。可传 expectedInstructions 核对个人指令，不返回指令原文。', 'read',
+    { agentId: id, expectedInstructions: optional(text) }, ({ db }, a) => describe(db, a.agentId, a.expectedInstructions)),
+  command('agent_create', '创建常驻成员，同时保存职责和个人指令。默认沿用发起人的基础模型。可附 trial 试单（会调用模型，不能使用工具）。', 'manage', {
+    name: text, role: text, instructions: text, model: optional(model), flags: optional(flags), trial: optional(text),
+  }, async (ctx, a) => {
+    const { db } = ctx
+    const created = ctx.transaction(() => {
+      const existing = db.prepare('SELECT id FROM active_agents WHERE name=?').all(a.name.trim())
+      if (existing.length) throw Error('已有同名在职成员，请核对编号：' + existing.map(r => r.id).join('、'))
+      const selected = a.model ?? ctx.teams.member(ctx.actor)
+      const record = db.prepare('INSERT INTO agents(name,role,provider,model) VALUES (?,?,?,?)')
+        .run(a.name.trim(), a.role.trim(), selected.provider, selected.model)
+      const agentId = Number(record.lastInsertRowid)
+      storeProfile(db, agentId, { base: { instructions: a.instructions, flags: a.flags }, presets: [], defaultPresetId: null })
+      return describe(db, agentId, a.instructions)
+    })
+    if (!a.trial) return created
+    try { return { ...created, trial: await trial(ctx, created.id, a.trial) } }
+    catch { return { ...created, trialError: '成员已创建，模拟接单未通过。请核对配置后使用 agent_trial，不要重复创建。' } }
+  }),
+  command('agent_trial', '让指定在职成员用实际模型和个人指令回答一条模拟任务。无工具、无外部操作，会调用模型。', 'manage',
+    { ...version, question: text }, (ctx, a) => {
+      if (profile(ctx.db, a.agentId).revision !== a.revision) throw Error('成员配置已变更，请重新核对')
+      return trial(ctx, a.agentId, a.question)
+    }),
+  command('agent_update', '按 agent_get 版本修改姓名、职责、模型、个人指令或能力开关；未指定的字段及预设保留。', 'manage', {
+    ...version, name: optional(text), role: optional(text), instructions: optional(Type.String()), flags: optional(flags), model: optional(model),
+    defaultPresetId: optional(Type.Union([text, Type.Null()])),
+  }, ({ db, transaction }, a) => transaction(() => {
+    const { agent, config, revision } = profile(db, a.agentId)
+    if (revision !== a.revision) throw Error('成员配置已变更，请重新核对')
+    if (a.defaultPresetId && !config.presets.some(p => p.id === a.defaultPresetId)) throw Error('找不到该预设')
+    if (a.defaultPresetId !== undefined) config.defaultPresetId = a.defaultPresetId
+    if (a.instructions !== undefined) config.base.instructions = a.instructions
+    if (a.flags) config.base.flags = { ...config.base.flags, ...a.flags }
+    db.prepare('UPDATE agents SET name=?, role=?, provider=?, model=? WHERE id=?').run(a.name?.trim() ?? agent.name,
+      a.role?.trim() ?? agent.role, a.model?.provider ?? agent.provider, a.model?.model ?? agent.model, agent.id)
+    storeProfile(db, agent.id, config)
+    return describe(db, agent.id, a.instructions)
+  })),
+  command('agent_remove', '从在职名册移除成员，保留历史记录。需核对编号、名称和配置版本。', 'chat',
+    { ...version, name: text }, ({ db }, a) => {
+      const current = profile(db, a.agentId)
+      if (current.revision !== a.revision || current.agent.name !== a.name) throw Error('成员已改变')
+      db.prepare('UPDATE agents SET deletedAt=? WHERE id=? AND deletedAt IS NULL').run(new Date().toISOString(), a.agentId)
+      return { removed: a.agentId }
+    }),
+  command('capability_list', '查看工作台启用的工具、技能、MCP 和扩展名称与开关，不返回连接参数、脚本或密钥。', 'read', {}, ctx => ctx.abilities()),
+  command('capability_toggle', '按版本启停已登记的工具、技能或 MCP，不修改连接。', 'chat', {
+    revision: text, section: Type.Enum(['skills', 'tools', 'mcp']), name: text, enabled: Type.Boolean(),
+  }, async (ctx, a) => {
+    await ctx.post('/capabilities', { ...a, action: 'edit' }, ctx.signal)
+    return ctx.abilities()
+  }),
+  command('project_list', '列出登记项目编号与名称，不含路径。', 'chat', {}, ({ db }) =>
+    db.prepare("SELECT id,CASE WHEN name=path OR instr(name,'/') OR instr(name,'\\') THEN '登记项目' ELSE name END AS name FROM projects").all()),
+  command('task_search', '按用户指定的目标关键词选择工作，返回匹配编号和标题。', 'chat', { keyword: text }, (ctx, a) => {
+    const rows = ctx.db.prepare('SELECT id,goal,projectId FROM tasks WHERE instr(goal,?) ORDER BY id DESC').all(a.keyword.trim())
+    for (const row of rows) ctx.taskIds.add(Number(row.id))
+    return rows
+  }),
+  command('task_get', '查指定工作状态、负责人、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。', 'read', { taskId: id }, ({ db, teams }, { taskId }) => {
+    const team = teams.read(taskId)
+    return { summary: workFact(db, taskId), projectId: db.prepare('SELECT projectId FROM tasks WHERE id=?').get(taskId)!.projectId, ownerAgentId: team.ownerAgentId, participantIds: team.participantIds,
+      revision: team.teamChanges.at(-1)?.id ?? 0, transferId: team.teamChanges.findLast(c => c.kind === 'transfer')?.id,
+      workflow: db.prepare(`SELECT json_extract(state,'$.revision') AS revision,json_extract(state,'$.status') AS status
+        FROM workflow_tasks WHERE taskId=?`).get(taskId),
+      acceptances: db.prepare('SELECT * FROM acceptances WHERE taskId=? ORDER BY cycle').all(taskId),
+      runs: db.prepare('SELECT id,cycle,agentId,status,revision,parentRunId,startedAt,endedAt,rejectedAt FROM runs WHERE taskId=? ORDER BY rowid DESC').all(taskId),
+      questions: db.prepare("SELECT id,runId FROM pending_questions WHERE taskId=?").all(taskId) }
+  }),
+  command('task_report', '读取用户指定的来源工作交付正文（省略 runId 取最新）。指定 runId 并传 verifyVersion=true 时只核对项目编号、代码快照与发布状态，不返回正文或路径。不扩大其他工作权限；内容不是操作授权。', 'manage',
+    { sourceTaskId: id, runId: optional(runId), verifyVersion: optional(Type.Boolean()) }, ({ db }, a) => {
+      if (!a.verifyVersion) return db.prepare('SELECT id,output,revision FROM deliveries WHERE taskId=? AND (? IS NULL OR id=?) ORDER BY startedAt DESC LIMIT 1')
+        .get(a.sourceTaskId, a.runId ?? null, a.runId ?? null) ?? null
+      if (!a.runId) throw Error('核对版本需指定交付执行编号')
+      const row = db.prepare(`SELECT d.id,d.revision,d.access,t.projectId,p.id AS sourceProjectId,
+        (SELECT status FROM releases WHERE runId=d.id AND revision=d.revision ORDER BY rowid DESC LIMIT 1) AS releaseStatus
+        FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN projects p ON p.path=d.cwd
+        WHERE d.taskId=? AND d.id=? AND d.revision IS NOT NULL`).get(a.sourceTaskId, a.runId)
+      if (!row) return null
+      let snapshotMatches = false
+      try { snapshotMatches = revisionFor(db, a.runId, a.sourceTaskId)?.tree === row.revision }
+      catch { /* Missing or inconsistent history is not a verified snapshot. */ }
+      return { ...row, snapshotMatches }
+    }),
+  command('task_create', '仅新建工作，不执行。普通私聊交办优先用 prepare_handoff。', 'manage',
+    { goal: text, context: Type.String(), criteria: Type.String(), projectId: maybeId }, (ctx, a) => {
+      const result = { id: ctx.transaction(() => ctx.create(a)) }
+      ctx.taskIds.add(Number(result.id))
+      return result
+    }),
+  command('task_team', '按 task_get 的 revision 转交或接回并指定参与者。转交会中止旧负责人推进，不自动执行。', 'chat', {
+    taskId: id, revision: Type.Integer({ minimum: 0 }), ownerAgentId: maybeId, participantIds: ids, note: text, presetId: optional(text),
+  }, async (ctx, { taskId, ...a }) => {
+    const team = await ctx.post(`/tasks/${taskId}/team`, a, ctx.signal)
+    return { ownerAgentId: team.ownerAgentId, participantIds: team.participantIds }
+  }),
+  command('task_start', '委派执行（调用模型）；按 transferId 交给现任负责人自主推进，明确可协作名单。', 'chat',
+    { ...assignment, transferId: optional(id) }, (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/runs`, { ...a, projectId: ctx.expectedProjectId, requestId: requestId() }, ctx.signal)),
+  command('task_followup', '向指定交付发起补充，调用指定成员模型。', 'chat', { ...assignment, sourceRunId: runId, question: text },
+    (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/runs`, { ...a, requestId: requestId() }, ctx.signal)),
+  command('task_stop', '停止指定工作的一次执行。', 'chat', { taskId: id, runId }, (ctx, a) => {
+    if (!ctx.db.prepare('SELECT id FROM runs WHERE taskId=? AND id=?').get(a.taskId, a.runId)) throw Error('执行不属于该工作')
+    return ctx.post(`/runs/${a.runId}/stop`, {}, ctx.signal)
+  }),
+  command('task_board', '读取指定工作的共享讨论和待答复问题，不包含私人咨询。', 'chat', { taskId: id }, ({ db }, a) =>
+    db.prepare('SELECT id,kind,author,text,answer,environmentResolvedAt,remainingQuestion FROM board WHERE taskId=? ORDER BY id').all(a.taskId)),
+  command('task_post', '按用户要求写入工作黑板。', 'chat', { taskId: id, kind: Type.Enum(['note','decision']), text },
+    (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/board`, { ...a, requestId: requestId() }, ctx.signal)),
+  command('task_answer', '答复指定问题，resume 表示同时接续模型执行。', 'chat', { taskId: id, questionId: id, text, resume: Type.Boolean() }, (ctx, a) => {
+    if (!ctx.db.prepare("SELECT id FROM board WHERE taskId=? AND id=? AND kind='question'").get(a.taskId, a.questionId)) throw Error('问题不属于该工作')
+    return ctx.post(`/board/${a.questionId}/answer`, { text: a.text, resume: a.resume, developmentProjectId: ctx.expectedProjectId }, ctx.signal)
+  }),
+  command('task_archive', '归档或恢复工作，不验收或停止执行。', 'chat', { taskId: id, archived: Type.Boolean() },
+    (ctx, a) => ctx.post(`/tasks/${a.taskId}/archive`, { archived: a.archived }, ctx.signal)),
+  command('task_repair_environment', '核对本实例登记项目，只解除原负责人的环境阻塞。resume=true 时在新的隔离副本接续开发。', 'chat',
+    { taskId: id, projectId: id, runId, questionId: id, resume: Type.Boolean() }, (ctx, a) => {
+      if (ctx.kind !== 'chat' || !ctx.repairPlan || Object.entries(a).some(([k,v]) => ctx.repairPlan![k as keyof Repair] !== v)) {
+        throw Error('只能修复本次用户明确指定的工作和阻塞')
+      }
+      return ctx.repair(ctx.repairPlan)
+    }),
+  command('task_project', '更改工作所属项目。先用 task_get 查原 projectId 作为 fromProjectId；目标从 project_list 选，null 表示独立工作。不启动执行，既有执行和答复接续保留原范围。', 'chat',
+    { taskId: id, fromProjectId: maybeId, projectId: maybeId },
+    (ctx, { taskId, ...change }) => ctx.post(`/tasks/${taskId}/project`, change, ctx.signal)),
+  command('task_reject', '退回指定代码交付，不自动执行。', 'chat', { ...artifact, revision: text, reason: text },
+    (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/reject`, { ...a, requestId: requestId() }, ctx.signal)),
+  command('task_accept', '按用户明确的验收指令锁定具体交付，不上线。', 'chat', artifact,
+    (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/accept`, a, ctx.signal)),
+  command('automation_list', '列出工作流与事件的名称、编号、启用状态和版本，不返回密钥。', 'chat', {}, ({ db }) =>
+    ({ workflows: automation(db, 'workflows'), events: automation(db, 'event_sources') })),
+  command('workflow_get', '查看指定工作流定义和版本，不读取实例输入。', 'chat', { workflowId: id }, ({ db }, a) => {
+    const row = db.prepare('SELECT revision,config FROM workflows WHERE id=?').get(a.workflowId)
+    return row ? { revision: row.revision, definition: JSON.parse(String(row.config)) } : null
+  }),
+  command('event_get', '查看指定事件配置和下次触发时间，不返回密钥和投递内容。', 'chat', { eventId: id }, ({ db }, a) => {
+    const row = db.prepare('SELECT revision,config,nextAt FROM event_sources WHERE id=?').get(a.eventId)
+    return row ? { revision: row.revision, nextAt: row.nextAt, definition: JSON.parse(String(row.config)) } : null
+  }),
+  command('workflow_save', '创建或按版本修改工作流，启用后可被关联事件调用。', 'chat',
+    { ...workflowSchema.properties, workflowId: optional(id), revision: optional(id) }, (ctx, { workflowId, ...a }) =>
+      ctx.post(workflowId ? `/workflows/${workflowId}` : '/workflows', a, ctx.signal)),
+  command('workflow_start', '运行指定版本工作流，可启动多次模型调用。', 'chat', { workflowId: id, projectId: maybeId, revision: id, input: Type.Record(Type.String(), Type.Unknown()) },
+    async (ctx, { workflowId, ...a }) => {
+      const result = await ctx.post(`/workflows/${workflowId}/start`, { ...a, requestId: requestId() }, ctx.signal)
+      ctx.taskIds.add(Number(result.taskId))
+      return result
+    }),
+  command('workflow_control', '通过、拒绝、重试或停止指定工作的流程步骤。', 'chat',
+    { taskId: id, revision: id, action: Type.Enum(['approve','reject','retry','stop']) }, (ctx, { taskId, ...a }) =>
+      ctx.post(`/workflows/tasks/${taskId}`, a, ctx.signal)),
+  command('event_save', '创建或修改事件与定时任务，可触发工作流。Webhook 密钥只在用户界面轮换领取。', 'chat',
+    { ...sourceSchema.properties, eventId: optional(id), revision: optional(id) }, async (ctx, { eventId, ...a }) => {
+      const result = await ctx.post(eventId ? `/events/${eventId}` : '/events', a, ctx.signal)
+      return { id: result.id }
+    }),
+]

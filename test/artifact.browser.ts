@@ -4,6 +4,7 @@ import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { chromium, type Locator, type Page } from 'playwright-core'
+import { releaseStore } from '../src/releases.ts'
 import { launch, calls, waitRun } from './fixture.ts'
 import { assignOwner, background, criteria, seed, seedReview, patch, report, revision, codeId } from './artifact-fixture.ts'
 
@@ -747,5 +748,70 @@ test('手机命令记录默认收起，保留较早异常和未结束提示，�
   await summary.tap()
   assert.equal(await rows.count(), 0)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  assert.equal(calls(app.dir).length, 0)
+})
+
+test('已上线交付：摘要缺少显示路径时按执行来源核对；移动工作后不能带入原代码', async t => {
+  const app = await launch(undefined, { preload: new URL('./observe-workspace.ts', import.meta.url) })
+  t.after(app.close)
+  const { request } = app
+  await seed(app)
+  const owner = await assignOwner(app)
+  const project = await request('/projects', { path: app.project })
+  const other = await request('/projects', { path: app.second })
+  await request('/tasks/1/project', { projectId: project.id })
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  // Use real eligibility checks, simulate only the worker's receipt in this temporary DB.
+  const store = releaseStore(db, project.path)
+  store.update(String(store.enqueue(1, codeId, revision.tree, 'local')), 'succeeded', '模拟上线成功')
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(8000)
+  // Only omit the path in the page payload. Keep the database and all POST checks intact.
+  await page.route('**/api/desk', async route => {
+    const json = await request('/desk')
+    for (const task of json.tasks) for (const run of task.runs) delete run.cwd
+    await route.fulfill({ json })
+  })
+  const form = page.getByRole('dialog', { name: '提出意见' })
+  const submit = form.getByRole('button', { name: '确认启动补充' })
+  async function open() {
+    await page.goto(app.url + '/#desk/1/' + codeId)
+    await page.getByText('模拟上线成功', { exact: true }).first().waitFor()
+    await page.locator('.art-entry').getByRole('button', { name: '提出意见' }).click()
+    await form.getByLabel('你的意见').fill('从原版本修改')
+    await form.getByRole('radio', { name: /交给顾衡修改/ }).check()
+  }
+  await open()
+  assert.ok(await submit.isEnabled(), await form.innerText())
+  await page.goto('about:blank')
+  await request('/tasks/1/project', { fromProjectId: project.id, projectId: other.id })
+  await open()
+  assert.match(await form.getByRole('alert').innerText(), /其他项目/)
+  assert.ok(await submit.isDisabled())
+  const task = (await request('/desk')).tasks.find((item: { id: number }) => item.id === 1)
+  assert.equal(task.runs[0].sourceProjectId, project.id)
+  const response = await page.request.post(app.url + '/api/tasks/1/runs', { data: {
+    requestId: 'wrong', question: '跨项目', agentId: owner.id, sourceRunId: codeId,
+    review: { projectId: other.id, ownerChangeId: task.teamChanges.at(-1).id, revision: revision.tree },
+  } })
+  assert.equal(response.status(), 409)
+  assert.match(await response.text(), /原代码树/)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE taskId=1').get()!.n, 3)
+  await page.goto('about:blank')
+  await request('/tasks/1/project', { fromProjectId: other.id, projectId: project.id })
+  await open()
+  const pending = page.waitForResponse('**/api/tasks/1/runs')
+  await submit.click()
+  const started = await pending
+  await page.unrouteAll({ behavior: 'wait' })
+  assert.equal(started.status(), 201)
+  const { id } = await started.json()
+  const run = await waitRun(app, id, r => r.status === 'failed')
+  assert.equal(run.sourceRunId, codeId)
+  assert.equal(run.agentId, owner.id)
+  assert.deepEqual(JSON.parse(readFileSync(join(app.dir, 'observed.jsonl'), 'utf8')), { id, cwd: project.path, prior: revision })
   assert.equal(calls(app.dir).length, 0)
 })

@@ -380,7 +380,9 @@ function listTasks(summary: boolean, only?: number) {
   const fields = summary
     ? 'id, taskId, cycle, choice, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
-  const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
+  // Resolve the recorded directory independently of the task's movable project and release status.
+  const history = db.prepare(`SELECT ${fields}, (SELECT id FROM projects WHERE path=runs.cwd) AS sourceProjectId
+    FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {

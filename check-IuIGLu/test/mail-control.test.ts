@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { calls, launch, prepare, waitRun } from './fixture.ts'
+import type { Mail } from '../src/mail.ts'
+import type { Task } from '../src/model.ts'
+import { localWork, workReference } from '../src/mail-work.ts'
+
+const key = () => crypto.randomUUID()
+async function setup(model = 'scout') {
+  const app = await launch()
+  const { request } = app
+  const { agentId } = await prepare(app, app.project, model)
+  const contact = (await request('/agents', { name: '青禾', role: '复核', provider: 'lab', model: 'scout' })).id
+  for (const goal of ['订单优化','登录改造','订单优化']) await request('/tasks', { goal })
+  await request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [contact] })
+  const ask = async (question: string, prior?: Mail, agent = contact): Promise<Mail> => {
+    const m = await request('/mail', { requestId: key(), agentId: agent, question, replyTo: prior?.id })
+    return request(`/mail/${m.id}/wake`, {})
+  }
+  const task = async (id = 1): Promise<Task> => (await request('/tasks')).find((t: Task) => t.id === id)
+  const card = async (m: Mail, id = 1) => {
+    const path = `/mail/${m.id}/work/${id}`
+    const { stamp } = await request(path)
+    return (command: object, extra?: object) => request(path, { stamp, agentId: m.agentId, command, ...extra })
+  }
+  return { ...app, contact, agentId, task, ask, card }
+}
+
+test('限定原分支、按名消歧、多工作与后置工单限定；答复正文不是工作目标', async t => {
+  const app = await setup(); t.after(app.close)
+  const { ask, card, task, request } = app
+  const search = await ask('请查工作：订单')
+  assert.deepEqual(search.work?.ids, [3,1]); assert.ok(search.work?.candidates)
+  assert.deepEqual(workReference('请解释交办背景', search, () => undefined).ids, [])
+  await assert.rejects(card(search, 2))
+  const only = await ask('登录改造的进度怎么样？', search)
+  assert.deepEqual(only.work?.ids, [2])
+  assert.deepEqual((await ask('归档支付改造', only)).work?.ids, [])
+  assert.deepEqual((await ask('查 #1 和登录改造的状态')).work?.ids, [1,2])
+  const answer = await ask('答复问题 #1：先做“订单优化”，#3 也别动', only)
+  assert.deepEqual(answer.work?.ids, [2]); assert.equal(answer.work?.questionId, 1)
+  assert.deepEqual((await ask('工作编号 ２')).work?.ids, [2])
+  assert.deepEqual((await ask('刚才那项工作进度如何', only)).work?.ids, [2])
+  assert.deepEqual((await ask('把登录改造转交给青禾', search)).work?.ids, [2])
+  const multi = await ask('把 #1 和 #2 都归档')
+  const first = await card(multi), second = await card(multi, 2)
+  await first({ action: 'archive' }); assert.ok((await task()).archivedAt); assert.equal((await task(2)).archivedAt, null)
+  await second({ action: 'archive' })
+  assert.deepEqual((await ask('进度', multi)).work?.ids, [1,2])
+  assert.deepEqual(calls(app.dir), [])
+  for (const q of ['查 #2（GitHub Issue）的进度', '查一下 #2 在 GitHub 上的原始要求是什么','GitHub 上的 #1、#2','工单 #2']) {
+    assert.deepEqual(workReference(q, undefined, () => undefined).ids, [])
+    assert.equal(localWork(q, undefined, () => undefined, () => []), undefined)
+  }
+  await ask('查一下 #2 在 GitHub 上的原始要求是什么')
+  for (let i = 0; !calls(app.dir).length && i < 100; i++) await delay(40)
+  assert.doesNotMatch(calls(app.dir).at(-1)!.input, /登录改造|负责人：/)
+  assert.equal((await request('/tasks')).length, 3)
+})
+
+test('非负责人话题：跨卡并发与同卡重放、答复与继续只启动一次；验收后归档恢复', async t => {
+  const app = await setup(); t.after(app.close)
+  const { ask, task, card, contact, agentId } = app
+  const m = await ask('请启动工作 #1，私下备注不要转发')
+  const run = await card(m), other = await card(await ask('启动 #1', undefined, agentId))
+  const cmd = { action: 'start', agentId, presetId: null, consultantIds: [] }
+  await assert.rejects(run({ ...cmd, agentId: contact }))
+  await assert.rejects(run(cmd, { agentId }))
+  await assert.rejects(run({ ...cmd, repairTransferId: 1 }))
+  await assert.rejects(run({ action: 'release' }))
+  const [a,b] = await Promise.all([run(cmd), run(cmd)])
+  assert.deepEqual(a,b)
+  await assert.rejects(other(cmd), /变化/)
+  await assert.rejects(run({ action: 'archive' }), /已提交/)
+  const first = await waitRun(app, a.runs[0], r => r.status === 'succeeded')
+  assert.equal(first.agentId, agentId); assert.equal((await task()).ownerAgentId, agentId)
+  assert.equal((await task()).runs.length, 1)
+  const q = (await task()).board.find(b => b.kind === 'question')!
+  const answer = await ask(`答复问题 #${q.id}：仅内网`, m)
+  const record = await card(answer)
+  await assert.rejects(record({ action: 'answer', questionId: q.id+1, text: '不应提交', resume: true }))
+  await record({ action: 'answer', questionId: q.id, text: '仅内网', resume: false })
+  assert.equal((await task()).runs.length, 1)
+  const resume = await card(await ask('按答复继续', answer))
+  const [r,s] = await Promise.all([resume({ action: 'resume', questionId: q.id }), resume({ action: 'resume', questionId: q.id })])
+  assert.deepEqual(r,s)
+  const done = await waitRun(app, r.runs[0], row => row.status === 'succeeded')
+  assert.equal(done.replyTo, q.id); assert.equal((await task()).runs.length, 2)
+  assert.doesNotMatch(JSON.stringify([calls(app.dir), (await task()).board]), /私下备注/)
+  const accept = await card(await ask('验收 #1'))
+  await assert.rejects(accept({ action: 'accept', runId: first.id, revision: null }))
+  await accept({ action: 'accept', runId: done.id, revision: null })
+  await (await card(await ask('归档 #1')))({ action: 'archive' })
+  await (await card(await ask('恢复 #1')))({ action: 'restore' })
+  const final = await task(); assert.equal(final.acceptedRunId, done.id); assert.equal(final.archivedAt, null)
+  assert.equal((await run(cmd)).runs[0], first.id)
+  // A mail confirmation must create the same durable receipt as the work page.
+  assert.deepEqual(final.acceptances.map(a => [a.cycle, a.runId, a.actor, a.acceptedAt]), [[0, done.id, '我', final.acceptedAt]])
+  await app.request('/tasks/1/after-accept', { action: 'reopen', acceptanceId: final.acceptances[0].id, requestId: key() })
+  const reopened = await task()
+  assert.equal(reopened.cycle, 1)
+  assert.deepEqual(reopened.acceptances, final.acceptances)
+  const again = await card(await ask('验收 #1'))
+  await assert.rejects(again({ action: 'accept', runId: done.id, revision: null }), /本轮/)
+  assert.deepEqual(await task(), reopened)
+})
+
+test('分工范围在按答复继续时保留；并行委派整笔失败无执行；转交后不能凭旧卡启动', async t => {
+  const app = await setup('lead'); t.after(app.close)
+  const { card, ask, agentId, contact, task } = app
+  const send = await card(await ask('分工 #1'))
+  const item = { agentId, presetId: null, text: '只查订单加载，不检查登录' }
+  const stale = await card(await ask('启动 #1'))
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite')); t.after(() => db.close())
+  await assert.rejects(send({ action: 'delegate', assignments: [item, { ...item, agentId: 999 }] }))
+  db.exec(`CREATE TRIGGER fail_receipt BEFORE UPDATE OF work ON mail BEGIN SELECT RAISE(ABORT,'回执故障'); END`)
+  await assert.rejects(send({ action: 'delegate', assignments: [item] }), /回执故障/)
+  db.exec('DROP TRIGGER fail_receipt')
+  assert.deepEqual((await task()).runs, []); assert.deepEqual(calls(app.dir), [])
+  const result = await send({ action: 'delegate', assignments: [item] })
+  await waitRun(app, result.runs[0], r => r.status === 'succeeded')
+  const q = (await task()).board.find(b => b.kind === 'question')!
+  const resume = await card(await ask('答复 #1'))
+  const r = await resume({ action: 'answer', questionId: q.id, text: '只读', resume: true })
+  await waitRun(app, r.runs[0], r => r.status === 'succeeded')
+  assert.ok(calls(app.dir).at(-1)!.input.includes(item.text))
+  const change = await card(await ask('转交 #1 给青禾'))
+  await change({ action: 'transfer', ownerAgentId: contact, note: '选定的交接' })
+  assert.equal((await task()).ownerAgentId, contact); assert.deepEqual((await task()).participantIds, [])
+  await assert.rejects(stale({ action: 'start', agentId, presetId: null, consultantIds: [] }), /变化/)
+  const direct = await ask('上线 #1 abcdef12，冲突交给你处理', undefined, agentId)
+  assert.equal(direct.status, 'failed'); assert.match(direct.error!, /当前负责人/)
+  assert.equal(db.prepare('SELECT count(*) n FROM releases').get()?.n, 0)
+})
+
+test('实版退回：跨工作、错版、过期版拒绝，重启重试只记一条决定；停止只针对选定执行', async t => {
+  const app = await setup()
+  const { card, ask, task, agentId } = app
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  const runId = key(), revision = 'ab12'.repeat(10)
+  const insert = db.prepare(`INSERT INTO runs(id,taskId,requestId,executor,startedAt,status,agentId,revision) VALUES(?,?,?,'北辰','now',?,?,?)`)
+  insert.run(runId,1,key(),'succeeded',agentId,revision)
+  const letter = await ask('退回 #1')
+  const path = `/mail/${letter.id}/work/1`
+  const { stamp } = await app.request(path)
+  const cmd = { action: 'reject', runId, revision, text: '需要补充手机验证' }
+  const reject = await card(letter)
+  await assert.rejects(reject({ ...cmd, revision: 'wrong' }))
+  await assert.rejects((await card(await ask('退回 #2'),2))(cmd))
+  const stale = await card(await ask('验收 #1'))
+  const [a,b] = await Promise.all([reject(cmd),reject(cmd)]); assert.deepEqual(a,b)
+  await assert.rejects(stale({ action: 'accept', runId, revision }), /变化/)
+  assert.equal((await task()).board.length, 1)
+  const x = key(), y = key()
+  for (const id of [x,y]) {
+    insert.run(id,1,key(),'succeeded',agentId,null)
+    db.prepare("UPDATE runs SET nextStep='等反馈' WHERE id=?").run(id)
+  }
+  const stop = await card(await ask('停止 #1'))
+  await assert.rejects(stop({ action: 'stop', runId }))
+  await stop({ action: 'stop', runId: y })
+  assert.equal((await task()).runs.find(r => r.id === x)?.status, 'succeeded')
+  assert.equal((await task()).runs.find(r => r.id === y)?.status, 'stopped')
+  db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(x)
+  db.close(); await app.close()
+  const next = await launch(app.dir); t.after(next.close)
+  assert.deepEqual(await next.request(path, { agentId: letter.agentId, stamp, command: cmd }), a)
+  assert.equal((await next.request('/tasks')).at(-1).board.length, 1)
+})
+
+test('真实委派、独立复核及停止：停止复核不撤销交付，补充绑定原成果', async t => {
+  const app = await setup(); t.after(app.close)
+  const { request, ask, card, agentId, contact, task } = app
+  const slow = (await request('/agents', { name: '星河', role: '独立验证', provider: 'lab', model: 'review' })).id
+  const start = await card(await ask('分工 #1'))
+  const { runs } = await start({ action: 'delegate', assignments: [agentId,contact].map(id => ({ agentId: id, text: '核对 ' + id, presetId: null })) })
+  await Promise.all(runs.map((id: string) => waitRun(app,id,r => r.status === 'succeeded')))
+  const source = { runId: runs[0], revision: null, text: '独立验证', presetId: null }
+  const review = await card(await ask('复核 #1'))
+  await assert.rejects(review({ action: 'review', ...source, agentId }))
+  const [reviewId] = (await review({ action: 'review', ...source, agentId: slow })).runs
+  const stop = await card(await ask('停止 #1'))
+  await stop({ action: 'stop', runId: reviewId })
+  for (let i = 0; i < 100 && (await task()).reviews[0].status === 'running'; i++) await delay(50)
+  assert.equal((await task()).reviews[0].status,'stopped')
+  const again = await card(await ask('请青禾复核 #1'))
+  await again({ action: 'review', ...source, agentId: contact })
+  for (let i = 0; i < 100 && (await task()).reviews[0].status === 'running'; i++) await delay(50)
+  const reviewed = await task()
+  assert.equal(reviewed.reviews[0].parentRunId, source.runId)
+  assert.equal(reviewed.runs.length, 2)
+  assert.match(reviewed.board.at(-1)!.text, /复核「独立验证」/)
+  const supplement = await card(await ask('要求补充 #1'))
+  const next = await supplement({ action: 'supplement', ...source, agentId: contact })
+  const run = await waitRun(app, next.runs[0], r => r.status === 'succeeded')
+  assert.equal(run.sourceRunId, runs[0]); assert.equal(run.transferId,null); assert.equal(run.autonomous,false)
+})
+
+test('旧授权、迟到卡和过期预设：免费查询不降级为模型；越权操作无副作用', async t => {
+  const app = await setup(); t.after(app.close)
+  const { ask, card, request, task, agentId, contact } = app
+  const queued = await request('/mail', { requestId: key(), agentId: contact, question:'查工作：登录改造', presetId:'missing', localOnly:true })
+  const search = await request(`/mail/${queued.id}/wake`, {})
+  assert.deepEqual(search.work.ids, [2]); assert.equal(search.sessionId, null)
+  for (const question of ['请解释数据库原理', '上线 #1 abcdef12，冲突交给你处理']) {
+    await assert.rejects(request('/mail', { agentId, requestId:key(), question, localOnly:true }))
+  }
+  const first = await ask('启动 #1')
+  const retired = await card(first)
+  const next = await ask('现在呢？',first)
+  const cmd = { action:'start', agentId, presetId:null, consultantIds:[] }
+  await assert.rejects(retired(cmd), /追问/)
+  const current = await card(next)
+  await request(`/agents/${agentId}`, { name:'北辰', role:'职责变更', provider:'lab', model:'lead' })
+  await assert.rejects(current(cmd), /变化/)
+  assert.deepEqual(calls(app.dir), [])
+  const start = await card(await ask('启动 #1'))
+  const r = await start(cmd)
+  await waitRun(app,r.runs[0], r => r.status === 'succeeded')
+  const q = (await task()).board.find(b => b.kind === 'question')!
+  const read = await ask('工作 #1 有哪些待决问题？')
+  assert.ok(read.answer?.includes(q.text))
+  await (await card(read))({ action:'transfer', ownerAgentId:contact, note:'' })
+  const answer = await card(await ask('答复 #1'))
+  await assert.rejects(answer({ action:'answer', questionId:q.id, text:'读源码', resume:true }), /授权/)
+  assert.equal((await task()).board.find(b => b.id === q.id)?.answer, null)
+  await answer({ action:'answer', questionId:q.id, text:'读源码', resume:false })
+  assert.equal((await task()).runs.length,1)
+})

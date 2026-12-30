@@ -1,0 +1,78 @@
+.delivery .mm-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.mm-entry h3 { margin: 0 auto 0 0; }
+.mm-entry button { color: var(--blue); background: var(--tint); border-color: transparent; }
+.mm-entry button, .mindmap button { font-size: 14px; }
+.mm-inline {
+  container-type: inline-size;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+  height: clamp(385px, 60dvh, 570px);
+  border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+  background: var(--surface);
+}
+.mm-inline .mm-tools strong, .mm-inline .mm-zoom small { display: none; }
+.mm-inline .mm-tools, .mm-inline .mm-zoom { justify-content: center; gap: 2px; padding: 6px; flex-wrap: wrap; }
+.mm-inline :is(.mm-tools,.mm-zoom) button { font-size: 13px; padding: 6px; }
+dialog.mindmap[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: calc(100% - 32px);
+  height: calc(100dvh - 32px);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+}
+.mm-tools, .mm-zoom, .mm-tools strong { display: flex; align-items: center; gap: 8px; }
+.mm-tools, .mm-zoom { padding: 11px 16px; }
+.mm-tools { border-bottom: 1px solid var(--line); }
+.mm-tools strong, .mm-zoom small { margin-right: auto; }
+.mm-tools strong svg, .mm-zoom button { color: var(--blue); }
+.mm-zoom { justify-content: center; border-top: 1px solid var(--line); }
+.mm-zoom button { border: 0; box-shadow: none; min-width: 36px; }
+.mm-stage { position: relative; min-width: 0; }
+.mm-canvas {
+  position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab;
+  background: radial-gradient(var(--line) 1px, transparent 1.3px) center / 22px 22px var(--canvas);
+}
+.mm-canvas:active { cursor: grabbing; }
+.mm-plane { position: absolute; transform-origin: 0 0; }
+.mm-plane > svg { position: absolute; overflow: visible; pointer-events: none; fill: none; opacity: .76; }
+.mm-node { position: absolute; transform: translate(-50%, -50%); }
+.mm-node .mm-label {
+  width: 100%; display: block; padding: 9px 17px; min-height: 44px; line-height: 20px; font-weight: 600;
+  color: inherit; border: 1px solid color-mix(in srgb, currentColor 45%, var(--surface)); border-radius: 13px;
+  background: var(--surface); box-shadow: 0 2px 5px #1a2b4710;
+}
+.mm-label span {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  overflow-wrap: anywhere; text-wrap: balance; color: var(--ink);
+}
+.mm-label:has(small) span { -webkit-line-clamp: 1; }
+.mm-label b { color: var(--red); }
+.mm-node small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; }
+.mm-primary .mm-label { background: color-mix(in srgb, currentColor 14%, var(--surface)); font-size: 15px; }
+.mm-root .mm-label { background: light-dark(#22365b, #5449ba); font-size: 17px; line-height: 23px; padding: 14px; border: none; box-shadow: 0 6px 20px #20365a29; }
+.mm-root .mm-label :is(span,small) { color: #fff; }
+.mm-node .mm-label:hover:not(:disabled) { background: var(--soft); }
+.mm-root .mm-label:hover:not(:disabled) { background: light-dark(#284473, #6559d5); }
+.mm-node .mm-label:is([aria-pressed=true],:focus-visible,:hover) { outline: 2px solid currentColor; outline-offset: 3px; }
+.mm-node .mm-toggle { position: absolute; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; min-height: 0; border-radius: 50%; color: inherit; background: var(--surface); border: 2px solid; padding: 0; justify-content: center; }
+.mm-toggle svg.lucide { width: 15px; height: 15px; stroke-width: 3; }
+.mm-info { position: absolute; right: 14px; top: 14px; max-height: calc(100% - 28px); width: min(390px, 45%); overflow: auto; overscroll-behavior: contain; border-radius: 18px; padding: 19px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 12px 46px #1925472b; overflow-wrap: anywhere; }
+.mm-left { left: 14px; right: auto; }
+.mm-info .quiet { float: right; padding: 5px; }
+.mm-info small, .mm-info strong, .mm-info code { display: block; margin: 6px 0; white-space: pre-wrap; }
+.mm-info h2 { margin: 10px 0; }
+.mm-info p { line-height: 1.75; white-space: pre-wrap; margin: 12px 0; }
+.mm-info code, .mm-info button:not(.quiet) { color: var(--blue); }
+.mm-info button:not(.quiet) { max-width: 100%; white-space: normal; text-align: left; margin: 4px 6px 4px 0; }
+@container (max-width: 650px) {
+  .mm-info { inset: auto 8px 8px; width: auto; max-height: 60%; }
+}
+@media (max-width: 750px) {
+  dialog.mindmap[open] { width: 100%; height: 100dvh; border-radius: 0; }
+  .mm-tools strong, .mm-zoom small { display: none; }
+  .mm-tools, .mm-zoom { gap: 3px; padding: 7px 4px; flex-wrap: wrap; }
+  .mm-tools button { padding: 8px 6px; font-size: 13px; }
+  .mm-tools .quiet { margin-left: auto; }
+  .mm-info { inset: auto 8px 8px; width: auto; max-height: 53%; }
+}

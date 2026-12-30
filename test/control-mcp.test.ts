@@ -1,4 +1,9 @@
 import test from 'node:test'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { taskTeam } from '../src/team.ts'
+import { seed, codeId, revision } from './artifact-fixture.ts'
+import { releaseStore } from '../src/releases.ts'
 import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
 import { McpClient } from '@earendil-works/pi-mcp'
@@ -137,4 +142,44 @@ test('私聊经固定工作台接口处理用户指定工作；不读无关工�
   await assert.rejects(request('/capabilities', { ...opts, connection: { url: 'http://localhost' } }))
   await request('/capabilities', opts)
   assert.match((await (await chat(app, '内置管理测试')).done()).answer, /未启用/)
+})
+
+test('指定交付的版本核对走原报告授权，只返回归属和校验结果，不扩展工作范围', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const project = await app.request('/projects', { path: app.project })
+  const other = await app.request('/projects', { path: app.second })
+  await app.request('/tasks/1/project', { projectId: project.id })
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const store = releaseStore(db, project.path)
+  store.update(String(store.enqueue(1, codeId, revision.tree, 'local')), 'succeeded', '模拟回执')
+  const client = new McpClient({ name: 'test', version: '1' })
+  t.after(() => client.close())
+  const forbidden = () => { throw Error('不应执行写操作') }
+  const taskIds = new Set([2])
+  const approvals: unknown[] = []
+  await client.connect(await controlTransport({ db, teams: taskTeam(db), kind: 'work', taskId: 2, taskIds,
+    actor: 1, signal: new AbortController().signal, transaction: forbidden, post: forbidden, create: forbidden,
+    repair: forbidden, trial: forbidden, abilities: forbidden }, async (tool, _, args) => { approvals.push({ tool, args }) }))
+  const args = { sourceTaskId: 1, runId: codeId, verifyVersion: true }
+  const check = async (sourceTaskId = 1) => {
+    const result = await client.callTool('task_report', { ...args, sourceTaskId })
+    const [block] = result.content
+    assert.equal(block.type, 'text')
+    assert.ok(!result.isError, block.text)
+    return JSON.parse(block.text)
+  }
+  const expected = { id: codeId, revision: revision.tree, projectId: project.id, sourceProjectId: project.id,
+    access: 'develop', snapshotMatches: true, releaseStatus: 'succeeded' }
+  assert.deepEqual(await check(), expected)
+  assert.deepEqual(approvals, [{ tool: 'task_report', args }])
+  assert.equal(await check(2), null)
+  await app.request('/tasks/1/project', { fromProjectId: project.id, projectId: other.id })
+  assert.deepEqual(await check(), { ...expected, projectId: other.id })
+  db.prepare('DELETE FROM revisions WHERE runId=?').run(codeId)
+  assert.deepEqual(await check(), { ...expected, projectId: other.id, snapshotMatches: false })
+  assert.deepEqual([...taskIds], [2])
+  assert.equal((await client.callTool('task_get', { taskId: 1 })).isError, true)
 })

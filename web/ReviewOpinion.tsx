@@ -44,6 +44,8 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const sending = useRef(false)
   const requests = useRef(new Map<string, string>())
   const current = deliveries(task).find(r => r.id === run.id && r.revision === run.revision)
+  const project = desk.projects.find(p => p.id === task.projectId)
+  const needsProject = run.access || run.revision
   const agent = desk.agents.find(a => a.id === assignment.agentId)
   const target = `${attempt(task, run.id)}成果 · ${run.executor}`
   const blocked = task.acceptedAt ? '工作已验收，不能再提交成果意见。'
@@ -58,8 +60,9 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
     : current?.rejectedAt ? '此版已退回，仍可交给成员修改。' : ''
   const cannotModify = scope.ownerChangeId !== (transfer?.id ?? null) || scope.projectId !== task.projectId
     ? '负责人或项目已变更，请重新打开表单核对。'
-    : run.revision && !task.projectId ? '此代码版本没有关联项目，无法从原代码树启动补充。'
-    : run.access && run.cwd !== desk.projects.find(p => p.id === task.projectId)?.path ? '此版本来自其他项目，不能在当前项目接续原代码。'
+    : needsProject && !project ? '此代码版本没有关联项目，无法从原代码树启动补充。'
+    : needsProject && current?.sourceProjectId == null ? '无法核实此版本的来源项目，请核对执行记录和项目登记。'
+    : needsProject && current?.sourceProjectId !== task.projectId ? `此版本来自其他项目（来源 #${current?.sourceProjectId}，当前 #${task.projectId}），不能在当前项目接续原代码。`
     : !agent ? assignment.agentId ? '该成员已不可用，请重新选择执行者。' : '请先选择执行者。'
     : assignment.presetId && assignment.presetId !== 'base' && !selected(agent, assignment.presetId) ? '请重新选择预设。' : ''
   const unavailable = blocked || (mode === 'modify' ? cannotModify : mode === 'reject' && !verifyReturn ? cannotReject : '')
@@ -122,7 +125,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
           </label>)}
         </div>
         {mode === 'modify' && <>
-          {task.projectId && <small>项目目录：{desk.projects.find(p => p.id === task.projectId)?.path}</small>}
+          {project && <small>项目目录：{project.path}</small>}
           <Assignment agents={desk.agents} lab={desk.lab} value={assignment} onChange={assign}
             project={!!task.projectId} revision={cannotModify ? undefined : run.revision ?? (task.startDetached ? undefined : task.startFrom?.tree)}/>
         </>}

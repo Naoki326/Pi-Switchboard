@@ -1,0 +1,194 @@
+import type { PresetInfo } from './choices.ts'
+
+export interface Project {
+  id: number
+  name: string
+  path: string
+}
+
+export interface Model {
+  provider: string
+  model: string
+}
+
+export interface Agent extends Model {
+  presets?: PresetInfo[]
+  defaultPresetId?: string | null
+  id: number
+  name: string
+  role: string
+}
+
+export interface Approval {
+  id: string
+  mailId?: number
+  topicId?: number
+  description?: string
+  source: string
+  server: string
+  tool: string
+  args: Record<string, unknown>
+}
+
+export interface Desk {
+  approvals?: Approval[]
+  practice?: 'available' | 'active'
+  lab: boolean
+  projects: Project[]
+  agents: Agent[]
+  tasks: Task[]
+}
+
+export interface BoardEntry {
+  id: number
+  taskId: number
+  kind: 'note' | 'decision' | 'question'
+  author: string
+  agentId: number | null
+  runId: string | null
+  text: string
+  createdAt: string
+  answer: string | null
+  answeredAt: string | null
+  remainingQuestion?: string | null
+  environmentResolvedAt?: string | null
+  developmentProjectId?: number | null
+  continuationId: string | null
+}
+
+export interface TeamChange {
+  presetId?: string | null
+  id: number
+  kind: 'transfer' | 'join' | 'leave'
+  agentId: number | null
+  name: string
+  note: string
+  createdAt: string
+}
+
+export interface CodeStart {
+  taskId: number
+  runId: string
+  tree: string
+}
+
+export interface Acceptance {
+  id: number
+  taskId: number
+  cycle: number
+  runId: string | null
+  revision: string | null
+  actor: string | null
+  acceptedAt: string
+  conclusion: '通过'
+}
+
+export interface Task {
+  advanceProject?: { id: number; name: string }
+  cycle: number
+  acceptances: Acceptance[]
+  startFrom?: CodeStart
+  startDetached?: boolean
+  presetId?: string | null
+  workflowStatus?: string | null
+  ownerAgentId: number | null
+  participantIds: number[]
+  teamChanges: TeamChange[]
+  board: BoardEntry[]
+  consultations: {
+    id: number
+    runId: string
+    fromName: string
+    agentId: number
+    toName: string
+    status: RunSummary['status'] | 'queued'
+    createdAt: string
+  }[]
+  projectId: number | null
+  agentId: number | null
+  context: string
+  criteria: string
+  priority: '高' | '普通' | '低'
+  id: number
+  goal: string
+  creator: string
+  owner: string
+  createdAt: string
+  acceptedAt: string | null
+  acceptedRunId: string | null
+  archivedAt: string | null
+  runs: RunSummary[]
+  reviews: RunSummary[]
+}
+
+export interface Activity {
+  id: number
+  tool: string
+  path: string
+  detail: string
+  result: string
+  startedAt: string
+  endedAt: string | null
+  failed: number
+  exitCode: number | null
+}
+
+export interface Revision {
+  root: string
+  base: string
+  tree: string
+  files: string[]
+  patch: string
+}
+
+export interface Run extends RunSummary {
+  evidence: string
+  available: boolean
+}
+
+export interface Release {
+  id: string
+  revision: string
+  status: 'queued' | 'checking' | 'switching' | 'conflict' | 'succeeded' | 'failed' | 'rolled_back'
+  message: string
+  updatedAt: string
+}
+
+export interface RunSummary {
+  cycle: number
+  releasable?: boolean
+  release?: Release
+  agentDeleted?: boolean
+  presetId?: string | null
+  presetName?: string | null
+  access: 'develop' | 'inspect' | null
+  revision: string | null
+  rejectedAt: string | null
+  autonomous: boolean
+  assignment: string | null
+  nextStep: string | null
+  resumedFrom: string | null
+  transferId: number | null
+  parentRunId: string | null
+  replyTo: number | null
+  consultants: Agent[]
+  collaborate: boolean
+  agentId: number | null
+  role: string | null
+  provider: string | null
+  model: string | null
+  cwd: string | null
+  sourceProjectId?: number | null
+  lastActivity: string | null
+  id: string
+  taskId: number
+  question: string | null
+  sourceRunId: string | null
+  executor: string
+  startedAt: string
+  endedAt: string | null
+  status: 'running' | 'succeeded' | 'failed' | 'stopped' | 'interrupted'
+  output: string
+  error: string | null
+  sessionId: string | null
+}

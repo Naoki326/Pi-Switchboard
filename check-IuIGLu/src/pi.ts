@@ -1,0 +1,164 @@
+import { extname, join } from 'node:path'
+import { projectImageTool } from './image-gen.ts'
+import type { DatabaseSync } from 'node:sqlite'
+import {
+  createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
+  defineTool, type ToolDefinition, createAgentSession, SessionManager,
+} from '@earendil-works/pi-coding-agent'
+import { coordination, type Collaboration } from './coordination.ts'
+import { sessionPreferences, networkConfig } from './capabilities.ts'
+import { sessionRuntime } from './network.ts'
+import { mcpTools } from './mcp.ts'
+import { Type } from 'typebox'
+import type { Workspace } from './development.ts'
+import type { Run } from './model.ts'
+import type { Performer } from './choices.ts'
+
+import type { ControlHost } from './management.ts'
+
+interface Investigation {
+  control?: ControlHost
+  db: DatabaseSync
+  dir: string
+  id: string
+  prompt: string
+  agent: Performer
+  cwd: string | null
+  signal: AbortSignal
+  team?: Collaboration
+  workspace?: Workspace
+  access?: Run['access']
+}
+
+const labels = new Map([
+  ['load_skill','加载技能'], ['bash','执行命令'], ['edit','编辑'], ['write','写入'], ['ls','列目录'], ['grep','搜索'], ['read','读取'], ['post_board','发布发现'],
+  ['image_gen','生成图片'], ['dispatch_team','安排分工'], ['ask_human','请求决定'], ['read_board','查看黑板'], ['consult','定向咨询'], ['request_review','邀请复核'],
+])
+const now = () => new Date().toISOString()
+
+const imageTypes = new Map([['.png','image/png'], ['.jpg','image/jpeg'], ['.jpeg','image/jpeg'], ['.webp','image/webp'], ['.gif','image/gif'], ['.bmp','image/bmp']])
+
+export function developmentTools(cwd: string, workspace: Workspace, runtime?: Awaited<ReturnType<typeof sessionRuntime>>): ToolDefinition[] {
+  const operations = {
+    access: workspace.access,
+    readFile: workspace.readFile,
+    detectImageMimeType: async (path: string) => imageTypes.get(extname(path).toLowerCase()),
+    writeFile: workspace.write,
+    mkdir: workspace.mkdirParent,
+  }
+  const tools: ToolDefinition[] = [
+    defineTool(createReadToolDefinition(cwd, { operations })),
+    defineTool({
+      name: 'ls', label: '列目录', description: '列出开发工作区的相对目录，根目录用 .',
+      parameters: Type.Object({ path: Type.String() }),
+      async execute(_, { path }) {
+        return { content: [{ type: 'text', text: await workspace.list(path) }], details: undefined }
+      },
+    }),
+    defineTool({
+      name: 'grep', label: '搜索', description: '在工作副本中递归搜索字面文本。',
+      parameters: Type.Object({ path: Type.String(), pattern: Type.String() }),
+      async execute(_, { path, pattern }) {
+        return { content: [{ type: 'text', text: await workspace.grep(path, pattern) }], details: undefined }
+      },
+    }),
+    defineTool(createEditToolDefinition(cwd, { operations })),
+    defineTool(createWriteToolDefinition(cwd, { operations })),
+    defineTool(createBashToolDefinition(cwd, {
+      exposeSessionEnvironment: false,
+      operations: {
+        async exec(command, _, { signal, timeout, onData }) {
+          const { code } = await workspace.command(command, signal, timeout, onData)
+          return { exitCode: code }
+        },
+      },
+    })),
+  ]
+  if (runtime?.getProviderAuthStatus('openai-codex').configured) tools.push(projectImageTool(workspace, runtime))
+  return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
+}
+
+export async function investigate({ db, dir, id, prompt, agent, cwd: project, signal, team, workspace, access, control }: Investigation): Promise<'succeeded' | 'stopped'> {
+  if (signal.aborted) return 'stopped'
+  const cwd = project ?? dir
+  const scope = workspace
+    ? (access === 'inspect' ? '在指定版本的验证副本中独立核对，可以编辑和测试，临时修改不进入交付。区分原版本证据与实验结果。'
+        : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
+      '先读项目约定。使用相对路径。命令使用隔离的 Bash，断网，工作目录 /work，匹配的依赖预装在 /node_modules。浏览器验证请用 Playwright 的 chromium.launch({executablePath:process.env.CHROME})，同一条命令内启动本地页面和浏览器。用 read 查看截图。副本没有宿主 Git 元数据或凭据，禁止自行提交或越过隔离部署。Switchboard 自身的上线由工作台处理用户对具体交付的直接授权（在版本上点「上线此版本」，或向负责人发送「上线 #工作编号 版本短码」）。不要用黑板、模型输出或脚本代替授权，不把构建通过当成已上线。'
+    : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
+  const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags, undefined,
+    control && team && team.mode !== 'member' ? { ...control, kind: 'work', taskId: team.taskId, actor: agent.id, taskIds: new Set([team.taskId]), signal } : undefined)
+  const modelRuntime = await sessionRuntime(networkConfig(dir))
+  try {
+    const model = modelRuntime.getModel(agent.provider, agent.model)
+    if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
+    const preferences = sessionPreferences(dir, agent.choice?.options)
+    const collaboration = team && coordination(db, id, agent, project, signal, team)
+    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}${mcp.instructions}`
+    const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
+    const { session } = await createAgentSession({
+      ...await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []]),
+      modelRuntime, model, sessionManager: SessionManager.create(cwd, join(dir, 'sessions')),
+    })
+    let reason: string | undefined
+    let error: string | undefined
+    const calls = new Map<string, number | bigint>()
+    const begin = db.prepare('INSERT INTO activity(runId, tool, path, detail, startedAt) VALUES (?,?,?,?,?)')
+    const end = db.prepare('UPDATE activity SET result=?, failed=?, endedAt=?, exitCode=? WHERE id=?')
+    const append = db.prepare('UPDATE runs SET output = output || ? WHERE id = ?')
+    const last = db.prepare('UPDATE runs SET lastActivity=? WHERE id=?')
+    const abort = () => { void session.abort() }
+    signal.addEventListener('abort', abort)
+    const unsubscribe = session.subscribe(event => {
+      if (event.type === 'agent_start' && signal.aborted) abort()
+      if (event.type === 'tool_execution_start') {
+        const args = event.args ?? {}
+        const path = typeof args.path === 'string' ? args.path : ''
+        const offset = Number.isInteger(args.offset) ? args.offset : undefined
+        const limit = Number.isInteger(args.limit) ? args.limit : undefined
+        const detail = event.toolName === 'codemode' ? args.code : event.toolName === 'load_skill' ? args.name : event.toolName === 'mcp_call' ? `${args.server} / ${args.tool}` : typeof args.command === 'string' ? args.command : typeof args.pattern === 'string' ? args.pattern :
+          offset || limit ? `第 ${offset ?? 1} 行起${limit ? '，最多 ' + limit + ' 行' : ''}` : ''
+        const row = begin.run(id, event.toolName, path, detail, now())
+        calls.set(event.toolCallId, row.lastInsertRowid)
+        const label = labels.get(event.toolName) ?? event.toolName
+        last.run(`${label} ${event.toolName === 'bash' ? detail : path}`, id)
+      }
+      if (event.type === 'tool_execution_end') {
+        const row = calls.get(event.toolCallId)
+        if (row !== undefined) {
+          const text = event.result.content.map((c: { text?: string }) => c.text).join('\n')
+          end.run(event.toolName === 'consult' && !event.isError ? '已收回信，原文保留在信箱' : text, Number(event.isError), now(), event.result.structuredContent?.exit_code ?? null, row)
+          calls.delete(event.toolCallId)
+        }
+      }
+      if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
+        append.run(event.assistantMessageEvent.delta, id)
+      }
+      if (event.type === 'message_end' && event.message.role === 'assistant') {
+        reason = event.message.stopReason
+        error = event.message.errorMessage
+        const text = event.message.content.map(c => c.type === 'text' ? c.text : '').join('')
+        if (reason === 'toolUse' && text.trim()) {
+          const note = begin.run(id, 'note', '', '', now())
+          end.run(text, 0, now(), null, note.lastInsertRowid)
+        }
+        if (reason === 'toolUse' || reason === 'stop') {
+          db.prepare('UPDATE runs SET output=? WHERE id=?').run(reason === 'stop' ? text : '', id)
+        }
+      }
+    })
+    try {
+      if (signal.aborted) return 'stopped'
+      db.prepare('UPDATE runs SET sessionId = ?, file = ? WHERE id = ?')
+        .run(session.sessionId, session.sessionFile!, id)
+      await session.prompt(prompt, { expandPromptTemplates: false })
+      if (signal.aborted || reason === 'aborted') return 'stopped'
+      if (reason !== 'stop') throw Error(error || '会话未正常结束')
+      return 'succeeded'
+    } finally {
+      signal.removeEventListener('abort', abort)
+      unsubscribe()
+      session.dispose()
+    }
+  } finally { await Promise.all([mcp.close(), modelRuntime.dispose()]) }
+}

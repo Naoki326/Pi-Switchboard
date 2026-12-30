@@ -1,0 +1,20 @@
+:root { background: #0b1824; color: #ffebbf; color-scheme: dark; }
+.preview { width: min(960px, 96vw, max(650px, (100svh - 222px) * 1.776)); margin: auto; padding: 16px 0; }
+.preview > header, .preview nav { display: flex; gap: 10px; align-items: center; }
+.preview > header { margin-bottom: 12px; font-size: 15px; }
+.preview > header b { color: #ead5a2; padding: 3px 10px; border: 1px solid #8c765a; border-radius: 5px; }
+.preview > header span, .preview p { color: #b8cbd7; }
+.preview nav { margin: 16px 0 10px; }
+.preview nav button { min-height: 44px; padding: 6px 14px; flex: 1; color: #ffebbf; background: #1e3446; border: 1px solid #405569; }
+.preview nav button[aria-pressed=true] { background: #ffdda0; border-color: #fff0bb; color: #302118; font-weight: bold; }
+.preview nav .play { background: #245059; color: #adfff0; }
+.preview p { font-size: 13px; text-align: center; }
+.preview dialog[data-sample]::after { content: attr(data-sample); display: block; margin-top: 8px; color: #b8cbd7; }
+@media (max-width: 680px) {
+  .preview { width: min(96vw, max(280px, (100svh - 170px) / 1.5)); padding: 8px 0; }
+  .preview > header { font-size: 12px; gap: 6px; margin-bottom: 6px; }
+  .preview > header b { padding: 2px 5px; }
+  .preview nav { gap: 4px; margin: 8px 0; }
+  .preview nav button { padding: 2px; font-size: 13px; border-radius: 6px; }
+  .preview p { font-size: 12px; }
+}
