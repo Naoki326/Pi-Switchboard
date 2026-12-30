@@ -68,6 +68,87 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt.startsWith('工作目标：分配指定快照')) {
+    if (!result) return invoke('plan_work', { key: 'snapshot', goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
+      criteria: '读出功能模块', materials: 'https://example.invalid/spec', startFrom: JSON.parse(prompt.split('\n')[1].slice(3)) })
+    if (calls.length <= 2) return invoke('manage_work', { action: calls.length === 1 ? 'file' : 'start', planId: 1 })
+    return stop(text(result.content))
+  }
+  if (prompt.startsWith('工作目标：核对指定快照')) {
+    if (!result) return invoke('read', { path: 'src/featureB.ts' })
+    return stop(text(result.content))
+  }
+  if (prompt.startsWith('工作目标：分解演练：对比两地样本')) {
+    const sample = prompt.match(/样本=[\da-f-]+/)![0]
+    if (prompt.includes('本轮分工：抽样检查遗漏')) return stop(`检查证据：${sample}；未选内容`)
+    if (!available.has('plan_work')) return stop('未找到负责人拆分入口')
+    const members = consultants(messages)
+    if (prompt.includes('分步记录')) {
+      if (prompt.includes('上次交付')) {
+        if (!result) return invoke('manage_work', { planId: 2, action: 'start' })
+        if (calls.length === 1) return invoke('manage_work', { planId: 1, action: 'file' })
+      } else {
+        if (calls.length < 2) return invoke('plan_work', { key: 'stage' + calls.length, ownerAgentId: members[0].id,
+          goal: calls.length ? '仅建档分区' : '待建档分区', criteria: '对照两地样本' })
+        if (calls.length === 2) return invoke('manage_work', { planId: 2, action: 'file' })
+      }
+      return stop(text(result?.content))
+    }
+    if (prompt.includes('提升演练')) {
+      const question = '抽样检查遗漏'
+      if (!prompt.includes('本轮回报')) {
+        if (!result) return invoke('plan_work', { key: 'first', goal: '样本分区 0', ownerAgentId: members[0].id, criteria: '核对样本编号', materials: sample })
+        if (calls.length <= 2) return invoke('manage_work', { action: calls.length === 1 ? 'file' : 'start', planId: 1 })
+        if (calls.length === 3) return invoke('dispatch_team', { requests: [{ agentId: members[0].id, question }], nextStep: '提升剩余工作' })
+        return stop(text(result.content))
+      }
+      if (!result) return invoke('read_plan', {})
+      const first = turn.find(m => m.role === 'tool')!
+      const investigation = JSON.parse(text(first.content)).investigations?.[0]
+      if (!investigation) return stop('找不到调查')
+      if (calls.length === 1 || calls.length === 5) return invoke('plan_work', { key: 'promotion-' + calls.length,
+        goal: '继续调查样本遗漏', criteria: '按编号补证', ownerAgentId: members[1].id, related: prompt.includes('关联提升'),
+        promotion: { runId: investigation.id, quote: sample } })
+      if (calls.length <= 4) return invoke('manage_work', { planId: 2, action: calls.length === 2 ? 'file' : 'start' })
+      if (calls.length === 6) return invoke('dispatch_team', { requests: [{ agentId: members[0].id, question }], nextStep: '重复检查' })
+      return stop(text(result.content))
+    }
+    if (prompt.includes('上次交付')) {
+      const change = prompt.match(/重排-(\w+)/)?.[1]
+      if (change) {
+        const steps = [
+          { planId: 1, action: change, targetTaskId: change === 'merge' ? 3 : undefined, note: '收回旧安排' },
+          { planId: 1, action: 'adjust', ownerAgentId: members[1].id, note: '旧安排不得恢复' },
+          { planId: 1, action: 'start' },
+          { planId: 2, action: 'adjust', ownerAgentId: members[0].id, note: '复核更新后的样本' },
+          { planId: 2, action: 'start' },
+        ]
+        return calls.length < steps.length ? invoke('manage_work', steps[calls.length]) : stop(text(result?.content))
+      }
+      if (!result) return invoke('read_plan', {})
+      if (lastTool === 'read_plan') {
+        const { plans } = JSON.parse(text(result.content))
+        const target = plans[0]
+        return invoke('verify_requirement', { taskId: target.taskId, runId: target.deliveries[0].id, key: '1:3',
+          quote: sample, reason: '逐字比对甲区采集编号' })
+      }
+      return stop(text(result.content))
+    }
+    const index = Math.floor(calls.length / 3)
+    if (index === 2) return stop(text(result?.content))
+    if (calls.length % 3 === 0) return invoke('plan_work', { key: `area-${index}`, ownerAgentId: members[index].id,
+      goal: `样本分区 ${index}`, criteria: '核对样本编号', materials: sample,
+      requirementKeys: index ? ['1:1', '1:2'] : ['1:1', '1:2', '1:3'] })
+    const planId = Number(text(result?.content).match(/"planId":(\d+)/)?.[1])
+    if (!planId) return stop(text(result?.content))
+    return invoke('manage_work', { action: calls.length % 3 === 1 ? 'file' : 'start', planId })
+  }
+  if (prompt.startsWith('工作目标：继续调查样本遗漏')) return stop(prompt.match(/样本=[\da-f-]+/)?.[0] ?? '证据缺失')
+  if (prompt.startsWith('工作目标：样本分区')) {
+    const sample = prompt.match(/样本=([\da-f-]+)/)?.[1] ?? ''
+    if (prompt.includes('仅在原工作讨论') || (prompt.startsWith('工作目标：样本分区 1') && prompt.includes('甲区专有数据') && !prompt.includes('样本分区 0'))) return stop('夹带了其他工作材料')
+    return stop('样本=' + (prompt.includes('甲区样本倒序') ? [...sample].reverse().join('') : sample))
+  }
   if (prompt.includes('依据是什么？') && prompt.includes('新装：')) return stop('原版判断：' + prompt.split('新装：')[1].split('。')[0])
   if (prompt.includes('工作目标：核实组合行为') && available.has('read_children')) {
     if (!result) return invoke('read_children', {})
@@ -373,6 +454,17 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('模拟模型发起了编辑和构建，请以真实命令结果为准。')
   }
 
+  const order = prompt.match(/接续演练：等 #(\d+) 再推进 #(\d+)/)
+  if (order) {
+    if (calls.length >= 2) return stop(text(result?.content))
+    return invoke('task_dependencies', { op: 'arrange', target: Number(order[2]), step: '复验', action: '核实依据',
+      inputs: [{ source: Number(order[1]), kind: 'delivery' }] })
+  }
+  if (prompt.includes('接续演练：延迟回报')) {
+    const timer = setTimeout(() => stop('调查结束'), 30000)
+    res.once('close', () => clearTimeout(timer))
+    return
+  }
   if (system.includes('独立调研。')) {
     if (prompt.includes('\n本轮分工：')) {
       if (prompt.includes('本轮分工：核实') && prompt.includes('多 Agent 协作框架') && available.has('consult') && !result) {

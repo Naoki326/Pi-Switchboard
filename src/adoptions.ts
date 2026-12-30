@@ -33,7 +33,7 @@ export function activeAdoptions(db: DatabaseSync, parentTaskId: number) {
   return currentReviews(history).filter(r => !r.needsReview && (r.decision === 'full' || r.decision === 'part'))
 }
 
-export function mountAdoptions(app: Express, db: DatabaseSync) {
+export function mountAdoptions(app: Express, db: DatabaseSync, current: (id: number) => { goal: string; criteria: string }) {
   db.exec(`CREATE TABLE IF NOT EXISTS child_reviews (
     id INTEGER PRIMARY KEY, parentTaskId INTEGER NOT NULL REFERENCES tasks, cycle INTEGER NOT NULL,
     childTaskId INTEGER NOT NULL REFERENCES tasks, childCycle INTEGER NOT NULL,
@@ -56,7 +56,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync) {
   const saved = db.prepare('SELECT basis FROM overall_deliveries WHERE runId=?')
   const separate = db.prepare('SELECT 1 FROM separate_acceptance WHERE taskId=? AND cycle=?')
   function requirements(id: number) {
-    const task = parent.get(id)!
+    const task = current(id)
     // Explicit user decisions are evidence to check, not edits inferred from the latest discussion.
     const decisions = db.prepare(`SELECT text FROM board WHERE taskId=? AND kind='decision' AND requestId IS NOT NULL
       AND runId IS NULL AND acceptanceId IS NULL ORDER BY id`).all(id)
@@ -135,11 +135,13 @@ export function mountAdoptions(app: Express, db: DatabaseSync) {
         (SELECT json_extract(data,'$.files') FROM revisions WHERE runId=d.id) AS files FROM deliveries d
         JOIN runs r ON r.id=d.id WHERE d.taskId=? AND d.agentId IS NOT NULL AND d.cwd IS (SELECT path FROM projects WHERE id=?)
         ORDER BY r.rowid DESC`)
-      return { ...selection, candidates: projectId ? integration.list(id) : undefined, original: original && { ...original, reviews: selection.reviews.filter(r => original.reviewIds.includes(r.id)) },
-        children: children.all(id).map(({ id, goal, criteria, cycle, acceptedRunId }) => ({
-          id, goal, criteria, cycle, acceptedRunId, separateAcceptance: !!separate.get(id, cycle),
-          deliveries: list.all(id, projectId).map(d => ({ ...d, files: d.files && JSON.parse(String(d.files)) })),
-        })) }
+      return { ...selection, candidates: projectId ? integration.list(id) : undefined,
+        original: original && { ...original, reviews: selection.reviews.filter(r => original.reviewIds.includes(r.id)) },
+        children: children.all(id).map(({ id, cycle, acceptedRunId }) => {
+          const { goal, criteria } = current(Number(id))
+          return { id, goal, criteria, cycle, acceptedRunId, separateAcceptance: !!separate.get(id, cycle),
+            deliveries: list.all(id, projectId).map(d => ({ ...d, files: d.files && JSON.parse(String(d.files)) })) }
+        }) }
     }
     function review(input: ReviewInput) {
       ensureOwner()

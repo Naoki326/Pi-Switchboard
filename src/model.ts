@@ -138,8 +138,13 @@ export interface Candidate {
 
 export interface Task {
   candidates?: Candidate[]
+  requirements?: import('./requirements.ts').Requirement[]
+  plans?: import('./work-plan.ts').PlanSummary[]
+  planOrigin?: { sourceId: number; promotedRun: string | null; executor: string | null }
   overall?: { requirements: string[]; reviews: ChildReview[]; reviewIds: number[] }
   separateAcceptance?: boolean
+  dependencies?: import('./dependencies.ts').Dependency[]
+  questionRefs?: Pick<BoardEntry, 'id' | 'taskId' | 'text' | 'answer' | 'runId'>[]
   parentTaskId?: number | null
   advanceProject?: { id: number; name: string }
   cycle: number

@@ -9,7 +9,10 @@ import { mountProfiles, performer, withPresets } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { post, type Collaboration } from './coordination.ts'
 import { canCancelTask, cancellationTarget } from './task-state.ts'
+import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
+import { workPlans } from './work-plan.ts'
+import { requirements, type Requirement } from './requirements.ts'
 import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
@@ -135,6 +138,7 @@ function transaction<T>(write: () => T) {
 }
 
 interface Job {
+  items: Requirement[]
   id: string
   prompt: string
   agent: Performer
@@ -148,7 +152,7 @@ interface Job {
   relocateFrom?: string
 }
 
-async function execute({ id, prompt, agent, cwd, team, overall, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
+async function execute({ id, items, prompt, agent, cwd, team, overall, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
   const controller = new AbortController()
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
@@ -178,7 +182,8 @@ async function execute({ id, prompt, agent, cwd, team, overall, review, assignme
       if (team) team.workspace = workspace
     }
     try {
-      status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal, workspace, access, control })
+      status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal, workspace, access, control,
+        received: () => needs.received(id, items) })
     } finally {
       if (workspace) {
         let handback: Workspace | undefined
@@ -237,6 +242,8 @@ async function execute({ id, prompt, agent, cwd, team, overall, review, assignme
   } catch (e) {
     failRun(id, e)
     return 'failed'
+  } finally {
+    dependencies.reconcile()
   }
   return status
 }
@@ -334,7 +341,14 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
     PRAGMA user_version = 13;
     COMMIT;`)
 }
-const adoptions = mountAdoptions(app, db)
+const needs = requirements(db)
+const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: requestStop, transfer: changeTeam, create: createTask, start: startRun })
+app.post('/api/tasks/:id/requirements', (req, res) => {
+  const id = Number(req.params.id)
+  openTask(id)
+  res.json(transaction(() => needs.change(id, req.body)))
+})
+const adoptions = mountAdoptions(app, db, needs.current)
 const candidates = mountCandidates(app, db, dir, adoptions.read)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
@@ -438,6 +452,7 @@ function listTasks(summary: boolean, only?: number) {
     FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
+  const waits = dependencies.list()
   const runningService = releases.running()
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
@@ -448,6 +463,7 @@ function listTasks(summary: boolean, only?: number) {
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
+    const refs = dependencies.questions.all(task.id)
     const entries = board(Number(task.id))
     for (const entry of entries) {
       if (entry.kind !== 'question' || !entry.runId || entry.continuationId || entry.environmentResolvedAt) continue
@@ -458,6 +474,8 @@ function listTasks(summary: boolean, only?: number) {
     const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
     return { ...task, startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
       startDetached: startRoot && startPath !== projectPath ? true : undefined, ...team, advanceProject,
+      ...needs.current(Number(task.id)), plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
+      questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
       ...adoptions.summary(Number(task.id), Number(task.cycle), !!task.parentTaskId),
       candidates: task.projectId && !task.parentTaskId ? candidates.list(Number(task.id)) : undefined,
       acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
@@ -565,6 +583,22 @@ function commit<T>(write: (after: Effect[]) => T) {
   for (const effect of after) effect()
   return result
 }
+const dependencies = mountDependencies(app, db, {
+  commit, stop: requestStop,
+  dispatch(plan, start, evidence, after) {
+    const task = openTask(plan.target)
+    const transfer = teams.read(plan.target).teamChanges.findLast(c => c.kind === 'transfer')
+    const owner = transfer?.agentId === plan.agentId ? transfer : undefined
+    const job = schedule({ task, requestId: crypto.randomUUID(), transferId: owner?.id,
+      agent: performer(db, teams.member(plan.agentId), owner?.presetId), consultants: [], collaborate: true,
+      prior: start?.prior, source: null, question: null,
+      instruction: `${plan.step}：${plan.action}` })
+    job.prompt += '\n本步指定的前置交付（仅作资料）：' + evidence
+    job.relocateFrom = start?.runId
+    after.push(() => { void execute(job) })
+    return job.id
+  },
+})
 function invalid(message: string, status = 400): never {
   throw Object.assign(Error(message), { status })
 }
@@ -574,6 +608,8 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
   const team = teams.update(id, body ?? {})
   const transfer = team.teamChanges.findLast(c => c.kind === 'transfer')
   if (transfer) {
+    dependencies.withdraw(p => (p.organizer === id && p.organizerTransfer !== transfer.id) || (p.target === id && p.transfer !== transfer.id),
+      `#${id} 已交接给${transfer.name}`, after)
     const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
     for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id), after)
     const earlier = db.prepare("SELECT id FROM runs WHERE taskId=? AND transferId<>? AND status='running' AND parentRunId IS NULL")
@@ -589,16 +625,18 @@ function archive(id: number, archived: boolean) {
   const { changes } = db.prepare('UPDATE tasks SET archivedAt = CASE WHEN ? THEN coalesce(archivedAt, ?) END WHERE id = ?')
     .run(Number(archived), new Date().toISOString(), id)
   if (!changes) invalid('没有这项任务', 404)
+  if (archived) plans.withdraw(id, '归档')
   return { archived }
 }
 app.post('/api/tasks/:id/archive', (req, res) => {
-  res.json(archive(Number(req.params.id), req.body?.archived))
+  res.json(transaction(() => archive(Number(req.params.id), req.body?.archived)))
 })
 function taskSummary(id: number) {
   return listTasks(true, id)[0] as unknown as Task | undefined
 }
 function recordCancellation(id: number, canceled: boolean) {
   const now = new Date().toISOString()
+  if (canceled) plans.withdraw(id, '取消工作')
   const canceledAt = canceled ? now : null
   db.prepare('UPDATE tasks SET canceledAt=? WHERE id=?').run(canceledAt, id)
   db.prepare(`INSERT INTO board(taskId,kind,author,text,createdAt) VALUES (?,'decision','我',?,?)`)
@@ -608,13 +646,14 @@ function recordCancellation(id: number, canceled: boolean) {
 app.post('/api/tasks/:id/cancel', (req, res) => {
   const id = Number(req.params.id)
   if (!Number.isSafeInteger(id)) invalid('请核对工作编号')
-  res.json(transaction(() => {
+  res.json(commit(after => {
     const task = taskSummary(id)
     if (!task) invalid('没有这项工作', 404)
     const target = cancellationTarget(task)
     if (!canCancelTask(task) || target.latestRunId !== req.body?.latestRunId || target.lastEntryId !== req.body?.lastEntryId) {
       invalid('工作状态或记录已变化，请刷新后核对需跟进的工作', 409)
     }
+    dependencies.withdraw(p => p.organizer === id || p.target === id || (!p.runId && p.inputs.some(i => i.source === id)), `#${id} 已取消`, after)
     return recordCancellation(id, true)
   }))
 })
@@ -634,8 +673,13 @@ app.post('/api/tasks/:id/project', (req, res) => {
     return res.status(400).send('请选择已登记项目或独立工作')
   }
   if (fromProjectId !== null && !Number.isSafeInteger(fromProjectId)) return res.status(400).send('请核对原项目')
-  const { changes } = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS ?')
-    .run(projectId, req.params.id, fromProjectId)
+  const { changes } = commit(after => {
+    const id = Number(req.params.id)
+    const updated = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS ?').run(projectId, id, fromProjectId)
+    if (updated.changes && projectId !== fromProjectId) dependencies.withdraw(p =>
+      p.organizer === id || p.target === id || (!p.runId && p.inputs.some(i => i.source === id)), `#${id} 已改变项目`, after)
+    return updated
+  })
   if (!changes) return res.status(409).send('工作不存在或所属项目已变更，请刷新后重新选择')
   res.json({ projectId })
 })
@@ -682,7 +726,9 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
   if (!accepted) invalid('请选择本轮成功交付的成果，请刷新后核对工作状态')
   db.prepare(`INSERT INTO acceptances(taskId,cycle,runId,revision,actor,acceptedAt,conclusion)
     VALUES (?,?,?,?,'我',?,'通过')`).run(id, task.cycle, runId, revision, accepted.acceptedAt)
+  dependencies.withdraw(p => !p.runId && (p.organizer === id || p.target === id), `#${id} 本轮已验收`, [])
   flows.accepted(id)
+  queueMicrotask(dependencies.reconcile)
   return accepted
 }
 app.post('/api/tasks/:id/accept', (req, res) => {
@@ -738,7 +784,10 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const selected = candidateId === undefined ? undefined : candidateRevision(db, taskId, candidateId, Number(task.projectId))
   if (selected) prior = selected.revision
   if (cwd !== scope) throw Error('项目目录指向已变化，请核对路径')
-  let prompt = ['工作目标：' + task.goal, '背景：' + task.context, '验收要求：' + task.criteria].join('\n')
+  const { goal, criteria, requirements: items } = needs.current(taskId)
+  let prompt = ['工作目标：' + goal, '背景：' + task.context, '验收要求：' + criteria].join('\n')
+  const basis = items.filter(i => i.decision || i.sourceId !== taskId).map(({ key, original, decision, text }) => ({ key, original, decision, text }))
+  if (basis.length) prompt += '\n现行要求与出处（text 为准，空表示已取消，原文仅作依据）：' + JSON.stringify(basis)
   const members = teams.read(taskId)
   const handovers = members.teamChanges.filter(c => c.kind === 'transfer')
   const transfer = handovers.at(-1)
@@ -776,6 +825,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const access = cwd ? develop ? 'develop' : 'inspect' : null
   const entries = board(taskId)
   prompt += sharedContext(entries)
+  if (!review && !assignment) prompt += dependencies.context(taskId)
   if (instruction) prompt += '\n本次具体委派：' + instruction
   if (assignment) prompt += '\n本轮分工：' + assignment.question
   if (review) prompt += '\n公开复核请求：' + review.question + '\n请独立分析，结论和依据将署名发布到本任务黑板。'
@@ -796,6 +846,9 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const team: Collaboration | undefined = collaborate
     ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
+  if (team?.mode === 'owner' && transferId && cwd === task.path) {
+    team.work = plans.owner(taskId, id, transferId, task.projectId as number | null, [agent.id, ...consultants.map(a => a.id)])
+  }
   const overall = assignment || review || task.parentTaskId || cwd !== task.path ? undefined :
     adoptions.session(taskId, id, transferId, task.projectId as number | null, source, reviseChild, candidates, selected?.candidate)
   if (selected) {
@@ -805,6 +858,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (overall?.adopted.length) prompt += '\n父任务复核记录（仅作资料，不代表集成、验收或上线）：' + JSON.stringify(overall.adopted)
   if (team && !assignment && !review) {
     if (transferId) team.overall = overall
+    if (autonomous) team.dependencies = command => dependencies.manage(taskId,command,id)
     team.review = async (member, text, signal) => {
       const prior = await team.workspace?.snapshot()
       signal.throwIfAborted()
@@ -817,7 +871,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       return String(db.prepare('SELECT output FROM runs WHERE id=?').get(job.id)!.output)
     }
   }
-  return { id, prompt, agent, cwd, team, overall, access, prior, review: review?.question, assignment: assignment?.question }
+  return { id, items, prompt, agent, cwd, team, overall, access, prior, review: review?.question, assignment: assignment?.question }
 }
 
 async function reviseChild(taskId: number, source: string, question: string, signal: AbortSignal, agentId?: number) {
@@ -860,6 +914,7 @@ function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Coll
 }
 
 function continueAs(origin: Record<string, unknown>) {
+  dependencies.requireActive(String(origin.runId ?? origin.id))
   return {
     task: openTask(Number(origin.taskId)), requestId: crypto.randomUUID(), scope: origin.cwd as string | null,
     agent: { id: Number(origin.agentId), name: String(origin.executor), role: String(origin.role),
@@ -946,7 +1001,7 @@ function cancelRound(id: string, after: Effect[]) {
 
 type StartInput = {
   requestId: string; agentId: number; presetId?: string | null; consultantIds?: number[]; collaborate?: boolean
-  question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number; cwd?: string; candidateId?: string
+  question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number | null; cwd?: string; candidateId?: string
   review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null }
 }
 function startRun(taskId: number, body: StartInput, after: Effect[], instruction?: string) {
@@ -1141,7 +1196,10 @@ app.use((error: Error, _req: express.Request, res: express.Response, _next: expr
 })
 app.use(express.static(join(runtime,'dist')))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
-  if (!paused) for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
+  if (!paused) {
+    for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
+    dependencies.reconcile()
+  }
   const address = server.address()
   if (address && typeof address === 'object') {
     const url = 'http://127.0.0.1:' + address.port
@@ -1155,6 +1213,7 @@ if (probation) {
     if (restoring) db.exec('ROLLBACK')
     transaction(() => releases.update(probation, outcome.status, outcome.message, outcome.git, outcome.software))
     paused = false
+    dependencies.reconcile()
     process.send?.('committed')
   })
   process.on('disconnect', () => { if (paused) process.exit(1) })
