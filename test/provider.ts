@@ -68,6 +68,12 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt.includes('调用技能测试')) {
+    if (!available.has('load_skill')) return stop('未加载技能')
+    if (!result) return invoke('load_skill', { name: 'verify' })
+    return stop(text(result.content))
+  }
+
   if (prompt.includes('外部操作测试')) {
     if (!result) return invoke('mcp_list', { server: 'fixture' })
     if (lastTool === 'mcp_list' && text(result.content).includes('publish')) {

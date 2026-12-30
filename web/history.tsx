@@ -47,7 +47,7 @@ const collaboration = new Map([
   ['dispatch_team', '安排分工'], ['request_review', '邀请复核'], ['consult', '定向咨询'], ['post_board', '发布发现'], ['read_board', '查看黑板'], ['ask_human', '请求决定'],
 ])
 const tools = new Map([
-  ...collaboration, ['mcp_list', '发现外部工具'], ['mcp_call', '调用外部工具'], ['bash', '命令'], ['edit', '编辑文件'], ['write', '写入文件'], ['ls', '列出目录'], ['read', '读取文件'], ['grep', '搜索文本'], ['note', '阶段说明'],
+  ...collaboration, ['load_skill', '加载技能'], ['mcp_list', '发现外部工具'], ['mcp_call', '调用外部工具'], ['bash', '命令'], ['edit', '编辑文件'], ['write', '写入文件'], ['ls', '列出目录'], ['read', '读取文件'], ['grep', '搜索文本'], ['note', '阶段说明'],
 ])
 
 function hasFileText(event: Activity) {

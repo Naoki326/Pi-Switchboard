@@ -2,9 +2,10 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
-  defineTool, type ToolDefinition, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  defineTool, type ToolDefinition, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
+import { sessionPreferences } from './capabilities.ts'
 import { mcpTools } from './mcp.ts'
 import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
@@ -24,7 +25,7 @@ interface Investigation {
 }
 
 const labels = new Map([
-  ['bash','执行命令'], ['edit','编辑'], ['write','写入'], ['ls','列目录'], ['grep','搜索'], ['read','读取'], ['post_board','发布发现'],
+  ['load_skill','加载技能'], ['bash','执行命令'], ['edit','编辑'], ['write','写入'], ['ls','列目录'], ['grep','搜索'], ['read','读取'], ['post_board','发布发现'],
   ['dispatch_team','安排分工'], ['ask_human','请求决定'], ['read_board','查看黑板'], ['consult','定向咨询'], ['request_review','邀请复核'],
 ])
 const now = () => new Date().toISOString()
@@ -81,12 +82,12 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
   try {
     const model = modelRuntime.getModel(agent.provider, agent.model)
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
-    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } })
+    const { settingsManager, appendSystemPromptOverride, tools } = sessionPreferences(dir)
     const collaboration = team && coordination(db, id, agent, project, signal, team)
     const resourceLoader = new DefaultResourceLoader({
       cwd, agentDir, settingsManager, noExtensions: true, noContextFiles: true,
       noSkills: true, noPromptTemplates: true, noThemes: true,
-      appendSystemPrompt: [],
+      appendSystemPrompt: [], appendSystemPromptOverride,
       systemPrompt: `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n${collaboration?.instructions ?? ''}`,
     })
     await resourceLoader.reload()
@@ -94,7 +95,7 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
     const { session } = await createAgentSession({
       cwd, agentDir, modelRuntime, model, settingsManager, resourceLoader,
       sessionManager: SessionManager.create(cwd, join(dir, 'sessions')),
-      noTools: 'builtin', customTools: [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []],
+      noTools: 'builtin', customTools: [...fileTools, ...tools, ...mcp.tools, ...collaboration?.tools ?? []],
     })
     let reason: string | undefined
     let error: string | undefined
@@ -112,7 +113,7 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
         const path = typeof args.path === 'string' ? args.path : ''
         const offset = Number.isInteger(args.offset) ? args.offset : undefined
         const limit = Number.isInteger(args.limit) ? args.limit : undefined
-        const detail = event.toolName === 'mcp_call' ? `${args.server} / ${args.tool}` : typeof args.command === 'string' ? args.command : typeof args.pattern === 'string' ? args.pattern :
+        const detail = event.toolName === 'load_skill' ? args.name : event.toolName === 'mcp_call' ? `${args.server} / ${args.tool}` : typeof args.command === 'string' ? args.command : typeof args.pattern === 'string' ? args.pattern :
           offset || limit ? `第 ${offset ?? 1} 行起${limit ? '，最多 ' + limit + ' 行' : ''}` : ''
         const row = begin.run(id, event.toolName, path, detail, now())
         calls.set(event.toolCallId, row.lastInsertRowid)

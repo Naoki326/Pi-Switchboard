@@ -1,8 +1,9 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
-import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users } from 'lucide-react'
+import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks } from 'lucide-react'
 import type { Approval, Desk } from '../src/model.ts'
 import './app.css'
+import { CapabilitiesPage } from './capabilities.tsx'
 import { Appearance } from './appearance.tsx'
 import { api, EditorDialog, type Editor } from './forms.tsx'
 import { Conversations, type Chat, useMail } from './mail.tsx'
@@ -19,6 +20,7 @@ const nav = [
   ['home', '我的一天', Sun],
   ['desk', '工作', BriefcaseBusiness],
   ['agents', '团队', Users],
+  ['capabilities', '能力', Blocks],
 ] as const
 
 const compact = window.matchMedia('(max-width: 980px)')
@@ -110,7 +112,7 @@ function App() {
   const id = Number(scoped ? sub : key)
   const projectView = scoped || view === 'desk' || view === 'archive'
   const isWork = !!id && (projectView || view === 'home')
-  const active = view === 'agents' ? 'agents' : projectView || isWork ? 'desk' : 'home'
+  const active = view === 'capabilities' || view === 'agents' ? view : projectView || isWork ? 'desk' : 'home'
   const mode: Shelf =
     view === 'events' ? 'events' : view === 'archive' || (view === 'project' && sub === 'archive') ? 'archive' : 'work'
   const selected = scoped && !!key
@@ -225,6 +227,8 @@ function App() {
           {practice ? <Practice desk={desk} refresh={refresh} /> : desk.lab && <p className="notice">隔离环境 · 模拟模型</p>}
           {active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask} />
+          ) : active === 'capabilities' ? (
+            practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : <CapabilitiesPage />
           ) : active === 'agents' ? (
             <Team desk={desk} edit={edit} id={id} openChat={openChat} />
           ) : index && !selected ? (

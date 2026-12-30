@@ -7,6 +7,7 @@ import type { Agent, Revision, Run } from './model.ts'
 import { post, type Collaboration } from './coordination.ts'
 import { taskTeam } from './team.ts'
 import { decide, pendingApprovals } from './mcp.ts'
+import { mountCapabilities } from './capabilities.ts'
 import { mountMail } from './mail.ts'
 import { mountBoard, sharedContext } from './board.ts'
 import { browse, projectRoot } from './project.ts'
@@ -244,10 +245,7 @@ app.post('/api/projects', (req, res) => {
     ON CONFLICT(path) DO UPDATE SET path=excluded.path RETURNING *`).get(basename(path) || path, path)
   res.status(201).json(project)
 })
-app.get('/api/models', async (_, res) => {
-  const { catalog } = await import('./catalog.ts')
-  res.json(await catalog())
-})
+mountCapabilities(app, dir)
 app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
   const { name, role, provider, model } = req.body ?? {}
   if (![name, role, provider, model].every(s => typeof s === 'string' && s.trim())) {

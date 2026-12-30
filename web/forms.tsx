@@ -194,7 +194,12 @@ function AgentFields({ agent }: { agent?: Agent }) {
   const [error, setError] = useState('')
   const [query, search] = useState('')
   const [choice, select] = useState(agent ? JSON.stringify({ provider: agent.provider, model: agent.model }) : '')
-  useEffect(() => { api('/models').then(setModels).catch(e => setError(message(e))) }, [])
+  useEffect(() => {
+    api('/models?defaults=1').then(({ models, defaultModel }) => {
+      setModels(models)
+      if (!agent && defaultModel) select(JSON.stringify(defaultModel))
+    }).catch(e => setError(message(e)))
+  }, [])
   const matches = models?.filter(m => `${m.provider}/${m.model}`.toLowerCase().includes(query.trim().toLowerCase())) ?? []
   return <>
     <label>名称<input data-initial-focus name="name" required defaultValue={agent?.name} placeholder="例如，架构调查员"/></label>
