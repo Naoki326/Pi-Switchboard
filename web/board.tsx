@@ -29,6 +29,7 @@ import { Report } from './Artifact.tsx'
 import type { Chat } from './mail.tsx'
 import { Responsibility } from './responsibility.tsx'
 import { TaskFamily } from './TaskFamily.tsx'
+import { WorkPlan } from './WorkPlan.tsx'
 import { Avatar } from './avatar.tsx'
 import {
   activeRuns,
@@ -411,6 +412,7 @@ export function Board({
           {reviewFirst && prompts}
           {delivery && responsibility}
           {delivery && correspondence}
+          <WorkPlan {...props} key={task.id} />
           {!task.parentTaskId && <TaskFamily {...props} />}
         </section>
         <section className="blackboard" aria-label="任务黑板" ref={blackboard}>

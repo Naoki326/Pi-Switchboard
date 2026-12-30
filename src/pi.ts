@@ -17,6 +17,7 @@ import type { Performer } from './choices.ts'
 import type { ControlHost } from './management.ts'
 
 interface Investigation {
+  received: () => void
   control?: ControlHost
   db: DatabaseSync
   dir: string
@@ -78,7 +79,7 @@ export function developmentTools(cwd: string, workspace: Workspace, runtime?: Aw
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
 }
 
-export async function investigate({ db, dir, id, prompt, agent, cwd: project, signal, team, workspace, access, control }: Investigation): Promise<'succeeded' | 'stopped'> {
+export async function investigate({ received, db, dir, id, prompt, agent, cwd: project, signal, team, workspace, access, control }: Investigation): Promise<'succeeded' | 'stopped'> {
   if (signal.aborted) return 'stopped'
   const cwd = project ?? dir
   const scope = workspace
@@ -143,6 +144,8 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
           end.run(text, 0, now(), null, note.lastInsertRowid)
         }
         if (reason === 'toolUse' || reason === 'stop') {
+          received()
+          received = () => {}
           db.prepare('UPDATE runs SET output=? WHERE id=?').run(reason === 'stop' ? text : '', id)
         }
       }

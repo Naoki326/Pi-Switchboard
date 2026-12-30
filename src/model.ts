@@ -84,6 +84,9 @@ export interface Acceptance {
 }
 
 export interface Task {
+  requirements?: import('./requirements.ts').Requirement[]
+  plans?: import('./work-plan.ts').PlanSummary[]
+  planOrigin?: { sourceId: number; promotedRun: string | null; executor: string | null }
   parentTaskId?: number | null
   advanceProject?: { id: number; name: string }
   cycle: number

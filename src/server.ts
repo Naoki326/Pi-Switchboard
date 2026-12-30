@@ -10,6 +10,8 @@ import type { Performer } from './choices.ts'
 import { post, type Collaboration } from './coordination.ts'
 import { canCancelTask, cancellationTarget } from './task-state.ts'
 import { taskTeam } from './team.ts'
+import { workPlans } from './work-plan.ts'
+import { requirements, type Requirement } from './requirements.ts'
 import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
@@ -133,6 +135,7 @@ function transaction<T>(write: () => T) {
 }
 
 interface Job {
+  items: Requirement[]
   id: string
   prompt: string
   agent: Performer
@@ -145,7 +148,7 @@ interface Job {
   relocateFrom?: string
 }
 
-async function execute({ id, prompt, agent, cwd, team, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
+async function execute({ id, items, prompt, agent, cwd, team, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
   const controller = new AbortController()
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
@@ -175,7 +178,8 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
       if (team) team.workspace = workspace
     }
     try {
-      status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal, workspace, access, control })
+      status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal, workspace, access, control,
+        received: () => needs.received(id, items) })
     } finally {
       if (workspace) {
         try {
@@ -320,6 +324,13 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
     PRAGMA user_version = 13;
     COMMIT;`)
 }
+const needs = requirements(db)
+const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: requestStop, transfer: changeTeam, create: createTask, start: startRun })
+app.post('/api/tasks/:id/requirements', (req, res) => {
+  const id = Number(req.params.id)
+  openTask(id)
+  res.json(transaction(() => needs.change(id, req.body)))
+})
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -441,6 +452,7 @@ function listTasks(summary: boolean, only?: number) {
     const team = teams.read(Number(task.id))
     const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
     return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...team, advanceProject,
+      ...needs.current(Number(task.id)), plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
       acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
@@ -556,16 +568,18 @@ function archive(id: number, archived: boolean) {
   const { changes } = db.prepare('UPDATE tasks SET archivedAt = CASE WHEN ? THEN coalesce(archivedAt, ?) END WHERE id = ?')
     .run(Number(archived), new Date().toISOString(), id)
   if (!changes) invalid('没有这项任务', 404)
+  if (archived) plans.withdraw(id, '归档')
   return { archived }
 }
 app.post('/api/tasks/:id/archive', (req, res) => {
-  res.json(archive(Number(req.params.id), req.body?.archived))
+  res.json(transaction(() => archive(Number(req.params.id), req.body?.archived)))
 })
 function taskSummary(id: number) {
   return listTasks(true, id)[0] as unknown as Task | undefined
 }
 function recordCancellation(id: number, canceled: boolean) {
   const now = new Date().toISOString()
+  if (canceled) plans.withdraw(id, '取消工作')
   const canceledAt = canceled ? now : null
   db.prepare('UPDATE tasks SET canceledAt=? WHERE id=?').run(canceledAt, id)
   db.prepare(`INSERT INTO board(taskId,kind,author,text,createdAt) VALUES (?,'decision','我',?,?)`)
@@ -702,7 +716,10 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const taskId = Number(task.id)
   const cwd = typeof scope === 'string' ? projectRoot(scope) : null
   if (cwd !== scope) throw Error('项目目录指向已变化，请核对路径')
-  let prompt = ['工作目标：' + task.goal, '背景：' + task.context, '验收要求：' + task.criteria].join('\n')
+  const { goal, criteria, requirements: items } = needs.current(taskId)
+  let prompt = ['工作目标：' + goal, '背景：' + task.context, '验收要求：' + criteria].join('\n')
+  const basis = items.filter(i => i.decision || i.sourceId !== taskId).map(({ key, original, decision, text }) => ({ key, original, decision, text }))
+  if (basis.length) prompt += '\n现行要求与出处（text 为准，空表示已取消，原文仅作依据）：' + JSON.stringify(basis)
   const members = teams.read(taskId)
   const handovers = members.teamChanges.filter(c => c.kind === 'transfer')
   const transfer = handovers.at(-1)
@@ -760,6 +777,9 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const team: Collaboration | undefined = collaborate
     ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
+  if (team?.mode === 'owner' && transferId && cwd === task.path) {
+    team.work = plans.owner(taskId, id, transferId, task.projectId as number | null, [agent.id, ...consultants.map(a => a.id)])
+  }
   if (team && !assignment && !review) {
     team.review = async (member, text, signal) => {
       const prior = await team.workspace?.snapshot()
@@ -773,7 +793,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       return String(db.prepare('SELECT output FROM runs WHERE id=?').get(job.id)!.output)
     }
   }
-  return { id, prompt, agent, cwd, team, access, prior, review: review?.question, assignment: assignment?.question }
+  return { id, items, prompt, agent, cwd, team, access, prior, review: review?.question, assignment: assignment?.question }
 }
 
 function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Collaboration['plan']>) {
@@ -889,7 +909,7 @@ function cancelRound(id: string, after: Effect[]) {
 
 type StartInput = {
   requestId: string; agentId: number; presetId?: string | null; consultantIds?: number[]; collaborate?: boolean
-  question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number; cwd?: string
+  question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number | null; cwd?: string
   review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null }
 }
 function startRun(taskId: number, body: StartInput, after: Effect[], instruction?: string) {
