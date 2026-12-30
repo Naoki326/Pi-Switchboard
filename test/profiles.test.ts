@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import test from 'node:test'
@@ -71,6 +71,28 @@ test('预设覆盖成员关闭项，基础和其他预设并行互不影响，�
   await configure({ section: 'skills', name: 'verify', action: 'edit', enabled: false })
   await configure({ section: 'extensions', name: 'demo.ts', action: 'edit', enabled: false })
   assert.doesNotMatch((await task('special')).output, /(?:^|,)(write|mcp_call|mcp_list|load_skill|demo)(?:,|$)/)
+})
+
+test('续用会话仍使用本次模型、思考强度、指令和工具，而不是上次预设', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const profile = await app.request(path)
+  await app.request(path, { ...profile, base, presets: [{ ...special, model: { provider: 'lab', model: 'reason' },
+    options: { ...special.options, thinking: 'high' } }] })
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const first = await app.request('/tasks/1/runs', { requestId: 'base', agentId })
+  const before = await waitRun(app, first.id, r => r.status === 'succeeded')
+  const second = await app.request('/tasks/1/runs', { requestId: 'change', agentId, presetId: special.id,
+    sourceRunId: first.id, question: '重新核实' })
+  const after = await waitRun(app, second.id, r => r.status === 'succeeded')
+  assert.equal(after.sessionId, before.sessionId)
+  assert.doesNotMatch(before.output, /codemode/)
+  assert.match(after.output, /codemode/)
+  const last = JSON.parse(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
+  assert.match(JSON.stringify(last.messages), /联调指令/)
+  assert.equal(last.model, 'reason')
+  assert.equal(last.reasoning_effort, 'high')
 })
 
 test('未唤醒邮件和工作流提问接续保留投递时的预设，重启、更改和删除不回写历史', async t => {

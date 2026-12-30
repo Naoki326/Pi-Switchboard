@@ -1,9 +1,10 @@
-import { extname, join } from 'node:path'
+import { extname } from 'node:path'
+import { openRunSession } from './run-session.ts'
 import { projectImageTool } from './image-gen.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
-  defineTool, type ToolDefinition, createAgentSession, SessionManager,
+  defineTool, type ToolDefinition, createAgentSession,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
 import { sessionPreferences, networkConfig } from './capabilities.ts'
@@ -96,9 +97,13 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
     const collaboration = team && coordination(db, id, agent, project, signal, team)
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}${mcp.instructions}`
     const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
+    const options = await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []])
+    if (signal.aborted) return 'stopped'
+    const { manager, mode } = openRunSession(db, dir, cwd, id)
     const { session } = await createAgentSession({
-      ...await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []]),
-      modelRuntime, model, sessionManager: SessionManager.create(cwd, join(dir, 'sessions')),
+      ...options, modelRuntime, model, sessionManager: manager,
+      // An omitted level restores the old preset. Use the same default as a fresh Pi session.
+      thinkingLevel: options.settingsManager.getDefaultThinkingLevel() ?? 'medium',
     })
     let reason: string | undefined
     let error: string | undefined
@@ -149,11 +154,12 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
     })
     try {
       if (signal.aborted) return 'stopped'
-      db.prepare('UPDATE runs SET sessionId = ?, file = ? WHERE id = ?')
-        .run(session.sessionId, session.sessionFile!, id)
+      db.prepare('UPDATE runs SET sessionMode=? WHERE id=?').run(mode, id)
       await session.prompt(prompt, { expandPromptTemplates: false })
       if (signal.aborted || reason === 'aborted') return 'stopped'
       if (reason !== 'stop') throw Error(error || '会话未正常结束')
+      const leaf = manager.appendCustomEntry('switchboard.run', id)
+      db.prepare('UPDATE runs SET sessionLeaf=? WHERE id=?').run(leaf, id)
       return 'succeeded'
     } finally {
       signal.removeEventListener('abort', abort)

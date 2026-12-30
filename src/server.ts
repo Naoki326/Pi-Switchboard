@@ -305,6 +305,16 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 11) {
     PRAGMA user_version = 12;
     COMMIT;`)
 }
+// Direct delegations also belong to an ownership period, but transferId is
+// reserved for execution on behalf of the owner (including cancellation).
+if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='sessionLeaf'").get()) {
+  db.exec(`BEGIN;
+    ALTER TABLE runs ADD COLUMN ownerChangeId INTEGER REFERENCES team_changes;
+    ALTER TABLE runs ADD COLUMN sessionFrom TEXT REFERENCES runs;
+    ALTER TABLE runs ADD COLUMN sessionMode TEXT;
+    ALTER TABLE runs ADD COLUMN sessionLeaf TEXT;
+    COMMIT;`)
+}
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -400,7 +410,7 @@ function listTasks(summary: boolean, only?: number) {
     LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
-    ? 'id, taskId, cycle, choice, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, cycle, choice, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   // Resolve the recorded directory independently of the task's movable project and release status.
   const history = db.prepare(`SELECT ${fields}, (SELECT id FROM projects WHERE path=runs.cwd) AS sourceProjectId
@@ -410,7 +420,7 @@ function listTasks(summary: boolean, only?: number) {
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
     const release = releases.forTask(Number(task.id))
-    const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
+    const runs = history.all(task.id).map(({ file, sessionLeaf, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
       return { ...run, deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
@@ -686,11 +696,14 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   })
   prompt += `\n负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。`
   if (handovers.length) prompt += '\n交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note })))
-  if (!question && (transferId || (task.cycle && !source && !review && !assignment))) {
+  let sessionFrom = review || assignment ? null : resumedFrom ?? source
+  if (!question && !replyTo && !resumedFrom && (transferId || (task.cycle && !source && !review && !assignment))) {
     // After reopening, start from the exact accepted version, not a later unselected draft.
-    const latest = db.prepare(`SELECT d.id,d.executor,d.output,d.cwd FROM deliveries d JOIN runs r ON r.id=d.id
+    const latest = db.prepare(`SELECT d.id,d.cycle,d.executor,d.output,d.cwd FROM deliveries d JOIN runs r ON r.id=d.id
       WHERE d.taskId=? AND (d.cycle=? OR d.id=(SELECT runId FROM acceptances WHERE taskId=d.taskId AND cycle=?-1))
       ORDER BY r.rowid DESC LIMIT 1`).get(taskId, task.cycle, task.cycle)
+    // After the accepted starting point, a new standalone delegation has no private source.
+    if (latest && !assignment && !review && (transferId || latest.cycle !== task.cycle)) sessionFrom ??= String(latest.id)
     if (latest && develop && cwd && latest.cwd === cwd) prior ??= revisionFor(db, String(latest.id), taskId)
     if (latest) prompt += `\n上次交付（${latest.executor}）：${latest.output}`
   }
@@ -715,18 +728,20 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (review) prompt += '\n公开复核请求：' + review.question + '\n请独立分析，结论和依据将署名发布到本任务黑板。'
   if (replyTo) {
     const entry = entries.find(e => e.id === replyTo)!
+    sessionFrom = entry.runId
     if (entry.environmentResolvedAt) prompt += `\n系统已解除黑板 #${entry.id} 的环境阻塞。请在新副本继续原开发，不再询问项目入口。`
     else prompt += `\n本轮答复的是黑板 #${entry.id}：${entry.text}\n本次继续依据：${entry.answer}`
   }
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, cycle, requestId, executor, startedAt, status, question,
       agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo, transferId, parentRunId,
-      autonomous, assignment, resumedFrom, access, choice)
-    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      autonomous, assignment, resumedFrom, access, choice, ownerChangeId, sessionFrom)
+    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, taskId, task.cycle, requestId, agent.name, new Date().toISOString(), question,
       agent.id, agent.role, agent.provider, agent.model, cwd, source, Number(collaborate),
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
-      Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null))
+      Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null),
+      transfer?.id ?? null, sessionFrom)
   const team: Collaboration | undefined = collaborate
     ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined

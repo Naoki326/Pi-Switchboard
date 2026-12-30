@@ -354,6 +354,14 @@ export function Board({
                   当前查看较早记录，查看最新进展 <ArrowRight />
                 </a>
               )}
+              {run.sessionFrom && run.sessionMode && <div className="connection">
+                <a href={taskLink(task, run.sessionFrom)}>
+                  {run.sessionMode === 'resume' ? `已恢复并续用${attempt(task, run.sessionFrom)}执行的会话`
+                    : run.sessionMode === 'fork' ? `从${attempt(task, run.sessionFrom)}执行结束处分叉新会话`
+                    : run.sessionMode === 'unverified' ? `${attempt(task, run.sessionFrom)}执行未记录会话位置，已新建会话`
+                    : `基于${attempt(task, run.sessionFrom)}执行的共享材料，新建独立会话`}
+                </a>
+              </div>}
               {!delivery && connections}
               {!delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
               {run.error && <div role="alert">{run.error}</div>}

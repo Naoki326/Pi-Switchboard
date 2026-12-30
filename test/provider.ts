@@ -241,6 +241,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop(text(result.content))
   }
 
+  if (prompt.includes('工作目标：接续私有尝试')) {
+    const tag = prompt.match(/补充要求：(\w+)/)?.[1] ?? 'A'
+    if (!result) return invoke('read', { path: `private-${tag}.txt` })
+    if (calls.length === 1) return invoke('read', { path: 'version.txt' })
+    if (calls.length === 2 && tag !== 'B') return invoke('write', { path: 'version.txt', content: tag })
+    return stop('交付说明 ' + tag)
+  }
+
   if (prompt.includes('工作目标：接续版本回环')) {
     if (!result) return invoke('bash', { command: 'cat src/start.ts && base64 -w0 pixel.png && echo && ls -1' })
     if (lastTool !== 'bash') {
@@ -492,7 +500,7 @@ export async function simulator(dir: string, unknownTool = false) {
     const { port } = server.address() as AddressInfo
     const lab = {
       api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'lab-test-key',
-      models: [{ id: 'scout', input: ['text', 'image'] }, { id: 'review' }, { id: 'lead' }],
+      models: [{ id: 'scout', input: ['text', 'image'] }, { id: 'review' }, { id: 'lead' }, { id: 'reason', reasoning: true }],
     }
     writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
     return { agentDir, project, second, close }

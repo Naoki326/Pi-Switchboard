@@ -212,4 +212,6 @@ export interface RunSummary {
   output: string
   error: string | null
   sessionId: string | null
+  sessionFrom?: string | null
+  sessionMode?: 'resume' | 'fork' | 'separate' | 'unverified' | null
 }
