@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test'
 import { openApfsStorage, prepareApfsStorage } from '../src/apfs-storage.ts'
 import { openWorkspace } from '../src/development.ts'
 import { forkHistory } from '../src/versions.ts'
+import { cloneIds } from './apfs-clone-ids.ts'
 
 const mac = { skip: process.platform !== 'darwin', timeout: 20000 }
 async function fixture(t: TestContext) {
@@ -133,23 +134,6 @@ test('项目属性不能转码：基线、修改和分叉版本重开保持实�
     await copy.close()
   }
 })
-
-// Darwin sys/attr.h: request ATTR_CMN_RETURNED_ATTRS + ATTR_CMNEXT_CLONEID.
-// Unlike file size, the kernel clone ID distinguishes a clone from a fresh checkout.
-function cloneIds(paths: string[]) {
-  return execFileSync('/usr/bin/python3', ['-I', '-S', '-c', `
-import ctypes, os, struct, sys
-lib = ctypes.CDLL(None, use_errno=True)
-attrs = struct.pack('HHIIIII', 5, 0, 0x80000000, 0, 0, 0, 0x100)
-for path in sys.argv[1:]:
-    buf = ctypes.create_string_buffer(32)
-    if lib.getattrlist(os.fsencode(path), attrs, buf, len(buf), 0x20):
-        raise OSError(ctypes.get_errno(), path)
-    mask, clone = struct.unpack_from('=IQ', buf.raw, 20)
-    assert mask & 0x100 and clone
-    print(clone)
-`, ...paths], { timeout: 5000, encoding: 'utf8' }).trim().split('\n')
-}
 
 test('单独准备固定基线；三份并发副本与后开副本共享 APFS 克隆标识', mac, async t => {
   const { dir, project } = await fixture(t)
