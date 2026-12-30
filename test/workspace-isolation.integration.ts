@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { openWorkspace } from '../src/development.ts'
 import { historyPath } from '../src/versions.ts'
+import { tcpControl } from './tcp-control.ts'
 
 async function copies(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'workspace-')))
@@ -60,13 +61,7 @@ test('同源三份：两份改写、改名、删除和二进制新增；取消�
   }
 })
 
-async function control(host: string, port: number) {
-  const socket = net.connect({ host, port, signal: AbortSignal.timeout(3000) })
-  try {
-    await once(socket, 'connect')
-    return socket.remoteAddress!
-  } finally { socket.destroy() }
-}
+const control = (host: string, port: number) => tcpControl(host, port, 3000)
 
 // Executed only via Workspace.command, once as the command and again in its child.
 const probe = `

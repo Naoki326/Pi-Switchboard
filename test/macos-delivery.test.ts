@@ -8,6 +8,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Activity, RunSummary, Task } from '../src/model.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
+import { assertDeliveryRef } from './delivery-ref.ts'
 
 test('同一工作并行开发复核、构建并点击交付页面，重启后从旧版补充并验收', {
   skip: process.platform !== 'darwin', timeout: 100000,
@@ -94,11 +95,7 @@ test('同一工作并行开发复核、构建并点击交付页面，重启后�
   const more = await supplement('补充说明')
   assert.equal(history('-c', 'core.quotepath=false', 'diff', '--name-status', first.revision!, more.run.revision!), 'A\t说明.md')
   assert.deepEqual(more.changes.files, [...changes.files, '说明.md'])
-  for (const run of [first, later.run, more.run]) {
-    const ref = 'refs/deliveries/' + run.id
-    assert.equal(history('rev-parse', ref), run.deliveryCommit)
-    assert.equal(history('rev-parse', ref + '^{tree}'), run.revision)
-  }
+  for (const run of [first, later.run, more.run]) assertDeliveryRef(history, run)
   const png = execFileSync('git', [store, 'show', first.deliveryCommit + ':evidence/preview.png'], { timeout: 5000 })
   for (const run of [first, more.run]) {
     const response = await fetch(`${app.url}/api/runs/${run.id}/image?path=evidence/preview.png`)

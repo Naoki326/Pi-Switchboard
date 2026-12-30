@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { macosSandbox } from '../src/macos-sandbox.ts'
+import { tcpControl } from './tcp-control.ts'
 
 const skip = process.platform !== 'darwin' && '需要 macOS 原生沙盒'
 
@@ -47,13 +48,7 @@ async function page(socketPath: string) {
   })
 }
 
-async function online(host: string) {
-  const socket = net.connect({ host, port: 443, signal: AbortSignal.timeout(2500) })
-  try {
-    await once(socket, 'connect')
-    return socket.remoteAddress!
-  } finally { socket.destroy() }
-}
+const online = (host: string) => tcpControl(host, 443, 2500)
 
 const roles = ['command', 'child', 'background', 'detached']
 const read = (path: string) => readFileSync(path, 'utf8')
