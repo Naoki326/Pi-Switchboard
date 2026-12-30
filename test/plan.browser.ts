@@ -73,7 +73,9 @@ test('仅计划、只建档都不执行；归档恢复、转交再转回不能�
   assert.match(await history.innerText(), /待建档分区/)
   assert.doesNotMatch(await history.innerText(), /已分派|已执行/)
   const { request } = app
+  await request(`/tasks/${id}/dependencies`, { requestId: 'wait', target: child.id, step: '收集', action: '核对来源', inputs: [{ source: id, kind: 'delivery' }] })
   for (const archived of [true, false]) await request(`/tasks/${child.id}/archive`, { archived })
+  assert.ok((await tasks()).find(task => task.id === child.id)!.dependencies![0].withdrawn)
   let parent = before.find(task => task.id === id)!
   for (const ownerAgentId of [null, parent.ownerAgentId]) {
     await request(`/tasks/${id}/team`, { ownerAgentId, revision: parent.teamChanges.at(-1)!.id, participantIds: [] })
@@ -101,6 +103,7 @@ test('一次交办，负责人独立建档并分派两项调研，只有实际�
     assert.equal(child.runs.length, 1)
     const report = await waitRun(app, child.runs[0].id, r => r.status === 'succeeded')
     assert.equal(report.executor, child.owner)
+    assert.equal(report.overall, undefined)
     assert.ok(report.sessionId && !sessions.has(report.sessionId))
     sessions.add(report.sessionId)
     assert.ok(report.output.includes(sample), report.output)

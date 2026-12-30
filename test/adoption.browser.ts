@@ -68,6 +68,20 @@ test('本人负责时选取指定部分，未覆盖的承诺仍有缺口；只�
   assert.equal(await page.locator('nav b').count(), 0)
 })
 
+test('两条同名要求各自复核，取消其中一条不改变另一条的选择', async t => {
+  const { app, root, id, task, a } = await investigation(t, 1360)
+  await app.request(root + '/requirements', { key: `${id}:2`, decision: 0, text: '冷启动' })
+  const items = (await task()).overall!.items.filter(item => item.text === '冷启动')
+  assert.equal(items.length, 2)
+  const input = { runId: a.id, requirement: '冷启动', decision: 'part', purpose: '核对', content: '日志', evidence: a.output }
+  const choices = []
+  for (const item of items) choices.push(await app.request(root + '/child-review', { ...input, requirementId: item.id }))
+  assert.deepEqual((await task()).overall!.reviewIds, choices.map(c => c.id))
+  await app.request(root + '/requirements', { key: `${id}:1`, decision: 0, text: '' })
+  assert.deepEqual((await task()).overall!.reviewIds, [choices[1].id])
+  await assert.rejects(app.request(root + '/child-review', { ...input, requirementId: items[0].id }), /现行要求/)
+})
+
 test('要求改回同名仍需重核，历史整体依据和验收不变', async t => {
   const { app, root, id, page, desk, review, task, advance, child } = await investigation(t, 1360)
   await child('乙', '有缓存断网实验')
