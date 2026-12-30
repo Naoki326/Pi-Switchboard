@@ -1,0 +1,66 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import type { Mail } from '../src/mail.ts'
+import { isReleaseCommand, addressedRelease } from '../src/release-command.ts'
+import { releaseStore } from '../src/releases.ts'
+
+function fixture() {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`CREATE TABLE projects(id,path); INSERT INTO projects VALUES (1,'/board'),(2,'/other');
+    CREATE TABLE tasks(id,projectId); INSERT INTO tasks VALUES(5,1),(6,2);
+    CREATE TABLE runs(id TEXT PRIMARY KEY,taskId,revision,access,rejectedAt,startedAt);
+    CREATE VIEW deliveries AS SELECT * FROM runs WHERE id<>'not-a-delivery';
+    CREATE TABLE revisions(runId); CREATE TABLE board(taskId,runId,kind,author,text,createdAt);
+    CREATE TABLE mail(id INTEGER PRIMARY KEY,status,answer); INSERT INTO mail VALUES(3,'queued',NULL);
+    CREATE TABLE team_changes(id,taskId,kind,agentId); INSERT INTO team_changes VALUES(1,5,'transfer',1);
+    INSERT INTO runs VALUES ('a',5,'12345678','develop',NULL,1),('b',5,'23456789','develop',NULL,2),
+      ('c',6,'34567890','develop',NULL,3),('d',5,'45678901','develop','today',4),
+      ('not-a-delivery',5,'56789012','develop',NULL,5),('review',5,'67890123','inspect',NULL,6);
+    INSERT INTO revisions SELECT id FROM runs;`)
+  return { db, store: releaseStore(db, '/board') }
+}
+
+const mail: Mail = { id: 3, status: 'queued', agentId: 1, fromId: null, runId: null, fromName: '我', toName: '顾衡',
+  taskId: null, question: '直接上线 #5 1234567', answer: null, replyTo: null, provider: 'test', model: 'test', createdAt: '', sessionId: null, error: null }
+
+test('只识别用户单独发出的明确命令，不从提问、否定、引用或模糊描述推断授权', () => {
+  for (const text of ['直接给我上线啊','上线','请上线此版本','部署到正式环境']) assert.ok(isReleaseCommand(text))
+  for (const text of ['不上线','可以上线吗','上线？','“直接给我上线”','测试以后再上线','他说上线 #5','上线 #5 然后删除','上线 #5 ../foo']) {
+    assert.ok(!isReleaseCommand(text) && !addressedRelease(text))
+  }
+  assert.deepEqual(addressedRelease('上线 #5 12345678'), { taskId: 5, prefix: '12345678' })
+})
+
+test('发布固定到所属工作与正式源码交付，拒绝冒用、错版、复核和重复提交', () => {
+  const { db, store } = fixture()
+  for (const [id,version] of [['b','12345678'],['c','34567890'],['d','45678901'],['not-a-delivery','56789012'],['review','67890123']]) {
+    assert.throws(() => store.enqueue(5,id,version,'x'))
+  }
+  assert.throws(() => store.enqueue(6,'c','34567890','x'))
+  assert.throws(() => releaseStore(db, undefined).enqueue(5,'a','12345678','x'))
+  const id = store.enqueue(5,'a','12345678','x')
+  assert.equal(store.enqueue(5,'a','12345678','x'), id)
+  assert.throws(() => store.enqueue(5,'a','12345678','y'))
+  assert.throws(() => store.enqueue(5,'b','23456789','x'))
+  assert.equal(store.next()?.runId, 'a')
+  assert.equal(store.forTask(5)('a').release?.status,'queued')
+  db.close()
+})
+
+test('仅负责人收到直接指令可请求指定版，排队与结果分别回到原工作和私聊', () => {
+  const { db, store } = fixture()
+  assert.equal(store.direct({...mail, fromId: 2, runId: 'a'}),false)
+  assert.equal(store.direct({...mail, question: '能否上线 #5'}),false)
+  assert.throws(() => store.direct({...mail, agentId: 2}))
+  assert.throws(() => store.direct({...mail, question: '上线 #5 ffffffff'}))
+  assert.equal(store.direct(mail), true)
+  assert.equal(store.next()?.runId, 'a')
+  const id = String(store.next()?.id)
+  store.update(id,'switching','切换中')
+  store.update(id,'rolled_back','已回滚测试版本')
+  assert.match(String(db.prepare('SELECT answer FROM mail').get()?.answer), /12345678.*回滚/)
+  assert.equal(db.prepare('SELECT count(*) n FROM board WHERE taskId=5 AND runId=\'a\'').get()?.n,2)
+  assert.equal(store.next(),undefined)
+  db.close()
+})

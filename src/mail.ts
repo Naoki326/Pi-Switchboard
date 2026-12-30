@@ -91,7 +91,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, prompt: string
   } finally { await Promise.all([workspace?.close(), mcp.close(), modelRuntime.dispose()]) }
 }
 
-export function mountMail(app: Express, db: DatabaseSync, dir: string) {
+export function mountMail(app: Express, db: DatabaseSync, dir: string, command?: (mail: Mail) => boolean) {
   db.exec(`CREATE TABLE IF NOT EXISTS mail (
     id INTEGER PRIMARY KEY, requestId TEXT NOT NULL UNIQUE, replyTo INTEGER REFERENCES mail,
     taskId INTEGER REFERENCES tasks, runId TEXT REFERENCES runs, fromId INTEGER REFERENCES agents,
@@ -193,7 +193,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
     if (mail.status === 'queued' && !db.prepare('SELECT 1 FROM active_agents WHERE id=?').get(mail.agentId)) {
       return res.status(400).send('找不到收件人')
     }
-    void wake(mail)
+    if (!command?.(mail)) void wake(mail)
     res.json(find(mail.id))
   })
   app.post('/api/mail/:id/stop', (req, res) => {

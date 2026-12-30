@@ -285,6 +285,47 @@
   display: block;
   margin-bottom: 15px;
 }
+.release-status,
+.release-notice {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--tint);
+  font-size: 14px;
+}
+.release-status {
+  margin-bottom: 18px;
+}
+.release-status p,
+.release-notice p {
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+.release-notice strong,
+.release-status strong,
+.release-action {
+  color: var(--blue);
+  font-weight: 600;
+}
+.release-action {
+  border-color: currentColor;
+}
+.release-status[data-status='succeeded'] {
+  background: var(--green-bg);
+}
+.release-status[data-status='succeeded'] strong {
+  color: var(--green);
+}
+.release-status:is([data-status='failed'], [data-status='rolled_back']) {
+  background: var(--red-bg);
+}
+.release-status:is([data-status='failed'], [data-status='rolled_back']) strong {
+  color: var(--red);
+}
+.release-status a {
+  display: inline-block;
+  margin-top: 8px;
+  text-decoration: underline;
+}
 .judgment {
   margin-top: 22px;
   border-top: 1px solid var(--line);
@@ -292,6 +333,9 @@
 }
 .judgment small {
   font-size: 13px;
+}
+.judgment:has(.release-action) small {
+  min-width: 10em;
 }
 .blackboard {
   min-width: 0;
@@ -557,6 +601,10 @@
   }
   .judgment button {
     font-size: 13px;
+  }
+  .judgment .release-action {
+    flex-basis: 100%;
+    min-height: 44px;
   }
   .composer textarea {
     min-height: 72px;

@@ -118,7 +118,17 @@ export interface Run extends RunSummary {
   available: boolean
 }
 
+export interface Release {
+  id: string
+  revision: string
+  status: 'queued' | 'checking' | 'switching' | 'succeeded' | 'failed' | 'rolled_back'
+  message: string
+  updatedAt: string
+}
+
 export interface RunSummary {
+  releasable?: boolean
+  release?: Release
   agentDeleted?: boolean
   presetId?: string | null
   presetName?: string | null

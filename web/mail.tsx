@@ -4,6 +4,7 @@ import {
   Reply, Search, Send, Square, X, Zap,
 } from 'lucide-react'
 import type { Mail } from '../src/mail.ts'
+import { addressedRelease } from '../src/release-command.ts'
 import type { Agent, Desk, Model } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import { selected } from '../src/choices.ts'
@@ -275,6 +276,10 @@ function Activation({ model, prior, lab }: { model: Model; prior: boolean; lab: 
   )
 }
 
+function ReleaseHint({ command }: { command: NonNullable<ReturnType<typeof addressedRelease>> }) {
+  return <small className="mail-cost"><strong>唤醒即授权上线工作 #{command.taskId} {command.prefix ? `版本 ${command.prefix}` : '的最新可发布交付'}。</strong>不调用模型。进度和结果会写入该工作。</small>
+}
+
 function Composer({
   agent,
   prior,
@@ -291,6 +296,7 @@ function Composer({
   send: (wake: boolean) => void
 }) {
   const disabled = draft.sending || !draft.text.trim()
+  const command = addressedRelease(draft.text)
   return (
     <form
       className="mail-composer"
@@ -319,7 +325,7 @@ function Composer({
       </div>
       <div className="mail-hint">
         <small>仅投递不调用模型，不会自动回复。</small>
-        <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} />
+        {command ? <ReleaseHint command={command}/> : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} />}
       </div>
       {draft.error && <div role="alert">{draft.error}</div>}
       <div className="mail-send">
@@ -327,7 +333,7 @@ function Composer({
           <Send /> 仅投递
         </button>
         <button type="button" onClick={() => send(true)} disabled={disabled}>
-          <Zap /> 投递并唤醒
+          <Zap /> {command ? '确认上线' : '投递并唤醒'}
         </button>
       </div>
     </form>
@@ -555,6 +561,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   const taskMail = current && current.taskId !== null
   const topic = current && (index.roots.get(current.replyTo ?? current.id) ?? current)
   const pending = current && actions[current.id]
+  const release = current && addressedRelease(current.question)
   const action = pending?.command === (current?.status === 'queued' ? 'wake' : 'stop') ? pending : undefined
   const topics = index.topics.filter(([m]) => m.taskId === null && m.agentId === (agent?.id ?? current?.agentId))
   return (
@@ -649,10 +656,10 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
           {current?.status === 'queued' && !taskMail && agent && (
             <div className="mail-pending">
               <strong>{action && !action.error ? '正在请求唤醒…' : '已投递，尚未唤醒。'}</strong>
-              <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} />
+              {release ? <ReleaseHint command={release}/> : <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} />}
               {action?.error && <div role="alert">{action.error}</div>}
               <button disabled={!!action && !action.error} onClick={() => act(current, 'wake')}>
-                <Zap /> 唤醒并请求回复
+                <Zap /> {release ? '确认上线' : '唤醒并请求回复'}
               </button>
             </div>
           )}

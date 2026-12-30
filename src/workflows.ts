@@ -38,7 +38,7 @@ function advance(item: Instance, target?: string) {
 
 export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
   createTask: (input: { goal: string; projectId: number | null; context: string }, creator: string) => number,
-  dispatch: DispatchStep, stop: (runId: string) => void) {
+  dispatch: DispatchStep, stop: (runId: string) => void, paused: () => boolean) {
   db.exec(`CREATE TABLE IF NOT EXISTS workflows (
     id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, config TEXT NOT NULL
   ) STRICT;
@@ -178,6 +178,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     }
   }
   function tick() {
+    if (paused()) return
     for (const row of runnable.all()) {
       const item: Instance = JSON.parse(String(row.state))
       if (item.status === 'running' && run.get(item.runId!)?.status === 'running') continue

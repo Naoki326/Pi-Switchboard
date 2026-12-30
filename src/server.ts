@@ -14,6 +14,7 @@ import { mountEvents } from './events.ts'
 import { mountCapabilities } from './capabilities.ts'
 import { mountMail } from './mail.ts'
 import { mountBoard, sharedContext } from './board.ts'
+import { mountReleases, type Outcome } from './releases.ts'
 import { mountReportImages } from './report-image.ts'
 import { browse, projectRoot } from './project.ts'
 
@@ -190,11 +191,24 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
 }
 
 const app = express()
+const probation = process.send && process.env.SWITCHBOARD_RELEASE
+delete process.env.SWITCHBOARD_RELEASE
+let paused = !!probation
+const maintenance = () => paused
+let writes = 0
 app.use((req, res, next) => {
   const host = '127.0.0.1:' + req.socket.localPort
   if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host)) {
     res.sendStatus(403)
     return
+  }
+  if (paused && !['/', '/app.js', '/app.css', '/favicon.svg', '/api/desk', '/practice/', '/practice/api/desk'].includes(req.path)) {
+    return res.status(503).send('正在切换版本，请稍后重试')
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (paused) return res.status(503).send('正在切换版本，请稍后重试')
+    writes++
+    res.once('close', () => { writes-- })
   }
   res.set('Cache-Control', 'no-store')
   next()
@@ -245,7 +259,14 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 8) {
 }
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
-const mail = mountMail(app, db, dir)
+const mail = mountMail(app, db, dir, letter => {
+  try { return transaction(() => releases.direct(letter)) }
+  catch (error) {
+    db.prepare("UPDATE mail SET status='failed',error=? WHERE id=? AND status='queued'").run(String(error), letter.id)
+    return true
+  }
+})
+const releases = mountReleases(app, db, dir, transaction, () => !!(active.size || mail.active() || writes), maintenance, value => { paused = value })
 const practice = process.env.SWITCHBOARD_PRACTICE === '1' && process.env.SWITCHBOARD_LAB !== '1'
 if (practice) {
   const { mountPractice } = await import('./practice.ts')
@@ -293,9 +314,10 @@ function listTasks(summary: boolean) {
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
   return tasks.map(task => {
+    const release = releases.forTask(Number(task.id))
     const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, choice, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
-      return { ...run, agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      return { ...run, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
@@ -345,8 +367,8 @@ const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId,
   }
   job.prompt += '\n工作流步骤：' + text
   return { id: job.id, start: () => { void execute(job) } }
-}, id => active.get(id)?.abort())
-mountEvents(app, db, transaction, createTask, flows)
+}, id => active.get(id)?.abort(), maintenance)
+mountEvents(app, db, transaction, createTask, flows, maintenance)
 app.post('/api/tasks/:id/team', (req, res) => {
   const id = Number(req.params.id)
   openTask(id)
@@ -665,7 +687,7 @@ app.use((error: Error, _req: express.Request, res: express.Response, _next: expr
 })
 app.use(express.static('dist'))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
-  for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
+  if (!paused) for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
   const address = server.address()
   if (address && typeof address === 'object') {
     const url = 'http://127.0.0.1:' + address.port
@@ -673,7 +695,15 @@ const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
     process.send?.(url)
   }
 })
-process.on('disconnect', () => {
+if (probation) {
+  process.once('message', (outcome: Outcome | 'abort') => {
+    if (outcome === 'abort') process.exit(1)
+    transaction(() => releases.update(probation, outcome.status, outcome.message))
+    paused = false
+    process.send?.('committed')
+  })
+  process.on('disconnect', () => { if (paused) process.exit(1) })
+} else process.on('disconnect', () => {
   if (active.size || mail.active() || practice) process.exit()
   server.close()
   server.closeAllConnections()

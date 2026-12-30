@@ -39,7 +39,7 @@ function source(row: Record<string, unknown>): Source {
 
 export function mountEvents(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
   createTask: (input: { goal: string; context: string; projectId: number | null }, creator: string) => number,
-  workflows: ReturnType<typeof mountWorkflows>) {
+  workflows: ReturnType<typeof mountWorkflows>, paused: () => boolean) {
   db.exec(`CREATE TABLE IF NOT EXISTS event_sources (
     id INTEGER PRIMARY KEY, config TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, nextAt TEXT, keyHash BLOB
   ) STRICT;
@@ -125,6 +125,7 @@ export function mountEvents(app: Express, db: DatabaseSync, transaction: <T>(wri
 
   const due = db.prepare('SELECT * FROM event_sources WHERE nextAt <= ?')
   function tick() {
+    if (paused()) return
     const now = Date.now()
     for (const row of due.all(new Date(now).toISOString())) {
       const item = source(row)

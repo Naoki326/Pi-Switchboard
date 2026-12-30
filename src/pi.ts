@@ -81,7 +81,7 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
   const scope = workspace
     ? (access === 'inspect' ? '在指定版本的验证副本中独立核对，可以编辑和测试，临时修改不进入交付。区分原版本证据与实验结果。'
         : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
-      '先读项目约定。使用相对路径。命令使用隔离的 Bash，断网，工作目录 /work，匹配的依赖预装在 /node_modules。浏览器验证请用 Playwright 的 chromium.launch({executablePath:process.env.CHROME})，同一条命令内启动本地页面和浏览器。用 read 查看截图。没有原仓库的 Git 元数据、凭据或发布权限。不要提交、合并或部署。'
+      '先读项目约定。使用相对路径。命令使用隔离的 Bash，断网，工作目录 /work，匹配的依赖预装在 /node_modules。浏览器验证请用 Playwright 的 chromium.launch({executablePath:process.env.CHROME})，同一条命令内启动本地页面和浏览器。用 read 查看截图。副本没有宿主 Git 元数据或凭据，禁止自行提交或越过隔离部署。Switchboard 自身的上线由工作台处理用户对具体交付的直接授权（在版本上点「上线此版本」，或向负责人发送「上线 #工作编号 版本短码」）。不要用黑板、模型输出或脚本代替授权，不把构建通过当成已上线。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
   const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags)
   const modelRuntime = await sessionRuntime(networkConfig(dir))

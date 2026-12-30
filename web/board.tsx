@@ -11,11 +11,14 @@ import {
   FileText,
   Mail,
   MessageSquare,
+  Rocket,
   Send,
   Square,
 } from 'lucide-react'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
+import { isReleaseCommand } from '../src/release-command.ts'
 import { api, Assignment, type Editor, initialAssignment, Modal } from './forms.tsx'
+import { releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, Report, useReport } from './history.tsx'
 import type { Chat } from './mail.tsx'
 import { Responsibility } from './responsibility.tsx'
@@ -40,7 +43,7 @@ import './board.css'
 
 type Context = { desk: Desk; refresh: () => Promise<void> }
 type Work = Context & { task: Task }
-type Intent = { action: 'accept' | 'reject' | 'more' | 'retry'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
+type Intent = { action: 'accept' | 'reject' | 'more' | 'retry' | 'release'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
 const drafts = new Map<string, string>()
 function useDraft(key: string) {
   const [value, set] = useState(() => drafts.get(key) ?? '')
@@ -71,6 +74,7 @@ export function Board({
   next?: { task: Task; phase: string }
 }) {
   const [intent, show] = useState<Intent>()
+  const [receipts, record] = useState<Record<string, Receipt>>({})
   const blackboard = useRef<HTMLElement>(null)
   const [error, fail] = useState('')
   const [busy, setBusy] = useState(false)
@@ -90,6 +94,8 @@ export function Board({
   const canAct = !live && !task.acceptedAt && !questions.some((q) => !q.answer)
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
+  const canReview = delivery && canAct && report.data
+  const canRelease = delivery && !releaseBlock(run, receipts[run.id])
   const related = task.consultations.filter(m => m.runId === run?.id ||
     task.reviews.some(r => r.parentRunId === run?.id && r.id === m.runId) || questions.some(e => e.runId === m.runId))
   const posts = changes(task).map((change) => ({ task, change }))
@@ -298,6 +304,7 @@ export function Board({
               {(!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
               {run.error && <div role="alert">{run.error}</div>}
               {run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
+              <ReleaseStatus run={run} receipt={receipts[run.id]} />
               {report.error ? (
                 <div className="line" role="alert">
                   报告加载失败，请重新获取执行记录。<button onClick={report.reload}>重新加载</button>
@@ -309,18 +316,23 @@ export function Board({
               )}
               {!delivery && run.revision && canAct && ['stopped','failed'].includes(run.status) &&
                 <button onClick={() => show({ action: 'more', run })}>基于此版继续</button>}
-              {delivery && canAct && report.data && (
+              {(canReview || canRelease) && (
                 <footer className="line judgment">
                   <small className="flex">
                     {attempt(task, run.id)}成果 · {run.executor}
                   </small>
-                  <button onClick={() => show({ action: 'more', run })}>要求补充</button>
-                  {!run.rejectedAt && <>
-                    {run.revision && <button onClick={() => show({ action: 'reject', run })}>退回</button>}
-                    <button className="primary" onClick={() => show({ action: 'accept', run })}>
-                      <Check />
-                      验收任务
-                    </button>
+                  {canRelease && <button className="release-action" onClick={() => show({ action: 'release', run })}>
+                    <Rocket />{run.release?.status === 'succeeded' ? '再次上线此版本' : run.release ? '重试上线此版本' : '上线此版本'}
+                  </button>}
+                  {canReview && <>
+                    <button onClick={() => show({ action: 'more', run })}>要求补充</button>
+                    {!run.rejectedAt && <>
+                      {run.revision && <button onClick={() => show({ action: 'reject', run })}>退回</button>}
+                      <button className="primary" onClick={() => show({ action: 'accept', run })}>
+                        <Check />
+                        验收任务
+                      </button>
+                    </>}
                   </>}
                 </footer>
               )}
@@ -366,7 +378,9 @@ export function Board({
           <Stream entries={posts} openChat={openChat} />
         </section>
       </div>
-      {intent && <Action {...props} intent={intent} close={() => show(undefined)} />}
+      {intent && <Action {...props} intent={intent} close={() => show(undefined)}
+        receipt={'run' in intent ? receipts[intent.run.id] : undefined}
+        released={(id, receipt) => record(all => ({ ...all, [id]: receipt }))} />}
     </article>
   )
 }
@@ -478,7 +492,9 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
   )
 }
 
-function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent; close: () => void }) {
+function Action({ task, desk, refresh, intent, close, receipt, released }: Work & {
+  intent: Intent; close: () => void; receipt?: Receipt; released: (id: string, receipt: Receipt) => void
+}) {
   const run = 'run' in intent ? intent.run : undefined
   const advance = intent.action === 'advance'
   const [assignment, set] = useState(() => {
@@ -493,12 +509,26 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
   const accept = intent.action === 'accept'
   const reject = intent.action === 'reject'
   const more = intent.action === 'more'
+  const release = intent.action === 'release' || (more && isReleaseCommand(question)) ? intent.run : undefined
+  const target = release && task.runs.find(r => r.id === release.id && r.revision === release.revision)
+  const blocked = target ? releaseBlock(target, receipt) : '此版本不可上线，请重新查看成果。'
+  const disabled = release ? !!blocked :
+    (!accept && !reject && !desk.agents.some(a => a.id === assignment.agentId)) || ((more || reject) && !question.trim())
   async function submit() {
+    if (busy || disabled) return
     setBusy(true)
     fail('')
     const origin = location.hash
     try {
-      if (accept || reject) {
+      if (release) {
+        request.current ||= crypto.randomUUID()
+        const { releaseId } = await api(`/tasks/${task.id}/release`, {
+          runId: release.id, revision: release.revision, requestId: request.current,
+        })
+        released(release.id, { releaseId, previous: target?.release?.id })
+        if (more) ask('')
+        void refresh()
+      } else if (accept || reject) {
         await api(`/tasks/${task.id}/${intent.action}`, { runId: run!.id, revision: run!.revision, reason: question })
         if (reject) ask('')
         await refresh()
@@ -522,7 +552,7 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
     }
   }
   return (
-    <Modal title={accept ? '验收任务' : reject ? '退回成果' : more ? '要求补充' : advance ? '由负责人推进' : '安排工作'} close={busy ? () => {} : close}>
+    <Modal title={release ? '上线此版本' : accept ? '验收任务' : reject ? '退回成果' : more ? '要求补充' : advance ? '由负责人推进' : '安排工作'} close={busy ? () => {} : close}>
       <form
         className="action"
         onChange={() => {
@@ -534,7 +564,7 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
         }}
       >
         <h3>{task.goal}</h3>
-        {run && (
+        {run && intent.action !== 'release' && (
           <div className="notice">
             {attempt(task, run.id)}
             {more || accept || reject ? '成果' : '执行'} · {run.executor} · {time(run.startedAt)}
@@ -556,19 +586,22 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
                   required
                   data-initial-focus
                   rows={3}
+                  disabled={busy}
                   value={question}
-                  onChange={(e) => ask(e.target.value)}
+                  onChange={(e) => { ask(e.target.value); fail('') }}
                   placeholder="结合这次成果，还要查什么？"
                 />
               </label>
             ) : (
-              run?.question && <p>继续补充：{run.question}</p>
+              !release && run?.question && <p>继续补充：{run.question}</p>
             )}
-            <small>{task.projectId ? '项目目录：' + desk.projects.find(p => p.id === task.projectId)?.path : '独立工作 · 不访问项目目录'}
-              {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
-            <Assignment revision={more ? run?.revision : advance ? deliveries(task)[0]?.revision : undefined}
-              agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
-              project={!!task.projectId} advancing={advance ? task.participantIds : undefined} />
+            {release ? <ReleaseNotice taskId={task.id} run={target ?? release} blocked={blocked} /> : <>
+              <small>{task.projectId ? '项目目录：' + desk.projects.find(p => p.id === task.projectId)?.path : '独立工作 · 不访问项目目录'}
+                {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
+              <Assignment revision={more ? run?.revision : advance ? deliveries(task)[0]?.revision : undefined}
+                agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
+                project={!!task.projectId} advancing={advance ? task.participantIds : undefined} />
+            </>}
           </>
         )}
         {error && <div role="alert">{error}</div>}
@@ -576,8 +609,8 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
           <button type="button" disabled={busy} onClick={close}>
             取消
           </button>
-          <button className="primary" disabled={busy || (!accept && !reject && !desk.agents.some(a => a.id === assignment.agentId)) || ((more || reject) && !question.trim())}>
-            {accept ? '确认验收' : reject ? '确认退回' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
+          <button className="primary" disabled={busy || disabled}>
+            {release ? busy ? '正在提交上线请求…' : '确认上线' : accept ? '确认验收' : reject ? '确认退回' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
           </button>
         </footer>
       </form>

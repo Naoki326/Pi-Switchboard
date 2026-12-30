@@ -2,8 +2,18 @@
 
 正式地址是 [https://bs.pc/switchboard/](https://bs.pc/switchboard/)。现有 Nginx 在认证后去掉 `/switchboard/` 前缀，转发到 `127.0.0.1:4317`。资源和 API 均使用相对地址。不要用演示环境替换这个上游。
 
+## 工作台内发布
+
+用户可以在工作台自身项目的交付上确认「上线此版本」，也可以给当前负责人发送并唤醒「上线 #工作编号 版本前缀」。只有用户直接命令才授权，模型、黑板、事件或复核意见不能签发发布。服务端核对所属项目、工作、交付和源码树，按接收顺序处理，不重放历史聊天。合并以交付的初始树为基线。迁回项目的历史副本若含未发布的前置开发，宿主可在该副本私有对象库用 `refs/snapshots/publish-base` 固定经核实的原项目共同祖先；不改历史交付。若冲突，先整合冲突并交回新版本；不能用覆盖当前目录的办法“解决”。
+
+独立发布进程用隔离副本运行类型检查、构建、专项回归和临时工作台子路径浏览器验证。只有主服务和演练均空闲才能切换。新进程在核验期间暂停写入、调度和接续；核验首页、资源、数据、演练入口及本机网关登录保护后开放。登录保护验证不代表登录后验证。构建和预检失败保留原服务，切换失败回滚本次变更；若发布进程本身中断或还原时源码已被其他人改动，保留现场，手动核对，不盲目覆盖。
+
+日志在 `.scratch/releases/<发布编号>/release.log`，切换前的私有备份在 `.scratch/backups/release-<发布编号>/`，不可作为模型输入或交付附件。依赖锁文件变化、首次安装、工作台无法启动或需手动恢复时按下方操作。
+
+## 宿主部署
+
 1. 在仓库根目录用 Git Bash 运行 `unset NODE_OPTIONS` 和 `export npm_config_script_shell='C:/Program Files/Git/bin/bash.exe'`。先在隔离目录按锁文件构建、验证，覆盖 `/switchboard/` 子路径。不要把测试数据写入正式库。
-2. 用监听端口、进程命令行和工作目录确认现有服务属于本项目。检查 `.switchboard/board.sqlite` 和已有的 `.switchboard/practice/board.sqlite`。在各自存在的 `runs` 和 `mail` 表中检查状态为 `running` 的记录。有执行时等它结束，不能自行中止。备份业务库、示例目录和私有会话，包括已有的演练工作区，记录备份位置。
-3. 只停止已确认的 Switchboard 进程，确认端口已释放。在本仓库运行 `npm run build`，使用 `PORT=4317 SWITCHBOARD_DIR=.switchboard SWITCHBOARD_PRACTICE=1 node src/server.ts` 后台启动，日志写入本机忽略目录。不要设置 `SWITCHBOARD_LAB`。演练入口按需创建单独的子进程；随产品保留 `test/fixture.ts` 和 `test/provider.ts`。前后端必须一起更新，不能只替换静态文件。
-4. 确认新进程监听 127.0.0.1:4317，`/api/desk` 返回 200、`lab` 为 false，正式数据保留，首页的资源请求和 API 没有跳到站点根目录。核对统一入口链接与认证。可用已有登录态时，从门户进入并刷新；无法登录时分别验证实际网关登录保护、本机正式页面和隔离代理下的完整路径，明确报告未验证的环节。检查 `/switchboard/practice/` 的认证、相对路径、演练区 `lab: true` 和正式区 `lab: false`。不要为验证发起真实委派。
+2. 用监听端口、进程命令行和工作目录确认现有服务属于本项目。检查 `.switchboard/board.sqlite` 和已有的 `.switchboard/practice/board.sqlite`。在各自存在的 `runs` 和 `mail` 表中检查状态为 `running` 的记录。有执行时等它结束，不能自行中止。备份业务库、示例目录和私有会话，包括已有的演练工作区，记录备份位置。保留工作台已有的 `capabilities.json`、`mcp.json`、`installed/` 和 `network.json`，升级后与备份逐项核对，不将凭据复制到测试环境或日志。
+3. 只停止已确认的 Switchboard 进程，确认端口已释放。在本仓库运行 `npm run build`，先执行 `unset SWITCHBOARD_PRACTICE SWITCHBOARD_LAB`，再用 `PORT=4317 SWITCHBOARD_DIR=.switchboard node src/server.ts` 后台启动，日志写入本机忽略目录。正式工作区不导入演示数据。前后端必须一起更新，不能只替换静态文件。
+4. 确认新进程监听 127.0.0.1:4317，`/api/desk` 返回 200、`lab` 为 false，正式数据保留，首页的资源请求和 API 没有跳到站点根目录。核对统一入口链接与认证。可用已有登录态时，从门户进入并刷新；无法登录时分别验证实际网关登录保护、本机正式页面和隔离代理下的完整路径，明确报告未验证的环节。确认正式页无演练入口，且本机 `/practice/` 和 `/practice/api/desk` 均返回 404。不要为验证发起真实委派。
 5. 交付时给出固定入口和验证结果。若升级失败，先保留现场，按原版本和备份复核兼容性。不得未经确认覆盖新数据、停用认证或重启其他服务。
