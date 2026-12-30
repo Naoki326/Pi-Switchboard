@@ -215,8 +215,9 @@ export const commands = [
       try { snapshotMatches = revisionFor(db, a.runId, a.sourceTaskId)?.tree === row.revision }
       catch { /* Missing or inconsistent history is not a verified snapshot. */ }
       if (row.sourceProjectId !== null || row.releaseStatus !== 'succeeded') return { ...row, snapshotMatches }
-      const { origin, mismatches } = releaseOrigin(db, a.sourceTaskId, a.runId)
-      return { ...row, snapshotMatches, releaseOrigin: origin, releaseMismatches: mismatches }
+      const { origin, mismatches, registration, registrationIssue } = releaseOrigin(db, a.sourceTaskId, a.runId)
+      return { ...row, snapshotMatches, releaseOrigin: origin, releaseMismatches: mismatches,
+        releaseRegistration: registration, releaseRegistrationIssue: registrationIssue }
     }),
   command('task_create', '仅新建工作，不执行。普通私聊交办优先用 prepare_handoff。', 'manage',
     { goal: text, context: Type.String(), criteria: Type.String(), projectId: maybeId }, (ctx, a) => {

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CheckCircle2 } from 'lucide-react'
+import type { releaseOrigin } from '../src/release-origin.ts'
 import type { Desk, RunSummary, Task } from '../src/model.ts'
 import { selected } from '../src/choices.ts'
 import { api, Assignment, initialAssignment, Modal } from './forms.tsx'
@@ -50,7 +51,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   // against live state; this result never travels back as a grant.
   const inspectRelease = mode === 'modify' && current?.sourceProjectId === null && current.release?.status === 'succeeded' &&
     current.release.revision === run.revision && project && scope.projectId === task.projectId
-  const [proof, setProof] = useState<{ origin: string; mismatches?: string[] }>()
+  const [proof, setProof] = useState<ReturnType<typeof releaseOrigin>>()
   useEffect(() => {
     setProof(undefined)
     if (!inspectRelease) return
@@ -79,7 +80,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
     : needsProject && !project ? '此代码版本没有关联项目，无法从原代码树启动补充。'
     : inspectRelease && !proof ? '正在核对发布时的项目归属…'
     : inspectRelease && proof?.origin === 'backup-mismatch' && proof.mismatches?.length
-      ? `历史目录未登记，发布备份核对不符：${proof.mismatches.join('、')}。不能接续原代码。`
+      ? `历史目录未登记，发布备份核对不符：${proof.mismatches.join('、')}。${proof.registrationIssue ?? ''}不能接续原代码。`
     : inspectRelease && proof?.origin === 'backup-missing' ? '历史目录未登记，未找到该次发布的切换前备份，不能接续原代码。'
     : inspectRelease && !verified ? '历史目录未登记，未能核实发布时的项目归属，不能接续原代码。'
     : needsProject && !verified && current?.sourceProjectId == null ? '无法核实此版本的来源项目，请核对执行记录和项目登记。'
@@ -142,7 +143,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
         </div>
         {mode === 'modify' && <>
           {project && <small>项目目录：{project.path}</small>}
-          {verified && <small>已核实发布时同属项目 #{task.projectId}，将从所选版本建立独立副本，保留原执行记录。</small>}
+          {verified && <small>{proof?.registration === 'earlier-switch' ? '已核实原执行目录当时登记在项目' : '已核实发布时同属项目'} #{task.projectId}，将从所选版本建立独立副本，保留原执行记录。</small>}
           <Assignment agents={desk.agents} lab={desk.lab} value={assignment} onChange={assign}
             project={!!task.projectId} revision={cannotModify ? undefined : run.revision ?? (task.startDetached ? undefined : task.startFrom?.tree)}/>
         </>}

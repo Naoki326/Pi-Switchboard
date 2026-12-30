@@ -196,6 +196,18 @@ test('指定交付的版本核对走原报告授权，只返回归属和校验�
     assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'backup-mismatch',
       releaseMismatches: ['备份与现存记录中的执行目录'] })
     db.prepare('UPDATE runs SET cwd=? WHERE id=?').run(project.path, codeId)
+    db.prepare('UPDATE projects SET path=? WHERE id=?').run(project.path, project.id)
+    const again = String(store.enqueue(1, codeId, revision.tree, 'after-move'))
+    store.update(again, 'switching', '模拟切换')
+    db.prepare('UPDATE projects SET path=? WHERE id=?').run(root, project.id)
+    const second = join(root, '.scratch', 'backups', 'release-' + again, '.switchboard')
+    mkdirSync(second, { recursive: true })
+    await backup(db, join(second, 'board.sqlite'))
+    store.update(again, 'succeeded', '模拟回执')
+    assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'verified', releaseRegistration: 'earlier-switch' })
+    db.prepare("UPDATE releases SET status='failed' WHERE id=?").run(release)
+    assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'backup-mismatch',
+      releaseMismatches: ['发布时的项目目录与执行目录'], releaseRegistrationIssue: '前次成功发布与现存记录不符。' })
   } finally { process.chdir(previous) }
   db.prepare('UPDATE projects SET path=? WHERE id=?').run(project.path, project.id)
   await app.request('/tasks/1/project', { fromProjectId: project.id, projectId: other.id })
