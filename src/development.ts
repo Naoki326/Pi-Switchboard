@@ -20,9 +20,12 @@ const box = [
   '--setenv', 'PATH', '/runtime/bin:/usr/bin', '--setenv', 'HOME', '/tmp', '--setenv', 'LANG', 'C.UTF-8',
 ]
 
-async function sourceFiles(project: string, dir: string) {
+export async function* sourceFiles(project: string, dir: string) {
   if (project === dir || project.startsWith(dir + sep)) throw Error('不能把 Switchboard 数据目录用作项目')
-  const git = async (...args: string[]) => (await exec('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: project })).stdout
+  const mac = process.platform === 'darwin'
+  const git = async (...args: string[]) => (await exec(mac ? '/usr/bin/git' : 'git', ['-c', 'core.fsmonitor=false', ...args], {
+    cwd: project, ...(mac && { timeout: 30000, env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }),
+  })).stdout
   let root = project
   while (dirname(root) !== root && !existsSync(join(root, '.git'))) root = dirname(root)
   const index = existsSync(join(root, '.git')) ? undefined : await mkdtemp(join(dir, 'source-'))
@@ -34,20 +37,28 @@ async function sourceFiles(project: string, dir: string) {
   } finally {
     if (index) await rm(index, { recursive: true })
   }
-  const files: [string, string, number][] = []
   for (const record of names.split('\0').filter(Boolean)) {
-    const [mode, name] = record.includes('\t') ? record.split('\t') : ['100644', record]
+    // Only staged records have a mode, object ID and stage before the tab.
+    const header = /^(\d{6}) [0-9a-f]{40,64} [0-3]\t/.exec(record)
+    const mode = header?.[1] ?? '100644'
+    const name = record.slice(header?.[0].length ?? 0)
+    if (name.split('/').includes('..')) throw Error('项目文件路径无效')
     if (mode === '160000' || mode === '120000') throw Error(`开发副本暂不支持子模块或链接：${name}`)
     if (/(^|\/)(\.switchboard|\.scratch|\.pi|\.ssh|\.git|\.env(?:\..*)?|\.npmrc|auth\.json|[^/]+\.(pem|key|pfx))($|\/)/i.test(name)) continue
     const file = join(project, name)
     try {
       if ((await realpath(file)) !== file) throw Error(`请先检查项目中的链接：${name}`)
       if (file === dir || file.startsWith(dir + sep) || !(await stat(file)).isFile()) continue
-      files.push([name, (await readFile(file)).toString('base64'), mode === '100755' ? 0o755 : 0o644])
+      yield { name, data: await readFile(file), mode: mode === '100755' ? 0o755 : 0o644 }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
   }
+}
+
+async function sourceInput(project: string, dir: string) {
+  const files: [string, string, number][] = []
+  for await (const { name, data, mode } of sourceFiles(project, dir)) files.push([name, data.toString('base64'), mode])
   return JSON.stringify(files)
 }
 
@@ -74,7 +85,7 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
   const store = prior ? await historyPath(dir, root) : join(dir, 'development', root)
   const input = prior ? undefined : draft
     ? JSON.stringify([...draft.original].map(([name, file]) => [name, file.data.toString('base64'), file.mode]))
-    : await sourceFiles(project, dir)
+    : await sourceInput(project, dir)
   if (!prior) await mkdir(store, { recursive: true })
   const linux = await linuxRuntime(store)
   const { history } = linux
