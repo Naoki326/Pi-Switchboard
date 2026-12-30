@@ -19,7 +19,8 @@ import { mountMail } from './mail.ts'
 import { mountStorage } from './storage.ts'
 import { controlHost } from './control-host.ts'
 import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
-import { canReview, mountBoard, sharedContext } from './board.ts'
+import { canReview, mountBoard } from './board.ts'
+import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { mountReportImages } from './report-image.ts'
@@ -124,6 +125,7 @@ function transaction<T>(write: () => T) {
 }
 
 interface Job {
+  work: WorkContext
   id: string
   prompt: string
   agent: Performer
@@ -136,7 +138,7 @@ interface Job {
   relocateFrom?: string
 }
 
-async function execute({ id, prompt, agent, cwd, team, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
+async function execute({ id, prompt, work, agent, cwd, team, review, assignment, access, prior, relocateFrom }: Job, parent?: AbortSignal) {
   const controller = new AbortController()
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
@@ -154,19 +156,19 @@ async function execute({ id, prompt, agent, cwd, team, review, assignment, acces
         if (!prior) throw Error('原代码快照缺失，不能接续')
         await forkHistory(dir, prior, relocateFrom, id)
         prior = { root: id, base: prior.tree, tree: prior.tree, patch: '', files: [] }
-        prompt = '接续版本：' + prior.tree + '\n' + prompt
       }
       workspace = await openWorkspace(dir, id, cwd!, prior)
+      if (prior) work.version = '接续版本：' + prior.tree
       if (prior?.files.length) {
         const { truncateHead } = await import('@earendil-works/pi-coding-agent')
         const diff = truncateHead(prior.patch)
-        prompt = '接续版本：' + prior.tree + '\n相对初始源码的差异：\n' + diff.content +
-          (diff.truncated ? '\n差异已截断，请用工具查看相关文件。' : '') + '\n' + prompt
+        work.patch = '相对初始源码的差异：\n' + diff.content +
+          (diff.truncated ? '\n差异已截断，请用工具查看相关文件。' : '')
       }
       if (team) team.workspace = workspace
     }
     try {
-      status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal, workspace, access, control })
+      status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control })
     } finally {
       if (workspace) {
         try {
@@ -498,7 +500,7 @@ const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId,
     scope, question: null, requestId: crypto.randomUUID(), source: previous })
   if (previous) {
     const last = db.prepare('SELECT output FROM runs WHERE id=?').get(previous)!
-    job.prompt += '\n上一位成员的交付：' + last.output
+    job.work.delivery = '上一位成员的交付：' + last.output
   }
   job.prompt += '\n工作流步骤：' + text
   return { id: job.id, start: () => { void execute(job) } }
@@ -635,12 +637,13 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
 app.post('/api/tasks/:id/accept', (req, res) => {
   res.json(transaction(() => acceptDelivery(Number(req.params.id), req.body)))
 })
-mountAfterAcceptance(app, db, transaction, (taskId, transferId, source, question, requestId) => {
+mountAfterAcceptance(app, db, transaction, (taskId, transferId, source, question, requestId, entryId) => {
   const transfer = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
   if (!transfer?.agentId || transfer.id !== transferId) throw Error('请核对原负责人，或重新打开后安排工作')
   const agent = performer(db, teams.member(transfer.agentId), transfer.presetId)
   const job = schedule({ task: openTask(taskId), source, question, requestId, agent, transferId,
     consultants: [], collaborate: true })
+  job.work.requestEntry = entryId
   return { id: job.id, start: () => { void execute(job) } }
 })
 interface Dispatch {
@@ -682,7 +685,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const taskId = Number(task.id)
   const cwd = typeof scope === 'string' ? projectRoot(scope) : null
   if (cwd !== scope) throw Error('项目目录指向已变化，请核对路径')
-  let prompt = ['工作目标：' + task.goal, '背景：' + task.context, '验收要求：' + task.criteria].join('\n')
+  let prompt = ''
   const members = teams.read(taskId)
   const handovers = members.teamChanges.filter(c => c.kind === 'transfer')
   const transfer = handovers.at(-1)
@@ -694,8 +697,12 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     const name = teams.member(id).name
     return consultants.some(member => member.id === id) ? `${name}（成员 #${id}）` : name
   })
-  prompt += `\n负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。`
-  if (handovers.length) prompt += '\n交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note })))
+  const work: WorkContext = {
+    brief: ['工作目标：' + task.goal, '背景：' + task.context, '验收要求：' + task.criteria].join('\n'),
+    team: `负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。`,
+    handovers: handovers.length ? '交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note }))) : '',
+    board: () => board(taskId), selected: source, requestEntry: replyTo, priorRequest: '',
+  }
   let sessionFrom = review || assignment ? null : resumedFrom ?? source
   if (!question && !replyTo && !resumedFrom && (transferId || (task.cycle && !source && !review && !assignment))) {
     // After reopening, start from the exact accepted version, not a later unselected draft.
@@ -705,13 +712,18 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     // After the accepted starting point, a new standalone delegation has no private source.
     if (latest && !assignment && !review && (transferId || latest.cycle !== task.cycle)) sessionFrom ??= String(latest.id)
     if (latest && develop && cwd && latest.cwd === cwd) prior ??= revisionFor(db, String(latest.id), taskId)
-    if (latest) prompt += `\n上次交付（${latest.executor}）：${latest.output}`
+    if (latest) {
+      work.selected = String(latest.id)
+      work.delivery = `上次交付（${latest.executor}）：${latest.output}`
+      prompt += `\n从指定交付 ${latest.id} 继续推进。`
+    }
   }
   if (question) {
     const original = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND
       agentId IS NOT NULL AND (id IN (SELECT id FROM deliveries) OR (revision IS NOT NULL AND status IN ('failed','stopped')))`).get(taskId, source)
     if (!original) throw Error('请选择本任务的原成果')
-    prompt += '\n已有成果：' + original.output + '\n补充要求：' + question
+    work.delivery = '已有成果：' + original.output
+    prompt += `\n所选成果：${source}\n补充要求：${question}`
   }
   if (source && !prior) {
     const origin = db.prepare('SELECT cwd,access FROM runs WHERE id=? AND taskId=?').get(source, taskId)
@@ -721,16 +733,21 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   // 工作起点不是跨工作的 sourceRunId。先用复核现场、轮次、答复或本工作交付的版本。
   if (cwd && cwd === task.path) prior ??= initialRevision(db, task)
   const access = cwd ? develop ? 'develop' : 'inspect' : null
-  const entries = board(taskId)
-  prompt += sharedContext(entries)
   if (instruction) prompt += '\n本次具体委派：' + instruction
+  if (replyTo || resumedFrom) {
+    work.priorRequest = prompt
+    prompt = ''
+  }
   if (assignment) prompt += '\n本轮分工：' + assignment.question
   if (review) prompt += '\n公开复核请求：' + review.question + '\n请独立分析，结论和依据将署名发布到本任务黑板。'
   if (replyTo) {
-    const entry = entries.find(e => e.id === replyTo)!
+    const entry = work.board().find(e => e.id === replyTo)!
     sessionFrom = entry.runId
     if (entry.environmentResolvedAt) prompt += `\n系统已解除黑板 #${entry.id} 的环境阻塞。请在新副本继续原开发，不再询问项目入口。`
-    else prompt += `\n本轮答复的是黑板 #${entry.id}：${entry.text}\n本次继续依据：${entry.answer}`
+    else {
+      work.priorRequest += `\n原问题：${entry.text}`
+      prompt += `\n本轮答复的是黑板 #${entry.id}${entry.remainingQuestion ? '：' + entry.remainingQuestion : ''}\n本次继续依据：${entry.answer}`
+    }
   }
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, cycle, requestId, executor, startedAt, status, question,
@@ -755,10 +772,10 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       })
       const status = await execute(job, signal)
       if (status !== 'succeeded') throw Error(`${member.name} 复核未完成：${status}`)
-      return String(db.prepare('SELECT output FROM runs WHERE id=?').get(job.id)!.output)
+      return { output: String(db.prepare('SELECT output FROM runs WHERE id=?').get(job.id)!.output), runId: job.id }
     }
   }
-  return { id, prompt, agent, cwd, team, access, prior, review: review?.question, assignment: assignment?.question }
+  return { id, prompt, work, agent, cwd, team, access, prior, review: review?.question, assignment: assignment?.question }
 }
 
 function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Collaboration['plan']>) {

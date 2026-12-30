@@ -103,6 +103,10 @@ test('成员失败停在当前步骤，修复后手动重试，不重复之前�
   await app.request(`/board/${entry.id}/answer`, { text: '已核实', resume: true })
   await until(app, taskId, 'completed')
   assert.match((await app.request('/tasks'))[0].runs[0].output, /已处理答复/)
+  const resumed = calls(app.dir).at(-1)!
+  assert.match(JSON.stringify(resumed.messages), /工作流步骤：先提问/)
+  assert.doesNotMatch(resumed.input, /工作流步骤：先提问|上一位成员的交付/)
+  assert.match(resumed.input, /已核实/)
 })
 
 test('单次定时事件自动启动两位成员，工作流接续项目版本而不修改原目录', async t => {

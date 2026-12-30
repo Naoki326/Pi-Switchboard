@@ -503,7 +503,9 @@ test('未知工具保留错误，最终报告没加载不能误验，重派补�
   const [task] = await app.request('/tasks')
   assert.equal(task.runs[0].sourceRunId, first.id)
   assert.equal(task.runs[0].question, question)
-  assert.ok(calls(app.dir).at(-1)?.input.includes(original.output))
+  const retry = calls(app.dir).at(-1)!
+  assert.ok(retry.messages.some((m: { role: string; content: string }) => m.role === 'assistant' && m.content === original.output))
+  assert.ok(!retry.input.includes(original.output))
   await click('验收任务')
   await click('确认验收')
   await page.locator('.verdict').waitFor()

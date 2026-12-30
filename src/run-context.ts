@@ -1,0 +1,125 @@
+import { createHash } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { defineTool, type SessionEntry, type SessionManager } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
+import type { BoardEntry } from './model.ts'
+import { boardRecord, sharedContext } from './board.ts'
+
+export interface WorkContext {
+  brief: string
+  team: string
+  handovers: string
+  board: () => BoardEntry[]
+  selected?: string | null
+  requestEntry?: number
+  priorRequest: string
+  delivery?: string
+  version?: string
+  patch?: string
+}
+
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+const boardKey = (entry: BoardEntry) => 'board:' + entry.id
+const boardVersion = (entry: BoardEntry) => digest(boardRecord(entry))
+type Receipt = { hash: string; changes: Record<string, string> }
+
+export function boardResult(text: string, entries: BoardEntry[]) {
+  const changes = Object.fromEntries(entries.map(e => [boardKey(e), boardVersion(e)]))
+  return { content: [{ type: 'text' as const, text }], details: { hash: digest(text), changes } }
+}
+
+export function workReader(db: DatabaseSync, id: string, work: WorkContext) {
+  return defineTool({
+    name: 'read_board', label: '查看黑板',
+    description: '按需核实工作记录，压缩摘要不是原始依据。board（默认）：共享发言、决定、问题和答复；work：目标、要求、交接和所选成果；patch：接续版本差异；history：本分支执行清单，指定 runId 核对原意见与结果。',
+    parameters: Type.Object({
+      section: Type.Optional(Type.Enum(['board', 'work', 'patch', 'history'])), runId: Type.Optional(Type.String()),
+    }),
+    async execute(_, { section = 'board', runId }, _signal, _update, ctx) {
+      if (section === 'board') {
+        const entries = work.board()
+        return boardResult(sharedContext(entries) || '还没有发言', entries)
+      }
+      const result = (text: string) => boardResult(text, [])
+      if (section === 'patch') return result(work.patch ?? '没有接续差异')
+      if (section === 'work') return result([work.brief, work.team, work.handovers, work.version,
+        work.selected && '所选执行：' + work.selected, work.delivery, work.priorRequest].filter(Boolean).join('\n'))
+      const ids = ctx.sessionManager.getBranch().flatMap(e =>
+        e.type === 'custom' && e.customType === 'switchboard.run' ? [String(e.data)] : [])
+      ids.push(id)
+      const fields = runId ? ',question,assignment,output,error' : ''
+      const read = db.prepare(`SELECT id,sourceRunId,revision,replyTo,status${fields} FROM runs
+        WHERE id=? AND taskId=(SELECT taskId FROM runs WHERE id=?)`)
+      const records = ids.filter(key => !runId || key === runId).map(key => read.get(key, id))
+      return result(records.length ? JSON.stringify(records) : '本分支没有该执行')
+    },
+  })
+}
+
+function messageText(entry: SessionEntry) {
+  if (entry.type !== 'message' || !('content' in entry.message)) return
+  const content = entry.message.content
+  return typeof content === 'string' ? content : content[0]?.type === 'text' ? content[0].text : undefined
+}
+
+// Use the raw path to the selected Run, not the compacted projection, file tail
+// or latest board id. Apply receipts in message order: a tool may have read a
+// newer version of the same question during the Run.
+function received(branch: SessionEntry[], current: Map<string, string>) {
+  const prompts = new Map<string, Receipt>()
+  for (const entry of branch) {
+    if (entry.type === 'custom' && entry.customType === 'switchboard.context') {
+      const receipt = entry.data as Receipt & { messageId: string }
+      prompts.set(receipt.messageId, receipt)
+    }
+  }
+  const seen = new Map<string, string>()
+  for (const entry of branch) {
+    if (entry.type !== 'message') continue
+    const message = entry.message
+    const receipt = message.role === 'user' ? prompts.get(entry.id) :
+      message.role === 'toolResult' && !message.isError && ['read_board', 'post_board', 'request_review'].includes(message.toolName)
+        ? message.details as Receipt | undefined : undefined
+    if (!receipt) continue
+    const text = messageText(entry) ?? ''
+    const intact = digest(text) === receipt.hash
+    for (const [key, value] of Object.entries(receipt.changes)) {
+      // A partial message proves only the individual records still present.
+      const record = current.get(key)
+      if (intact || (record && text.includes(record))) seen.set(key, value)
+    }
+  }
+  return seen
+}
+
+export function runContext(manager: SessionManager, work: WorkContext, request: string) {
+  const branch = manager.getBranch()
+  const continuing = branch.some(e => e.type === 'custom' && e.customType === 'switchboard.run')
+  const board = work.board()
+  const current = new Map([['brief', work.brief], ['team', work.team], ['handovers', work.handovers]])
+  for (const entry of board) current.set(boardKey(entry), boardRecord(entry))
+  const seen = received(branch, current)
+  const changes: Record<string, string> = {}
+  for (const [key, text] of current) {
+    const hash = digest(text)
+    if (text && seen.get(key) !== hash) changes[key] = hash
+  }
+  // Answering a question or continuing after acceptance records the request
+  // on the board too. Count that row once, via the explicit request.
+  const entries = board.filter(e => changes[boardKey(e)] && e.id !== work.requestEntry)
+  const parts = [work.version, !continuing && work.patch, changes.brief && work.brief,
+    changes.team && work.team, changes.handovers && work.handovers,
+    !continuing && work.delivery, !continuing && work.priorRequest, sharedContext(entries), request]
+  const prompt = parts.filter(Boolean).join('\n').trim()
+  function confirm() {
+    if (!Object.keys(changes).length) return
+    const entry = manager.getBranch().slice(branch.length).find(e => e.type === 'message' && e.message.role === 'user')
+    if (!entry) return
+    const text = messageText(entry) ?? ''
+    if (text !== prompt) {
+      for (const key of Object.keys(changes)) if (!text.includes(current.get(key)!)) delete changes[key]
+    }
+    manager.appendCustomEntry('switchboard.context', { messageId: entry.id, hash: digest(text), changes })
+  }
+  return { prompt, confirm }
+}

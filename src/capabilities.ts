@@ -29,7 +29,7 @@ type Profile = { settings: PiSettings; skills: Skill[]; disabled: string[]; exte
 export type Capabilities = Profile & { network: NetworkView; services: Service[]; revision: string; piVersion: string }
 export type DiscoveredService = Awaited<ReturnType<ReturnType<typeof mcpTools>['inspect']>>
 
-const defaults: PiSettings = { defaultModel: null, thinking: 'auto', instructions: '', retry: false, compaction: false }
+const defaults: PiSettings = { defaultModel: null, thinking: 'auto', instructions: '', retry: false, compaction: true }
 const profile = 'capabilities.json'
 const mcp = 'mcp.json'
 const networkFile = 'network.json'
@@ -72,7 +72,7 @@ function skill(markdown: string, enabled: boolean, source: Skill['source'] = '�
 
 function preferences(dir: string): Profile {
   const data = read(dir, profile)
-  const settings = data.settings ?? defaults
+  const settings = { compaction: defaults.compaction, ...(data.settings ?? defaults) }
   if (!Value.Check(settingsSchema, settings)) throw Error('请检查 Pi 运行设置')
   const skills: Skill[] = (data.skills ?? []).map(({ markdown, enabled, source }: Skill) => skill(markdown, enabled, source))
   const disabled = data.disabled ?? []

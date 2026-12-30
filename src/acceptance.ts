@@ -26,7 +26,7 @@ export function acceptanceHistory(db: DatabaseSync) {
   return (taskId: number) => history.all(taskId) as unknown as Acceptance[]
 }
 
-type Start = (taskId: number, transferId: number, source: string, question: string, requestId: string) => {
+type Start = (taskId: number, transferId: number, source: string, question: string, requestId: string, entryId: number) => {
   id: string; start: () => void
 }
 
@@ -70,7 +70,7 @@ export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction
       if (!advance) return { entryId, id: null }
       if (projectId !== current.projectId || !current.runId || current.sourceRevision !== current.revision ||
           (current.revision && !projectId) || !canReview(db, taskId)) throw Error('请核对项目、工作状态和原交付')
-      const job = schedule(taskId, transferId, String(current.runId), text.trim(), requestId)
+      const job = schedule(taskId, transferId, String(current.runId), text.trim(), requestId, entryId)
       return { entryId, id: job.id, start: job.start }
     })
     if (!result) return res.status(409).send('验收状态已变化，请刷新后核对')

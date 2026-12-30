@@ -204,12 +204,12 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       attach(flow, taskId, input, origin, null)
       return true
     },
-    resume(taskId: number, prior: string, job: { id: string; prompt: string }) {
+    resume(taskId: number, prior: string, job: { id: string; work: { priorRequest: string } }) {
       const item = instance(taskId)
       if (!item || item.runId !== prior || !['running', 'question'].includes(item.status)) return
       const current = item.definition.steps[item.cursor]
       if (current.kind !== 'agent') return
-      job.prompt += '\n工作流步骤：' + current.text
+      job.work.priorRequest += '\n工作流步骤：' + current.text
       item.status = 'running'
       item.runId = job.id
       note(item, '按答复继续', job.id)

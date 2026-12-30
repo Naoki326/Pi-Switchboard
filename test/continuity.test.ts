@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 
@@ -80,6 +81,92 @@ test('同一执行者连续补充，正常重启后仍有首轮私有尝试，�
     assert.equal(events[0].result, `私有尝试-${tag}`)
     assert.equal(events[1].result, tag === 'A' ? 'original' : 'A')
   }
+})
+
+test('接续只追加未收到的工作材料；重启和分叉按各自结束位置同步', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app)
+  await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [], note: '移交标记' })
+  const post = (service: App, text: string, kind = 'decision') => service.request('/tasks/1/board', { requestId: text, kind, text })
+  await post(app, '首批标记', 'note')
+  const a = await deliver(app)
+  await post(app, '决定甲')
+  const b = await deliver(app, 'B', a.id)
+  await app.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  await post(next, '决定乙')
+  await deliver(next, 'C', b.id)
+  await deliver(next, 'X', a.id)
+  const [first, second, current, fork] = calls(app.dir)
+  assert.match(first.input, /接续私有尝试.*移交标记.*首批标记/s)
+  for (const call of [second, current, fork]) {
+    assert.doesNotMatch(call.input, /接续私有尝试|移交标记|首批标记|交付说明|diff --git|original/)
+    assert.match(JSON.stringify(call.messages), /首批标记.*私有尝试-A.*交付说明 A/s)
+  }
+  assert.match(second.input, /决定甲/)
+  assert.doesNotMatch(current.input, /决定甲/)
+  assert.match(current.input, /决定乙/)
+  assert.match(fork.input, /决定甲.*决定乙/s)
+  assert.doesNotMatch(JSON.stringify(fork.messages), /私有尝试-B|交付说明 B/)
+})
+
+test('已读和自己发出的黑板材料不再追加；读取后的发言和旧问题答复在重启后只同步一次', async t => {
+  let round = 0
+  const app = await launch(undefined, { async beforeReply() {
+    if (!round) return
+    const text = round++ === 1 ? '执行中已读' : '读取后才收到'
+    await app.request('/tasks/1/board', { kind: 'note', text, requestId: text })
+  } })
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/agents', { name: '林深', role: '提问', provider: 'lab', model: 'lead' })
+  await app.request('/tasks', { goal: '检查同步点' })
+  const ask = await app.request('/tasks/1/runs', { agentId: 2, requestId: 'ask', consultantIds: [] })
+  await waitRun(app, ask.id, r => r.status === 'succeeded')
+  const [question] = (await app.request('/tasks'))[0].board
+  round = 1
+  const a = await deliver(app)
+  assert.match(calls(app.dir)[1].input, /待决问题/)
+  await app.request(`/board/${question.id}/answer`, { text: '旧问题答复', resume: false })
+  await app.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const b = await deliver(next, '继续', a.id)
+  await deliver(next, '再继续', b.id)
+  const [, , second, third] = calls(app.dir)
+  assert.match(JSON.stringify(second.messages), /执行中已读.*本人已发布/s)
+  assert.doesNotMatch(second.input, /执行中已读|本人已发布|待决问题/)
+  assert.match(second.input, /已答复.*旧问题答复.*读取后才收到/s)
+  assert.doesNotMatch(third.input, /旧问题答复|读取后才收到|本人已发布/)
+})
+
+test('重启逐项核实同步点：同编号决定被修订、实际历史缺一条，其余不重发', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单' })
+  for (const text of ['旧决定', '缺失标记', '已收到标记']) {
+    await app.request('/tasks/1/board', { kind: 'decision', requestId: text, text })
+  }
+  const a = await deliver(app)
+  await app.close()
+  // Prepare a revised record and a partial message, keeping their original ids.
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  db.prepare('UPDATE board SET text=? WHERE requestId=?').run('新决定', '旧决定')
+  db.close()
+  const folder = join(app.dir, 'sessions')
+  const file = join(folder, readdirSync(folder).find(f => f.endsWith(`${a.sessionId}.jsonl`))!)
+  writeFileSync(file, readFileSync(file, 'utf8').replace('缺失标记', '未保存'))
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const b = await deliver(next, '补充', a.id)
+  await deliver(next, '再补充', b.id)
+  const [, revised, last] = calls(next.dir)
+  assert.match(revised.input, /新决定.*缺失标记/s)
+  assert.doesNotMatch(revised.input, /旧决定|已收到标记|检查工具名单|已有成果/)
+  assert.doesNotMatch(last.input, /新决定|缺失标记|已收到标记/)
 })
 
 test('登记的结束位置与原消息断开时，不能当作已恢复或向较新的会话投递', async t => {
