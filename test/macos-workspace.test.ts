@@ -11,7 +11,9 @@ const target = { skip: process.platform !== 'darwin', timeout: 30000 }
 async function delegate(t: TestContext, failure?: 'storage' | 'sandbox') {
   const root = await mkdtemp(join(tmpdir(), 'delegation-'))
   const dir = join(root, 'board')
-  const preload = failure === 'sandbox' ? new URL('data:text/javascript,process.execPath="/missing-sb-node/bin/node"') : undefined
+  // A real system binary, but no Node runtime on the isolated PATH. The
+  // sandbox must fail its startup probe before accepting any tool call.
+  const preload = failure === 'sandbox' ? new URL('data:text/javascript,process.execPath="/usr/bin/false"') : undefined
   const app = await launch(dir, { preload })
   t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }) })
   const file = join(app.project, 'message.txt')
@@ -43,7 +45,7 @@ for (const failure of ['storage', 'sandbox'] as const) {
   test(`工作台委派：${failure} 启动失败保留原因，不运行工具也不回退宿主`, target, async t => {
     const { run, events, dir } = await delegate(t, failure)
     assert.equal(run.status, 'failed')
-    assert.match(run.error ?? '', failure === 'storage' ? /APFS 存储失败.*(?:EEXIST|ENOTDIR)/ : /沙盒初始化失败.*ENOENT/)
+    assert.match(run.error ?? '', failure === 'storage' ? /APFS 存储失败.*(?:EEXIST|ENOTDIR)/ : /沙盒初始化失败.*node/i)
     assert.deepEqual(events, [])
     assert.equal(await readFile(join(dir, 'requests.jsonl'), 'utf8'), '')
   })

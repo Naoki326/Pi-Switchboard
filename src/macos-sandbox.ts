@@ -61,9 +61,13 @@ export async function macosSandbox(work: string, tools: string) {
     throw Error('沙盒初始化失败：共享工具与可写副本目录重叠')
   }
   // A workspace grants only its Node executable, not the other files in its bin directory.
-  const path = (await lstat(bin).catch(initFailure)).isFile() ? dirname(bin) : bin
-  function command(script: string, args: string[] = [], input: string | Buffer = '', signal?: AbortSignal,
-    timeout?: number, stream?: (data: Buffer) => void, binary?: Buffer[]) {
+  const nodeRuntime = (await lstat(bin).catch(initFailure)).isFile()
+  const path = nodeRuntime ? dirname(bin) : bin
+  type Options = {
+    args?: string[]; input?: string | Buffer; signal?: AbortSignal
+    timeout?: number; stream?: (data: Buffer) => void; binary?: Buffer[]
+  }
+  function command(script: string, { args = [], input = '', signal, timeout, stream, binary }: Options = {}) {
     return new Promise<{ code: number; text: string }>((resolve, reject) => {
       signal?.throwIfAborted()
       const identity = commandIdentity()
@@ -73,7 +77,12 @@ export async function macosSandbox(work: string, tools: string) {
         '/bin/bash', '--noprofile', '--norc', '-c', supervise, 'supervisor', script, 'work', ...args,
       ], {
         cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-        env: { PWD: cwd, HOME: cwd, TMPDIR: cwd, PATH: `/bin:/usr/bin:${path}`, LANG: 'en_US.UTF-8' },
+        env: {
+          PWD: cwd, HOME: cwd, TMPDIR: cwd, PATH: `/bin:/usr/bin:${path}`, LANG: 'en_US.UTF-8',
+          // Node realpath walks denied ancestors. Keep module lookup inside the clone
+          // instead of opening host parent metadata in the Seatbelt profile.
+          NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks',
+        },
       })
       const output: Buffer[] = []
       const emit = (data: Buffer) => { if (stream) stream(data); else output.push(data) }
@@ -136,20 +145,20 @@ export async function macosSandbox(work: string, tools: string) {
     })
   }
   // Check profile loading and shell startup before accepting a project command.
-  const probe = await command('printf ready').catch(initFailure)
+  const probe = await command(nodeRuntime ? `node -e 'process.stdout.write("ready")'` : 'printf ready').catch(initFailure)
   if (probe.code !== 0 || probe.text !== 'ready') initFailure(probe.text || `沙盒退出 ${probe.code}`)
 
   async function file(script: string, path: string, input?: string | Buffer, pattern?: string) {
     const stdout: Buffer[] = []
-    const { code, text } = await command(script, pattern === undefined ? [path] : [path, pattern], input,
-      undefined, undefined, undefined, stdout)
+    const args = pattern === undefined ? [path] : [path, pattern]
+    const { code, text } = await command(script, { args, input, binary: stdout })
     if (code) throw Error(text || `沙盒文件操作失败：${code}`)
     return Buffer.concat(stdout)
   }
   const readFile = (path: string) => file('cat -- "$1"', path)
   return {
     command: (script: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) =>
-      command(script, [], '', signal, timeout, stream),
+      command(script, { signal, timeout, stream }),
     readFile,
     read: async (path: string) => (await readFile(path)).toString(),
     async write(path: string, data: string | Buffer) { await file('cat > "$1"', path, data) },
