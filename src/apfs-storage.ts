@@ -125,16 +125,20 @@ export async function openApfsStorage(dir: string, id: string, project: string, 
   let temp: string | undefined
   let closing: Promise<void> | undefined
   const close = () => closing ??= (temp ? discard(temp) : Promise.resolve()).finally(release)
+  // Only the exclusive creator owns an unpublished history. Never roll back a prior.
+  const rollback = async () => {
+    await close()
+    if (!prior) await discard(store)
+  }
   try {
     temp = await mkdtemp(join(lease.dir, 'apfs-'))
     const work = join(temp, 'work')
     await exec('/usr/bin/python3', ['-I', '-S', '-c', clone, source, work], options)
     const git = privateGit(store, temp)
     await git('read-tree', tree)
-    return { work, git, base, snapshot: () => snapshotRevision(git, id, root, base), close }
+    return { work, git, base, snapshot: () => snapshotRevision(git, id, root, base), close, rollback }
   } catch (error) {
-    await close()
-    if (!prior) await discard(store)
+    await rollback()
     storageFailure(error)
   }
 }

@@ -62,7 +62,7 @@ async function openLocal(dir: string, id: string, project: string, prior?: Revis
     return process.platform === 'darwin' ? './' + name : '/work/' + name.replaceAll('\\', '/')
   }
   if (process.platform === 'darwin') {
-    const { work, git, base, snapshot, close } = await openApfsStorage(dir, id, project, prior)
+    const { work, git, base, snapshot, close, rollback } = await openApfsStorage(dir, id, project, prior)
     try {
       const sandbox = await macosSandbox(work, process.execPath)
       const lease = lifetime(close)
@@ -81,7 +81,7 @@ async function openLocal(dir: string, id: string, project: string, prior?: Revis
         grep: track((path: string, pattern: string) => sandbox.grep(local(path), pattern)),
       }
     } catch (error) {
-      await close()
+      await rollback()
       throw error
     }
   }
