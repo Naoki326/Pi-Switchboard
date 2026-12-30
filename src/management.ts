@@ -11,6 +11,7 @@ import type { MemberProfile, Options } from './choices.ts'
 import { workflowSchema, sourceSchema } from './automation-schema.ts'
 
 export interface ControlHost {
+  storage?: ReturnType<typeof import('./storage.ts').mountStorage>
   db: DatabaseSync
   create: (input: { goal: string; context: string; criteria: string; projectId: number | null }) => number
   repair: (plan: Repair) => string
@@ -97,9 +98,26 @@ function automation(db: DatabaseSync, table: 'workflows' | 'event_sources') {
   return db.prepare(`SELECT id,revision,json_extract(config,'$.name') AS name,json_extract(config,'$.enabled') AS enabled FROM ${table}`).all()
 }
 
+const days = Type.Union([Type.Null(), Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })])
+function storage(ctx: ControlSession, write = false) {
+  if (!ctx.storage) throw Error('仅正式工作台提供存储维护')
+  if (write && (ctx.kind !== 'chat' || ctx.actor !== ctx.storage.steward()?.stewardId)) throw Error('请在与在职发布维护人的私聊中操作')
+  return ctx.storage
+}
+
 // Write tools have fixed contracts. There is deliberately no generic request,
 // SQL, file, private inbox, credential, approvals or release-execution tool.
 export const commands = [
+  command('storage_status', '查看存储分类、相对上次扫描的增量、保留策略和维护人。refresh=true 重新扫描并预览；容量单位字节。', 'read',
+    { refresh: optional(Type.Boolean()) }, (ctx,a) => a.refresh ? storage(ctx).run('scan') : storage(ctx).status()),
+  command('storage_clean', '仅维护人私聊：用户明确要求清理时，按 storage_status 刚扫描的 report.at 和已保存策略回收。不删开发历史、发布日志、手工备份和最后有效发布备份。', 'chat',
+    { at:text }, (ctx,a) => storage(ctx,true).run('clean',a.at)),
+  command('storage_policy', '仅维护人私聊：按用户明确指定的保留天数修改自动清理，0 表示不等待，null 表示停用该项。只填用户指定的项。保存后下次每日巡检生效。', 'chat',
+    { backupDays: optional(days), failedDays: optional(days) }, (ctx,a) => {
+      const service = storage(ctx,true)
+      if (!Object.keys(a).length) throw Error('请指定要调整的策略')
+      return service.run('policy',{ ...service.status().policy, ...a })
+    }),
   command('agent_list', '查询在职成员、模型和职责。创建前按姓名查重。', 'read', { name: optional(text) }, ({ db }, a) =>
     db.prepare('SELECT id,name,role,provider,model FROM active_agents WHERE ? IS NULL OR name=? ORDER BY id').all(a.name ?? null, a.name?.trim() ?? null)),
   command('agent_get', '核实成员是否在职，查看基础设置与预设。可传 expectedInstructions 核对个人指令，不返回指令原文。', 'read',

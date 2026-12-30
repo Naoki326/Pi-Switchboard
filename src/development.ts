@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { checkoutRevision, commitDelivery, historyPath, snapshotRevision } from './versions.ts'
 import { linuxRuntime } from './linux-runtime.ts'
+import { openWorkspaceDirectory } from './workspace-cleanup.ts'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
@@ -77,21 +78,17 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
   if (!prior) await mkdir(store, { recursive: true })
   const linux = await linuxRuntime(store)
   const { history } = linux
-  const temp = '/tmp/switchboard.' + crypto.randomUUID()
+  const { temp, start, close } = await openWorkspaceDirectory(linux.start)
   const work = [...box, '--bind', temp + '/work', '/work', '--chdir', '/work']
   const control = [...work, '--bind', history, '/history', '--bind', temp + '/index', '/index',
     '--setenv', 'GIT_INDEX_FILE', '/index/current']
   const tools = [...work, '--setenv', 'CHROME', '/runtime/browser/chrome']
-  async function close() {
-    try { await linux.run('/usr/bin/rm', '-rf', '--', temp) }
-    finally { linux.close() }
-  }
   async function run(args: string[], data?: string | Buffer) {
     return (await binary(args, data)).toString()
   }
   function binary(args: string[], data: string | Buffer = '') {
     return new Promise<Buffer>((ok, fail) => {
-      const child = linux.start(args)
+      const child = start(args)
       const bytes: Buffer[] = []
       let err = ''
       child.stdout.on('data', chunk => bytes.push(chunk))
@@ -105,7 +102,6 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     '--git-dir=/history', '--work-tree=/work', ...args])
   let base: string
   try {
-    await linux.run('/usr/bin/mkdir', '-m', '700', temp, temp + '/work', temp + '/index')
     if (prior) {
       base = prior.base
       await checkoutRevision(git, prior)
@@ -148,7 +144,7 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
   function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
     return new Promise<{ code: number; text: string }>((ok, fail) => {
       signal?.throwIfAborted()
-      const child = linux.start([...tools, '--as-pid-1', '--', node, '-e', shell, '--', command])
+      const child = start([...tools, '--as-pid-1', '--', node, '-e', shell, '--', command])
       const abort = () => child.stdin.end()
       signal?.addEventListener('abort', abort)
       let timedOut = false

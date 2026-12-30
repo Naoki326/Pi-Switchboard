@@ -1,0 +1,32 @@
+.storage .cap-item { flex-wrap: wrap; padding-bottom: 6px; }
+.storage .cap-item strong { color: var(--blue); font-size: 15px; }
+.storage .cap-item button { margin-left: auto; }
+.storage .cap-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.storage input { width: 100%; }
+.storage input[aria-invalid=true] { border-color: var(--red); }
+.storage footer { flex-wrap: wrap; gap: 8px; }
+.storage :is(footer, .notice, .cap-saved) { margin: 14px 0 0; }
+.storage .storage-usage {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  background: var(--soft);
+  padding: 14px 18px;
+  border-radius: 10px;
+}
+.storage-usage dt { color: var(--muted); font-size: 13px; }
+.storage-usage dd { font-size: 18px; font-weight: 600; margin: 0; font-variant-numeric: tabular-nums; }
+.storage .panel > p + .cap-item { margin-top: 16px; }
+@container (max-width: 460px) {
+  .storage .storage-usage { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; }
+  .storage-usage div { display: flex; justify-content: space-between; align-items: center; }
+  .storage-usage dd { font-size: 15px; }
+  .storage .cap-item button { width: 100%; }
+}
+@media (max-width: 980px), (max-height: 560px) {
+  .capabilities .cap-nav { flex-wrap: wrap; }
+}
+@media (max-width: 768px) {
+  /* 八个入口占两行。 */
+  .capabilities .cap-nav h1 { display: none; }
+}

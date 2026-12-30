@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { BookOpen, Check, Cpu, FileText, Plug, Plus, Puzzle, Radio, SlidersHorizontal, Trash2, Workflow, Wrench } from 'lucide-react'
+import { BookOpen, Check, Cpu, FileText, HardDrive, Plug, Plus, Puzzle, Radio, SlidersHorizontal, Trash2, Workflow, Wrench } from 'lucide-react'
 import type { Capabilities, PiSettings, Skill, Service } from '../src/capabilities.ts'
 import { NetworkPanel } from './network.tsx'
+import { StoragePanel } from './StoragePanel.tsx'
 import { Workflows } from './workflows.tsx'
 import { Events } from './events.tsx'
 import type { Desk, Model } from '../src/model.ts'
@@ -10,7 +11,8 @@ import { Builtins, Discover, Extensions, LocalSkills, Toggle } from './discovery
 import './capabilities.css'
 
 const tabs = [['settings', '模型与运行', SlidersHorizontal], ['tools', '内置工具', Wrench],
-  ['skills', '技能', BookOpen], ['mcp', 'MCP 服务', Plug], ['extensions', '扩展', Puzzle], ['events', '事件', Radio], ['workflows', '工作流', Workflow]] as const
+  ['skills', '技能', BookOpen], ['mcp', 'MCP 服务', Plug], ['extensions', '扩展', Puzzle], ['storage', '存储', HardDrive],
+  ['events', '事件', Radio], ['workflows', '工作流', Workflow]] as const
 type Editor = { section: 'skills' | 'mcp'; item?: Skill | Service; remove?: boolean }
 const thinking = { auto: 'Pi 默认', off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' }
 const modelId = ({ provider, model }: Model) => JSON.stringify({ provider, model })
@@ -70,6 +72,7 @@ export function CapabilitiesPage({ desk, tab, focus }: { desk: Desk; tab?: strin
       {networkStatus.error && <div role="alert">{networkStatus.error}</div>}
       {networkStatus.saved && <div className="cap-saved" role="status"><Check/>网络代理已保存</div>}
     </div>
+    {section === 'storage' && <StoragePanel/>}
     {section === 'workflows' && <Workflows desk={desk} focus={focus}/>}
     {section === 'events' && <Events desk={desk}/>}
     {section === 'tools' && <Builtins data={data} busy={busy} save={save}/>}

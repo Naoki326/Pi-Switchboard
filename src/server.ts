@@ -15,6 +15,7 @@ import { mountEvents } from './events.ts'
 import { mountCapabilities } from './capabilities.ts'
 import { mountMailControl } from './mail-control.ts'
 import { mountMail } from './mail.ts'
+import { mountStorage } from './storage.ts'
 import { controlHost } from './control-host.ts'
 import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard, sharedContext } from './board.ts'
@@ -320,7 +321,9 @@ const mail = mountMail(app, db, dir, letter => {
     return { taskId, runId: job.id, launch: () => { void execute(job) } }
   },
 }, control)
-const releases = mountReleases(app, db, dir, transaction, () => !!(active.size || mail.active() || writes), maintenance, value => { paused = value }, scheduleRepair)
+const occupied = () => !!(active.size || mail.active() || writes)
+const releases = mountReleases(app, db, dir, transaction, () => occupied() || !!control.storage?.busy(), maintenance, value => { paused = value }, scheduleRepair)
+control.storage = mountStorage(app, db, dir, () => !maintenance() && !occupied())
 
 function scheduleRepair(taskId: number, source: string, transferId: number, prior: Revision, paths: string[]) {
   const task = openTask(taskId)

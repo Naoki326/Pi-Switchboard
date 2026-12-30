@@ -18,6 +18,14 @@
 - 只对用户明确填入的 Issue 评论一次，不按工作号猜测，不自动关闭。仅指定新标签 `vX.Y.Z` 时创建同一提交的 Tag、GitHub Release 和源码 ZIP；不同提交的同名标签、其他人的发布草稿不覆盖。项目声明 `private:true`，不执行 npm 发布。私聊上线默认不评论、不发包。
 - 上线与远端回执分开记录。失败或中断后，在原版本点「重试 Git 后续操作」核对已推送的提交、评论标记、标签和附件后接续；不自动重放历史发布。宿主升级还须等待 `releases.git` 中的 pending/running 清空。
 
+## 存储巡检与发布互斥
+
+正式服务通过单写者调度日常维护；切换核验期间不启动巡检，发布不能与扫描、清理、私有库压缩同时交接。手动部署前还要检查 `GET /api/storage` 返回的 `busy` 为 false（旧版无此接口）。策略及最近一次统计在正式数据库 `storage_maintenance`，不在源码或客户端保存。可在「能力 → 存储」停用到期策略。
+
+- 发布临时文件仅识别已结束的发布编号下的 `source`、`validation`、`dist` 和 `integration-index`。发布日志、故障数据库、回滚现场及状态未核实的中断发布不自动删除。
+- 备份只处理 `.scratch/backups/release-<编号>` 中能与成功发布记录匹配、结构及数据库校验通过的备份，并保留最新一份。手工备份、未知目录和链接不跟随、不纳入删除。扫描只统计工作台这三类目录，不代表整个磁盘占用。异常时按现场核对，勿绕过预览手工批删。
+- 发布维护人使用原宿主绑定。内置管理工具 `storage_status` 仅返回汇总，`storage_clean`、`storage_policy` 仅在该成员与用户的私聊中受话题授权控制；不接受模型指定宿主路径。
+
 ## 宿主部署
 
 1. 在仓库根目录用 Git Bash 运行 `unset NODE_OPTIONS` 和 `export npm_config_script_shell='C:/Program Files/Git/bin/bash.exe'`。先在隔离目录按锁文件构建、验证，覆盖 `/switchboard/` 子路径。不要把测试数据写入正式库。
