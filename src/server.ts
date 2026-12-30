@@ -110,10 +110,11 @@ interface Job {
   agent: Agent
   cwd: string | null
   team?: Collaboration
+  assignment?: string
   review?: string
 }
 
-async function execute({ id, prompt, agent, cwd, team, review }: Job, parent?: AbortSignal) {
+async function execute({ id, prompt, agent, cwd, team, review, assignment }: Job, parent?: AbortSignal) {
   const controller = new AbortController()
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
@@ -128,16 +129,24 @@ async function execute({ id, prompt, agent, cwd, team, review }: Job, parent?: A
   } finally {
     active.delete(id)
   }
-  transaction(() => {
-    if (signal.aborted) status = 'stopped'
-    if (status === 'succeeded' && team?.questions.size) post(db, id, 'question', [...team.questions].join('\n'))
-    if (status === 'succeeded' && review) {
-      const output = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
-      post(db, id, 'note', `复核「${review}」\n${output}`)
-    }
-    db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ? WHERE id = ?')
-      .run(status, new Date().toISOString(), error, id)
-  })
+  if (signal.aborted) status = 'stopped'
+  try {
+    const starts = transaction(() => {
+      if (status === 'succeeded' && team?.questions.size) post(db, id, 'question', [...team.questions].join('\n'))
+      if (status === 'succeeded' && (review || assignment)) {
+        const output = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
+        post(db, id, 'note', `${assignment ? '调查' : '复核'}「${assignment ?? review}」\n${output}`)
+      }
+      db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ? WHERE id = ?')
+        .run(status, new Date().toISOString(), error, id)
+      if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
+      return []
+    })
+    for (const start of starts) void start()
+  } catch (e) {
+    failRun(id, e)
+    return 'failed'
+  }
   return status
 }
 
@@ -159,6 +168,21 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 5) {
     ALTER TABLE runs ADD COLUMN transferId INTEGER REFERENCES team_changes;
     ALTER TABLE runs ADD COLUMN parentRunId TEXT REFERENCES runs;
     PRAGMA user_version = 6;
+    COMMIT;`)
+}
+if (db.prepare('PRAGMA user_version').get()?.user_version === 6) {
+  db.exec(`BEGIN;
+    ALTER TABLE runs ADD COLUMN autonomous INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN assignment TEXT;
+    ALTER TABLE runs ADD COLUMN nextStep TEXT;
+    ALTER TABLE runs ADD COLUMN resumedFrom TEXT REFERENCES runs;
+    CREATE UNIQUE INDEX resume_round_once ON runs(resumedFrom);
+    CREATE INDEX assigned_runs ON runs(parentRunId);
+    CREATE VIEW deliveries AS SELECT * FROM runs WHERE status='succeeded' AND parentRunId IS NULL
+      AND nextStep IS NULL AND NOT EXISTS (SELECT 1 FROM board WHERE runId=runs.id AND kind='question');
+    CREATE VIEW pending_rounds AS SELECT * FROM runs r WHERE r.nextStep IS NOT NULL AND r.status='succeeded'
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE resumedFrom=r.id);
+    PRAGMA user_version = 7;
     COMMIT;`)
 }
 const mail = mountMail(app, db, dir)
@@ -197,14 +221,14 @@ app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
 function listTasks(summary: boolean) {
   const tasks = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all()
   const fields = summary
-    ? 'id, taskId, executor, agentId, transferId, parentRunId, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
   return tasks.map(task => {
     const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, ...run }) => ({
-      ...run, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      ...run, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
     }))
     return { ...task, ...teams.read(Number(task.id)), board: board(Number(task.id)), consultations: envelopes.all(task.id),
@@ -236,12 +260,17 @@ app.post('/api/tasks', (req, res) => {
 app.post('/api/tasks/:id/team', (req, res) => {
   const id = Number(req.params.id)
   openTask(id)
-  const updated = transaction(() => teams.update(id, req.body ?? {}))
-  const transfer = updated.teamChanges.findLast(c => c.kind === 'transfer')
-  if (transfer) {
-    const earlier = db.prepare("SELECT id FROM runs WHERE taskId=? AND transferId<>? AND status='running'")
-    for (const run of earlier.all(id, transfer.id)) active.get(String(run.id))?.abort()
-  }
+  const updated = transaction(() => {
+    const team = teams.update(id, req.body ?? {})
+    const transfer = team.teamChanges.findLast(c => c.kind === 'transfer')
+    if (transfer) {
+      const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
+      for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id))
+      const earlier = db.prepare("SELECT id FROM runs WHERE taskId=? AND transferId<>? AND status='running' AND parentRunId IS NULL")
+      for (const run of earlier.all(id, transfer.id)) active.get(String(run.id))?.abort()
+    }
+    return team
+  })
   res.json(updated)
 })
 app.post('/api/tasks/:id/archive', (req, res) => {
@@ -269,10 +298,11 @@ app.post('/api/tasks/:id/accept', (req, res) => {
     return res.status(409).send('该任务已验收，不能更换成果')
   }
   const record = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
-    WHERE id=? AND EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND id=? AND status='succeeded' AND parentRunId IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM board WHERE taskId=tasks.id AND kind='question' AND (answer IS NULL OR runId=?))
+    WHERE id=? AND EXISTS (SELECT 1 FROM deliveries WHERE taskId=tasks.id AND id=?)
+      AND NOT EXISTS (SELECT 1 FROM board WHERE taskId=tasks.id AND kind='question' AND answer IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=tasks.id)
       AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND status='running')
-    RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, req.params.id, runId ?? null, runId ?? null)
+    RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, req.params.id, runId ?? null)
   if (!record) return res.status(400).send('请选择本任务成功交付的成果')
   res.json(record)
 })
@@ -287,6 +317,9 @@ interface Dispatch {
   replyTo?: number
   scope?: string | null
   transferId?: number | null
+  autonomous?: boolean
+  resumedFrom?: string
+  assignment?: { parentRunId: string; question: string }
   review?: { parentRunId: string; question: string }
 }
 
@@ -299,7 +332,7 @@ function openTask(taskId: number) {
 }
 
 function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo, scope = task.path as string | null,
-  transferId = null, review }: Dispatch): Job {
+  transferId = null, review, autonomous = false, assignment, resumedFrom }: Dispatch): Job {
   const taskId = Number(task.id)
   const cwd = typeof scope === 'string' ? projectRoot(scope) : null
   if (cwd !== scope) throw Error('项目目录指向已变化，请核对路径')
@@ -307,26 +340,28 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const members = teams.read(taskId)
   const handovers = members.teamChanges.filter(c => c.kind === 'transfer')
   const transfer = handovers.at(-1)
-  if (transferId !== null && (transfer?.id !== transferId || members.ownerAgentId !== agent.id || !collaborate)) {
+  if (autonomous && !transferId) throw Error('自主分工需要当前负责人的授权')
+  if (transferId !== null && (transfer?.id !== transferId || (!assignment && members.ownerAgentId !== agent.id) || !collaborate)) {
     throw Error('负责人或授权已变更，请由当前负责人重新安排')
   }
-  const participants = members.participantIds.map(id => teams.member(id).name)
+  const participants = members.participantIds.map(id => {
+    const name = teams.member(id).name
+    return consultants.some(member => member.id === id) ? `${name}（成员 #${id}）` : name
+  })
   prompt += `\n负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。参与不代表授权。`
   if (handovers.length) prompt += '\n交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note })))
   if (transferId && !question) {
-    const latest = db.prepare(`SELECT executor,output FROM runs WHERE taskId=? AND status='succeeded'
-      AND parentRunId IS NULL AND NOT EXISTS (SELECT 1 FROM board WHERE runId=runs.id AND kind='question')
-      ORDER BY rowid DESC LIMIT 1`).get(taskId)
+    const latest = db.prepare(`SELECT executor,output FROM deliveries WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(taskId)
     if (latest) prompt += `\n上次交付（${latest.executor}）：${latest.output}`
   }
   if (question) {
-    const prior = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND status='succeeded' AND parentRunId IS NULL
-      AND NOT EXISTS (SELECT 1 FROM board WHERE runId=runs.id AND kind='question')`).get(taskId, source)
+    const prior = db.prepare(`SELECT output FROM deliveries WHERE taskId=? AND id=?`).get(taskId, source)
     if (!prior) throw Error('请选择本任务的原成果')
     prompt += '\n已有成果：' + prior.output + '\n补充要求：' + question
   }
   const entries = board(taskId)
   prompt += sharedContext(entries)
+  if (assignment) prompt += '\n本轮分工：' + assignment.question
   if (review) prompt += '\n公开复核请求：' + review.question + '\n请独立分析，结论和依据将署名发布到本任务黑板。'
   if (replyTo) {
     const entry = entries.find(e => e.id === replyTo)!
@@ -334,14 +369,17 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   }
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
-      agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo, transferId, parentRunId)
-    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo, transferId, parentRunId,
+      autonomous, assignment, resumedFrom)
+    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, taskId, requestId, agent.name, new Date().toISOString(), question,
       agent.id, agent.role, agent.provider, agent.model, cwd, source, Number(collaborate),
-      JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? null)
+      JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
+      Number(autonomous), assignment?.question ?? null, resumedFrom ?? null)
   const team: Collaboration | undefined = collaborate
-    ? { taskId, board, consultants, consult: mail.consult, questions: new Set() } : undefined
-  if (team && transferId) {
+    ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
+        mode: assignment ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
+  if (team && transferId && !autonomous && !assignment) {
     team.review = async (member, text, signal) => {
       const job = schedule({
         task, scope: cwd, requestId: crypto.randomUUID(), agent: member, consultants: [], collaborate: false,
@@ -352,7 +390,75 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       return String(db.prepare('SELECT output FROM runs WHERE id=?').get(job.id)!.output)
     }
   }
-  return { id, prompt, agent, cwd, team, review: review?.question }
+  return { id, prompt, agent, cwd, team, review: review?.question, assignment: assignment?.question }
+}
+
+function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Collaboration['plan']>) {
+  const task = openTask(taskId)
+  const origin = db.prepare('SELECT cwd,transferId,consultants FROM runs WHERE id=?').get(id)!
+  const consultants: Agent[] = JSON.parse(String(origin.consultants))
+  const cwd = origin.cwd as string | null
+  const team = teams.read(taskId)
+  const added = plan.requests.filter(r => r.participate).map(r => r.member.id)
+  if (added.length) teams.update(taskId, {
+    revision: team.teamChanges.at(-1)!.id, ownerAgentId: team.ownerAgentId, participantIds: [...team.participantIds, ...added],
+  })
+  db.prepare('UPDATE runs SET nextStep=? WHERE id=?').run(plan.nextStep, id)
+  return plan.requests.map(({ member, question, private: personal }) => {
+    if (personal) {
+      const send = mail.queue({ from, to: member, taskId, runId: id, cwd, question })
+      return () => send().then(() => resumeRound(id))
+    }
+    const job = schedule({
+      task, agent: member, requestId: crypto.randomUUID(), scope: cwd,
+      transferId: Number(origin.transferId), collaborate: true, consultants: consultants.filter(a => a.id !== member.id),
+      source: null, question: null, assignment: { parentRunId: id, question },
+    })
+    return () => execute(job).then(() => resumeRound(id))
+  })
+}
+
+function continueAs(origin: Record<string, unknown>) {
+  return {
+    task: openTask(Number(origin.taskId)), requestId: crypto.randomUUID(), scope: origin.cwd as string | null,
+    agent: { id: Number(origin.agentId), name: String(origin.executor), role: String(origin.role),
+      provider: String(origin.provider), model: String(origin.model) },
+    transferId: origin.transferId as number | null, consultants: JSON.parse(String(origin.consultants)),
+    collaborate: true, autonomous: !!origin.autonomous,
+    source: origin.sourceRunId as string | null, question: origin.question as string | null,
+  }
+}
+
+function failRun(id: string, error: unknown) {
+  db.prepare("UPDATE runs SET status='failed',error=?,endedAt=? WHERE id=?")
+    .run(error instanceof Error ? error.message : String(error), new Date().toISOString(), id)
+}
+
+function resumeRound(id: string) {
+  const origin = db.prepare(`SELECT * FROM pending_rounds WHERE id=?
+    AND NOT EXISTS (SELECT 1 FROM runs WHERE parentRunId=? AND status='running')
+    AND NOT EXISTS (SELECT 1 FROM mail WHERE runId=? AND status IN ('running','queued'))`).get(id, id, id)
+  if (!origin) return
+  const reports = db.prepare('SELECT executor,assignment,status FROM runs WHERE parentRunId=?').all(id)
+  const replies = db.prepare('SELECT toName,question,status,answer FROM mail WHERE runId=?').all(id)
+  try {
+    const job = schedule({ ...continueAs(origin), resumedFrom: id })
+    job.prompt += '\n本轮回报：' + JSON.stringify(reports)
+    if (replies.length) job.prompt += '\n给你的私信（只提炼必要结论，不公开原文）：' + JSON.stringify(replies)
+    job.prompt += '\n按计划继续：' + origin.nextStep
+    void execute(job)
+  } catch (error) { failRun(id, error) }
+}
+
+function cancelRound(id: string) {
+  const { changes } = db.prepare(`UPDATE runs SET status='stopped' WHERE id IN
+    (SELECT id FROM pending_rounds WHERE id=?)`).run(id)
+  if (!changes) return false
+  for (const child of db.prepare("SELECT id FROM runs WHERE parentRunId=? AND status='running'").all(id)) {
+    active.get(String(child.id))?.abort()
+  }
+  mail.stopFor(id)
+  return true
 }
 
 app.post('/api/tasks/:id/runs', (req, res) => {
@@ -376,6 +482,7 @@ app.post('/api/tasks/:id/runs', (req, res) => {
     return to
   })
   const job = schedule({ task, agent, consultants, collaborate, question, requestId, transferId: req.body.transferId,
+    autonomous: req.body.autonomous === true,
     source: question ? req.body.sourceRunId ?? null : null })
   void execute(job)
   res.status(201).json({ id: job.id })
@@ -388,7 +495,7 @@ app.post('/api/board/:id/answer', (req, res) => {
   }
   const answer = text.trim()
   const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, r.agentId, r.executor, r.role, r.provider, r.model,
-    r.cwd, r.transferId, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
+    r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.id=?`).get(req.params.id)
   if (!entry) return res.status(404).send('未找到该问题')
@@ -400,14 +507,7 @@ app.post('/api/board/:id/answer', (req, res) => {
         .run(answer, new Date().toISOString(), entry.id)
     }
     if (!resume) return
-    return schedule({
-      task: openTask(Number(entry.taskId)), scope: entry.cwd as string | null, replyTo: Number(entry.id), requestId: crypto.randomUUID(),
-      agent: { id: Number(entry.agentId), name: String(entry.executor), role: String(entry.role),
-        provider: String(entry.provider), model: String(entry.model) },
-      transferId: entry.transferId as number | null,
-      collaborate: true, consultants: JSON.parse(String(entry.consultants)),
-      question: entry.question as string | null, source: entry.sourceRunId as string | null,
-    })
+    return schedule({ ...continueAs(entry), replyTo: Number(entry.id) })
   })
   if (job) void execute(job)
   res.json({ id: job?.id ?? null })
@@ -423,13 +523,14 @@ app.get('/api/runs/:id/report', (req, res) => {
 app.post('/api/runs/:id/stop', (req, res) => {
   const controller = active.get(req.params.id)
   controller?.abort()
-  res.json({ requested: !!controller })
+  res.json({ requested: !!controller || cancelRound(req.params.id) })
 })
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   res.status(400).type('text').send(error.message)
 })
 app.use(express.static('dist'))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
+  for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
   const address = server.address()
   if (address && typeof address === 'object') {
     const url = 'http://127.0.0.1:' + address.port

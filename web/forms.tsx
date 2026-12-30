@@ -24,7 +24,7 @@ export function Modal({ title, close, children }: { title: string; close: () => 
   </dialog>
 }
 
-export type AssignmentValue = { agentId: number | null; collaborate: boolean; consultantIds: number[] }
+export type AssignmentValue = { agentId: number | null; collaborate: boolean; consultantIds: number[]; autonomous?: boolean }
 
 export function initialAssignment(agentId: number | null): AssignmentValue {
   return { agentId, collaborate: false, consultantIds: [] }
@@ -58,8 +58,13 @@ export function Assignment({ agents, value, onChange, lab, project, advancing }:
         onChange={e => onChange({ agentId, collaborate: e.target.checked, consultantIds: [] })}/>
         允许协作，在黑板发布发现或向我提问</label>}
       {collaborate && <div className="sb-consultants">
-        <strong>{advancing ? '本轮允许协作的同事' : '允许咨询的成员'}</strong>
-        <small>不勾选则只与你协作。{advancing ? '可私下咨询，或请同事读取工作和黑板，署名公开复核。' : '只发送咨询问题，回复不自动公开。'}{project ? '同事可只读同一项目。' : '同事不能读取文件。'}不能转派。</small>
+        {advancing && <>
+          <label className="sb-permission"><input type="checkbox" checked={value.autonomous}
+            onChange={e => onChange({ ...value, autonomous: e.target.checked })} />自主分工并自动继续</label>
+          {value.autonomous && <small>负责人可并行分工、邀请持续参与、收齐反馈后自动再开调查。重启会核对等待，不重放中断的调用。交付、停止或转交后授权结束。</small>}
+        </>}
+        <strong>{advancing ? '允许协作的同事' : '允许咨询的成员'}</strong>
+        <small>不勾选则只与你协作。{value.autonomous ? '调查成员共享工作和黑板，可向获准同事私下咨询。回信不自动公开。' : advancing ? '可私下咨询，或请同事读取工作和黑板，署名公开复核。' : '只发送咨询问题，回复不自动公开。'}{project ? '同事可只读同一项目。' : '同事不能读取文件。'}不能转派。</small>
         {agents.filter(a => a.id !== agentId).map(a => <label key={a.id} className="sb-permission">
           <input type="checkbox" checked={consultantIds.includes(a.id)} onChange={e => onChange({
             ...value, consultantIds: e.target.checked ? [...consultantIds, a.id] : consultantIds.filter(id => id !== a.id),
@@ -68,7 +73,7 @@ export function Assignment({ agents, value, onChange, lab, project, advancing }:
       </div>}
       <div className="sb-scope"><LockKeyhole/><div>
         {executor.name} {project ? '只读所选项目，不改文件、不执行命令。' : '根据已有材料调研，不读取本地文件、不联网检索。'}工作内容、黑板{project && '和读取的证据'}会发给 {modelName(executor)}。
-        {lab ? '本次使用模拟模型，不产生实际费用。' : <strong>启动会调用模型，可能产生费用。{consultantIds.length > 0 && '协作还会调用获准成员的模型。'}</strong>}
+        {lab ? '本次使用模拟模型，不产生实际费用。' : <strong>启动会调用模型，可能产生费用。{value.autonomous && '自动继续会多次调用模型。'}{consultantIds.length > 0 && '协作还会调用获准成员的模型。'}</strong>}
       </div></div>
     </>}
   </div>

@@ -3,7 +3,7 @@ import { ArrowRightLeft, CornerUpLeft, Play, UserRound, UsersRound } from 'lucid
 import type { Desk, Task } from '../src/model.ts'
 import { Avatar } from './avatar.tsx'
 import { api, Modal } from './forms.tsx'
-import { transferFor, waiting } from './work.ts'
+import { activeRuns, awaitingTeam, deliveries, mailStatus, statuses, taskLink, transferFor, waiting } from './work.ts'
 import './responsibility.css'
 
 type Props = { desk: Desk; task: Task; refresh: () => Promise<void> }
@@ -13,10 +13,10 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
   const owner = task.ownerAgentId
   const participants = desk.agents.filter(a => task.participantIds.includes(a.id))
   const transfer = transferFor(task)
-  const live = task.runs.some(r => r.status === 'running')
+  const live = activeRuns(task).length > 0
   const pending = waiting(task).length > 0
   const current = task.runs.find(r => r.transferId === transfer?.id)
-  const delivered = current?.status === 'succeeded' && !pending
+  const delivered = current && deliveries(task).includes(current)
   const editable = !task.acceptedAt && desk.agents.length > 0
   return <section className="responsibility" aria-label="工作责任">
     <div className="line">
@@ -36,6 +36,7 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
       {participants.map(a => <span key={a.id}><Avatar id={a.id} size={23} />{a.name}</span>)}
     </div>}
     {transfer?.note && <div className="handover-note">交接说明 · {transfer.note}</div>}
+    <Rounds task={task} />
     {editable && owner && transfer && !pending && !live && <div className="line kickoff">
       <small className="flex">{delivered ? '可复核下方成果，或再推进一轮。' : '启动前选择可协作的同事。需要你决定时会暂停。'}</small>
       <button className={delivered ? '' : 'primary'} onClick={() => advance(owner, transfer.id)}><Play />请{task.owner}推进</button>
@@ -44,13 +45,47 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
   </section>
 }
 
+function Rounds({ task }: { task: Task }) {
+  const rounds = task.runs.filter(r => r.nextStep)
+  if (!rounds.length) return null
+  const pending = rounds.some(r => awaitingTeam(task, r))
+  return <details className="rounds" key={String(pending)} open={pending}>
+    <summary>协作过程 · {rounds.length} 轮{pending && ' · 等待反馈'}</summary>
+    {rounds.map((run, i) => {
+      const next = task.runs.find(r => r.resumedFrom === run.id)
+      const reports = task.reviews.filter(r => r.parentRunId === run.id).toReversed()
+      const letters = task.consultations.filter(m => m.runId === run.id || reports.some(r => r.id === m.runId))
+      return <div className="round" key={run.id}>
+        <div className="line">
+          <a href={taskLink(task, run.id)}>第 {rounds.length - i} 轮 · {run.executor} 安排</a>
+          {next ? <a className="end" href={taskLink(task, next.id)}>已自动继续</a>
+            : <small className="end">{awaitingTeam(task, run) ? '全部返回后自动继续' : statuses[run.status]}</small>}
+        </div>
+        {reports.map(r =>
+          <div className="round-item" key={r.id}>
+            <Avatar id={r.agentId!} size={26} />
+            <span><b>{r.executor}</b> · {r.assignment}</span>
+            <small>{r.status === 'succeeded' ? '已回报' : statuses[r.status]}</small>
+          </div>)}
+        {letters.map(m =>
+          <div className="round-item" key={m.id}>
+            <Avatar id={m.agentId} size={26} />
+            <span>{m.fromName} 咨询 <b>{m.toName}</b></span>
+            <small>{mailStatus[m.status]}</small>
+          </div>)}
+        <div className="round-next">{awaitingTeam(task, run) ? '下一步' : '原计划'} · {run.nextStep}</div>
+      </div>
+    })}
+  </details>
+}
+
 function TeamDialog({ desk, task, refresh, takeback, close }: Props & { takeback: boolean; close: () => void }) {
   const [initial] = useState(task)
   const [owner, select] = useState(takeback ? null : initial.ownerAgentId)
   const [busy, saving] = useState(false)
   const [error, fail] = useState('')
   const change = initial.ownerAgentId !== owner
-  const running = task.runs.some(r => r.transferId && r.status === 'running')
+  const running = activeRuns(task).some(r => r.transferId)
   async function save(data: FormData) {
     saving(true)
     try {
@@ -83,7 +118,7 @@ function TeamDialog({ desk, task, refresh, takeback, close }: Props & { takeback
           </div>
         </>}
         {change && <label>交接说明<textarea rows={2} name="note" placeholder="已知结论、还没解决的问题、下一步…" /></label>}
-        {change && running && <p className="notice">将停止原负责人的本轮推进及关联复核、咨询。单独委派的调查不受影响。</p>}
+        {change && running && <p className="notice">将停止原负责人的本轮推进及关联调查、复核、咨询。单独委派的调查不受影响。</p>}
         <small>保存不调用模型，不移交私有会话。{owner && '交接后需另行启动推进。'}</small>
       </fieldset>
       {error && <div role="alert">{error}</div>}

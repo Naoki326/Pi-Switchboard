@@ -421,7 +421,7 @@ function Thread({
       {current.taskId !== null && (
         <div className="mail-origin">
           {task ? (
-            <a href={taskLink(task, current.runId ?? undefined)}>
+            <a href={taskLink(task, task.reviews.find(r => r.id === current.runId)?.parentRunId ?? current.runId ?? undefined)}>
               任务咨询 #{task.id} · {task.goal} <ArrowUpRight />
             </a>
           ) : (

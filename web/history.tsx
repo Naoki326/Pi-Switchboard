@@ -44,7 +44,7 @@ export function useReport(run?: RunSummary) {
 }
 
 const collaboration = new Map([
-  ['request_review', '邀请复核'], ['consult', '定向咨询'], ['post_board', '发布发现'], ['read_board', '查看黑板'], ['ask_human', '请求决定'],
+  ['dispatch_team', '安排分工'], ['request_review', '邀请复核'], ['consult', '定向咨询'], ['post_board', '发布发现'], ['read_board', '查看黑板'], ['ask_human', '请求决定'],
 ])
 const tools = new Map([
   ...collaboration, ['ls', '列出目录'], ['read', '读取文件'], ['grep', '搜索文本'], ['note', '阶段说明'],
@@ -122,7 +122,7 @@ function Evidence({ data, live }: { data: ReportData; live: boolean }) {
 
 export function Report({ run, data, asked }: { run: RunSummary; data: ReportData; asked: boolean }) {
   const live = run.status === 'running'
-  const title = asked ? '提问时的说明' : run.status !== 'succeeded' ? '阶段说明' : run.parentRunId ? '复核意见' : '调查成果'
+  const title = asked ? '提问时的说明' : run.status !== 'succeeded' || run.nextStep ? '阶段说明' : run.assignment ? '调查回报' : run.parentRunId ? '复核意见' : '调查成果'
   const text = data.output || (run.status !== 'succeeded' && data.events.findLast(e => e.tool === 'note')?.result)
   return <section className="delivery" key={run.id}>
     <h3>{title}</h3>

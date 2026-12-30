@@ -17,7 +17,7 @@ import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { Avatar } from './avatar.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
-import { attempt, questionFor, statuses, taskLink, time, waiting } from './work.ts'
+import { activeRuns, attempt, deliveries, statuses, taskLink, time, waiting, waitingForTeam } from './work.ts'
 import './today.css'
 
 type Props = {
@@ -43,7 +43,7 @@ function brief(tasks: Task[]) {
   for (const task of tasks) {
     if (task.archivedAt || task.acceptedAt) continue
     const [run] = task.runs
-    const active = task.runs.filter((r) => r.status === 'running')
+    const active = activeRuns(task)
     for (const current of active) running.push({ task, run: current })
     // 早先的待决问题与最新交付可以并存，但角标只算一件工作。
     const pending = waiting(task)
@@ -53,13 +53,13 @@ function brief(tasks: Task[]) {
       if (task.ownerAgentId) ready.push(task)
       else if (task.projectId === null) independent.push(task)
       else unassigned.push(task)
-    } else if (run.status === 'succeeded' && !questionFor(task, run)) {
+    } else if (deliveries(task).includes(run)) {
       review.push({ task, run })
       needsAction = true
     } else if (run.status !== 'succeeded' && run.status !== 'running') {
       followUp.push({ task, run })
       needsAction = true
-    } else if (run.status === 'succeeded' && !pending.length) {
+    } else if (run.status === 'succeeded' && !active.length && !pending.length) {
       ready.push(task)
     }
     if (needsAction) count++
@@ -90,10 +90,10 @@ function ProjectName({ desk, task }: { desk: Desk; task: Task }) {
 function Progress({ desk, task, run }: Execution & { desk: Desk }) {
   const waitingFor = task.consultations.filter((m) => m.runId === run.id && m.status === 'running')
   return (
-    <a className="today-entry" href={taskLink(task, run.id)}>
+    <a className="today-entry" href={taskLink(task, run.autonomous ? undefined : run.id)}>
       <strong>{task.goal}</strong>
       <ProjectName desk={desk} task={task} />
-      {waitingFor.length ? (
+      {run.nextStep ? <span>{waitingForTeam(task, run)}。随后{run.nextStep}</span> : waitingFor.length ? (
         waitingFor.map((m) => (
           <span key={m.id}>
             {m.fromName} 正在等 {m.toName} 回信

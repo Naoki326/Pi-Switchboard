@@ -20,7 +20,7 @@ interface Investigation {
 
 const labels = new Map([
   ['ls','列目录'], ['grep','搜索'], ['read','读取'], ['post_board','发布发现'],
-  ['ask_human','请求决定'], ['read_board','查看黑板'], ['consult','定向咨询'], ['request_review','邀请复核'],
+  ['dispatch_team','安排分工'], ['ask_human','请求决定'], ['read_board','查看黑板'], ['consult','定向咨询'], ['request_review','邀请复核'],
 ])
 const now = () => new Date().toISOString()
 

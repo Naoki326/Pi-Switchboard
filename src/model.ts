@@ -94,6 +94,10 @@ export interface Run extends RunSummary {
 }
 
 export interface RunSummary {
+  autonomous: boolean
+  assignment: string | null
+  nextStep: string | null
+  resumedFrom: string | null
   transferId: number | null
   parentRunId: string | null
   replyTo: number | null

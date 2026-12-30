@@ -23,11 +23,11 @@ function text(value?: Static<typeof content>) {
   return typeof value === 'string' ? value : value?.map(part => part.text).join('') ?? ''
 }
 
-function firstConsultant(messages: Static<typeof completion>['messages']) {
+function consultants(messages: Static<typeof completion>['messages']) {
   const system = messages.filter(m => m.role === 'system').map(m => text(m.content)).join('\n')
   const members: unknown = JSON.parse(system.match(/^可咨询成员：(.+)$/m)?.[1] ?? '[]')
-  Value.Assert(Type.Array(Type.Object({ id: Type.Integer() })), members)
-  return members.at(0)
+  Value.Assert(Type.Array(Type.Object({ id: Type.Integer(), name: Type.String() })), members)
+  return members
 }
 
 function reply({ model, messages, tools = [] }: Static<typeof completion>, res: ServerResponse, unknownTool: boolean) {
@@ -42,7 +42,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const basis = model === 'lead' || owner ? prompt.match(/本次继续依据：(.*)/s)?.[1].trim() : undefined
   const collaborate = (model === 'lead' || owner) && basis === undefined && available.has('ask_human')
   const consultant = collaborate && available.has('consult') && available.has('post_board')
-    ? firstConsultant(messages) : undefined
+    ? consultants(messages).at(0) : undefined
 
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
   const id = crypto.randomUUID()
@@ -69,6 +69,48 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   if (system.includes('独立调研。')) {
+    if (prompt.includes('\n本轮分工：')) {
+      if (prompt.includes('本轮分工：核实') && prompt.includes('多 Agent 协作框架') && available.has('consult') && !result) {
+        return invoke('consult', { agentId: consultants(messages)[0].id, question: '恢复时还需要联网加载哪些依赖？' })
+      }
+      const answer = prompt.includes('本轮分工：比较')
+        ? '按对话组织分工更直观，建议先试 AutoGen。断网启动还要验证本地模型端点。'
+        : '我倾向 LangGraph。它能显式标记暂停点，但仍要验证本地存储和重启后恢复。' +
+          (lastTool === 'consult' ? '结合咨询，恢复测试还要覆盖模型缓存失效。' : '')
+      const timer = setTimeout(() => stop(answer), model === 'review' ? 8000 : 1100)
+      res.once('close', () => clearTimeout(timer))
+      return
+    }
+    if (available.has('dispatch_team') && !basis) {
+      const members = consultants(messages)
+      const a = members.find(m => m.name === '林深') ?? members[0]
+      const b = members.find(m => m.id !== a.id)
+      if (!prompt.includes('\n按计划继续：')) {
+        if (!result) return invoke('post_board', { text: '分别调查离线运行与中断恢复，按同一标准对照结论。' })
+        if (lastTool === 'dispatch_team') return stop('分工已确定，等待调查意见。')
+        return invoke('dispatch_team', { requests: [
+          { agentId: a.id, question: '比较两种方案的断网启动条件', participate: true },
+          ...b ? [{ agentId: b.id, question: '核实状态保存与恢复方式' }] : [],
+        ], nextStep: '对照运行依赖与恢复依据，解释选型分歧' })
+      }
+      if (/"status":"(interrupted|stopped|failed)"/.test(prompt)) return stop('本轮反馈不完整。仅建议验证 LangGraph 和 AutoGen，不据此定案。')
+      if (prompt.includes('工作目标：按完全离线')) return stop('建议优先验证 LangGraph 的中断恢复，再比较 AutoGen 的对话组织成本。尚未联网或实测。')
+      if (prompt.includes('按计划继续：对照')) {
+        if (!result) return invoke('post_board', { text: `分歧在于优先考虑成员对话还是重启恢复。先向${a.name}确认离线条件是否影响排序。` })
+        if (lastTool === 'dispatch_team') return stop('等待定向回信。')
+        return invoke('dispatch_team', { requests: [
+          { agentId: a.id, private: true, question: '首次缓存是否会影响候选排序？请只回复依据。' },
+        ], nextStep: '结合回信确定是否需要人决定离线边界' })
+      }
+      if (prompt.includes('必须完全离线')) return stop(
+        '## 本地协作框架调研 · 模拟结论\n\n按完全离线的要求，先试 LangGraph。\n\n' +
+        `${a.name}认为 AutoGen 的对话分工更直观。${b?.name ?? '我'}更看重 LangGraph 的暂停点和状态保存。断网也要能恢复，所以优先验证后者。\n\n` +
+        '定向咨询补充了首次启动的风险。两者都要预置模型、配置本地推理端点并核对持久化依赖。\n\n' +
+        '**下一步**：断网冷启动，保存中途决定，再重启核对能否继续。尚未联网查证或实测。')
+      if (!result) return invoke('post_board', { text: '本地推理不等于全程断网。两种方案都要单独验证首次下载和缓存。' })
+      if (lastTool === 'ask_human') return stop('等待离线边界的决定。')
+      return invoke('ask_human', { question: '试点必须完全离线，还是允许首次联网下载模型？' })
+    }
     if (prompt.includes('\n公开复核请求：')) {
       const answer = '断网启动与本地运行是两项检查。除推理服务，还要核对模型下载、状态存储和遥测是否依赖外网。'
       if (model !== 'review') return stop(answer)
@@ -103,6 +145,12 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (consultant && !result) return invoke('consult', { agentId: consultant.id, question: `请指出「${goal}」的验证要点。` })
     if (lastTool === 'consult') return invoke('post_board', { text: '咨询后建议先明确部署边界，再比较方案。' })
     return invoke('ask_human', { question: '哪些条件是必须满足的？' })
+  }
+  if (!tools.length && prompt.includes('恢复时还需要联网加载')) return stop('模型缓存失效可能触发下载，建议用预置文件断网复现。')
+  if (!tools.length && prompt.includes('首次缓存是否会影响候选排序')) {
+    const timer = setTimeout(() => stop('首次下载可能依赖外网。应分别验证空缓存和已预置模型的环境，再比较候选。'), 1600)
+    res.once('close', () => clearTimeout(timer))
+    return
   }
   if (!tools.length) return stop(`模拟邮件回复：${prompt}`)
   if (collaborate) {

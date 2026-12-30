@@ -6,7 +6,28 @@ export const attempt = (task: Task, id: string) => `第 ${task.runs.length - tas
 export const questionFor = (task: Task, run: RunSummary) =>
   task.board.find((e) => e.kind === 'question' && e.runId === run.id)
 export const deliveries = (task: Task) =>
-  task.runs.filter((r) => r.status === 'succeeded' && r.agentId && !questionFor(task, r))
+  task.runs.filter((r) => r.status === 'succeeded' && r.agentId && !r.nextStep && !questionFor(task, r))
+export function awaitingTeam(task: Task, run: RunSummary) {
+  return !!run.nextStep && run.status === 'succeeded' && !task.runs.some(next => next.resumedFrom === run.id)
+}
+export const activeRuns = (task: Task) =>
+  task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
+
+export function runLabel(task: Task, run: RunSummary) {
+  if (run.status !== 'succeeded') return statuses[run.status]
+  if (run.nextStep) return awaitingTeam(task, run) ? '等待反馈' : '已安排协作'
+  if (run.parentRunId) return '已回报'
+  return questionFor(task, run) ? '提出问题' : '已交付'
+}
+
+export function waitingForTeam(task: Task, run: RunSummary) {
+  const names = [
+    ...task.reviews.filter(r => r.parentRunId === run.id && r.status === 'running').map(r => r.executor + ' 的调查'),
+    ...task.consultations.filter(m => m.runId === run.id && ['running','queued'].includes(m.status)).map(m => m.toName + ' 的回信'),
+  ]
+  return `${run.executor} 正在等 ${names.join('、')}`
+}
+
 export const transferFor = (task: Task) => task.teamChanges.findLast(c => c.kind === 'transfer')
 export function mayResume(task: Task, run: RunSummary) {
   return !run.transferId || run.transferId === transferFor(task)?.id
@@ -41,6 +62,8 @@ export function summarize(task: Task) {
   if (task.acceptedAt)
     return state('已验收', accepted ? `${accepted.executor} 的${attempt(task, accepted.id)}成果` : '工作已验收')
   if (open) return state('待答复', `${open.author} 问：${open.text}`)
+  const round = task.runs.find(r => awaitingTeam(task, r))
+  if (round) return state('进行中', waitingForTeam(task, round))
   if (last?.status === 'running') {
     const reviewer = task.reviews.find(r => r.parentRunId === last.id && r.status === 'running')
     if (reviewer) return state('进行中', `${last.executor} 请 ${reviewer.executor} 独立复核中`)
@@ -50,7 +73,7 @@ export function summarize(task: Task) {
       letter ? `${letter.fromName} 正在等 ${letter.toName} 回信` : `${last.executor} · ${last.lastActivity || '正在调查'}`,
     )
   }
-  if (last?.status === 'succeeded' && last.agentId && !questionFor(task, last))
+  if (last && deliveries(task).includes(last))
     return state('待复核', `${last.executor} 提交了${attempt(task, last.id)}成果`)
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
   if (last && last.status !== 'succeeded')
@@ -98,11 +121,12 @@ export function changes(task: Task) {
     const owner = task.runs.find(r => r.id === review.parentRunId)!
     items.push({
       key: 'review' + review.id, kind: '进展', at: review.startedAt, who: owner.executor,
-      action: `邀请 ${review.executor} 复核`, runId: owner.id,
+      action: review.assignment ? `请 ${review.executor} 调查` : `邀请 ${review.executor} 复核`,
+      text: review.assignment ?? undefined, runId: owner.id,
     })
     if (review.endedAt && review.status !== 'succeeded') items.push({
       key: 'end' + review.id, kind: '进展', at: review.endedAt, who: review.executor,
-      action: '复核' + statuses[review.status], text: review.error ?? undefined, runId: owner.id,
+      action: (review.assignment ? '调查' : '复核') + statuses[review.status], text: review.error ?? undefined, runId: owner.id,
     })
   }
   for (const run of task.runs.toReversed()) {
@@ -113,7 +137,7 @@ export function changes(task: Task) {
       at: run.startedAt,
       who,
       runId,
-      action: run.replyTo
+      action: run.resumedFrom ? `收到${attempt(task, run.resumedFrom)}推进的反馈，自动继续` : run.replyTo
         ? '按答复继续调查'
         : run.sourceRunId
           ? `接着${attempt(task, run.sourceRunId)}成果补充`
@@ -121,6 +145,14 @@ export function changes(task: Task) {
       text: run.question ?? undefined,
     })
     if (!run.endedAt || questionFor(task, run)) continue
+    if (run.nextStep) {
+      items.push({
+        key: 'wait' + runId, at: run.endedAt, kind: '进展', who, runId,
+        action: run.status === 'succeeded' ? '安排协作，等反馈后继续' : statuses[run.status],
+        text: '原定下一步：' + run.nextStep,
+      })
+      continue
+    }
     const done = run.status === 'succeeded' && run.agentId !== null
     items.push({
       key: 'end' + runId,
@@ -140,7 +172,7 @@ export function changes(task: Task) {
       kind: entry.kind === 'decision' ? '决定' : '讨论',
       at: entry.createdAt,
       who: entry.author,
-      action: { note: review ? '提交复核意见' : '留言', question: '提出问题', decision: '作出决定' }[entry.kind],
+      action: { note: review?.assignment ? '报告调查进展' : review ? '提交复核意见' : '留言', question: '提出问题', decision: '作出决定' }[entry.kind],
       text: entry.text,
       runId,
     })
@@ -162,7 +194,7 @@ export function changes(task: Task) {
       at: m.createdAt,
       who: m.fromName,
       action: `向 ${m.toName} 咨询 · ${mailStatus[m.status]}`,
-      runId: m.runId,
+      runId: task.reviews.find(r => r.id === m.runId)?.parentRunId ?? m.runId,
       mailId: m.id,
     })
   if (task.acceptedAt)

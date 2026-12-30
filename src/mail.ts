@@ -26,13 +26,16 @@ export interface Mail {
   error: string | null
 }
 
-interface Consultation {
+interface Address {
   from: Agent
   to: Agent
   question: string
   runId: string
   taskId: number
   cwd: string | null
+}
+
+interface Consultation extends Address {
   signal: AbortSignal
 }
 
@@ -96,7 +99,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
   const find = (id: number) => get.get(id) as unknown as Mail | undefined
   const jobs = new Map<number, { controller: AbortController; done: Promise<void> }>()
 
-  function deliver(key: string, to: Agent, question: string, replyTo: number | null, source?: Consultation) {
+  function deliver(key: string, to: Agent, question: string, replyTo: number | null, source?: Address) {
     const row = db.prepare(`INSERT INTO mail(requestId, replyTo, taskId, runId, fromId, fromName,
       agentId, toName, role, provider, model, question, status, createdAt)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'queued',?) ON CONFLICT(requestId) DO NOTHING RETURNING id`)
@@ -125,11 +128,11 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
     } finally { jobs.delete(mail.id) }
   }
 
-  function wake(mail: Mail, source?: Consultation) {
+  function wake(mail: Mail, source?: Address, parent?: AbortSignal) {
     if (mail.status === 'queued') {
       db.prepare("UPDATE mail SET status='running' WHERE id=?").run(mail.id)
       const controller = new AbortController()
-      const signal = source ? AbortSignal.any([controller.signal, source.signal]) : controller.signal
+      const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
       const done = execute(mail, signal, source?.cwd ?? undefined)
       jobs.set(mail.id, { controller, done })
     }
@@ -140,7 +143,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
     input.signal.throwIfAborted()
     const key = JSON.stringify([input.runId, input.from.id, input.to.id, input.question])
     const mail = deliver(key, input.to, input.question, null, input)
-    await wake(mail, input)
+    await wake(mail, input, input.signal)
     const result = find(mail.id)!
     if (result.answer === null) throw Error(result.error || '咨询已停止或中断')
     return result.answer
@@ -179,5 +182,15 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
     job?.controller.abort()
     res.json({ requested: !!job })
   })
-  return { consult, active: () => jobs.size }
+  function queue(input: Address) {
+    const mail = deliver(crypto.randomUUID(), input.to, input.question, null, input)
+    return () => wake(mail, input)!
+  }
+
+  function stopFor(runId: string) {
+    for (const row of db.prepare("SELECT id FROM mail WHERE runId=? AND status='running'").all(runId)) {
+      jobs.get(Number(row.id))?.controller.abort()
+    }
+  }
+  return { consult, queue, stopFor, active: () => jobs.size }
 }

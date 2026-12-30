@@ -11,7 +11,8 @@ async function start(dir: string) {
     if (!desk.projects.length) await lab.request('/projects', { path: lab.project })
     for (const agent of [
       { name: '北辰', role: '主持订单调查，汇总证据并请求决定', model: 'lead' },
-      { name: '林深', role: '复核启动源码和调用次数', model: 'scout' },
+      { name: '林深', role: '复核运行条件和启动依赖', model: 'scout' },
+      { name: '青禾', role: '调查状态保存和中断恢复', model: 'review' },
     ]) {
       if (!desk.agents.some(a => a.model === agent.model)) await lab.request('/agents', { ...agent, provider: 'lab' })
     }

@@ -21,7 +21,9 @@ import type { Chat } from './mail.tsx'
 import { Responsibility } from './responsibility.tsx'
 import { Avatar } from './avatar.tsx'
 import {
+  activeRuns,
   attempt,
+  runLabel,
   type Change,
   changes,
   deliveries,
@@ -84,11 +86,12 @@ export function Board({
       </p>
     )
   const questions = waiting(task)
-  const live = task.runs.find((r) => r.status === 'running')
+  const [live] = activeRuns(task)
   const canAct = !live && !task.acceptedAt && !questions.some((q) => !q.answer)
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
-  const related = task.consultations.filter((m) => m.runId === run?.id || questions.some((e) => e.runId === m.runId))
+  const related = task.consultations.filter(m => m.runId === run?.id ||
+    task.reviews.some(r => r.parentRunId === run?.id && r.id === m.runId) || questions.some(e => e.runId === m.runId))
   const posts = changes(task).map((change) => ({ task, change }))
   const reply = task.board.find((e) => e.id === run?.replyTo)
   const props = { desk, task, refresh }
@@ -198,7 +201,7 @@ export function Board({
               {live !== run && <a href={taskLink(task, live.id)}>查看进度</a>}
               <button className="danger" disabled={busy} onClick={() => void send(`/runs/${live.id}/stop`, {})}>
                 <Square />
-                中止本次执行
+                {live.nextStep ? '停止本轮协作' : '中止本次执行'}
               </button>
             </div>
           )}
@@ -237,7 +240,7 @@ export function Board({
                   <strong>{run.executor}</strong>
                 )}
                 <span className={'pill ' + run.status}>
-                  {asked ? '提出问题' : !run.agentId ? '旧版样本' : statuses[run.status]}
+                  {!run.agentId ? '旧版样本' : runLabel(task, run)}
                 </span>
                 <select
                   className="end"
@@ -250,7 +253,7 @@ export function Board({
                   {task.runs.map((r) => (
                     <option value={r.id} key={r.id}>
                       {attempt(task, r.id)}
-                      {r.question ? '补充' : r.replyTo ? '继续' : r.transferId ? '推进' : '调查'}
+                      {r.nextStep ? '分工' : r.resumedFrom ? '汇总' : r.question ? '补充' : r.replyTo ? '继续' : r.transferId ? '推进' : '调查'}
                       {r !== run ? ' · ' + r.executor : ''}
                     </option>
                   ))}
@@ -272,6 +275,9 @@ export function Board({
                   <p>{run.question}</p>
                 </div>
               )}
+              {run.resumedFrom && <div className="connection">
+                <a href={taskLink(task, run.resumedFrom)}>收到{attempt(task, run.resumedFrom)}推进的反馈后自动继续</a>
+              </div>}
               {reply && (
                 <div className="connection">
                   <a href={taskLink(task, reply.runId!)}>依据你的答复继续</a>
@@ -365,9 +371,10 @@ function Review({ review }: { review: RunSummary }) {
   const report = useReport(open ? review : undefined)
   return <details className="review-note" onToggle={e => toggle(e.currentTarget.open)}>
     <summary>
-      <Avatar id={review.agentId!} size={24} /> {review.executor} 的复核
+      <Avatar id={review.agentId!} size={24} /> {review.executor} 的{review.assignment ? '调查' : '复核'}
       {review.status !== 'succeeded' && ` · ${statuses[review.status]}`}
     </summary>
+    {review.assignment && <p>{review.assignment}</p>}
     {review.error && <div role="alert">{review.error}</div>}
     {report.data ? <Report run={review} data={report.data} asked={false} /> :
       report.error ? <button onClick={report.reload}>重新加载复核</button> : <small>读取中…</small>}
@@ -392,7 +399,7 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
       write('')
       await refresh()
       if (id && location.hash === origin && origin.endsWith('/' + source.id) && !document.querySelector('dialog[open]')) {
-        location.hash = taskLink(task, id)
+        location.hash = taskLink(task, source.autonomous ? undefined : id)
       }
     } catch (e) {
       fail(String(e))
@@ -464,7 +471,7 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
   const run = 'run' in intent ? intent.run : undefined
   const advance = intent.action === 'advance'
   const [assignment, set] = useState(() => advance
-    ? { ...initialAssignment(intent.agentId), collaborate: true }
+    ? { ...initialAssignment(intent.agentId), collaborate: true, autonomous: true }
     : initialAssignment(run?.agentId ?? task.agentId))
   const [question, ask] = useDraft('more:' + run?.id)
   const [busy, setBusy] = useState(false)
@@ -490,7 +497,7 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
         const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, transferId: advance ? intent.transferId : undefined, requestId: request.current })
         if (more) ask('')
         await refresh()
-        if (origin === location.hash) location.hash = taskLink(task, id)
+        if (origin === location.hash) location.hash = taskLink(task, assignment.autonomous ? undefined : id)
       }
       close()
     } catch (e) {

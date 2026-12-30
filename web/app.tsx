@@ -11,7 +11,7 @@ import { OpenSharedWork } from './share.tsx'
 import { Board } from './board.tsx'
 import { Avatar } from './avatar.tsx'
 import { ChooseWork, ProjectShelf, type Shelf, type Filter, shelfLink } from './projects.tsx'
-import { prioritized, statuses, taskLink, time } from './work.ts'
+import { prioritized, runLabel, taskLink, time } from './work.ts'
 
 type Props = { desk: Desk; edit: (editor: Editor) => void }
 const readRoute = () => location.hash.slice(1).split('/')
@@ -328,8 +328,8 @@ function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (cha
             <a className="line" key={run.id} href={taskLink(task, run.parentRunId ?? run.id)}>
               {task.goal}
               <small>
-                {run.parentRunId && '复核 · '}
-                {task.board.some((e) => e.kind === 'question' && e.runId === run.id) ? '提出问题' : statuses[run.status]} ·{' '}
+                {run.assignment ? '分工 · ' : run.parentRunId && '复核 · '}
+                {runLabel(task, run)} ·{' '}
                 {time(run.startedAt)}
               </small>
             </a>
@@ -416,7 +416,7 @@ function Practice({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> 
   }
   return (
     <div className="practice line">
-      <span className="flex">隔离演练 · 模拟模型按脚本响应，不计费。试试转交给北辰，启动推进时授权林深复核。</span>
+      <span className="flex">隔离演练 · 模拟模型按脚本响应，不计费。转交给北辰，授权林深和青禾。交接时写「必须完全离线」可直接看交付，否则等你决定。</span>
       <button disabled={busy} onClick={() => start(true)}>新建独立调研</button>
       <button disabled={busy} onClick={() => start(false)}>
         发起模拟协作

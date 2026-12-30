@@ -36,6 +36,34 @@
 }
 .participant-picker label:has(:checked) { background: var(--tint); color: var(--blue); }
 .participant-picker input { width: 16px; height: 16px; flex: none; }
+.rounds {
+  margin-top: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.rounds summary { color: var(--blue); font-weight: 600; cursor: pointer; }
+.round {
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-top: 9px;
+}
+.round .line { font-size: 13px; gap: 4px; }
+.round-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 9px;
+  align-items: center;
+  color: var(--body);
+  margin: 12px 0;
+}
+.round-item small { color: var(--blue); }
+.round-next {
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+  color: var(--muted);
+  font-size: 13px;
+}
 @media (max-width: 600px) {
   .responsibility { padding: 12px; }
   .team-actions { width: 100%; }
