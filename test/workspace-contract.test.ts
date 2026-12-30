@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict'
+import childProcess, { execFileSync, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { openWorkspace } from '../src/development.ts'
+
+async function temporary(t: TestContext) {
+  const parent = join(process.cwd(), '.scratch')
+  await mkdir(parent, { recursive: true })
+  const dir = await realpath(await mkdtemp(join(parent, 'workspace-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('独立副本能用只读工具链和共享依赖构建，另一份副本的修改不回写', async t => {
+  const dir = await temporary(t)
+  const path = 'src/model.ts'
+  const original = await readFile(path, 'utf8')
+  const first = await openWorkspace(dir, crypto.randomUUID(), process.cwd())
+  try {
+    assert.equal(await first.read(path), original)
+    const output = await first.command(`node -e '
+      const fs = require("node:fs"), assert = require("node:assert/strict")
+      for (const file of [process.execPath, require.resolve("esbuild")]) {
+        fs.accessSync(file, fs.constants.R_OK)
+        assert.throws(() => fs.accessSync(file, fs.constants.W_OK), { code: /^(EROFS|EACCES|EPERM)$/ })
+      }
+    ' && npm run build`)
+    assert.equal(output.code, 0, output.text)
+    assert.match(output.text, /dist\/app.js/)
+    await assert.rejects(first.write('../outside', 'no'))
+    await first.write(path, original + '\nexport type Example = number\n')
+    const v1 = await first.snapshot()
+    assert.match(v1.patch, /\+export type Example = number/)
+    assert.deepEqual(v1.files, [path])
+    const second = await openWorkspace(dir, crypto.randomUUID(), process.cwd(), v1)
+    try {
+      assert.match(await second.read(path), /Example = number/)
+      await second.write('src/extra.ts', 'export const example = 1\n')
+      const v2 = await second.snapshot()
+      assert.equal(v2.base, v1.base)
+      assert.notEqual(v2.tree, v1.tree)
+      assert.deepEqual(v2.files, ['src/extra.ts', path])
+      assert.equal((await first.snapshot()).tree, v1.tree)
+      assert.equal(await readFile(path, 'utf8'), original)
+    } finally { await second.close() }
+    const controller = new AbortController()
+    const running = first.command('echo started; sleep 30; touch late', controller.signal, undefined, () => controller.abort())
+    await assert.rejects(running, /aborted/)
+    assert.equal((await first.command('test ! -e late')).code, 0)
+  } finally { await first.close() }
+})
+
+test('从当前内容开发，关闭后接续所选快照，原项目、暂存区和私有数据不变', async t => {
+  const project = await temporary(t)
+  const dir = join(project, '.switchboard')
+  await mkdir(dir)
+  await mkdir(join(project, '.ssh'))
+  const hidden = ['ignored.ts', '.env.local', '.npmrc', 'auth.json', '.ssh/id_rsa', '.switchboard/board.sqlite']
+  for (const file of hidden) await writeFile(join(project, file), 'private')
+  await writeFile(join(project, '.gitignore'), 'ignored.ts\n')
+  await writeFile(join(project, 'feature.ts'), 'staged')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' })
+  git('init', '-q')
+  git('add', '--force', 'feature.ts', '.env.local')
+  await writeFile(join(project, 'feature.ts'), 'dirty')
+  await writeFile(join(project, 'new.ts'), 'untracked')
+  const index = git('ls-files', '--stage')
+  const token = `TOKEN_${crypto.randomUUID().replaceAll('-', '')}`
+  process.env[token] = 'host-only'
+  t.after(() => { delete process.env[token] })
+  const ws = await openWorkspace(dir, crypto.randomUUID(), project)
+  let selected
+  try {
+    assert.equal(await ws.read('feature.ts'), 'dirty')
+    assert.equal(await ws.read('new.ts'), 'untracked')
+    for (const file of hidden) await assert.rejects(ws.read(file))
+    const check = await ws.command(`set -e
+      for file in ${hidden.join(' ')} .git .switchboard /mnt/c /history; do test ! -e "$file"; done
+      test -z "$SWITCHBOARD_DIR$USERPROFILE$PI_CODING_AGENT_DIR"
+      node -e "if (Object.keys(process.env).some(k => /TOKEN|SECRET|KEY|PROXY/.test(k))) process.exit(1); require('net').connect(4317,'127.0.0.1').on('connect',()=>process.exit(1)).on('error',()=>process.exit(0))"`)
+    assert.equal(check.code, 0, check.text)
+    await ws.write('feature.ts', 'changed')
+    const edit = await ws.command('test "$(cat feature.ts)" = changed && printf updated > new.ts')
+    assert.equal(edit.code, 0, edit.text)
+    assert.equal(await ws.read('new.ts'), 'updated')
+    selected = await ws.snapshot()
+    assert.deepEqual(selected.files, ['feature.ts', 'new.ts'])
+    await ws.write('feature.ts', 'newer')
+    assert.notEqual((await ws.snapshot()).tree, selected.tree)
+  } finally { await ws.close() }
+  const next = await openWorkspace(dir, crypto.randomUUID(), project, selected)
+  try {
+    assert.equal(await next.read('feature.ts'), 'changed')
+    assert.equal(await next.read('new.ts'), 'updated')
+    assert.equal((await next.snapshot()).tree, selected.tree)
+    const result = await next.command('rm new.ts')
+    assert.equal(result.code, 0, result.text)
+    assert.match((await next.snapshot()).patch, /deleted file mode/)
+  } finally { await next.close() }
+  assert.equal(await readFile(join(project, 'feature.ts'), 'utf8'), 'dirty')
+  assert.equal(await readFile(join(project, 'new.ts'), 'utf8'), 'untracked')
+  assert.equal(await readFile(join(dir, 'board.sqlite'), 'utf8'), 'private')
+  assert.equal(git('ls-files', '--stage'), index)
+  assert.equal(git('show', ':feature.ts'), 'staged')
+})
+
+// Fail one OS launch, not the workspace API. Any fallback can still run.
+async function withoutLauncher(t: TestContext, project: string, operation: () => Promise<unknown>) {
+  const launch = spawn
+  const missing = join(project, 'missing-launcher')
+  const fault = t.mock.method(childProcess, 'spawn', () => launch(missing), { times: 1 })
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(operation, /隔离.*missing-launcher.*ENOENT/)
+  } finally {
+    fault.mock.restore()
+    syncBuiltinESMExports()
+  }
+}
+
+test('无法建立隔离时，打开副本报告启动失败原因', async t => {
+  const project = await temporary(t)
+  const dir = join(project, '.switchboard')
+  await mkdir(dir)
+  await withoutLauncher(t, project, () => openWorkspace(dir, crypto.randomUUID(), project))
+})
+
+test('隔离启动器不可用时说明原因，不改在宿主执行项目命令', async t => {
+  const project = await temporary(t)
+  const dir = join(project, '.switchboard')
+  await mkdir(dir)
+  const ws = await openWorkspace(dir, crypto.randomUUID(), project)
+  try {
+    const marker = crypto.randomUUID()
+    await withoutLauncher(t, project, () => ws.command(`echo unsafe > ${marker}`))
+    assert.equal(existsSync(join(project, marker)), false)
+    assert.equal(existsSync(marker), false)
+  } finally {
+    await ws.close()
+  }
+})

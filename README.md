@@ -171,6 +171,8 @@ npm start
 
 命令只在断网的 Linux 环境中运行。可以执行 `npm run check`、`npm run build` 和不依赖宿主环境的测试。需要启动 WSL 的集成测试必须在 Windows 主机运行。副本中不能用宿主浏览器、访问正式入口或调用本机模型服务。工作副本隔离不等于能运行不可信代码。它与本机共享计算和磁盘资源，没有为恶意项目提供独立虚拟机或配额。
 
+在准备好环境的 Windows（WSL 2）或 Linux 主机上，从仓库根目录运行 `node --test test/workspace-contract.test.ts`，用同一套 [openWorkspace 用例](test/workspace-contract.test.ts) 验证独立副本、离线构建、隔离失败和关闭后的快照接续。环境缺失或跳过不算通过。
+
 使用本机准备好的开发环境，运行 `npm run build` 和 `npm run e2e:development` 可以复现网页验收。该测试使用本地脚本模拟模型决策，实际执行 Pi 工具、构建和测试，不代表真实模型已完成自举。
 
 ## 存储维护

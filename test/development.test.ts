@@ -1,75 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launch, prepare, waitRun } from './fixture.ts'
 import { historyFixture, pixel } from './version-fixture.ts'
 import type { Activity, Task } from '../src/model.ts'
-import { openWorkspace } from '../src/development.ts'
 
 const target = { skip: process.platform !== 'win32' }
-
-test('开发在当前源码的独立副本构建，不继承宿主数据；补充从选定版本开始', target, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'development-'))
-  const path = 'src/model.ts'
-  const original = await readFile(path, 'utf8')
-  const first = await openWorkspace(dir, crypto.randomUUID(), process.cwd())
-  t.after(() => first.close())
-  assert.equal(await first.read(path), original)
-  const output = await first.command('test ! -e .switchboard && test ! -e .git && test ! -e /mnt/c && test ! -e /history && test -z "$SWITCHBOARD_DIR$USERPROFILE$PI_CODING_AGENT_DIR" && npm run build')
-  assert.equal(output.code, 0, output.text)
-  assert.match(output.text, /dist\/app.js/)
-  await assert.rejects(first.write('../outside', 'no'))
-  await first.write(path, original + '\nexport type Example = number\n')
-  const v1 = await first.snapshot()
-  assert.match(v1.patch, /\+export type Example = number/)
-  assert.deepEqual(v1.files, [path])
-  const second = await openWorkspace(dir, crypto.randomUUID(), process.cwd(), v1)
-  t.after(() => second.close())
-  assert.match(await second.read(path), /Example = number/)
-  await second.write('src/extra.ts', 'export const example = 1\n')
-  const v2 = await second.snapshot()
-  assert.equal(v2.base, v1.base)
-  assert.notEqual(v2.tree, v1.tree)
-  assert.deepEqual(v2.files, ['src/extra.ts', path])
-  assert.equal((await first.snapshot()).tree, v1.tree)
-  assert.equal(await readFile(path, 'utf8'), original)
-  const controller = new AbortController()
-  const running = first.command('echo started; sleep 30; touch late', controller.signal, undefined, () => controller.abort())
-  await assert.rejects(running, /aborted/)
-  assert.equal((await first.command('test ! -e late')).code, 0)
-})
-
-test('开发保留暂存区和未提交源码，不带入私有文件、正式数据库、服务与环境变量', target, async t => {
-  const project = await mkdtemp(join(tmpdir(), 'dev-input-'))
-  const dir = join(project, '.switchboard')
-  await mkdir(dir)
-  await writeFile(join(dir, 'board.sqlite'), 'private')
-  await writeFile(join(project, '.env.local'), 'hidden')
-  await writeFile(join(project, 'feature.ts'), 'staged')
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' })
-  git('init', '-q')
-  git('add', 'feature.ts')
-  await writeFile(join(project, 'feature.ts'), 'dirty')
-  await writeFile(join(project, 'new.ts'), 'untracked')
-  const ws = await openWorkspace(dir, crypto.randomUUID(), project)
-  t.after(() => ws.close())
-  assert.equal(await ws.read('feature.ts'), 'dirty')
-  assert.equal(await ws.read('new.ts'), 'untracked')
-  const check = await ws.command(`test ! -e .env.local && test ! -e .switchboard && test ! -e /mnt/c && test ! -e /history &&
-    node -e "if (Object.keys(process.env).some(k => /TOKEN|SECRET|KEY|PROXY/.test(k))) process.exit(1); require('net').connect(4317,'127.0.0.1').on('connect',()=>process.exit(1)).on('error',()=>process.exit(0))"`)
-  assert.equal(check.code, 0, check.text)
-  await ws.write('feature.ts', 'changed')
-  assert.equal((await ws.command('rm new.ts')).code, 0)
-  const revision = await ws.snapshot()
-  assert.deepEqual(revision.files, ['feature.ts', 'new.ts'])
-  assert.equal(await readFile(join(project, 'feature.ts'), 'utf8'), 'dirty')
-  assert.equal(await readFile(join(project, 'new.ts'), 'utf8'), 'untracked')
-  assert.equal(await readFile(join(dir, 'board.sqlite'), 'utf8'), 'private')
-  assert.equal(git('show', ':feature.ts'), 'staged')
-})
 
 test('负责人默认开发，复核可改可测但不改变送审版本，答复后接续', target, async t => {
   const app = await launch()
