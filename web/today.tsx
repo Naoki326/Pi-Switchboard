@@ -53,10 +53,10 @@ function brief(tasks: Task[]) {
       if (task.ownerAgentId) ready.push(task)
       else if (task.projectId === null) independent.push(task)
       else unassigned.push(task)
-    } else if (deliveries(task).includes(run)) {
+    } else if (deliveries(task).includes(run) && !run.rejectedAt) {
       review.push({ task, run })
       needsAction = true
-    } else if (run.status !== 'succeeded' && run.status !== 'running') {
+    } else if (run.rejectedAt || (run.status !== 'succeeded' && run.status !== 'running')) {
       followUp.push({ task, run })
       needsAction = true
     } else if (run.status === 'succeeded' && !active.length && !pending.length) {
@@ -280,7 +280,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
               <strong>{task.goal}</strong>
               <ProjectName desk={desk} task={task} />
               <span className="today-preview">
-                {run.executor} · {statuses[run.status]}
+                {run.executor} · {run.rejectedAt ? '已退回' : statuses[run.status]}
                 {run.error ? `：${run.error}` : run.status === 'interrupted' && '：服务退出时调查中断，未自动重试。'}
               </span>
               <ArrowUpRight />

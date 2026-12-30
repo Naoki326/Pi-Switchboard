@@ -64,7 +64,8 @@ function Rounds({ task }: { task: Task }) {
         {reports.map(r =>
           <div className="round-item" key={r.id}>
             <Avatar id={r.agentId!} size={26} />
-            <span><b>{r.executor}</b> · {r.assignment}</span>
+            <span><b>{r.executor}</b> · {r.access === 'develop' && '开发 · '}{r.assignment}
+              {r.revision && <a href={taskLink(task, run.id)}> · 版本 {r.revision.slice(0, 12)}</a>}</span>
             <small>{r.status === 'succeeded' ? '已回报' : statuses[r.status]}</small>
           </div>)}
         {letters.map(m =>
@@ -110,7 +111,7 @@ function TeamDialog({ desk, task, refresh, takeback, close }: Props & { takeback
           </select></label>
           <div className="participant-picker">
             <strong>持续参与</strong>
-            <small>标记长期跟进这件事的同事。不会自动通知、启动或授予权限。</small>
+            <small>标记长期跟进这件事的同事。不会自动通知或启动成员。</small>
             {desk.agents.map(a => <label key={a.id}>
               <input type="checkbox" name="participant" value={a.id} defaultChecked={initial.participantIds.includes(a.id)} />
               <Avatar id={a.id} size={32} /><span>{a.name}<small>{a.role}</small></span>

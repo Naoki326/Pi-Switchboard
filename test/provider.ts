@@ -68,6 +68,60 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (prompt.includes('外部操作测试')) {
+    if (!result) return invoke('mcp_list', { server: 'fixture' })
+    if (lastTool === 'mcp_list' && text(result.content).includes('publish')) {
+      return invoke('mcp_call', { server: 'fixture', tool: 'lookup', args: {} })
+    }
+    if (text(result.content).includes('查到记录')) {
+      return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { message: '模拟内容' } })
+    }
+    return stop(text(result.content))
+  }
+
+  if (prompt.includes('工作目标：开发工具回环')) {
+    const path = 'src/model.ts'
+    if (prompt.includes('开发工具回环 · 分工') && available.has('dispatch_team')) {
+      const [developer, reviewer] = consultants(messages)
+      if (lastTool === 'dispatch_team') return stop(text(result?.content))
+      if (!prompt.includes('按计划继续：')) return invoke('dispatch_team', {
+        developerId: developer.id, requests: [{ agentId: developer.id, question: '添加类型并构建' }], nextStep: '交给同事核对',
+      })
+      if (prompt.includes('按计划继续：交给同事核对')) return invoke('dispatch_team', {
+        requests: [{ agentId: reviewer.id, question: '检查新增类型' }], nextStep: '按意见修改后验证',
+      })
+      if (!result) return invoke('edit', { path, edits: [
+        { oldText: 'DevelopmentSample = number', newText: 'DevelopmentSample = string' },
+      ] })
+      if (lastTool === 'edit') return invoke('bash', { command: 'npm run check' })
+      return stop('已根据复核意见修改，请验收。')
+    }
+    if (!result) return invoke('read', { path })
+    if (system.includes('验证副本')) {
+      if (lastTool === 'read') return invoke('write', { path: 'probe.txt', content: 'only in review' })
+      if (lastTool === 'write') return invoke('bash', { command: 'test -f probe.txt && grep DevelopmentSample src/model.ts' })
+      return stop(text(result.content).includes('DevelopmentSample') ? '找到新类型' : '未找到新类型')
+    }
+    if (prompt.includes('补充要求：') || prompt.includes('本次继续依据：')) {
+      if (lastTool === 'read') return invoke('write', { path: 'src/sample.ts', content: 'export type SecondSample = string\n' })
+      if (lastTool === 'write') return invoke('bash', { command: 'npm run check' })
+      return stop('模拟补充，已执行类型检查。')
+    }
+    if (lastTool === 'read') return invoke('edit', { path, edits: [
+      { oldText: 'export interface Project {', newText: 'export type DevelopmentSample = ;\nexport interface Project {' },
+    ] })
+    if (lastTool === 'edit') return invoke('bash', { command: 'node --test src/model.ts' })
+    if (calls.length === 3) return invoke('edit', { path, edits: [
+      { oldText: 'DevelopmentSample = ;', newText: 'DevelopmentSample = number' },
+    ] })
+    if (calls.length === 5) return invoke('bash', { command: 'npm run build' })
+    if (owner && lastTool === 'bash' && available.has('request_review')) {
+      return invoke('request_review', { agentId: consultants(messages)[0].id, question: '检查新增类型' })
+    }
+    if (lastTool === 'request_review') return invoke('ask_human', { question: '需要再补一个类型吗？' })
+    return stop('模拟模型发起了编辑和构建，请以真实命令结果为准。')
+  }
+
   if (system.includes('独立调研。')) {
     if (prompt.includes('\n本轮分工：')) {
       if (prompt.includes('本轮分工：核实') && prompt.includes('多 Agent 协作框架') && available.has('consult') && !result) {
@@ -81,7 +135,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       res.once('close', () => clearTimeout(timer))
       return
     }
-    if (available.has('dispatch_team') && !basis) {
+    if (available.has('dispatch_team') && !basis && !prompt.includes('优先验证断网启动') && !prompt.includes('先核实离线能力')) {
       const members = consultants(messages)
       const a = members.find(m => m.name === '林深') ?? members[0]
       const b = members.find(m => m.id !== a.id)
@@ -204,8 +258,8 @@ function sample(dir: string, readme: string, source: string) {
 
 export async function simulator(dir: string, unknownTool = false) {
   const agentDir = join(dir, 'pi-config')
-  const project = join(dir, '订单看板')
-  const second = join(dir, '库存查询')
+  const project = join(dir + '-samples', '订单看板')
+  const second = join(dir + '-samples', '库存查询')
   mkdirSync(agentDir, { recursive: true })
   sample(project, `# 订单看板
 

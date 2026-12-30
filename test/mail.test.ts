@@ -119,7 +119,7 @@ test('停止只影响指定邮件，重启把另一封记为中断，不重放�
   assert.equal(started, 2)
 })
 
-test('同一执行重复咨询只调用一次，回复归原咨询，只能使用项目只读工具', async t => {
+test('同一执行重复咨询只调用一次，回复归原咨询，在隔离项目副本使用完整工具', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'switchboard-consult-'))
   const lab = await simulator(dir)
   t.after(lab.close)
@@ -154,7 +154,7 @@ test('同一执行重复咨询只调用一次，回复归原咨询，只能使�
   assert.equal(mail.active(), 0)
   assert.equal(calls(dir).length, 1)
   const request = JSON.parse(readFileSync(join(dir, 'requests.jsonl'), 'utf8').split('\n')[0])
-  assert.deepEqual(request.tools.map((t: { function: { name: string } }) => t.function.name).sort(), ['grep', 'ls', 'read'])
+  assert.deepEqual(request.tools.map((t: { function: { name: string } }) => t.function.name).sort(), ['bash', 'edit', 'grep', 'ls', 'read', 'write'])
   assert.ok(!JSON.stringify(request.messages).includes(marker))
   const controller = new AbortController()
   const second = mail.consult({ ...input, runId: 'run-2', signal: controller.signal })

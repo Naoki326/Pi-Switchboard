@@ -1,0 +1,134 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { launch, prepare, waitRun } from './fixture.ts'
+import type { Activity, Task } from '../src/model.ts'
+import { openWorkspace } from '../src/development.ts'
+
+const target = { skip: process.platform !== 'win32' }
+
+test('开发在当前源码的独立副本构建，不继承宿主数据；补充从选定版本开始', target, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'development-'))
+  const path = 'src/model.ts'
+  const original = await readFile(path, 'utf8')
+  const first = await openWorkspace(dir, crypto.randomUUID(), process.cwd())
+  t.after(() => first.close())
+  assert.equal(await first.read(path), original)
+  const output = await first.command('test ! -e .switchboard && test ! -e .git && test ! -e /mnt/c && test ! -e /history && test -z "$SWITCHBOARD_DIR$USERPROFILE$PI_CODING_AGENT_DIR" && npm run build')
+  assert.equal(output.code, 0, output.text)
+  assert.match(output.text, /dist\/app.js/)
+  await assert.rejects(first.write('../outside', 'no'))
+  await first.write(path, original + '\nexport type Example = number\n')
+  const v1 = await first.snapshot()
+  assert.match(v1.patch, /\+export type Example = number/)
+  assert.deepEqual(v1.files, [path])
+  const second = await openWorkspace(dir, crypto.randomUUID(), process.cwd(), v1)
+  t.after(() => second.close())
+  assert.match(await second.read(path), /Example = number/)
+  await second.write('src/extra.ts', 'export const example = 1\n')
+  const v2 = await second.snapshot()
+  assert.equal(v2.base, v1.base)
+  assert.notEqual(v2.tree, v1.tree)
+  assert.deepEqual(v2.files, ['src/extra.ts', path])
+  assert.equal((await first.snapshot()).tree, v1.tree)
+  assert.equal(await readFile(path, 'utf8'), original)
+  const controller = new AbortController()
+  const running = first.command('echo started; sleep 30; touch late', controller.signal, undefined, () => controller.abort())
+  await assert.rejects(running, /aborted/)
+  assert.equal((await first.command('test ! -e late')).code, 0)
+})
+
+test('开发保留暂存区和未提交源码，不带入私有文件、正式数据库、服务与环境变量', target, async t => {
+  const project = await mkdtemp(join(tmpdir(), 'dev-input-'))
+  const dir = join(project, '.switchboard')
+  await mkdir(dir)
+  await writeFile(join(dir, 'board.sqlite'), 'private')
+  await writeFile(join(project, '.env.local'), 'hidden')
+  await writeFile(join(project, 'feature.ts'), 'staged')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' })
+  git('init', '-q')
+  git('add', 'feature.ts')
+  await writeFile(join(project, 'feature.ts'), 'dirty')
+  await writeFile(join(project, 'new.ts'), 'untracked')
+  const ws = await openWorkspace(dir, crypto.randomUUID(), project)
+  t.after(() => ws.close())
+  assert.equal(await ws.read('feature.ts'), 'dirty')
+  assert.equal(await ws.read('new.ts'), 'untracked')
+  const check = await ws.command(`test ! -e .env.local && test ! -e .switchboard && test ! -e /mnt/c && test ! -e /history &&
+    node -e "if (Object.keys(process.env).some(k => /TOKEN|SECRET|KEY|PROXY/.test(k))) process.exit(1); require('net').connect(4317,'127.0.0.1').on('connect',()=>process.exit(1)).on('error',()=>process.exit(0))"`)
+  assert.equal(check.code, 0, check.text)
+  await ws.write('feature.ts', 'changed')
+  assert.equal((await ws.command('rm new.ts')).code, 0)
+  const revision = await ws.snapshot()
+  assert.deepEqual(revision.files, ['feature.ts', 'new.ts'])
+  assert.equal(await readFile(join(project, 'feature.ts'), 'utf8'), 'dirty')
+  assert.equal(await readFile(join(project, 'new.ts'), 'utf8'), 'untracked')
+  assert.equal(await readFile(join(dir, 'board.sqlite'), 'utf8'), 'private')
+  assert.equal(git('show', ':feature.ts'), 'staged')
+})
+
+test('负责人默认开发，复核可改可测但不改变送审版本，答复后接续', target, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId, agentId } = await prepare(app, process.cwd())
+  await app.request('/agents', { name: '小林', role: '复核', model: 'scout', provider: 'lab' })
+  await app.request('/tasks', { goal: '开发工具回环', projectId })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const { id } = await app.request('/tasks/1/runs', {
+    requestId: 'dev', agentId, transferId: team.teamChanges[0].id,
+  })
+  const first = await waitRun(app, id, r => r.status === 'succeeded', 90000)
+  const report = await app.request('/runs/' + id + '/report')
+  const commands = report.events.filter((e: Activity) => e.tool === 'bash')
+  assert.deepEqual(commands.map((e: Activity) => e.exitCode), [1, 0, 0], JSON.stringify(commands))
+  assert.deepEqual(report.changes.files, ['src/model.ts'])
+  assert.match(report.changes.patch, /\+export type DevelopmentSample = number/)
+  const [task]: Task[] = await app.request('/tasks')
+  assert.equal(task.reviews[0].access, 'inspect')
+  assert.equal(task.reviews[0].revision, first.revision)
+  assert.match(task.reviews[0].output, /找到新类型/)
+  const probe = await app.request('/runs/' + task.reviews[0].id + '/report')
+  assert.equal(probe.events.at(-1).exitCode, 0)
+  assert.deepEqual(probe.changes.files, ['src/model.ts'])
+  const entry = task.board.find(e => e.kind === 'question')!
+  const next = await app.request('/board/' + entry.id + '/answer', { text: '请补充', resume: true })
+  const second = await waitRun(app, next.id, r => r.status === 'succeeded', 90000)
+  assert.equal(second.access, 'develop')
+  const more = await app.request('/runs/' + next.id + '/report')
+  assert.deepEqual(more.changes.files, ['src/model.ts', 'src/sample.ts'])
+  assert.equal(more.events.at(-1).exitCode, 0, more.events.at(-1).result)
+})
+
+test('默认委派开发，下一轮复核开发者版本，负责人继续修改和验证', target, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId, agentId } = await prepare(app, process.cwd())
+  for (const name of ['青禾', '小林']) {
+    await app.request('/agents', { name, role: '协作', model: 'scout', provider: 'lab' })
+  }
+  await app.request('/tasks', { goal: '开发工具回环 · 分工', projectId })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const start = await app.request('/tasks/1/runs', { agentId, transferId: team.teamChanges[0].id, requestId: 'start' })
+  await waitRun(app, start.id, r => r.status === 'succeeded', 60000)
+  const deadline = Date.now() + 90000
+  let task: Task
+  do {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    ;[task] = await app.request('/tasks')
+  } while ((task.runs[0].status === 'running' || task.runs[0].nextStep) && Date.now() < deadline)
+  const [review, implementation] = task.reviews
+  assert.equal(implementation.access, 'develop')
+  assert.equal(review.access, 'inspect')
+  assert.equal(review.revision, implementation.revision)
+  assert.match(review.output, /找到新类型/)
+  const final = task.runs[0]
+  assert.equal(final.executor, task.owner)
+  assert.equal(final.status, 'succeeded', final.error ?? '')
+  const report = await app.request('/runs/' + final.id + '/report')
+  assert.match(report.changes.patch, /DevelopmentSample = string/)
+  assert.equal(report.events.at(-1).exitCode, 0)
+  await app.request('/tasks/1/accept', { runId: final.id, revision: final.revision })
+})

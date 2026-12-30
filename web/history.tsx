@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ChevronRight, FileText, CircleAlert } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Activity, Run, RunSummary } from '../src/model.ts'
+import type { Activity, Revision, Run, RunSummary } from '../src/model.ts'
 import { api } from './forms.tsx'
 import { time } from './work.ts'
 import './history.css'
@@ -14,7 +14,7 @@ export function Formatted({ text }: { text: string }) {
     </Markdown>
 }
 
-export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[] }
+export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[]; changes?: Revision }
 
 export function useReport(run?: RunSummary) {
   const [retry, setRetry] = useState(0)
@@ -47,7 +47,7 @@ const collaboration = new Map([
   ['dispatch_team', '安排分工'], ['request_review', '邀请复核'], ['consult', '定向咨询'], ['post_board', '发布发现'], ['read_board', '查看黑板'], ['ask_human', '请求决定'],
 ])
 const tools = new Map([
-  ...collaboration, ['ls', '列出目录'], ['read', '读取文件'], ['grep', '搜索文本'], ['note', '阶段说明'],
+  ...collaboration, ['mcp_list', '发现外部工具'], ['mcp_call', '调用外部工具'], ['bash', '命令'], ['edit', '编辑文件'], ['write', '写入文件'], ['ls', '列出目录'], ['read', '读取文件'], ['grep', '搜索文本'], ['note', '阶段说明'],
 ])
 
 function hasFileText(event: Activity) {
@@ -74,11 +74,11 @@ function ToolResult({ event, live }: { event: Activity; live: boolean }) {
       <ChevronRight className="delivery-arrow" aria-hidden="true"/>
       {event.failed ? <CircleAlert className="delivery-failure" aria-hidden="true"/> : file && <FileText aria-hidden="true"/>}
       <span>{tools.get(event.tool) ?? event.tool}</span>
-      {event.path && <code>{event.path}</code>}
-      <small className={event.failed ? 'delivery-failure' : ''}>{status}{file?.truncated && ' · 已截断'}</small>
+      {event.tool === 'bash' ? <code>{event.detail}</code> : event.path && <code>{event.path}</code>}
+      <small className={event.failed ? 'delivery-failure' : ''}>{event.exitCode != null ? `退出码 ${event.exitCode}` : status}{file?.truncated && ' · 已截断'}</small>
     </summary>
     {open && <div className="delivery-result">
-      {event.detail && <p>{event.detail}</p>}
+      {event.detail && event.tool !== 'bash' && <p>{event.detail}</p>}
       {file ? <pre>{file.lines.map((line, i) => <span key={i} data-line={file.first ? file.first + i : undefined}>
         {line}{i < file.lines.length - 1 && '\n'}
       </span>)}{file.truncated && '\n[结果已截断]'}</pre> :
@@ -96,7 +96,7 @@ function Evidence({ data, live }: { data: ReportData; live: boolean }) {
   const progress: Activity[] = []
   const exchanges: Activity[] = []
   for (const event of events) {
-    if (event === featured) continue
+    if (event === featured || event.tool === 'bash') continue
     if (event.failed) failures.push(event)
     else if (collaboration.has(event.tool)) exchanges.push(event)
     else progress.push(event)
@@ -104,6 +104,7 @@ function Evidence({ data, live }: { data: ReportData; live: boolean }) {
   const row = (event: Activity) => <ToolResult key={event.id} event={event} live={live}/>
   return <div className="delivery-evidence">
     <h3>核对依据</h3>
+    <div className="timeline">{events.filter(e => e.tool === 'bash').map(row)}</div>
     {(featured || failures.length > 0) && <div className="timeline">
       {featured && row(featured)}
       {failures.map(row)}
@@ -120,13 +121,32 @@ function Evidence({ data, live }: { data: ReportData; live: boolean }) {
   </div>
 }
 
+function CodeChanges({ changes }: { changes: Revision }) {
+  const { base, tree, files, patch } = changes
+  const diffs = patch.split(/^(?=diff --git )/m)
+  return <div className="delivery-code">
+    <h3>代码变更 · {files.length} 个文件</h3>
+    <small>初始源码 <code>{base.slice(0, 12)}</code> · 本版 <code>{tree.slice(0, 12)}</code></small>
+    {files.length === 0 && <p>与初始源码相同。</p>}
+    {files.map((file, i) => <details key={file}>
+      <summary><code>{file}</code></summary>
+      <pre>{diffs[i].split('\n').map((line, index) =>
+        <span key={index} className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : undefined}>{line}{'\n'}</span>
+      )}</pre>
+    </details>)}
+    {files.length > 0 && <a download={tree + '.patch'} href={'data:text/plain;charset=utf-8,' + encodeURIComponent(patch)}>下载完整补丁</a>}
+  </div>
+}
+
 export function Report({ run, data, asked }: { run: RunSummary; data: ReportData; asked: boolean }) {
   const live = run.status === 'running'
-  const title = asked ? '提问时的说明' : run.status !== 'succeeded' || run.nextStep ? '阶段说明' : run.assignment ? '调查回报' : run.parentRunId ? '复核意见' : '调查成果'
+  const title = asked ? '提问时的说明' : run.status !== 'succeeded' || run.nextStep ? '阶段说明' : run.assignment ? '调查回报' : run.parentRunId ? '复核意见' : run.revision && run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
   const text = data.output || (run.status !== 'succeeded' && data.events.findLast(e => e.tool === 'note')?.result)
   return <section className="delivery" key={run.id}>
     <h3>{title}</h3>
     <div className="report">{text ? <Formatted text={text}/> : <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>}</div>
+    {data.changes && <CodeChanges changes={data.changes}/>}
+    {run.revision && run.access === 'develop' && !live && !data.events.some(e => e.tool === 'bash') && <p>本次没有命令记录。</p>}
     {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
     <details className="delivery-origin">
       <summary>执行环境与私有会话</summary>
@@ -134,7 +154,8 @@ export function Report({ run, data, asked }: { run: RunSummary; data: ReportData
         <dt>执行者</dt><dd>{run.executor}</dd>
         <dt>执行职责</dt><dd>{run.role || '旧版模拟调查'}</dd>
         {run.model && <><dt>模型</dt><dd>{run.provider} / {run.model}</dd></>}
-        <dt>目录</dt><dd>{run.cwd || (run.agentId ? '独立工作 · 无文件访问' : '旧版样本')}</dd>
+        {run.revision && <><dt>代码版本</dt><dd>{run.revision}</dd></>}
+        <dt>{run.access ? '来源项目' : '目录'}</dt><dd>{run.cwd || (run.agentId ? '独立工作 · 无文件访问' : '旧版样本')}</dd>
         <dt>开始</dt><dd>{time(run.startedAt)}</dd>
         {run.endedAt && <><dt>结束</dt><dd>{time(run.endedAt)}</dd></>}
         <dt>Run</dt><dd>{run.id}</dd>

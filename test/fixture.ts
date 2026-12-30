@@ -29,8 +29,8 @@ export function messages(dir: string, sessionId: string) {
     .map(line => JSON.parse(line).message).filter(Boolean)
 }
 
-export async function waitRun(app: Awaited<ReturnType<typeof serve>>, id: string, match: (run: Run) => boolean) {
-  const deadline = Date.now() + 20000
+export async function waitRun(app: Awaited<ReturnType<typeof serve>>, id: string, match: (run: Run) => boolean, timeout = 20000) {
+  const deadline = Date.now() + timeout
   while (true) {
     const tasks: { runs: Run[] }[] = await app.request('/tasks')
     const run = tasks.flatMap(t => t.runs).find(r => r.id === id)

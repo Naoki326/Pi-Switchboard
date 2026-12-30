@@ -40,7 +40,7 @@ import './board.css'
 
 type Context = { desk: Desk; refresh: () => Promise<void> }
 type Work = Context & { task: Task }
-type Intent = { action: 'accept' | 'more' | 'retry'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
+type Intent = { action: 'accept' | 'reject' | 'more' | 'retry'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
 const drafts = new Map<string, string>()
 function useDraft(key: string) {
   const [value, set] = useState(() => drafts.get(key) ?? '')
@@ -210,13 +210,13 @@ export function Board({
               {!run && !task.ownerAgentId && (
                 <>
                   <h2>下一步由你安排</h2>
-                  <p>{project ? '先和团队在黑板上讨论，或请一位成员只读调查这个项目。' : '可以先讨论，或请同事根据已有材料调研。无需关联项目。'}</p>
+                  <p>{project ? '可以先讨论，或让成员在独立副本中调查、修改和测试。' : '可以先讨论，或请同事根据已有材料调研。无需关联项目。'}</p>
                 </>
               )}
               {desk.agents.length ? (
                 <button className={task.ownerAgentId ? '' : 'primary'} onClick={() => show(run ? { action: 'retry', run } : { action: 'start' })}>
                   <Send />
-                  {task.ownerAgentId ? '单独委派调查' : run?.sourceRunId ? '重新补充' : run ? '再次委派' : '安排调查'}
+                  {task.ownerAgentId ? '单独委派' : run?.sourceRunId ? '重新补充' : run ? '再次委派' : '安排工作'}
                 </button>
               ) : (
                 <button onClick={() => edit({ kind: 'agent' })}>添加成员</button>
@@ -253,7 +253,7 @@ export function Board({
                   {task.runs.map((r) => (
                     <option value={r.id} key={r.id}>
                       {attempt(task, r.id)}
-                      {r.nextStep ? '分工' : r.resumedFrom ? '汇总' : r.question ? '补充' : r.replyTo ? '继续' : r.transferId ? '推进' : '调查'}
+                      {r.nextStep ? '分工' : r.resumedFrom ? '汇总' : r.question ? '补充' : r.replyTo ? '继续' : r.transferId ? '推进' : r.revision ? '开发' : '委派'}
                       {r !== run ? ' · ' + r.executor : ''}
                     </option>
                   ))}
@@ -303,16 +303,21 @@ export function Board({
               ) : (
                 <small>正在读取本次调查…</small>
               )}
+              {!delivery && run.revision && canAct && ['stopped','failed'].includes(run.status) &&
+                <button onClick={() => show({ action: 'more', run })}>基于此版继续</button>}
               {delivery && canAct && report.data && (
                 <footer className="line judgment">
                   <small className="flex">
                     {attempt(task, run.id)}成果 · {run.executor}
                   </small>
                   <button onClick={() => show({ action: 'more', run })}>要求补充</button>
-                  <button className="primary" onClick={() => show({ action: 'accept', run })}>
-                    <Check />
-                    验收任务
-                  </button>
+                  {!run.rejectedAt && <>
+                    {run.revision && <button onClick={() => show({ action: 'reject', run })}>退回</button>}
+                    <button className="primary" onClick={() => show({ action: 'accept', run })}>
+                      <Check />
+                      验收任务
+                    </button>
+                  </>}
                 </footer>
               )}
             </section>
@@ -371,7 +376,7 @@ function Review({ review }: { review: RunSummary }) {
   const report = useReport(open ? review : undefined)
   return <details className="review-note" onToggle={e => toggle(e.currentTarget.open)}>
     <summary>
-      <Avatar id={review.agentId!} size={24} /> {review.executor} 的{review.assignment ? '调查' : '复核'}
+      <Avatar id={review.agentId!} size={24} /> {review.executor} 的{review.access === 'develop' ? '开发' : review.assignment ? '调查' : '复核'}
       {review.status !== 'succeeded' && ` · ${statuses[review.status]}`}
     </summary>
     {review.assignment && <p>{review.assignment}</p>}
@@ -433,7 +438,8 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
         />
       )}
       <small>
-        {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} 与原授权
+        {resumeAllowed ? <>继续时沿用 {source.provider} / {source.model} 与原工作范围
+        {source.access === 'develop' && `，可在版本 ${source.revision?.slice(0, 12)} 中继续修改和执行命令`}
         {source.consultants.length > 0 && `，可与 ${source.consultants.map((a) => a.name).join('、')} 协作`}。
         {desk.lab ? '模拟模型，不计费。' : '会调用模型，可能产生费用。'}</> : '负责人已变更。答复将留在黑板，请由当前负责人安排下一步。'}
       </small>
@@ -470,22 +476,22 @@ export function Question({ entry, task, refresh, desk, live }: Work & { entry: B
 function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent; close: () => void }) {
   const run = 'run' in intent ? intent.run : undefined
   const advance = intent.action === 'advance'
-  const [assignment, set] = useState(() => advance
-    ? { ...initialAssignment(intent.agentId), collaborate: true, autonomous: true }
-    : initialAssignment(run?.agentId ?? task.agentId))
-  const [question, ask] = useDraft('more:' + run?.id)
+  const [assignment, set] = useState(() => initialAssignment(advance ? intent.agentId : run?.agentId ?? task.agentId))
+  const [question, ask] = useDraft(intent.action + ':' + run?.id)
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
   const request = useRef('')
   const accept = intent.action === 'accept'
+  const reject = intent.action === 'reject'
   const more = intent.action === 'more'
   async function submit() {
     setBusy(true)
     fail('')
     const origin = location.hash
     try {
-      if (accept) {
-        await api(`/tasks/${task.id}/accept`, { runId: run!.id })
+      if (accept || reject) {
+        await api(`/tasks/${task.id}/${intent.action}`, { runId: run!.id, revision: run!.revision, reason: question })
+        if (reject) ask('')
         await refresh()
       } else {
         request.current ||= crypto.randomUUID()
@@ -497,7 +503,7 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
         const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, transferId: advance ? intent.transferId : undefined, requestId: request.current })
         if (more) ask('')
         await refresh()
-        if (origin === location.hash) location.hash = taskLink(task, assignment.autonomous ? undefined : id)
+        if (origin === location.hash) location.hash = taskLink(task, advance ? undefined : id)
       }
       close()
     } catch (e) {
@@ -507,7 +513,7 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
     }
   }
   return (
-    <Modal title={accept ? '验收任务' : more ? '要求补充' : advance ? '由负责人推进' : '安排调查'} close={busy ? () => {} : close}>
+    <Modal title={accept ? '验收任务' : reject ? '退回成果' : more ? '要求补充' : advance ? '由负责人推进' : '安排工作'} close={busy ? () => {} : close}>
       <form
         className="action"
         onChange={() => {
@@ -522,13 +528,15 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
         {run && (
           <div className="notice">
             {attempt(task, run.id)}
-            {more || accept ? '成果' : '调查'} · {run.executor} · {time(run.startedAt)}
+            {more || accept || reject ? '成果' : '执行'} · {run.executor} · {time(run.startedAt)}
+            {run.revision && <p>代码版本 <code>{run.revision}</code></p>}
           </div>
         )}
-        {accept ? (
+        {reject ? <label>退回原因<textarea required data-initial-focus value={question} onChange={e => ask(e.target.value)} />
+          <small>记录到黑板，不启动模型。之后可基于此版本要求补充。</small></label> : accept ? (
           <>
             <p>验收要求：{task.criteria || '未填写'}</p>
-            <p>以这次成果结束工作？验收后保留全部记录，不再委派。</p>
+            <p>以这次成果结束工作？验收后保留全部记录，不再委派。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
           </>
         ) : (
           <>
@@ -549,7 +557,8 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
             )}
             <small>{task.projectId ? '项目目录：' + desk.projects.find(p => p.id === task.projectId)?.path : '独立工作 · 不访问项目目录'}
               {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
-            <Assignment agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
+            <Assignment revision={more ? run?.revision : advance ? deliveries(task)[0]?.revision : undefined}
+              agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
               project={!!task.projectId} advancing={advance ? task.participantIds : undefined} />
           </>
         )}
@@ -558,8 +567,8 @@ function Action({ task, desk, refresh, intent, close }: Work & { intent: Intent;
           <button type="button" disabled={busy} onClick={close}>
             取消
           </button>
-          <button className="primary" disabled={busy || (!accept && (!assignment.agentId || (more && !question.trim())))}>
-            {accept ? '确认验收' : more ? '提交补充调查' : advance ? '开始推进' : '委派调查'}
+          <button className="primary" disabled={busy || (!accept && !reject && !assignment.agentId) || ((more || reject) && !question.trim())}>
+            {accept ? '确认验收' : reject ? '确认退回' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
           </button>
         </footer>
       </form>

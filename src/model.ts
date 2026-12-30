@@ -15,7 +15,16 @@ export interface Agent extends Model {
   role: string
 }
 
+export interface Approval {
+  id: string
+  source: string
+  server: string
+  tool: string
+  args: Record<string, unknown>
+}
+
 export interface Desk {
+  approvals?: Approval[]
   practice?: 'available' | 'active'
   lab: boolean
   projects: Project[]
@@ -86,6 +95,15 @@ export interface Activity {
   startedAt: string
   endedAt: string | null
   failed: number
+  exitCode: number | null
+}
+
+export interface Revision {
+  root: string
+  base: string
+  tree: string
+  files: string[]
+  patch: string
 }
 
 export interface Run extends RunSummary {
@@ -94,6 +112,9 @@ export interface Run extends RunSummary {
 }
 
 export interface RunSummary {
+  access: 'develop' | 'inspect' | null
+  revision: string | null
+  rejectedAt: string | null
   autonomous: boolean
   assignment: string | null
   nextStep: string | null

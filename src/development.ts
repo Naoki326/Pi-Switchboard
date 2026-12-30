@@ -1,0 +1,171 @@
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import type { Revision } from './model.ts'
+
+const exec = promisify(execFile)
+const wsl = ['-d', 'Ubuntu', '--cd', '/', '--exec']
+const runtime = '/var/lib/pi-switchboard'
+const node = '/runtime/bin/node'
+const box = [
+  ...wsl, '/usr/bin/bwrap', '--unshare-user', '--unshare-all', '--disable-userns', '--die-with-parent', '--new-session',
+  '--uid', '65534', '--gid', '65534', '--cap-drop', 'ALL', '--clearenv',
+  ...['bin', 'lib', 'lib64', 'share'].flatMap(name => ['--ro-bind', `/usr/${name}`, `/usr/${name}`]),
+  '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+  '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--ro-bind', runtime + '/runtime', '/runtime',
+  '--setenv', 'PATH', '/runtime/bin:/usr/bin', '--setenv', 'HOME', '/tmp', '--setenv', 'LANG', 'C.UTF-8',
+]
+
+async function sourceFiles(project: string, dir: string) {
+  if (project === dir || project.startsWith(dir + sep)) throw Error('不能把 Switchboard 数据目录用作项目')
+  const git = async (...args: string[]) => (await exec('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: project })).stdout
+  let root = project
+  while (dirname(root) !== root && !existsSync(join(root, '.git'))) root = dirname(root)
+  const index = existsSync(join(root, '.git')) ? undefined : await mkdtemp(join(dir, 'source-'))
+  let names: string
+  try {
+    if (index) await git('init', '--bare', '-q', index)
+    names = await git(...index ? ['--git-dir=' + index, '--work-tree=' + project] : [],
+      'ls-files', '-z', '--stage', '--cached', '--others', '--exclude-standard', '--', '.')
+  } finally {
+    if (index) await rm(index, { recursive: true })
+  }
+  const files: [string, string, number][] = []
+  for (const record of names.split('\0').filter(Boolean)) {
+    const [mode, name] = record.includes('\t') ? record.split('\t') : ['100644', record]
+    if (mode === '160000' || mode === '120000') throw Error(`开发副本暂不支持子模块或链接：${name}`)
+    if (/(^|\/)(\.switchboard|\.scratch|\.pi|\.ssh|\.git|\.env(?:\..*)?|\.npmrc|auth\.json|[^/]+\.(pem|key|pfx))($|\/)/i.test(name)) continue
+    const file = join(project, name)
+    try {
+      if ((await realpath(file)) !== file) throw Error(`请先检查项目中的链接：${name}`)
+      if (file === dir || file.startsWith(dir + sep) || !(await stat(file)).isFile()) continue
+      files.push([name, (await readFile(file)).toString('base64'), mode === '100755' ? 0o755 : 0o644])
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  return JSON.stringify(files)
+}
+
+const importFiles = `
+  for (const [name, data, mode] of JSON.parse(require('fs').readFileSync(0))) {
+    require('fs').mkdirSync(require('path').dirname(name), {recursive:true})
+    require('fs').writeFileSync(name, Buffer.from(data,'base64'), {mode})
+  }`
+const shell = `
+  const cmd = require('child_process').spawn('/bin/bash', ['-c', process.argv[1]], {stdio:['ignore','inherit','inherit']})
+  process.stdin.resume().on('end', () => process.exit(130))
+  cmd.on('exit', code => process.exit(code ?? 1))`
+
+export type Workspace = Awaited<ReturnType<typeof openWorkspace>>
+
+export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision) {
+  const root = prior?.root ?? id
+  const store = join(dir, 'development', root)
+  const linux = async (...args: string[]) => (await exec('wsl.exe', [...wsl, ...args])).stdout.trim()
+  const input = prior ? undefined : await sourceFiles(project, dir)
+  await mkdir(store, { recursive: true })
+  const history = await linux('/usr/bin/wslpath', '-a', store.replaceAll('\\', '/'))
+  const temp = '/tmp/switchboard.' + crypto.randomUUID()
+  await linux('/usr/bin/mkdir', '-m', '700', temp)
+  const work = [...box, '--bind', temp + '/work', '/work', '--chdir', '/work']
+  const control = [...work, '--bind', history, '/history', '--bind', temp + '/index', '/index',
+    '--setenv', 'GIT_INDEX_FILE', '/index/current']
+  const tools = [...work]
+  const close = () => linux('/usr/bin/rm', '-rf', '--', temp)
+  function run(args: string[], data = '') {
+    return new Promise<string>((ok, fail) => {
+      const child = spawn('wsl.exe', args)
+      const bytes: Buffer[] = []
+      let err = ''
+      child.stdout.on('data', chunk => bytes.push(chunk))
+      child.stderr.on('data', chunk => { err += chunk })
+      child.on('error', fail)
+      child.on('close', code => code === 0 ? ok(Buffer.concat(bytes).toString()) : fail(Error(err || `隔离环境退出 ${code}`)))
+      child.stdin.on('error', fail).end(data)
+    })
+  }
+  const git = (...args: string[]) => run([...control, '--', '/usr/bin/git', '-c', 'core.quotePath=false',
+    '--git-dir=/history', '--work-tree=/work', ...args])
+  async function tree(initial = false) {
+    await git('add', initial ? '--force' : '--all', '.')
+    return (await git('write-tree')).trim()
+  }
+  let base: string
+  try {
+    await linux('/usr/bin/mkdir', temp + '/work', temp + '/index')
+    if (prior) {
+      base = prior.base
+      await git('read-tree', '--reset', '-u', prior.tree)
+    } else {
+      await run([...control, '--', node, '-e', importFiles], input)
+      await git('init', '-q')
+      base = await tree(true)
+      await git('update-ref', 'refs/snapshots/base', base)
+    }
+    const hash = await run([...work, '--', node, '-e', `const fs = require('fs'); if (fs.existsSync('package-lock.json')) process.stdout.write(require('crypto').createHash('sha256').update(fs.readFileSync('package-lock.json')).digest('hex'))`])
+    if (hash) tools.push('--ro-bind-try', runtime + '/deps/' + hash + '/node_modules', '/node_modules')
+  } catch (error) {
+    await close()
+    throw error
+  }
+  function local(path: string) {
+    const name = relative(project, resolve(project, path))
+    if (name === '..' || name.startsWith('..' + sep) || name.includes(':')) throw Error('路径超出开发工作区')
+    return '/work/' + name.replaceAll('\\', '/')
+  }
+  async function read(path: string) {
+    return run([...tools, '--', '/usr/bin/cat', '--', local(path)])
+  }
+  async function mkdirParent(path: string) {
+    await run([...tools, '--', '/usr/bin/mkdir', '-p', '--', local(path)])
+  }
+  async function write(path: string, text: string) {
+    await run([...tools, '--', node, '-e', `const fs = require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0))`, local(path)], text)
+  }
+  async function snapshot(): Promise<Revision> {
+    const revision = await tree()
+    await git('update-ref', `refs/snapshots/${id}/${revision}`, revision)
+    const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', base, revision]
+    const files = (await git(...diff, '--name-only', '-z')).split('\0').filter(Boolean)
+    const patch = await git(...diff, '--binary')
+    return { root, base, tree: revision, files, patch }
+  }
+  function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
+    return new Promise<{ code: number; text: string }>((ok, fail) => {
+      signal?.throwIfAborted()
+      const child = spawn('wsl.exe', [...tools, '--as-pid-1', '--', node, '-e', shell, '--', command])
+      const abort = () => child.stdin.end()
+      signal?.addEventListener('abort', abort)
+      let timedOut = false
+      const timer = timeout ? setTimeout(() => { timedOut = true; abort() }, timeout * 1000) : undefined
+      let text = ''
+      const output = (chunk: Buffer) => { if (stream) stream(chunk); else text += chunk }
+      child.stdout.on('data', output)
+      child.stderr.on('data', output)
+      child.on('error', fail)
+      child.on('close', code => {
+        signal?.removeEventListener('abort', abort)
+        clearTimeout(timer)
+        if (signal?.aborted) fail(Error('aborted'))
+        else if (timedOut) fail(Error(`timeout:${timeout}`))
+        else ok({ code: code ?? 1, text })
+      })
+    })
+  }
+  async function access(path: string) {
+    await run([...tools, '--', '/usr/bin/test', '-f', local(path)])
+  }
+  async function list(path: string) {
+    return run([...tools, '--', '/usr/bin/ls', '-Ap', '--', local(path)])
+  }
+  async function grep(path: string, pattern: string) {
+    const output = await run([...tools, '--', '/bin/bash', '-c',
+      'grep -rnIF -- "$1" "$2"; status=$?; if [ "$status" = 1 ]; then echo "未找到"; else exit "$status"; fi',
+      'grep', pattern, local(path)])
+    return output.replaceAll(/^\/work\//gm, '')
+  }
+  return { base, read, write, command, snapshot, close, access, list, grep, mkdirParent }
+}

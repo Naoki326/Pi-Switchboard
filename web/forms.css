@@ -1,4 +1,7 @@
-.sb-editor, .sb-editor > fieldset, .sb-options > div, .sb-assignment, .sb-consultants, .sb-folders, .sb-result {
+.approval { overflow-wrap: anywhere; }
+.approval pre { white-space: pre-wrap; max-height: 40vh; overflow: auto; }
+
+.sb-editor, .sb-editor > fieldset, .sb-options > div, .sb-assignment, .sb-folders, .sb-result {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
@@ -33,28 +36,6 @@
 .sb-assignment, .sb-folders { gap: 10px; }
 .sb-member summary { color: var(--muted); }
 .sb-member p { white-space: pre-wrap; margin: 6px 0; font-size: 13px; }
-.sb-assignment .sb-permission {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  line-height: 1.55;
-  cursor: pointer;
-  font-weight: 400;
-}
-.sb-permission input[type=checkbox] {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--blue);
-}
-.sb-consultants {
-  gap: 8px;
-  border-left: 2px solid var(--line);
-  padding-left: 14px;
-  margin-left: 7px;
-  font-size: 13px;
-}
 .sb-scope {
   display: flex;
   align-items: flex-start;
@@ -104,5 +85,4 @@
   .sb-editor :is(input:not([type=checkbox]), select, textarea), .sb-assignment select { font-size: 16px; }
   .sb-actions { gap: 5px; }
   .sb-actions button { padding-inline: 8px; }
-  .sb-assignment .sb-permission { padding-block: 4px; }
 }

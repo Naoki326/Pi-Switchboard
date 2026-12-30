@@ -33,6 +33,14 @@
 .delivery pre code { font: inherit; }
 .delivery .delivery-empty, .delivery small { color: var(--muted); }
 
+.delivery-code { margin-top: 20px; padding: 14px; background: var(--soft); border-radius: 10px; }
+.delivery-code h3 { font-size: 15px; margin: 0; }
+.delivery-code small { display: block; margin: 4px 0 10px; }
+.delivery-code details { border-top: 1px solid var(--line); }
+.delivery-code pre { margin: 0; padding: 0; max-height: 55vh; }
+.delivery-code a { display: inline-block; margin-top: 6px; font-size: 13px; }
+.delivery-code .added { background: color-mix(in srgb, #27ad78 18%, transparent); }
+.delivery-code .removed { background: color-mix(in srgb, var(--red) 15%, transparent); }
 .delivery .delivery-evidence { margin-top: 24px; font-size: 14px; }
 .delivery .delivery-evidence h3 { font-size: 14px; margin: 0 0 4px; }
 .delivery summary { padding-block: 10px; cursor: pointer; }

@@ -29,7 +29,7 @@ export function mountPractice(app: Express, dir: string) {
     const path = req.path
     const allowed = req.method === 'GET' ? /^\/(desk|tasks|mail|runs\/[\da-f-]+\/report)$/ :
       req.method === 'POST' ? /^\/(tasks|tasks\/\d+\/(board|runs|accept|archive|project|team)|board\/\d+\/answer|runs\/[\da-f-]+\/stop|mail|mail\/\d+\/(wake|stop))$/ : null
-    if (!allowed?.test(path)) return res.status(403).send('演练仅使用示例目录和模拟成员')
+    if (req.body?.develop || !allowed?.test(path)) return res.status(403).send('演练仅使用示例目录和模拟成员')
     workspace ??= start(dir).catch(error => { workspace = undefined; throw error })
     const lab = await workspace
     const data = await lab.request(path, req.method === 'POST' ? req.body ?? {} : undefined)

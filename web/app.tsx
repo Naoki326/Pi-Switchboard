@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
 import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users } from 'lucide-react'
-import type { Desk } from '../src/model.ts'
+import type { Approval, Desk } from '../src/model.ts'
 import './app.css'
 import { Appearance } from './appearance.tsx'
 import { api, EditorDialog, type Editor } from './forms.tsx'
@@ -221,6 +221,7 @@ function App() {
       <div className="wrap office" data-side={shown}>
         <main inert={narrow && overlay}>
           {error && <div role="alert">{error}</div>}
+          {desk.approvals?.map(item => <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
           {practice ? <Practice desk={desk} refresh={refresh} /> : desk.lab && <p className="notice">隔离环境 · 模拟模型</p>}
           {active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask} />
@@ -374,6 +375,31 @@ function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (cha
   )
 }
 
+function ApprovalRequest({ item, refresh }: { item: Approval; refresh: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState('')
+  async function answer(approved: boolean) {
+    setBusy(true)
+    try {
+      await api('/approvals/' + item.id, { approved })
+    } catch (error) {
+      fail(String(error))
+      setBusy(false)
+    }
+    await refresh()
+  }
+  return <section className="notice approval" aria-label="外部操作待确认">
+    <strong>外部操作待确认 · {item.server} / {item.tool}</strong>
+    <p>{item.source}</p>
+    <pre>{JSON.stringify(item.args, null, 2)}</pre>
+    <div className="line">
+      <button disabled={busy} onClick={() => answer(false)}>拒绝</button>
+      <button disabled={busy} onClick={() => answer(true)}>仅允许这一次</button>
+    </div>
+    {error && <div role="alert">{error}</div>}
+  </section>
+}
+
 function Practice({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
@@ -416,7 +442,7 @@ function Practice({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> 
   }
   return (
     <div className="practice line">
-      <span className="flex">隔离演练 · 模拟模型按脚本响应，不计费。转交给北辰，授权林深和青禾。交接时写「必须完全离线」可直接看交付，否则等你决定。</span>
+      <span className="flex">隔离演练 · 模拟模型按脚本响应，不计费。转交给北辰后可自动分工。交接时写「必须完全离线」可直接看交付，否则等你决定。</span>
       <button disabled={busy} onClick={() => start(true)}>新建独立调研</button>
       <button disabled={busy} onClick={() => start(false)}>
         发起模拟协作

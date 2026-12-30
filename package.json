@@ -11,11 +11,13 @@
     "sandbox": "node test/sandbox.ts",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "e2e": "node --test test/browser.ts"
+    "e2e": "node --test test/browser.ts",
+    "e2e:development": "node --test test/development.browser.ts"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-mcp": "1.11.0",
     "express": "^5.3.0",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",

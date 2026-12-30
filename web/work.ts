@@ -14,6 +14,8 @@ export const activeRuns = (task: Task) =>
   task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
 
 export function runLabel(task: Task, run: RunSummary) {
+  if (run.rejectedAt) return '已退回'
+  if (run.status === 'running' && run.access === 'develop') return '执行中'
   if (run.status !== 'succeeded') return statuses[run.status]
   if (run.nextStep) return awaitingTeam(task, run) ? '等待反馈' : '已安排协作'
   if (run.parentRunId) return '已回报'
@@ -73,6 +75,7 @@ export function summarize(task: Task) {
       letter ? `${letter.fromName} 正在等 ${letter.toName} 回信` : `${last.executor} · ${last.lastActivity || '正在调查'}`,
     )
   }
+  if (last?.rejectedAt) return state('需跟进', '交付已退回，可以要求补充')
   if (last && deliveries(task).includes(last))
     return state('待复核', `${last.executor} 提交了${attempt(task, last.id)}成果`)
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
@@ -141,7 +144,7 @@ export function changes(task: Task) {
         ? '按答复继续调查'
         : run.sourceRunId
           ? `接着${attempt(task, run.sourceRunId)}成果补充`
-          : run.transferId ? '以负责人身份开始推进' : '开始调查',
+          : run.transferId ? '以负责人身份开始推进' : run.access === 'develop' ? '在独立副本开始工作' : '开始调查',
       text: run.question ?? undefined,
     })
     if (!run.endedAt || questionFor(task, run)) continue
