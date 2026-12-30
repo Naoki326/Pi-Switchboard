@@ -115,6 +115,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!result) return invoke('mcp_list', { server })
     if (lastTool === 'mcp_list') {
       if (!text(result.content).includes('agent_create')) return stop('没有人员管理入口')
+      const push = prompt.match(/推送登记项目 (\d+) 的当前分支/)
+      if (push) return invoke('mcp_call', { server, tool: 'project_push', args: { projectId: Number(push[1]) } })
       if (prompt.includes('测试移出项目')) return invoke('mcp_call', { server, tool: 'task_project', args: { taskId: 1, fromProjectId: 2, projectId: null } })
       if (prompt.includes('测试换项目')) return invoke('mcp_call', { server, tool: 'task_project', args: { taskId: 1, fromProjectId: 1, projectId: 2 } })
       if (prompt.includes('测试无关报告')) return invoke('mcp_call', { server, tool: 'task_report', args: { sourceTaskId: 1 } })

@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve } from './fixture.ts'
+import { simulator } from './provider.ts'
 
-export async function gitLab() {
+export async function gitLab(withChat = false) {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'switchboard-git-test-')))
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir, USERPROFILE: dir, APPDATA: dir,
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'file' }
@@ -68,12 +69,12 @@ export async function gitLab() {
     }
     syncBuiltinESMExports()
   `)
-  const app = await serve(dir, agent, true, false, undefined, pathToFileURL(preload))
+  const model = withChat ? await simulator(join(dir, 'mock')) : undefined
+  const app = await serve(dir, model?.agentDir ?? agent, true, false, undefined, pathToFileURL(preload))
   const { id } = await app.request('/projects', { path: project })
   const request = (op: string, input: object = {}) => app.request(`/projects/${id}/git/${op}`, input)
-  const allow = (...access: string[]) => request('access', { path: project, access })
   const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean)
   const logs = () => readFileSync(transcript, 'utf8')
-  return { dir, project, bare, other, file, app, id, work, git, tip, allow, request, calls, logs,
-    async close() { await app.close(); rmSync(dir, { recursive: true, force: true }) } }
+  return { dir, project, bare, other, file, app, id, work, git, tip, request, calls, logs,
+    async close() { await app.close(); await model?.close(); rmSync(dir, { recursive: true, force: true }) } }
 }

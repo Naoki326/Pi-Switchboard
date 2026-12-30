@@ -3,39 +3,61 @@ import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFile
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout } from 'node:timers/promises'
 import { gitLab } from './project-git-fixture.ts'
 
-const permissions = ['read', 'commit', 'remote', 'update']
-const approve = (p: { token: string }) => ({ token: p.token, approve: true })
+const selection = (p: { token: string }) => ({ token: p.token })
 
-test('从产品 API 仅操作已登记且授权的独立根；未授权不调用 Git', async t => {
+test('默认私聊交代推送后成员直接执行并回读，无需打开面板或确认', async t => {
+  const lab = await gitLab(true)
+  t.after(lab.close)
+  const { app, work, project, tip, calls, id } = lab
+  work('commit', '--allow-empty', '-qm', 'ready')
+  const commit = tip(project)
+  assert.notEqual(tip(), commit)
+  const agent = await app.request('/agents', { name: '北辰', role: '维护项目', provider: 'lab', model: 'scout' })
+  const letter = await app.request('/mail', { requestId: crypto.randomUUID(), agentId: agent.id,
+    question: '内置管理测试，推送登记项目 ' + id + ' 的当前分支' })
+  await app.request('/mail/' + letter.id + '/wake', {})
+  const deadline = Date.now() + 20000
+  for (;;) {
+    const reply = (await app.request('/mail')).find((m: { id: number }) => m.id === letter.id)
+    assert.equal((await app.request('/desk')).approvals?.length ?? 0, 0)
+    if (reply.status !== 'running') {
+      assert.match(reply.answer, /已回读核实目标分支/)
+      assert.ok(reply.answer.includes(commit))
+      assert.ok(!reply.answer.includes('target.git'))
+      break
+    }
+    assert.ok(Date.now() < deadline, '等待推送回执超时')
+    await setTimeout(60)
+  }
+  assert.equal(tip(), commit)
+  assert.equal(calls().filter(op => op === 'push').length, 1)
+})
+
+test('无需配置即可使用已登记仓库，拒绝未登记、外置、链接和无关操作', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { request, app, allow, calls, project, dir, tip } = lab
+  const { request, app, calls, project, dir, tip } = lab
   const before = tip()
-  for (const op of ['status', 'diff', 'log', 'commit', 'fetch', 'pull', 'push-preview', 'push']) {
-    await assert.rejects(request(op), /未授权/)
-  }
+  await assert.rejects(app.request('/projects/999999/git/status', {}), /登记项目/)
+  await assert.rejects(request('access', { access: ['read'] }), /不支持/)
+  await assert.rejects(request('status', { path: project }), /其他参数/)
   for (const path of [join(project, 'sub'), join(dir, 'external'), join(dir, 'linked')]) {
     mkdirSync(path)
     if (path.endsWith('external')) writeFileSync(join(path, '.git'), 'gitdir: ' + join(project, '.git'))
     if (path.endsWith('linked')) symlinkSync(join(project, '.git'), join(path, '.git'), 'junction')
     const { id } = await app.request('/projects', { path })
-    await assert.rejects(app.request(`/projects/${id}/git/access`, { path, access: permissions }), /根目录/)
+    await assert.rejects(app.request(`/projects/${id}/git/status`, {}), /根目录/)
   }
-  await allow('read')
-  for (const op of ['commit', 'fetch', 'pull', 'push-preview', 'push']) await assert.rejects(request(op), /未授权/)
-  await allow('read', 'remote')
-  await assert.rejects(request('pull'), /未授权/)
-  await assert.rejects(request('push', { approve: true }), /单独批准/)
+  await assert.rejects(request('push', {}), /预览/)
+  await assert.rejects(request('push', { target: 'main', force: true }), /强推/)
+  await assert.rejects(request('push', { target: 'main', token: 'wrong' }), /预览/)
   await assert.rejects(request('push-preview', { target: 'main', force: true }), /强推/)
-  await allow()
-  await assert.rejects(request('status'), /未授权/)
-  await allow('read')
   renameSync(join(project, '.git'), join(project, 'moved'))
   symlinkSync(join(project, 'moved'), join(project, '.git'), 'junction')
-  await assert.rejects(request('status'), /边界已变化/)
-  await assert.rejects(request('status'), /未授权/)
+  await assert.rejects(request('status'), /根目录/)
   assert.deepEqual(calls(), [])
   assert.equal(tip(), before)
 })
@@ -43,8 +65,7 @@ test('从产品 API 仅操作已登记且授权的独立根；未授权不调用
 test('状态、差异、暂存提交、历史、抓取、仅快进拉取及一次推送，从裸库独立核对', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { file, project, bare, work, request, tip, allow, git, calls } = lab
-  await allow(...permissions)
+  const { file, project, bare, work, request, tip, git, calls } = lab
   const before = tip()
   const peer = join(lab.dir, 'peer')
   git(lab.dir, 'clone', '-q', bare, peer)
@@ -76,14 +97,14 @@ test('状态、差异、暂存提交、历史、抓取、仅快进拉取及一�
   assert.equal(preview.source, 'main')
   assert.equal(preview.target, 'main')
   assert.equal(tip(), upstream)
-  await assert.rejects(request('push', { token: preview.token }), /单独批准/)
+  await assert.rejects(request('push', { token: 'wrong' }), /预览/)
   assert.equal(tip(), upstream)
-  const result = await request('push', approve(preview))
+  const result = await request('push', selection(preview))
   assert.equal(result.state, 'verified')
   assert.equal(result.actual, commit)
   assert.equal(tip(), commit)
   assert.equal(git(bare, 'for-each-ref', '--format=%(refname)'), 'refs/heads/main')
-  await assert.rejects(request('push', approve(preview)), /已使用/)
+  await assert.rejects(request('push', selection(preview)), /已使用/)
   assert.equal(calls().filter(op => op === 'push').length, 1)
   t.diagnostic(`裸库 ${upstream} → ${tip()}；回读 ${result.actual}`)
 })
@@ -91,8 +112,7 @@ test('状态、差异、暂存提交、历史、抓取、仅快进拉取及一�
 test('地址重写、配置、分支、基线与提交均重核，拒绝强推、非快进和额外引用', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { project, work, bare, other, allow, request, tip, git, calls } = lab
-  await allow('read', 'remote')
+  const { project, work, bare, other, request, tip, git, calls } = lab
   const base = tip()
   work('commit', '--allow-empty', '-qm', 'one')
   const first = tip(project)
@@ -100,23 +120,23 @@ test('地址重写、配置、分支、基线与提交均重核，拒绝强推�
   const cancelled = await preview()
   await assert.rejects(request('cancel-preview', { token: 'wrong' }), /未取消其他预览/)
   await request('cancel-preview', { token: cancelled.token })
-  await assert.rejects(request('push', approve(cancelled)), /已失效/)
+  await assert.rejects(request('push', selection(cancelled)), /已失效/)
   const p = await preview()
   work('config', `url.${other}.pushInsteadOf`, bare)
-  await assert.rejects(request('push', approve(p)), /变化/)
+  await assert.rejects(request('push', selection(p)), /变化/)
   assert.equal((await preview()).url, other)
   work('config', '--unset', `url.${other}.pushInsteadOf`)
   const q = await preview()
   work('commit', '--allow-empty', '-qm', 'two')
-  await assert.rejects(request('push', approve(q)), /变化/)
-  await assert.rejects(request('push', approve(q)), /已使用/)
+  await assert.rejects(request('push', selection(q)), /变化/)
+  await assert.rejects(request('push', selection(q)), /已使用/)
   const r = await preview()
   work('switch', '-qc', 'alias')
-  await assert.rejects(request('push', approve(r)), /变化/)
+  await assert.rejects(request('push', selection(r)), /变化/)
   work('switch', '-q', 'main')
   const old = await preview()
-  await allow('read', 'remote')
-  await assert.rejects(request('push', approve(old)), /已失效/)
+  await preview()
+  await assert.rejects(request('push', selection(old)), /已失效/)
   for (const [key, value] of [['remote.origin.mirror', 'true'], ['remote.origin.push', '+refs/heads/*:refs/heads/*'], ['remote.origin.url', other]]) {
     work('config', '--add', key, value)
     await assert.rejects(preview(), /镜像|多地址/)
@@ -131,35 +151,34 @@ test('地址重写、配置、分支、基线与提交均重核，拒绝强推�
   assert.equal(tip(other), base)
   const s = await preview()
   work('push', '-q', 'origin', `${first}:refs/heads/main`)
-  await assert.rejects(request('push', approve(s)), /变化/)
+  await assert.rejects(request('push', selection(s)), /变化/)
   work('reset', '--hard', base)
   await assert.rejects(preview(), /非快进/)
+  await assert.rejects(request('push', { target: '' }), /非快进/)
   assert.equal(tip(), first)
   assert.equal(git(bare, 'for-each-ref', '--format=%(refname)'), 'refs/heads/main')
   assert.ok(!calls().includes('push'))
 })
 
-test('同一远端和提交也不能跨项目使用权限或预览', async t => {
+test('同一远端和提交也不能跨项目使用推送预览', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { app, project, dir, bare, git, work, allow, request, calls, tip } = lab
+  const { app, project, dir, bare, git, work, request, calls, tip } = lab
   const before = tip(), second = join(dir, 'second')
   work('commit', '--allow-empty', '-qm', 'next')
   git(dir, 'clone', '-q', project, second)
   git(second, 'remote', 'set-url', 'origin', bare)
   const { id } = await app.request('/projects', { path: second })
   const other = (op: string, body: object) => app.request(`/projects/${id}/git/${op}`, body)
-  await allow('read', 'remote')
   const first = await request('push-preview', { target: '' })
   const count = calls().length
-  await assert.rejects(other('push', approve(first)), /未授权/)
+  await assert.rejects(other('push', selection(first)), /预览/)
   assert.equal(calls().length, count)
-  await other('access', { path: second, access: ['read', 'remote'] })
   const next = await other('push-preview', { target: '' })
   assert.equal(first.commit, next.commit)
   assert.equal(first.url, next.url)
-  await assert.rejects(other('push', approve(first)), /单独批准/)
-  await assert.rejects(request('push', approve(next)), /单独批准/)
+  await assert.rejects(other('push', selection(first)), /预览/)
+  await assert.rejects(request('push', selection(next)), /预览/)
   assert.equal(tip(), before)
   assert.ok(!calls().includes('push'))
 })
@@ -167,15 +186,14 @@ test('同一远端和提交也不能跨项目使用权限或预览', async t => 
 test('目标不能是分支别名，预览后改成相同基线的别名也不能推送', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { work, bare, request, tip, git, allow, calls } = lab
-  await allow('read', 'remote')
+  const { work, bare, request, tip, git, calls } = lab
   const before = tip()
   work('commit', '--allow-empty', '-qm', 'next')
   git(bare, 'branch', 'review', before)
   const preview = () => request('push-preview', { target: 'review' })
   const p = await preview()
   git(bare, 'symbolic-ref', 'refs/heads/review', 'refs/heads/main')
-  await assert.rejects(request('push', approve(p)), /符号引用/)
+  await assert.rejects(request('push', selection(p)), /符号引用/)
   await assert.rejects(preview(), /符号引用/)
   git(bare, 'symbolic-ref', 'refs/heads/review', 'refs/heads/missing')
   await assert.rejects(preview(), /符号引用/)
@@ -187,8 +205,7 @@ test('目标不能是分支别名，预览后改成相同基线的别名也不�
 test('状态不受隐藏未跟踪文件配置影响，暂存的子模块指针出现在核对清单', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { work, request, project, tip, allow } = lab
-  await allow('read', 'remote', 'update')
+  const { work, request, project, tip } = lab
   work('config', 'status.showUntrackedFiles', 'no')
   writeFileSync(join(project, 'untracked.txt'), 'untracked')
   assert.equal((await request('status')).changes[0].path, 'untracked.txt')
@@ -201,8 +218,7 @@ test('状态不受隐藏未跟踪文件配置影响，暂存的子模块指针�
 test('快进拉取不会覆盖本地忽略文件', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { dir, bare, git, project, tip, request, allow } = lab
-  await allow('read', 'remote', 'update')
+  const { dir, bare, git, project, tip, request } = lab
   const before = tip(), peer = join(dir, 'peer')
   git(dir, 'clone', '-q', bare, peer)
   writeFileSync(join(peer, 'local.txt'), 'upstream')
@@ -219,7 +235,7 @@ test('快进拉取不会覆盖本地忽略文件', async t => {
 test('回环 401、内嵌凭据和未知推送结果不暴露原始输出、不自动重推', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { work, tip, request, allow, logs, calls, dir, project } = lab
+  const { work, tip, request, logs, calls, dir, project } = lab
   let hits = 0
   const server = createServer((req, res) => {
     hits++
@@ -231,7 +247,6 @@ test('回环 401、内嵌凭据和未知推送结果不暴露原始输出、不�
   t.after(() => { server.close() })
   const address = server.address()
   assert.ok(address && typeof address === 'object')
-  await allow('read', 'remote')
   const before = tip()
   work('commit', '--allow-empty', '-qm', 'FAKE-SECRET')
   work('config', 'remote.origin.pushurl', `http://fake:FAKE-SECRET@127.0.0.1:${address.port}/repo`)
@@ -247,19 +262,19 @@ test('回环 401、内嵌凭据和未知推送结果不暴露原始输出、不�
   const p = await preview()
   assert.ok(!existsSync(join(dir, 'sent')))
   writeFileSync(join(dir, 'lose-receipt'), '1')
-  const result = await request('push', approve(p))
+  const result = await request('push', selection(p))
   assert.equal(tip(), tip(project))
   assert.equal(result.state, 'unverified')
   assert.match(result.message, /未核验.*不会自动重推/)
-  await assert.rejects(request('push', approve(p)), /已使用/)
+  await assert.rejects(request('push', selection(p)), /已使用/)
   assert.equal(calls().filter(op => op === 'push').length, 1)
   assert.doesNotMatch(JSON.stringify([p, result, await request('log'), logs()]), /FAKE-SECRET/)
 })
 
-test('回环只允许查询：批准后 receive-pack 返回 401，回读仍是原基线', async t => {
+test('回环只允许查询：推送时 receive-pack 返回 401，回读仍是原基线', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { work, allow, request, tip, logs, calls } = lab
+  const { work, request, tip, logs, calls } = lab
   let rejected = 0
   const server = createServer((req, res) => {
     assert.equal(req.headers.authorization, undefined)
@@ -275,28 +290,26 @@ test('回环只允许查询：批准后 receive-pack 返回 401，回读仍是�
   t.after(() => { server.close() })
   const address = server.address()
   assert.ok(address && typeof address === 'object')
-  await allow('read', 'remote')
   const before = tip()
   work('commit', '--allow-empty', '-qm', 'next')
   work('config', 'remote.origin.pushurl', `http://127.0.0.1:${address.port}/repo`)
   const p = await request('push-preview', { target: '' })
   assert.equal(p.base, before)
-  const result = await request('push', approve(p))
+  const result = await request('push', selection(p))
   assert.ok(rejected > 0)
   assert.equal(result.state, 'unverified')
   assert.equal(result.actual, before)
   assert.match(result.message, /认证.*写权限/)
   assert.equal(tip(), before)
   assert.doesNotMatch(JSON.stringify([result, logs()]), /FAKE-SECRET/)
-  await assert.rejects(request('push', approve(p)), /已使用/)
+  await assert.rejects(request('push', selection(p)), /已使用/)
   assert.equal(calls().filter(op => op === 'push').length, 1)
 })
 
-test('推送地址与读取地址不同，只新建确认的一个分支；并发批准只执行一次', async t => {
+test('推送地址与读取地址不同，只新建确认的一个分支；并发推送只执行一次', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { project, other, work, bare, request, tip, git, allow, calls } = lab
-  await allow('read', 'remote')
+  const { project, other, work, bare, request, tip, git, calls } = lab
   work('config', 'remote.origin.pushurl', other)
   const before = tip()
   work('commit', '--allow-empty', '-qm', 'tip')
@@ -304,7 +317,7 @@ test('推送地址与读取地址不同，只新建确认的一个分支；并�
   assert.equal(p.url, other)
   assert.equal(p.base, null)
   assert.deepEqual(p.pending, [tip(project), before])
-  const done = await Promise.allSettled([request('push', approve(p)), request('push', approve(p))])
+  const done = await Promise.allSettled([request('push', selection(p)), request('push', selection(p))])
   assert.equal(done.filter(r => r.status === 'fulfilled' && r.value.state === 'verified').length, 1)
   assert.equal(calls().filter(op => op === 'push').length, 1)
   assert.equal(tip(other, 'review/new'), tip(project))
@@ -314,11 +327,10 @@ test('推送地址与读取地址不同，只新建确认的一个分支；并�
   assert.equal(git(bare, 'for-each-ref', '--format=%(refname)'), 'refs/heads/main')
 })
 
-test('最后一次查询后基线被并发推进，即使仍可快进也不越过批准范围', async t => {
+test('最后一次查询后基线被并发推进，即使仍可快进也不越过预览基线', async t => {
   const lab = await gitLab()
   t.after(lab.close)
-  const { project, work, request, tip, allow, calls, dir } = lab
-  await allow('read', 'remote')
+  const { project, work, request, tip, calls, dir } = lab
   const before = tip()
   work('commit', '--allow-empty', '-qm', 'intermediate')
   const intermediate = tip(project)
@@ -327,7 +339,7 @@ test('最后一次查询后基线被并发推进，即使仍可快进也不越�
   const p = await request('push-preview', { target: 'main' })
   assert.equal(p.base, before)
   writeFileSync(join(dir, 'race'), '1')
-  const result = await request('push', approve(p))
+  const result = await request('push', selection(p))
   assert.equal(result.state, 'unverified')
   assert.equal(result.actual, intermediate)
   assert.equal(tip(), intermediate)

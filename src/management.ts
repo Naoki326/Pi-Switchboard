@@ -177,6 +177,9 @@ export const commands = [
   }),
   command('project_list', '列出登记项目编号与名称，不含路径。', 'chat', {}, ({ db }) =>
     db.prepare("SELECT id,CASE WHEN name=path OR instr(name,'/') OR instr(name,'\\') THEN '登记项目' ELSE name END AS name FROM projects").all()),
+  command('project_push', '私聊中交代推送时直接推送登记项目当前分支已提交的内容到 origin，默认同名，target 可指定目标分支短名。用 project_list 核对项目，不要求用户再点按钮。只将 verified 视为成功，未核实不重推。不会提交文件、推送开发副本或上线。', 'chat',
+    { projectId: id, target: optional(text) }, (ctx, { projectId, target }) =>
+      ctx.post(`/projects/${projectId}/git/push`, { target: target ?? '' }, ctx.signal)),
   command('task_search', '按用户指定的目标关键词选择工作，返回匹配编号和标题。', 'chat', { keyword: text }, (ctx, a) => {
     const rows = ctx.db.prepare('SELECT id,goal,projectId FROM tasks WHERE instr(goal,?) ORDER BY id DESC').all(a.keyword.trim())
     const matches = rows.map(row => Number(row.id))

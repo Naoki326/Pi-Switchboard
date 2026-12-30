@@ -11,7 +11,7 @@ import type { Express } from 'express'
 class Refusal extends Error {}
 function reject(message: string): never { throw new Refusal(message) }
 const boundary = '项目必须是已登记的普通 Git 工作树根目录，不支持外置或共享 Git 目录'
-const changed = '项目、实际目标、分支或提交已变化，请重新预览并批准'
+const changed = '项目、实际目标、分支或提交已变化，请重新预览'
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const stripLF = (s: string) => s.replace(/\r?\n$/, '')
 const records = (s: string) => s.split('\0').filter(Boolean)
@@ -269,86 +269,67 @@ async function local({ git, root }: Repo, operation: string, message?: string) {
   return { commit: await head(git), message: '已提交暂存区' }
 }
 
-const required = {
-  status: ['read'], diff: ['read'], log: ['read'], commit: ['read', 'commit'], fetch: ['read', 'remote'],
-  pull: ['read', 'remote', 'update'], 'push-preview': ['read', 'remote'], push: ['read', 'remote'], 'cancel-preview': ['read', 'remote'],
-} as const
-type Operation = keyof typeof required
-type Access = typeof required[Operation][number]
-type Grant = { key: string; path: string; access: Access[]; preview?: { token: string; expires: number; plan: Plan } }
+const parameters: Record<string, string[]> = {
+  status: [], diff: [], log: [], commit: ['message'], fetch: [], pull: [],
+  'push-preview': ['target'], push: ['target', 'token'], 'cancel-preview': ['token'],
+}
+type PushPreview = { key: string; token: string; expires: number; plan: Plan }
 
-// Deliberately process-local: neither a deployment nor a restart inherits grants
-// or live push approvals. Nothing is mounted on agent, mail or MCP interfaces.
 export function mountProjectGit(app: Express, db: DatabaseSync) {
-  const grants = new Map<number, Grant>()
+  const previews = new Map<number, PushPreview>()
   const busy = new Set<number>()
-  const route = '/api/projects/:id/git'
   function project(id: string) {
     const row = db.prepare('SELECT path FROM projects WHERE id=?').get(id)
     if (!row || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) reject('请先登记项目')
     return String(row.path)
   }
-  app.get(route + '/access', (req, res) => {
-    const path = project(String(req.params.id)), grant = grants.get(Number(req.params.id))
-    res.json({ access: grant?.path === path ? grant.access : [] })
-  })
-  app.post(route + '/:operation', async (req, res) => {
-    const id = Number(req.params.id), op = req.params.operation as Operation | 'access'
+  app.post('/api/projects/:id/git/:operation', async (req, res) => {
+    const id = Number(req.params.id), op = req.params.operation
     if (busy.has(id)) return res.status(409).send('项目正在执行 Git 操作，请稍后核对结果')
     busy.add(id)
     try {
       const path = project(String(req.params.id)), input = req.body
       if (!req.is('application/json') || !input || typeof input !== 'object' || Array.isArray(input)) reject('需要明确的项目操作')
-      const parameters: Partial<Record<Operation | 'access', string[]>> = {
-        access: ['path', 'access'], commit: ['message'], 'push-preview': ['target'], push: ['token', 'approve'], 'cancel-preview': ['token'],
-      }
-      if (op !== 'access' && !Object.hasOwn(required, op)) reject('不支持该 Git 操作')
-      const fields = parameters[op] ?? []
-      if (Object.keys(input).some(k => !fields.includes(k))) reject('不允许强推、额外引用或其他参数')
-      if (op === 'access') {
-        if (input.path !== path || !Array.isArray(input.access) || input.access.some((v: unknown) =>
-          typeof v !== 'string' || !['read', 'commit', 'remote', 'update'].includes(v))) reject('请核对项目目录和权限')
-        grants.delete(id)
-        if (input.access.length) grants.set(id, { path, key: repository(path), access: input.access })
-        return res.json({ access: input.access })
-      }
-      const grant = grants.get(id)
-      if (!grant || !required[op].every(k => grant.access.includes(k))) {
-        return res.status(403).send('未授权该项目的 Git 操作，请先核对权限')
-      }
-      const ticket = grant.preview
+      if (!Object.hasOwn(parameters, op)) reject('不支持该 Git 操作')
+      if (Object.keys(input).some(k => !parameters[op].includes(k))) reject('不允许强推、额外引用或其他参数')
       if (op === 'cancel-preview') {
+        const ticket = previews.get(id)
         if (!ticket || ticket.token !== input.token) reject('预览不存在或已失效，未取消其他预览')
-        delete grant.preview
+        previews.delete(id)
         return res.json({ message: '已取消预览' })
       }
-      if (op === 'push') {
-        if (!ticket || input.approve !== true || input.token !== ticket.token || ticket.expires <= Date.now()) reject('请单独批准本次预览；批准缺失、已失效或已使用')
-        delete grant.preview // Consume before any asynchronous work, including failed rechecks.
+      let ticket: PushPreview | undefined
+      if (op === 'push' && ('token' in input || typeof input.target !== 'string')) {
+        ticket = previews.get(id)
+        if (!ticket || 'target' in input || input.token !== ticket.token || ticket.expires <= Date.now()) {
+          reject('请重新预览推送，原预览缺失、已失效或已使用')
+        }
+        previews.delete(id)
       }
+      if (op === 'push-preview') previews.delete(id)
+      const key = repository(path)
+      if (ticket && ticket.key !== key) reject(changed)
       const check = () => {
-        try {
-          if (grant.path === project(String(req.params.id)) && grant.key === repository(path)) return
-        } catch { /* A missing or redirected directory also invalidates the grant. */ }
-        grants.delete(id)
-        reject('仓库边界已变化，请重新授权')
+        if (project(String(req.params.id)) !== path || repository(path) !== key) reject('项目仓库已变化，请重新核对')
       }
-      check()
-      if (op === 'push-preview') delete grant.preview
       const repo = await inspect(path)
       if (op === 'push-preview') {
         if (typeof input.target !== 'string') reject('请核对目标分支')
         const preview = await transport(repo, true, remote => plan(repo, remote, input.target))
         const token = crypto.randomUUID(), expires = Date.now() + 300_000
-        grant.preview = { token, expires, plan: preview }
+        previews.set(id, { key, token, expires, plan: preview })
         const { source, target, commit, url, base, pending } = preview
         return res.json({ source, target, commit, url, base, pending, token, expires })
       }
       if (op === 'push') {
-        return res.json(await transport(repo, true, remote => push(repo, remote, ticket!.plan, () => {
-          check()
-          if (ticket!.expires <= Date.now()) reject('预览已过期，请重新批准')
-        })))
+        return res.json(await transport(repo, true, async remote => {
+          const selected = ticket?.plan ?? await plan(repo, remote, input.target)
+          const result = await push(repo, remote, selected, () => {
+            check()
+            if (ticket && ticket.expires <= Date.now()) reject('预览已过期，请重新预览')
+          })
+          return { ...result, branch: selected.target }
+        }))
       }
       if (op === 'fetch' || op === 'pull') return res.json(await fetchBranch(repo, op === 'pull', check))
       return res.json(await local(repo, op, typeof input.message === 'string' ? input.message : undefined))
