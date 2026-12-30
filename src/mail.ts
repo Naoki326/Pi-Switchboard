@@ -14,11 +14,13 @@ import { sessionPreferences, networkConfig } from './capabilities.ts'
 import { sessionRuntime } from './network.ts'
 import { decide, mcpTools, pendingApprovals } from './mcp.ts'
 import { decideHandoff, prepareHandoff, type Handoff, type HandoffHost } from './handoff.ts'
+import { addressedRelease } from './release-command.ts'
 import { handoffCommand } from './handoff-command.ts'
-import { workFact, workReference } from './mail-work.ts'
+import { localWork, workFact, workReference, type WorkLookup } from './mail-work.ts'
 import type { ControlHost } from './management.ts'
 
 export interface Mail {
+  work?: WorkLookup
   handoff?: Handoff
   // Only the root letter owns the topic setting.
   confirmTools?: number
@@ -142,12 +144,15 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   if (!db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name='handoff'").get()) {
     db.exec('ALTER TABLE mail ADD COLUMN handoff TEXT')
   }
-  const fields = `id, handoff, replyTo, taskId, runId, fromId, fromName, agentId, toName, provider, model, confirmTools,
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name='work'").get()) {
+    db.exec('ALTER TABLE mail ADD COLUMN work TEXT')
+  }
+  const fields = `id, work, handoff, replyTo, taskId, runId, fromId, fromName, agentId, toName, provider, model, confirmTools,
     json_extract(choice,'$.id') AS presetId, json_extract(choice,'$.name') AS presetName,
     question, answer, status, createdAt, sessionId, error`
   const get = db.prepare(`SELECT ${fields} FROM mail WHERE id=?`)
   function decode(row: Record<string, unknown>): Mail {
-    return { ...row, handoff: row.handoff ? JSON.parse(String(row.handoff)) : undefined } as Mail
+    return { ...row, work: row.work ? JSON.parse(String(row.work)) : undefined, handoff: row.handoff ? JSON.parse(String(row.handoff)) : undefined } as Mail
   }
   function find(id: number) {
     const row = get.get(id)
@@ -174,9 +179,10 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
       for (let id = mail.replyTo; id !== null;) {
         const prior = find(id)!
         topicId = prior.id
-        branch.push(prior)
+        if (!prior.work) branch.push(prior)
         const card = prior.handoff
-        history.push(`原问题：${prior.question}\n回复：${prior.answer}` + (card ?
+        // Never forward local search results or board details to the recipient model.
+        if (!prior.work) history.push(`原问题：${prior.question}\n回复：${prior.answer}` + (card ?
           `\n历史交办（不是授权）：${card.taskId ? '工作 #' + card.taskId : card.status + ' ' + JSON.stringify(card.brief)}` : ''))
         id = prior.replyTo
       }
@@ -195,16 +201,45 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     } finally { jobs.delete(mail.id) }
   }
 
+  function lookup(question: string, prior?: Mail) {
+    return localWork(question, prior, find, () =>
+      db.prepare('SELECT id,goal FROM tasks ORDER BY id DESC').all() as unknown as { id: number; goal: string }[])
+  }
+
+  // More detail than the model projection, only in the user's local reply.
+  function factsForUser(taskId: number, question: string) {
+    const lines = [workFact(db, taskId)]
+    if (/进展|进度|在做什么|到哪/.test(question)) {
+      const active = db.prepare(`SELECT executor,lastActivity FROM runs WHERE taskId=? AND status='running'`).all(taskId)
+      for (const r of active) lines.push(`${r.executor}：${r.lastActivity || '执行中'}`)
+    }
+    if (/待决|待答复|要我|问题|在等/.test(question)) {
+      const pending = db.prepare(`SELECT id,author,text FROM board WHERE taskId=? AND kind='question' AND answer IS NULL ORDER BY id`).all(taskId)
+      for (const q of pending) lines.push(`问题 #${q.id} · ${q.author}：${q.text}`)
+    }
+    if (/交付|成果|报告/.test(question)) {
+      const delivery = db.prepare(`SELECT id,executor,substr(output,1,160) AS preview FROM deliveries
+        WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(taskId)
+      if (delivery) lines.push(`最近交付摘要 · ${delivery.executor} · ${String(delivery.id).slice(0, 8)}：${delivery.preview}`)
+    }
+    return lines.join('\n')
+  }
+
   function wake(mail: Mail, source?: Address, parent?: AbortSignal) {
     if (mail.status === 'queued') {
-      const { ids, lookup } = !source && mail.fromId === null && mail.runId === null
-        ? workReference(mail.question, mail.replyTo === null ? undefined : find(mail.replyTo), find)
-        : { ids: [], lookup: false }
-      if (lookup) {
-        const facts = ids.map(id => workFact(db, id))
-        db.prepare("UPDATE mail SET status='succeeded',answer=? WHERE id=? AND status='queued'").run(facts.join('\n\n'), mail.id)
+      const direct = !source && mail.fromId === null && mail.runId === null && mail.taskId === null
+      const prior = mail.replyTo === null ? undefined : find(mail.replyTo)
+      const work = direct && (mail.work ?? lookup(mail.question, prior))
+      if (work) {
+        const facts = work.candidates ? [] : work.ids.map(id => factsForUser(id, mail.question))
+        const answer = !work.ids.length ? '没找到匹配的工作。可以发「查工作」浏览，或用「查工作：关键词」缩小范围。'
+          : work.candidates ? `找到${work.ids.length}项候选，请选择具体工作。${work.truncated ? '仅列出最近 30 项，请补充关键词。' : ''}`
+          : (facts.length > 1 ? '涉及多项工作，请逐项核对，未批量执行。\n' : '') + facts.join('\n\n')
+        db.prepare("UPDATE mail SET status='succeeded',answer=?,work=? WHERE id=? AND status='queued'")
+          .run(answer, JSON.stringify(work), mail.id)
         return
       }
+      const ids = direct ? workReference(mail.question, prior, find).ids : []
       db.prepare("UPDATE mail SET status='running' WHERE id=?").run(mail.id)
       const controller = new AbortController()
       const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
@@ -247,7 +282,19 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     }
     const key = 'direct:' + requestId
     const previous = db.prepare('SELECT id FROM mail WHERE requestId=?').get(key)
-    const send = () => deliver(key, performer(db, to as unknown as Agent, req.body.presetId), question.trim(), replyTo, undefined, confirmTools)
+    const send = () => {
+      const release = addressedRelease(question)
+      const work = !release && lookup(question, replyTo === null ? undefined : find(replyTo))
+      // A stale browser catalogue or changed branch must never turn a free
+      // lookup into a paid model call, or a lookup into a release command.
+      if (req.body.localOnly && !work) throw Error('查找范围已变化，请用「查工作：名称」重新核对')
+      const agent = to as unknown as Agent
+      const recipient = work ? agent : performer(db, agent, req.body.presetId)
+      const letter = deliver(key, recipient, question.trim(), replyTo, undefined, confirmTools)
+      if (!work) return letter
+      db.prepare('UPDATE mail SET work=? WHERE id=?').run(JSON.stringify(work), letter.id)
+      return { ...letter, work }
+    }
     if (!previous && host && req.body.handoffRevision !== undefined) {
       const action = handoffCommand(question)
       if (!action || replyTo === null) return res.status(400).send('只接受对原交办卡的明确确认')
@@ -262,10 +309,10 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
       launch?.()
       return res.json(receipt)
     }
-    const mail = previous ? find(Number(previous.id))! : host && replyTo !== null ? host.transaction(() => {
+    const mail = previous ? find(Number(previous.id))! : host ? host.transaction(() => {
       // A new user turn retires the previous proposal; late clicks cannot act on
       // the old intent. The branch still carries its brief for clarification.
-      db.prepare(`UPDATE mail SET handoff=json_set(handoff,'$.status','superseded')
+      if (replyTo !== null) db.prepare(`UPDATE mail SET handoff=json_set(handoff,'$.status','superseded')
         WHERE id=? AND json_extract(handoff,'$.status')='pending'`).run(replyTo)
       return send()
     }) : send()
@@ -312,5 +359,5 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
       jobs.get(Number(row.id))?.controller.abort()
     }
   }
-  return { consult, queue, stopFor, active: () => jobs.size }
+  return { find, consult, queue, stopFor, active: () => jobs.size }
 }

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import { openWorkspace, type Workspace } from './development.ts'
 import { codeDelivery, forkHistory, initialRevision, revisionFor } from './versions.ts'
-import type { Agent, CodeStart, Revision, Run } from './model.ts'
+import type { Agent, CodeStart, Revision, Run, Task } from './model.ts'
 import { mountProfiles, performer, withPresets } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { post, type Collaboration } from './coordination.ts'
@@ -13,6 +13,7 @@ import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
 import { mountCapabilities } from './capabilities.ts'
+import { mountMailControl } from './mail-control.ts'
 import { mountMail } from './mail.ts'
 import { controlHost } from './control-host.ts'
 import { canReview, mountBoard, sharedContext } from './board.ts'
@@ -349,12 +350,12 @@ app.post('/api/agents/:id/delete', (req, res) => {
   res.json({ deleted: true })
 })
 
-function listTasks(summary: boolean) {
+function listTasks(summary: boolean, only?: number) {
   const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
   const tasks = db.prepare(`SELECT t.*,json_extract(w.state,'$.status') AS workflowStatus,
     s.cwd AS startPath, p.path AS projectPath FROM tasks t
     LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
-    LEFT JOIN workflow_tasks w ON w.taskId=t.id ORDER BY t.id DESC`).all()
+    LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
     ? 'id, taskId, choice, access, revision, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
@@ -435,30 +436,42 @@ const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId,
   return { id: job.id, start: () => { void execute(job) } }
 }, id => active.get(id)?.abort(), maintenance)
 mountEvents(app, db, transaction, createTask, flows, maintenance)
-app.post('/api/tasks/:id/team', (req, res) => {
-  const id = Number(req.params.id)
+// Launch and abort only after the work changes and any mail receipt commit.
+type Effect = () => void
+function commit<T>(write: (after: Effect[]) => T) {
+  const after: Effect[] = []
+  const result = transaction(() => write(after))
+  for (const effect of after) effect()
+  return result
+}
+function invalid(message: string, status = 400): never {
+  throw Object.assign(Error(message), { status })
+}
+function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after: Effect[]) {
   openTask(id)
-  const updated = transaction(() => {
-    if (req.body?.presetId != null) performer(db, teams.member(req.body.ownerAgentId), req.body.presetId)
-    const team = teams.update(id, req.body ?? {})
-    const transfer = team.teamChanges.findLast(c => c.kind === 'transfer')
-    if (transfer) {
-      const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
-      for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id))
-      const earlier = db.prepare("SELECT id FROM runs WHERE taskId=? AND transferId<>? AND status='running' AND parentRunId IS NULL")
-      for (const run of earlier.all(id, transfer.id)) active.get(String(run.id))?.abort()
-    }
-    return team
-  })
-  res.json(updated)
+  if (body?.presetId != null) performer(db, teams.member(body.ownerAgentId!), body.presetId)
+  const team = teams.update(id, body ?? {})
+  const transfer = team.teamChanges.findLast(c => c.kind === 'transfer')
+  if (transfer) {
+    const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
+    for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id), after)
+    const earlier = db.prepare("SELECT id FROM runs WHERE taskId=? AND transferId<>? AND status='running' AND parentRunId IS NULL")
+    for (const run of earlier.all(id, transfer.id)) after.push(() => active.get(String(run.id))?.abort())
+  }
+  return team
+}
+app.post('/api/tasks/:id/team', (req, res) => {
+  res.json(commit(after => changeTeam(Number(req.params.id), req.body ?? {}, after)))
 })
-app.post('/api/tasks/:id/archive', (req, res) => {
-  const archived = req.body?.archived
-  if (typeof archived !== 'boolean') return res.sendStatus(400)
+function archive(id: number, archived: boolean) {
+  if (typeof archived !== 'boolean') invalid('参数不完整')
   const { changes } = db.prepare('UPDATE tasks SET archivedAt = CASE WHEN ? THEN coalesce(archivedAt, ?) END WHERE id = ?')
-    .run(Number(archived), new Date().toISOString(), req.params.id)
-  if (!changes) return res.sendStatus(404)
-  res.json({ archived })
+    .run(Number(archived), new Date().toISOString(), id)
+  if (!changes) invalid('没有这项任务', 404)
+  return { archived }
+}
+app.post('/api/tasks/:id/archive', (req, res) => {
+  res.json(archive(Number(req.params.id), req.body?.archived))
 })
 app.post('/api/tasks/:id/project', (req, res) => {
   // Older callers only attach independent work. Never let them overwrite a later move.
@@ -472,49 +485,48 @@ app.post('/api/tasks/:id/project', (req, res) => {
   if (!changes) return res.status(409).send('工作不存在或所属项目已变更，请刷新后重新选择')
   res.json({ projectId })
 })
-app.post('/api/tasks/:id/reject', (req, res) => {
-  const { runId, revision, reason, requestId = null } = req.body ?? {}
-  const taskId = Number(req.params.id)
+function rejectDelivery(taskId: number, body: { runId: string; revision: string | null; reason: string; requestId?: string }) {
+  const { runId, revision, reason, requestId = null } = body ?? {}
   openTask(taskId)
-  if (typeof reason !== 'string' || !reason.trim()) return res.status(400).send('请填写退回原因')
+  if (typeof reason !== 'string' || !reason.trim()) invalid('请填写退回原因')
   if (typeof revision !== 'string' || !revision || typeof runId !== 'string' ||
-      (requestId !== null && (typeof requestId !== 'string' || !requestId))) return res.status(400).send('请选择代码交付')
-  const rejectedAt = transaction(() => {
-    const row = db.prepare(`SELECT executor,rejectedAt FROM deliveries WHERE id=? AND taskId=?
-      AND revision=? AND agentId IS NOT NULL`).get(runId, taskId, revision)
-    if (!row) throw Error('请选择本任务的代码交付')
-    const text = `退回 ${row.executor} 的版本 ${revision}：${reason.trim()}`
-    if (requestId && row.rejectedAt && db.prepare(`SELECT 1 FROM board WHERE taskId=? AND requestId=?
-      AND runId=? AND kind='decision' AND text=?`).get(taskId, requestId, runId, text)) return row.rejectedAt
-    if (row.rejectedAt || !canReview(db, taskId)) throw Error('当前不能退回，请核对工作状态和代码版本')
-    const now = new Date().toISOString()
-    db.prepare('UPDATE runs SET rejectedAt=? WHERE id=?').run(now, runId)
-    db.prepare(`INSERT INTO board(taskId,runId,kind,author,text,createdAt,requestId) VALUES (?,?,'decision','我',?,?,?)`)
-      .run(taskId, runId, text, now, requestId)
-    return now
-  })
-  res.json({ rejectedAt })
+      (requestId !== null && (typeof requestId !== 'string' || !requestId))) invalid('请选择代码交付')
+  const row = db.prepare(`SELECT executor,rejectedAt FROM deliveries WHERE id=? AND taskId=?
+    AND revision=? AND agentId IS NOT NULL`).get(runId, taskId, revision)
+  if (!row) throw Error('请选择本任务的代码交付')
+  const text = `退回 ${row.executor} 的版本 ${revision}：${reason.trim()}`
+  if (requestId && row.rejectedAt && db.prepare(`SELECT 1 FROM board WHERE taskId=? AND requestId=?
+    AND runId=? AND kind='decision' AND text=?`).get(taskId, requestId, runId, text)) return row.rejectedAt
+  if (row.rejectedAt || !canReview(db, taskId)) throw Error('当前不能退回，请核对工作状态和代码版本')
+  const now = new Date().toISOString()
+  db.prepare('UPDATE runs SET rejectedAt=? WHERE id=?').run(now, runId)
+  db.prepare(`INSERT INTO board(taskId,runId,kind,author,text,createdAt,requestId) VALUES (?,?,'decision','我',?,?,?)`)
+    .run(taskId, runId, text, now, requestId)
+  return now
+}
+app.post('/api/tasks/:id/reject', (req, res) => {
+  res.json({ rejectedAt: transaction(() => rejectDelivery(Number(req.params.id), req.body)) })
 })
-app.post('/api/tasks/:id/accept', (req, res) => {
-  const runId = req.body?.runId
-  const task = db.prepare('SELECT acceptedAt, acceptedRunId FROM tasks WHERE id=?').get(req.params.id)
-  if (!task) return res.sendStatus(404)
+function acceptDelivery(id: number, body: { runId: string; revision?: string | null }) {
+  const runId = body?.runId
+  const task = db.prepare('SELECT acceptedAt, acceptedRunId FROM tasks WHERE id=?').get(id)
+  if (!task) invalid('没有这项任务', 404)
   if (task.acceptedAt) {
-    if (task.acceptedRunId === runId && db.prepare('SELECT revision FROM runs WHERE id=?').get(runId)?.revision === (req.body?.revision ?? null)) return res.json(task)
-    return res.status(409).send('该任务已验收，不能更换成果')
+    if (task.acceptedRunId === runId && db.prepare('SELECT revision FROM runs WHERE id=?').get(runId)?.revision === (body?.revision ?? null)) return task
+    invalid('该任务已验收，不能更换成果', 409)
   }
-  const record = transaction(() => {
-    const accepted = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
+  const accepted = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
     WHERE id=? AND EXISTS (SELECT 1 FROM deliveries WHERE taskId=tasks.id AND id=? AND rejectedAt IS NULL AND revision IS ?)
       AND NOT EXISTS (SELECT 1 FROM board WHERE taskId=tasks.id AND kind='question' AND answer IS NULL)
       AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=tasks.id)
       AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND status='running')
-    RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, req.params.id, runId ?? null, req.body?.revision ?? null)
-    if (accepted) flows.accepted(Number(req.params.id))
-    return accepted
-  })
-  if (!record) return res.status(400).send('请选择本任务成功交付的成果')
-  res.json(record)
+    RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, id, runId ?? null, body?.revision ?? null)
+  if (!accepted) invalid('请选择本任务成功交付的成果')
+  flows.accepted(id)
+  return accepted
+}
+app.post('/api/tasks/:id/accept', (req, res) => {
+  res.json(transaction(() => acceptDelivery(Number(req.params.id), req.body)))
 })
 interface Dispatch {
   task: ReturnType<typeof openTask>
@@ -531,6 +543,7 @@ interface Dispatch {
   transferId?: number | null
   autonomous?: boolean
   resumedFrom?: string
+  instruction?: string
   assignment?: { parentRunId: string; question: string }
   review?: { parentRunId: string; question: string }
 }
@@ -544,7 +557,7 @@ function openTask(taskId: number) {
 }
 
 function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo, scope = task.path as string | null,
-  transferId = null, review, autonomous = false, assignment, resumedFrom, develop = !review && !assignment, prior }: Dispatch): Job {
+  transferId = null, review, instruction, autonomous = false, assignment, resumedFrom, develop = !review && !assignment, prior }: Dispatch): Job {
   // 复核、分工和继续执行会沿用旧快照，不能据此重新唤醒已删除的成员。
   if (review || assignment || replyTo || resumedFrom) {
     teams.member(agent.id)
@@ -568,7 +581,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   prompt += `\n负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。`
   if (handovers.length) prompt += '\n交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note })))
   if (transferId && !question) {
-    const latest = db.prepare(`SELECT id,executor,output,cwd FROM deliveries WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(taskId)
+    const latest = db.prepare(`SELECT id,executor,output,cwd FROM runs WHERE taskId=? AND id IN
+      (SELECT id FROM deliveries WHERE taskId=runs.taskId) ORDER BY rowid DESC LIMIT 1`).get(taskId)
     if (latest && develop && cwd && latest.cwd === cwd) prior ??= revisionFor(db, String(latest.id), taskId)
     if (latest) prompt += `\n上次交付（${latest.executor}）：${latest.output}`
   }
@@ -588,6 +602,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const access = cwd ? develop ? 'develop' : 'inspect' : null
   const entries = board(taskId)
   prompt += sharedContext(entries)
+  if (instruction) prompt += '\n本次具体委派：' + instruction
   if (assignment) prompt += '\n本轮分工：' + assignment.question
   if (review) prompt += '\n公开复核请求：' + review.question + '\n请独立分析，结论和依据将署名发布到本任务黑板。'
   if (replyTo) {
@@ -602,7 +617,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     .run(id, taskId, requestId, agent.name, new Date().toISOString(), question,
       agent.id, agent.role, agent.provider, agent.model, cwd, source, Number(collaborate),
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
-      Number(autonomous), assignment?.question ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null))
+      Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null))
   const team: Collaboration | undefined = collaborate
     ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
@@ -655,6 +670,7 @@ function continueAs(origin: Record<string, unknown>) {
       provider: String(origin.provider), model: String(origin.model), choice: origin.choice ? JSON.parse(String(origin.choice)) : undefined },
     transferId: origin.transferId as number | null, consultants: JSON.parse(String(origin.consultants)),
     collaborate: true, autonomous: !!origin.autonomous, develop: origin.access === 'develop',
+    instruction: origin.assignment as string | undefined,
     prior: revisionFor(db, String(origin.runId ?? origin.id), Number(origin.taskId)),
     source: origin.sourceRunId as string | null, question: origin.question as string | null,
   }
@@ -684,110 +700,118 @@ function resumeRound(id: string) {
   } catch (error) { failRun(id, error) }
 }
 
-function cancelRound(id: string) {
+function cancelRound(id: string, after: Effect[]) {
   const { changes } = db.prepare(`UPDATE runs SET status='stopped' WHERE id IN
     (SELECT id FROM pending_rounds WHERE id=?)`).run(id)
   if (!changes) return false
   for (const child of db.prepare("SELECT id FROM runs WHERE parentRunId=? AND status='running'").all(id)) {
-    active.get(String(child.id))?.abort()
+    after.push(() => active.get(String(child.id))?.abort())
   }
-  mail.stopFor(id)
+  after.push(() => mail.stopFor(id))
   return true
 }
 
-app.post('/api/tasks/:id/runs', (req, res) => {
-  const taskId = Number(req.params.id)
-  const { requestId, agentId, question = null, collaborate = true, consultantIds } = req.body ?? {}
-  if (typeof requestId !== 'string' || !requestId) return res.sendStatus(400)
+type StartInput = {
+  requestId: string; agentId: number; presetId?: string | null; consultantIds?: number[]; collaborate?: boolean
+  question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number; cwd?: string
+  review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null }
+}
+function startRun(taskId: number, body: StartInput, after: Effect[], instruction?: string) {
+  const { requestId, agentId, question = null, collaborate = true, consultantIds } = body ?? {}
+  if (typeof requestId !== 'string' || !requestId) invalid('参数不完整')
   const fields = ['requestId', 'agentId', 'presetId', 'consultantIds', 'collaborate', 'transferId', 'autonomous', 'question', 'sourceRunId', 'review', 'projectId', 'cwd']
-  if (Object.keys(req.body).some(key => !fields.includes(key)) || (!question && req.body.sourceRunId != null)) {
+  if (Object.keys(body).some(key => !fields.includes(key)) || (!question && body.sourceRunId != null)) {
     throw Error('请在新建工作时选择代码起点，执行时只能指定本工作的补充来源')
   }
   const previous = db.prepare(`SELECT id,agentId,question,sourceRunId,json_extract(choice,'$.id') AS presetId
     FROM runs WHERE taskId=? AND requestId=?`).get(taskId, requestId)
   if (previous) {
     if ((question !== null || previous.question !== null) && (previous.question !== question ||
-        previous.sourceRunId !== req.body.sourceRunId || previous.agentId !== agentId ||
-        (req.body.presetId != null && previous.presetId !== req.body.presetId))) {
-      return res.status(409).send('本次请求已经提交，补充内容或执行者不同')
+        previous.sourceRunId !== body.sourceRunId || previous.agentId !== agentId ||
+        (body.presetId != null && previous.presetId !== body.presetId))) {
+      invalid('本次请求已经提交，补充内容或执行者不同', 409)
     }
-    return res.json({ id: previous.id })
+    return { id: String(previous.id), created: false }
   }
   const task = openTask(taskId)
-  if ((task.projectId && req.body.cwd !== undefined) || ('projectId' in req.body && req.body.projectId !== task.projectId)) {
+  if ((task.projectId && body.cwd !== undefined) || ('projectId' in body && body.projectId !== task.projectId)) {
     throw Error('执行不能更换工作所属项目或指定路径')
   }
   if (question !== null && (typeof question !== 'string' || !question.trim())) {
-    return res.status(400).send('请填写补充要求')
+    invalid('请填写补充要求')
   }
-  if (question !== null && !canReview(db, taskId)) return res.status(409).send('当前不能补充，请核对工作状态')
+  if (question !== null && !canReview(db, taskId)) invalid('当前不能补充，请核对工作状态', 409)
   // An opinion is a direct follow-up, not authorization for autonomous owner execution.
-  const review = req.body.review
+  const review = body.review
   let prior: Revision | undefined
   if (review !== undefined) {
     const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
-    if (!review || !question || req.body.transferId != null || review.ownerChangeId !== (change?.id ?? null) ||
-        review.projectId !== task.projectId) return res.status(409).send('请重新核对负责人、项目和补充要求')
+    if (!review || !question || body.transferId != null || review.ownerChangeId !== (change?.id ?? null) ||
+        review.projectId !== task.projectId) invalid('请重新核对负责人、项目和补充要求', 409)
     const source = db.prepare(`SELECT revision,access,cwd FROM deliveries WHERE id=? AND taskId=? AND agentId IS NOT NULL`)
-      .get(req.body.sourceRunId ?? null, taskId)
-    if (!source || source.revision !== review.revision) return res.status(409).send('请重新核对所读成果版本')
+      .get(body.sourceRunId ?? null, taskId)
+    if (!source || source.revision !== review.revision) invalid('请重新核对所读成果版本', 409)
     if (source.revision || source.access === 'develop') {
       try {
-        prior = revisionFor(db, req.body.sourceRunId, taskId)
+        prior = revisionFor(db, body.sourceRunId!, taskId)
       } catch {
-        return res.status(409).send('原代码树缺失或与交付不匹配，未启动补充')
+        invalid('原代码树缺失或与交付不匹配，未启动补充', 409)
       }
       if (!task.path || source.cwd !== task.path || !prior || (source.revision && prior.tree !== source.revision)) {
-        return res.status(409).send('无法确认原代码树，未启动补充')
+        invalid('无法确认原代码树，未启动补充', 409)
       }
     }
   }
-  const transfer = req.body.transferId != null ? teams.read(taskId).teamChanges.find(c => c.id === req.body.transferId) : undefined
-  const presetId = 'presetId' in req.body ? req.body.presetId : (transfer ? transfer.presetId : task.agentId === agentId ? task.presetId as string | null : null)
+  const transfer = body.transferId != null ? teams.read(taskId).teamChanges.find(c => c.id === body.transferId) : undefined
+  const presetId = 'presetId' in body ? body.presetId : (transfer ? transfer.presetId : task.agentId === agentId ? task.presetId as string | null : null)
   const agent = performer(db, teams.member(agentId ?? null), presetId)
   const ids = consultantIds ?? (collaborate
     ? db.prepare('SELECT id FROM active_agents WHERE id<>? ORDER BY id').all(agent.id).map(row => Number(row.id))
     : [])
   if (typeof collaborate !== 'boolean' || !Array.isArray(ids) ||
       !ids.every(Number.isSafeInteger) || (!collaborate && ids.length)) {
-    return res.status(400).send('请核对协作成员')
+    invalid('请核对协作成员')
   }
   const consultants = [...new Set<number>(ids)].map(id => {
     if (id === agent.id) throw Error('请选择可咨询的其他成员')
     return member(id)
   })
-  const job = schedule({ task, agent, consultants, collaborate, question, requestId, prior, transferId: req.body.transferId,
-    autonomous: req.body.transferId != null && req.body.autonomous !== false,
-    source: question ? req.body.sourceRunId ?? null : null })
-  void execute(job)
-  res.status(201).json({ id: job.id })
+  const job = schedule({ task, agent, consultants, collaborate, question, requestId, prior, transferId: body.transferId,
+    autonomous: body.transferId != null && body.autonomous !== false,
+    source: question ? body.sourceRunId ?? null : null, instruction })
+  after.push(() => { void execute(job) })
+  return { id: job.id, created: true }
+}
+app.post('/api/tasks/:id/runs', (req, res) => {
+  const { id, created } = commit(after => startRun(Number(req.params.id), req.body, after))
+  res.status(created ? 201 : 200).json({ id })
 })
 
-app.post('/api/board/:id/answer', (req, res) => {
-  const { text, resume } = req.body ?? {}
+function answerQuestion(id: number, body: { text: string; resume: boolean }, after: Effect[]) {
+  const { text, resume } = body ?? {}
   if (typeof text !== 'string' || !text.trim() || typeof resume !== 'boolean') {
-    return res.status(400).send('请填写答复，并选择是否继续')
+    invalid('请填写答复，并选择是否继续')
   }
   const answer = text.trim()
   const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, r.agentId, r.executor, r.role, r.provider, r.model,
-    b.runId, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
+    b.runId, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
-    WHERE b.kind='question' AND b.id=?`).get(req.params.id)
-  if (!entry) return res.status(404).send('未找到该问题')
-  if (entry.answer && entry.answer !== answer) return res.status(409).send('该问题已答复，请刷新')
-  if (entry.continuationId || (entry.answer && !resume)) return res.json({ id: entry.continuationId })
-  const job = transaction(() => {
-    if (!entry.answer) {
-      db.prepare('UPDATE board SET answer=?, answeredAt=? WHERE id=?')
-        .run(answer, new Date().toISOString(), entry.id)
-    }
-    if (!resume) return
-    const resumed = schedule({ ...continueAs(entry), replyTo: Number(entry.id) })
-    flows.resume(Number(entry.taskId), String(entry.runId), resumed)
-    return resumed
-  })
-  if (job) void execute(job)
-  res.json({ id: job?.id ?? null })
+    WHERE b.kind='question' AND b.id=?`).get(id)
+  if (!entry) invalid('未找到该问题', 404)
+  if (entry.answer && entry.answer !== answer) invalid('该问题已答复，请刷新', 409)
+  if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
+  if (!entry.answer) {
+    db.prepare('UPDATE board SET answer=?, answeredAt=? WHERE id=?')
+      .run(answer, new Date().toISOString(), entry.id)
+  }
+  if (!resume) return null
+  const resumed = schedule({ ...continueAs(entry), replyTo: Number(entry.id) })
+  flows.resume(Number(entry.taskId), String(entry.runId), resumed)
+  after.push(() => { void execute(resumed) })
+  return resumed.id
+}
+app.post('/api/board/:id/answer', (req, res) => {
+  res.json({ id: commit(after => answerQuestion(Number(req.params.id), req.body, after)) })
 })
 mountReportImages(app, db, dir)
 app.get('/api/runs/:id/report', (req, res) => {
@@ -798,13 +822,49 @@ app.get('/api/runs/:id/report', (req, res) => {
     events: db.prepare('SELECT * FROM activity WHERE runId=? ORDER BY id').all(req.params.id),
   })
 })
+function requestStop(id: string, after: Effect[]) {
+  const controller = active.get(id)
+  if (!controller) return cancelRound(id, after)
+  if (controller.signal.aborted) return false
+  after.push(() => controller.abort())
+  return true
+}
 app.post('/api/runs/:id/stop', (req, res) => {
-  const controller = active.get(req.params.id)
-  controller?.abort()
-  res.json({ requested: !!controller || cancelRound(req.params.id) })
+  res.json({ requested: commit(after => requestStop(req.params.id, after)) })
+})
+mountMailControl(app, db, {
+  find: mail.find, commit, member, archive, stop: requestStop, answer: answerQuestion,
+  accept: acceptDelivery, reject: rejectDelivery,
+  task: id => listTasks(true, id)[0] as unknown as Task | undefined,
+  transfer(task, ownerAgentId, note, after) {
+    changeTeam(task.id, { revision: task.teamChanges.at(-1)?.id ?? 0, ownerAgentId, note,
+      participantIds: task.participantIds.filter(id => id !== ownerAgentId) }, after)
+  },
+  run(task, cmd, after) {
+    const transfer = task.teamChanges.findLast(c => c.kind === 'transfer')
+    const input = { requestId: crypto.randomUUID(), agentId: cmd.agentId, presetId: cmd.presetId, consultantIds: [] }
+    if (cmd.action === 'start') {
+      if (!transfer) throw Error('请先指定负责人')
+      return startRun(task.id, { ...input, transferId: transfer.id, consultantIds: cmd.consultantIds }, after).id
+    }
+    if (cmd.action === 'delegate') return startRun(task.id, input, after, cmd.text.trim()).id
+    if (cmd.action === 'review') {
+      const source = task.runs.find(r => r.id === cmd.runId)!
+      if (source.agentId === cmd.agentId) throw Error('请选另一位成员独立复核')
+      const current = openTask(task.id)
+      if (source.cwd !== null && source.cwd !== current.path) invalid('原代码版本不属于当前项目，未启动复核', 409)
+      const job = schedule({ task: current, requestId: input.requestId, scope: source.cwd,
+        agent: performer(db, teams.member(cmd.agentId), cmd.presetId), consultants: [], collaborate: true,
+        question: cmd.text.trim(), source: source.id, review: { parentRunId: source.id, question: cmd.text.trim() } })
+      after.push(() => { void execute(job) })
+      return job.id
+    }
+    return startRun(task.id, { ...input, question: cmd.text.trim(), sourceRunId: cmd.runId,
+      review: { ownerChangeId: transfer?.id ?? null, projectId: task.projectId, revision: cmd.revision } }, after).id
+  },
 })
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  res.status(400).type('text').send(error.message)
+  res.status('status' in error && typeof error.status === 'number' ? error.status : 400).type('text').send(error.message)
 })
 app.use(express.static('dist'))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {

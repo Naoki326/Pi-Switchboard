@@ -108,9 +108,22 @@ test('私聊经固定工作台接口处理用户指定工作；不读无关工�
   assert.doesNotMatch(denied.answer, /未授权的标题/)
   const report = await (await chat(app, '内置管理测试，测试无关报告')).done()
   assert.match(report.answer, /只可读取/)
-  const letter = await chat(app, '内置管理测试，测试归档工作 #1', { confirmTools: true })
+
+  // 直接归档只打开本地核对卡，即使话题默认允许工具也不会自动写入。
+  const before = calls(app.dir).length
+  const local = await (await chat(app, '内置管理测试，测试归档工作 #1')).done()
+  assert.equal(local.work.action, 'archive')
+  assert.deepEqual(local.work.ids, [1])
+  assert.equal(calls(app.dir).length, before)
+  assert.equal((await request('/desk')).approvals, undefined)
+  assert.equal((await request('/tasks'))[0].archivedAt, null)
+
+  // 明确要求分析才走模型路径，在逐次确认的话题里核对 MCP 审批。
+  const letter = await chat(app, '内置管理测试，分析一下并测试归档工作 #1', { confirmTools: true })
   const approval = await poll(async () => (await request('/desk')).approvals?.[0])
+  assert.equal(approval.mailId, letter.id)
   assert.equal(approval.tool, 'task_archive')
+  assert.equal(approval.args.taskId, 1)
   assert.equal((await request('/tasks'))[0].archivedAt, null)
   await request('/mail/' + letter.id + '/tools', { confirmTools: false })
   assert.match((await letter.done()).answer, /archived/)

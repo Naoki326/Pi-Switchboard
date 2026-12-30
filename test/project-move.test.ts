@@ -63,3 +63,31 @@ test('移动后负责人用目标目录推进，旧代码不能用补充或复�
   await waitRun(app, id, r => r.status === 'failed')
   assert.deepEqual(JSON.parse(readFileSync(join(app.dir, 'observed.jsonl'), 'utf8')), { id, cwd: realpathSync.native(app.second) })
 })
+
+test('移出项目后私聊旧卡失效，重新核对也不能用旧目录复核或补充', async t => {
+  const app = await launch(undefined, probe)
+  t.after(app.close)
+  const { request } = app
+  const { projectId, taskId, agentId, latest } = await historyFixture(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  db.prepare('UPDATE tasks SET acceptedRunId=NULL, acceptedAt=NULL, archivedAt=NULL WHERE id=?').run(taskId)
+  const path = `/tasks/${taskId}`
+  await assert.rejects(request(path + '/runs', { requestId: 'wrong-null', agentId, projectId: null }), /所属项目/)
+  const { id: contact } = await request('/agents', { name: '青禾', role: '复核', provider: 'lab', model: 'scout' })
+  const letter = await request('/mail', { requestId: 'review', agentId: contact, question: `复核工作 #${taskId}`, localOnly: true })
+  await request(`/mail/${letter.id}/wake`, {})
+  const card = `/mail/${letter.id}/work/${taskId}`
+  const confirm = (stamp: string, action: string) => request(card, { stamp, agentId: contact,
+    command: { action, agentId: contact, presetId: null, runId: latest.runId, revision: latest.tree, text: '核对版本' } })
+  const before = await request(card)
+  await request(path + '/project', { fromProjectId: projectId, projectId: null })
+  await assert.rejects(confirm(before.stamp, 'review'), /已变化/)
+  const fresh = await request(card)
+  assert.equal(fresh.task.projectId, null)
+  await assert.rejects(confirm(fresh.stamp, 'supplement'), /原代码树/)
+  await assert.rejects(confirm(fresh.stamp, 'review'), /当前项目/)
+  assert.deepEqual(await request(card), fresh)
+  assert.equal((await request('/mail'))[0].work.receipts, undefined)
+  assert.deepEqual(calls(app.dir), [])
+})

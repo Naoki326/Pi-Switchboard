@@ -433,3 +433,23 @@
     & .mail-send { min-width: 70px }
   }
 }
+
+.mail-control {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+  width: 100%; margin-top: 10px; padding: 10px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--raised); line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px;
+}
+.mail-control .mail-work { margin: 0; padding: 7px 9px }
+.mail-control summary { color: var(--blue); cursor: pointer }
+.mail-control p { margin: 8px 0 }
+.mail-control > .line > button { min-height: 42px; flex: auto; color: var(--blue) }
+.mail-control [role=status] { color: var(--blue) }
+.mail-control [role=status] svg { vertical-align: middle }
+.mail-check .sb-origin { white-space: pre-wrap }
+.mail-check :is(button, select) { min-height: 42px }
+.mail-check label.line { display: flex; min-height: 40px; align-items: center }
+.mail-check [role=alert] { color: var(--red) }
+.mail-control details details { padding: 6px 0; white-space: normal }
+.mail-check details > :is(pre, p) { white-space: pre-wrap; max-height: 36dvh; overflow: auto; font-size: 14px }
+.mail-check summary { cursor: pointer; color: var(--blue) }

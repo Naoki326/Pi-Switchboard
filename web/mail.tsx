@@ -7,7 +7,8 @@ import type { Mail } from '../src/mail.ts'
 import { HandoffCard } from './HandoffCard.tsx'
 import { handoffCommand } from '../src/handoff-command.ts'
 import { addressedRelease } from '../src/release-command.ts'
-import { releaseLabels, workReference } from '../src/mail-work.ts'
+import { MailWork } from './MailWork.tsx'
+import { localWork, workReference } from '../src/mail-work.ts'
 import type { Agent, Desk, Model } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import { selected } from '../src/choices.ts'
@@ -16,7 +17,7 @@ import { ApprovalRequest } from './ApprovalRequest.tsx'
 import { api } from './forms.tsx'
 import { Formatted } from './history.tsx'
 import { Share } from './share.tsx'
-import { mailStatus, summarize, taskLink, time } from './work.ts'
+import { mailStatus, taskLink, time } from './work.ts'
 import './mail.css'
 
 export type Chat = { kind: 'people' } | { kind: 'person'; id: number } | { kind: 'thread'; id: number }
@@ -434,11 +435,13 @@ function Thread({
   select,
   reload,
   reply,
+  focus,
 }: Pick<Props, 'desk' | 'refresh' | 'select'> & {
   current: Mail
   reload: () => void
   index: ReturnType<typeof indexMail>
   reply?: (m: Mail) => void
+  focus?: (id: number) => void
 }) {
   const [sharing, share] = useState<Mail>()
   const path = [current]
@@ -449,8 +452,8 @@ function Thread({
   }
   path.reverse()
   const task = desk.tasks.find((t) => t.id === current.taskId)
-  const refs = current.taskId === null && !current.handoff
-    ? workReference(current.question, path.at(-2), id => index.byId.get(id)).ids : []
+  const refs = current.taskId === null && !current.handoff && current.status !== 'queued'
+    ? current.work?.ids ?? workReference(current.question, path.at(-2), id => index.byId.get(id)).ids : []
   return (
     <>
       {current.taskId !== null && (
@@ -484,15 +487,12 @@ function Thread({
                 <strong>{m.toName}</strong>
                 <MailState desk={desk} mail={m} />
               </div>
+              {m.work && !m.work.candidates && !!m.work.ids.length && <small>查询时的记录</small>}
               {m.answer && <div className="mail-answer">{m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}</div>}
-              {m === current && refs.map(id => {
+              {(m === current ? refs : m.work?.receipts?.map(r => r.taskId) ?? []).map(id => {
                 const work = desk.tasks.find(t => t.id === id)
-                if (!work) return null
-                const latest = work.runs.flatMap(r => r.release ? [r.release] : []).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt))[0]
-                return <a key={id} className="mail-work" href={taskLink(work)}>
-                  <strong>工作 #{id} · {work.goal} <ArrowUpRight /></strong>
-                  <small>当前：{summarize(work).phase} · {latest ? releaseLabels[latest.status] + ' ' + latest.revision.slice(0, 8) : '没有上线记录'}</small>
-                </a>
+                return work && <MailWork key={id} task={work} mail={m} desk={desk} sync={() => { reload(); void refresh() }}
+                  active={!!reply && m === current && !index.children.has(m.id)} focus={focus && refs.length > 1 ? () => focus(id) : undefined}/>
               })}
               {m.error && <div role="alert">{m.error}</div>}
               {m.status === 'succeeded' && !m.sessionId ? <small className="mail-model">工作台回执 · 未调用模型</small> : m.status !== 'queued' && (
@@ -579,6 +579,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
     let sent: Mail
     try {
       sent = await api('/mail', { requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: current?.id,
+        localOnly: !!local && !addressedRelease(draft.text),
         handoffRevision: handoffCommand(draft.text) ? draft.handoffRevision : undefined,
         confirmTools: current ? undefined : draft.confirmTools })
     } catch (e) {
@@ -619,9 +620,12 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   const pending = current && actions[current.id]
   const approvals = current && !current.handoff?.taskId ? desk.approvals?.filter(item => item.mailId === current.id) ?? [] : []
   const release = current && addressedRelease(current.question)
-  const work = current?.status === 'queued'
-    ? workReference(current.question, current.replyTo === null ? undefined : index.byId.get(current.replyTo), id => index.byId.get(id))
-    : workReference(draft.text, current, id => index.byId.get(id))
+  const queued = current?.status === 'queued' ? current : undefined
+  const question = queued?.question ?? draft.text
+  const prior = queued ? index.byId.get(queued.replyTo ?? -1) : current
+  const find = (id: number) => index.byId.get(id)
+  const local = queued?.work ?? localWork(question, prior, find, () => desk.tasks)
+  const work = local ? { ids: local.ids, lookup: true } : workReference(question, prior, find)
   const action = pending?.command === (current?.status === 'queued' ? 'wake' : 'stop') ? pending : undefined
   const topics = index.topics.filter(([m]) => m.taskId === null && m.agentId === (agent?.id ?? current?.agentId))
   return (
@@ -682,7 +686,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
           <ReadingPane key={key} current={current}>
             {current && !taskMail && !agent && <p className="mail-scope"><LockKeyhole /> 成员已删除，对话仅供查看。</p>}
             {!taskMail && agent && (
-              <p className="mail-scope"><LockKeyhole /> 可用 #编号 查工作，不读取项目文件或其他话题。</p>
+              <p className="mail-scope"><LockKeyhole /> 输入“查工作：名称”或 #编号，可在这里核对并处理。</p>
             )}
             {current && (
               <Thread
@@ -693,6 +697,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                 reload={reload}
                 select={select}
                 reply={agent ? reply : undefined}
+                focus={!draft.text && !draft.sending ? id => { write({ ...draft, text: `工作 #${id} 的进度` }); focusEditor() } : undefined}
               />
             )}
             {chat.kind === 'person' && agent && (
