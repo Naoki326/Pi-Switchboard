@@ -20,7 +20,7 @@ import {
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { isReleaseCommand } from '../src/release-command.ts'
 import { api, Assignment, CodeOrigin, type Editor, initialAssignment, Modal } from './forms.tsx'
-import { releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
+import { GitOptions, GitStatus, releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, useReport } from './history.tsx'
 import { AcceptanceHistory, AfterAcceptance, type AfterAction } from './AfterAcceptance.tsx'
 import { ReviewOpinion } from './ReviewOpinion.tsx'
@@ -383,6 +383,7 @@ export function Board({
                     : <button onClick={() => show({ action: 'more', run })}>要求补充</button>)}
                 </footer>
               )}
+              <GitStatus run={run} receipt={receipts[run.id]} refresh={refresh} />
             </section>
           )}
           {reviewFirst && prompts}
@@ -625,16 +626,20 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
     : task.runs.find(r => r.id === run?.sourceRunId) ?? (task.cycle ? advanceFrom(task) : undefined)
   const path = desk.projects.find(p => p.id === projectId)?.path
   const revision = (path && prior?.cwd === path ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
-  async function submit() {
+  async function submit(form: HTMLFormElement) {
     if (busy || disabled) return
     setBusy(true)
     fail('')
     const origin = location.hash
     try {
       if (release) {
+        const fields = new FormData(form)
+        const issue = fields.get('issue')
+        const tag = fields.get('tag')
         request.current ||= crypto.randomUUID()
         const { releaseId } = await api(`/tasks/${task.id}/release`, {
           runId: release.id, revision: release.revision, requestId: request.current, repairTransferId,
+          ...(issue && { issue: Number(issue) }), ...(tag && { tag }),
         })
         released(release.id, { releaseId, previous: target?.release?.id })
         if (more) ask('')
@@ -670,7 +675,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         }}
         onSubmit={(e) => {
           e.preventDefault()
-          void submit()
+          void submit(e.currentTarget)
         }}
       >
         <h3>{task.goal}</h3>
@@ -709,6 +714,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
             )}
             {release ? <>
               <ReleaseNotice taskId={task.id} run={target ?? release} blocked={blocked} />
+              {!blocked && target?.gitTarget && <GitOptions target={target.gitTarget} busy={busy} />}
               {!blocked && repairOwner && <label className="repair-choice">
                 <input type="checkbox" checked={!!repairTransferId} disabled={busy}
                   onChange={e => setRepair(e.target.checked ? transfer!.id : undefined)} />

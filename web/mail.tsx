@@ -294,7 +294,7 @@ function Activation({ model, prior, lab, work }: { model: Model; prior: boolean;
 }
 
 function ReleaseHint({ command }: { command: NonNullable<ReturnType<typeof addressedRelease>> }) {
-  return <small className="mail-cost"><strong>确认后将上线工作 #{command.taskId} {command.prefix ? `版本 ${command.prefix}` : '的最新可发布交付'}。</strong>{command.repair ? '如有文本冲突，将调用负责人模型处理，可能产生费用。新交付需另行确认上线。' : '不调用模型。'}进度和结果会写入该工作。</small>
+  return <small className="mail-cost"><strong>确认后将上线工作 #{command.taskId} {command.prefix ? `版本 ${command.prefix}` : '的最新可发布交付'}。</strong>{command.repair ? '如有文本冲突，将调用负责人模型处理，可能产生费用。新交付需另行确认上线。' : '不调用模型。'}项目已启用 Git 自动推送时，上线成功后会公开推送正式集成提交。进度和结果会写入该工作。</small>
 }
 
 function Composer({

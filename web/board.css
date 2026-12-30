@@ -328,6 +328,30 @@ dialog:has(.brief-materials) > header {
   background: var(--tint);
   font-size: 14px;
 }
+.git-options,
+.git-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 10px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.git-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px;
+}
+.git-options > div { grid-column: 1 / -1; }
+.git-options label { align-content: start; }
+.git-options input { width: 100%; }
+.git-options small { font-weight: normal; }
+.git-status { margin-top: 16px; }
+.git-status [data-state='failed'] { color: var(--red); }
+.git-status [data-state='pushed'] { color: var(--green); }
+.git-status [role='status'] p { margin-top: 4px; white-space: pre-wrap; }
+.git-status button { min-height: 44px; }
 .action .repair-choice {
   display: flex;
   align-items: flex-start;

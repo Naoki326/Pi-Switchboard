@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
-import type { RunSummary } from '../src/model.ts'
+import { useEffect, useRef, useState } from 'react'
+import type { GitTarget, RunSummary } from '../src/model.ts'
+import { api } from './forms.tsx'
 import { time } from './work.ts'
 
 const labels = {
@@ -31,6 +32,76 @@ export function ReleaseNotice({ taskId, run, blocked }: { taskId: number; run: R
       <p>正常上线不调用模型，不会代你验收或改变归档状态。</p>
     </>}
   </div>
+}
+
+function GitDestination({ target }: { target: GitTarget }) {
+  return <span>Git 操作由{target.steward}负责 · 远端 <code>{target.repo}</code> · 分支 <code>{target.branch}</code></span>
+}
+
+export function GitOptions({ target, busy }: { target: GitTarget; busy: boolean }) {
+  return <div className="git-options" onKeyDown={e => {
+    // 输入工单或标签时按回车不代替「确认上线」。
+    if (e.key === 'Enter') e.preventDefault()
+  }}>
+    <div><GitDestination target={target} />
+      <p>上线成功后自动推送正式集成提交，代码将公开。以下两项留空则不评论、不发包。</p>
+    </div>
+    <label>GitHub Issue 编号（可选）
+      <input name="issue" inputMode="numeric" autoComplete="off" disabled={busy} pattern="[1-9][0-9]*" title="请输入正整数编号"
+        onChange={e => e.target.setCustomValidity(Number(e.target.value) > Number.MAX_SAFE_INTEGER ? '工单编号过大，无法准确提交' : '')} />
+      <small>公开评论该工单，不关单。</small>
+    </label>
+    <label>新版本标签（可选）
+      <input name="tag" autoComplete="off" disabled={busy} placeholder="vX.Y.Z" pattern="v[0-9]+\.[0-9]+\.[0-9]+" title="格式为 vX.Y.Z，例如 v1.2.3" />
+      <small>公开打 Tag、发布 GitHub Release 和源码 zip，不发布到 npm。</small>
+    </label>
+  </div>
+}
+
+const gitLabels = { pending: '等待处理', running: '处理中', pushed: '已完成', failed: '处理失败' }
+
+function RetryGit({ id, refresh }: { id: string; refresh: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState('')
+  async function retry() {
+    setBusy(true)
+    fail('')
+    try {
+      await api(`/releases/${id}/retry-git`, {})
+      await refresh()
+    } catch (e) {
+      fail(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <div className="line">
+    <button type="button" disabled={busy} onClick={retry}>{busy ? '正在提交…' : '重试 Git 后续操作'}</button>
+    <small>继续未完成的公开操作，不会再次上线。</small>
+    {error && <div role="alert">{error}</div>}
+  </div>
+}
+
+export function GitStatus({ run, receipt, refresh }: { run: RunSummary; receipt?: Receipt; refresh: () => Promise<void> }) {
+  const release = syncing(run, receipt) ? undefined : run.release
+  const git = release?.git
+  const target = git ?? run.gitTarget
+  if (!run.deliveryCommit && !target) return null
+  return <section className="git-status" aria-label="Git 交付与推送">
+    {run.deliveryCommit && <p>交付提交（独立私有 Git） <code>{run.deliveryCommit}</code></p>}
+    {target && <GitDestination target={target} />}
+    {target && !git && <p>{release?.status === 'succeeded' ? '本次历史上线未记录 Git 推送状态。' : '上线成功后自动推送正式集成提交，代码将公开。'}</p>}
+    {release && git && <>
+      {git.commit && <p>正式集成 SHA <code>{git.commit}</code></p>}
+      <div role="status">
+        <strong>{git.pushed ? '已推送' : '未推送'}</strong> · Git 后续操作：<b data-state={git.state}>{gitLabels[git.state]}</b>
+        {git.issue && <p>GitHub Issue #{git.issue} · 公开评论，不关单</p>}
+        {git.tag && <p>公开发包：Tag <code>{git.tag}</code> · GitHub Release 和源码 zip（非 npm）</p>}
+        <p>{git.message}</p>
+      </div>
+      {git.state === 'failed' && <RetryGit key={release.id} id={release.id} refresh={refresh} />}
+    </>}
+  </section>
 }
 
 export function ReleaseStatus({ run, receipt }: { run: RunSummary; receipt?: Receipt }) {

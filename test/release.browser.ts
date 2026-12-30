@@ -5,7 +5,7 @@ import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import type { Release } from '../src/model.ts'
 
-test('真实工作台：选择交付上线、补充指令分流、重试和切换恢复（仅模拟 HTTP）', async t => {
+test('真实工作台：选择交付上线、补充指令分流、切换恢复和独立重试 Git（仅模拟 HTTP）', async t => {
   const { outputFiles } = await build({ entryPoints: ['web/app.tsx'], bundle: true, jsx: 'automatic',
     outdir: 'in-memory', loader: { '.webp': 'file' }, write: false })
   const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
@@ -16,12 +16,12 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
   const revision = 'ab0123456789'.repeat(3) + 'abcd'
   const agent = { id: 1, name: '开发成员', role: '开发', provider: 'lab', model: 'mock' }
   const run = { id: 'chosen', taskId: 42, agentId: agent.id, executor: agent.name, startedAt: now, endedAt: now,
-    access: 'develop', revision, status: 'succeeded', consultants: [], releasable: true, release: undefined as Release | undefined }
-  const task = { id: 42, goal: '核对交付版本', projectId: 1, creator: '我', owner: agent.name, ownerAgentId: agent.id,
+    access: 'develop', cwd: '/project', cycle: 0, revision, status: 'succeeded', consultants: [], releasable: true, release: undefined as Release | undefined }
+  const task = { id: 42, goal: '核对交付版本', projectId: 1, cycle: 0, acceptances: [], creator: '我', owner: agent.name, ownerAgentId: agent.id,
     createdAt: now, priority: '普通', teamChanges: [{ id: 9, kind: 'transfer', agentId: agent.id, name: agent.name, note: '', createdAt: now }], participantIds: [], reviews: [], consultations: [], board: [],
     runs: [{ ...run, id: 'latest', revision: 'c'.repeat(40), releasable: false }, run] }
   const desk = { tasks: [task], projects: [{ id: 1, name: '工作台', path: '/project' }], agents: [agent], lab: false }
-  const posts: { path: string; body: Record<string, string> }[] = []
+  const posts: { path: string; body: Record<string, string | number> }[] = []
   const errors: string[] = []
   let offline = false
   let reject = false
@@ -31,6 +31,12 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
     const path = request.url().slice(entry.length)
     if (request.method() === 'POST') {
       posts.push({ path, body: request.postDataJSON() })
+      if (path === `api/releases/${releaseId}/retry-git` && run.release?.git) {
+        if (reject) return route.fulfill({ status: 409, body: '暂时无法重试 Git' })
+        run.release.git.state = 'running'
+        run.release.git.message = '正在重试'
+        return route.fulfill({ status: 202, json: { releaseId } })
+      }
       if (path !== 'api/tasks/42/release') return route.abort()
       if (reject) return route.fulfill({ status: 409, body: '暂时无法提交' })
       releaseId = 'release-' + posts.length
@@ -54,6 +60,9 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
   const field = page.getByLabel('补充要求')
   const note = page.getByLabel('黑板内容')
   const status = page.locator('.release-status')
+  const gitStatus = page.getByRole('region', { name: 'Git 交付与推送' })
+  const issue = dialog.getByLabel(/GitHub Issue 编号/)
+  const tag = dialog.getByLabel(/新版本标签/)
   async function update(state: Release['status'], message: string) {
     run.release = { id: releaseId, status: state, message, revision, updatedAt: now }
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
@@ -72,6 +81,8 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
     assert.ok(text.includes(part), text)
   }
   assert.equal(await dialog.locator('select').count(), 0)
+  assert.equal(await issue.count() + await tag.count(), 0)
+  assert.equal(await gitStatus.count(), 0)
   await button('取消').click()
   assert.equal(posts.length, 0)
   await button('上线此版本').click()
@@ -138,7 +149,79 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
   await button('提出意见').waitFor()
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
+  // 只给所选执行配置 Git；交付提交、版本树和正式集成提交是三个不同的标识。
+  const deliveryCommit = 'd'.repeat(40)
+  const gitTarget = { steward: '周序', repo: 'team/' + 'project'.repeat(7), branch: 'main' }
+  Object.assign(run, { deliveryCommit, gitTarget })
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await gitStatus.getByText(deliveryCommit).waitFor()
+  assert.match(await gitStatus.innerText(), /交付提交（独立私有 Git）/)
+  for (const name of ['验收任务', '提出意见', '要求补充', '再次上线此版本']) {
+    assert.ok(await button(name).isEnabled(), name)
+  }
+  await button('再次上线此版本').click()
+  for (const part of ['周序', gitTarget.repo, 'main', '自动推送', '公开评论', '不关单', '公开打 Tag', 'GitHub Release', '源码 zip', '不发布到 npm']) {
+    assert.ok((await dialog.innerText()).includes(part), part)
+  }
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await issue.fill('72')
+  await tag.fill('v1.2.3')
+  await tag.press('Enter')
+  await button('取消').click()
+  assert.equal(posts.length, 4)
+  await button('再次上线此版本').click()
+  assert.equal(await issue.inputValue(), '')
+  assert.equal(await tag.inputValue(), '')
+  await button('确认上线').click()
+  await status.getByText('已提交上线请求').waitFor()
+  assert.deepEqual(posts[4].body, { runId: run.id, revision, requestId: posts[4].body.requestId })
+  await update('failed', '验证未通过')
+  await button('要求补充').click()
+  await field.fill('上线')
+  await issue.fill('72')
+  await tag.fill('v1.2')
+  await button('确认上线').click()
+  assert.equal(posts.length, 5)
+  await tag.fill('v1.2.3')
+  await button('确认上线').click()
+  await status.getByText('已提交上线请求').waitFor()
+  assert.deepEqual(posts[5], { path: posts[0].path, body: { runId: run.id, revision, requestId: posts[5].body.requestId, issue: 72, tag: 'v1.2.3' } })
+  await update('succeeded', '正式入口已核验')
+  const git = { ...gitTarget, commit: 'f'.repeat(40), base: 'b'.repeat(40), issue: 72, tag: 'v1.2.3' }
+  async function gitUpdate(state: NonNullable<Release['git']>['state'], pushed: boolean, message: string) {
+    run.release!.git = { ...git, state, pushed, message }
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await gitStatus.getByText(message, { exact: true }).waitFor()
+    assert.match(await status.innerText(), /上线成功/)
+    assert.equal(await button('重试 Git 后续操作').count(), state === 'failed' ? 1 : 0)
+    assert.ok(await gitStatus.getByText(pushed ? '已推送' : '未推送', { exact: true }).isVisible())
+  }
+  // 历史记录以实际远端为准，而不是下一次上线的配置。
+  Object.assign(run, { gitTarget: { ...gitTarget, branch: 'next' } })
+  await gitUpdate('pending', false, '等待推送')
+  for (const part of [deliveryCommit, '正式集成 SHA', git.commit, '周序', git.repo, 'main', 'Issue #72', 'v1.2.3']) {
+    assert.ok((await gitStatus.innerText()).includes(part), part)
+  }
+  await gitUpdate('failed', false, '推送失败')
+  const retry = button('重试 Git 后续操作')
+  const retryPost = { path: `api/releases/${releaseId}/retry-git`, body: {} }
+  reject = true
+  await retry.click()
+  await gitStatus.getByRole('alert').filter({ hasText: '暂时无法重试 Git' }).waitFor()
+  reject = false
+  await retry.click()
+  await gitStatus.getByText('正在重试').waitFor()
+  assert.equal(await retry.count(), 0)
+  await gitUpdate('failed', true, '工单已评论，发包失败')
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await retry.click()
+  await gitStatus.getByText('正在重试').waitFor()
+  await gitUpdate('pushed', true, '已发布 GitHub Release v1.2.3')
+  assert.deepEqual(posts.slice(6), [retryPost, retryPost, retryPost])
+
   await page.getByLabel('切换执行记录').selectOption('latest')
+  await gitStatus.waitFor({ state: 'hidden' })
   await status.waitFor({ state: 'hidden' })
   await button('要求补充').click()
   await field.fill('直接给我上线啊')
@@ -155,6 +238,22 @@ test('真实工作台：选择交付上线、补充指令分流、重试和切�
   await button('再次上线此版本').click()
   await dialog.getByText(/上次已上线成功/).waitFor()
   assert.ok(await button('确认上线').isEnabled())
-  assert.equal(posts.length, 4)
+  assert.equal(await issue.inputValue(), '')
+  assert.equal(await tag.inputValue(), '')
+  assert.equal(posts.length, 9)
+  // 每个选项单独填写时，另一个字段必须缺省；编辑后不能复用旧请求号。
+  reject = true
+  await issue.fill('93')
+  await button('确认上线').click()
+  await dialog.getByText(/暂时无法提交/).waitFor()
+  assert.deepEqual(posts[9].body, { runId: run.id, revision, requestId: posts[9].body.requestId, issue: 93 })
+  reject = false
+  await issue.fill('')
+  await tag.fill('v1.2.4')
+  await button('确认上线').click()
+  await status.getByText('已提交上线请求').waitFor()
+  assert.equal(await gitStatus.getByText(git.commit).count(), 0)
+  assert.deepEqual(posts[10].body, { runId: run.id, revision, requestId: posts[10].body.requestId, tag: 'v1.2.4' })
+  assert.notEqual(posts[10].body.requestId, posts[9].body.requestId)
   assert.deepEqual(errors, [])
 })
