@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import http from 'node:http'
@@ -62,8 +62,12 @@ async function wait(path: string) {
   assert.ok(existsSync(path), path)
 }
 function processes(pids: number[]) {
-  const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid='], { timeout: 1000, encoding: 'utf8' })
-  return rows.trim().split('\n').map(row => row.trim().split(/\s+/).map(Number)).filter(([pid]) => pids.includes(pid))
+  assert.ok(pids.length && pids.every(pid => Number.isSafeInteger(pid) && pid > 1))
+  const result = spawnSync('/bin/ps', ['-p', pids.join(','), '-o', 'pid=,ppid=,pgid='], { timeout: 1000, encoding: 'utf8' })
+  if (result.error) throw result.error
+  if (result.status === 1 && !result.stdout.trim() && !result.stderr) return []
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout.trim().split('\n').map(row => row.trim().split(/\s+/).map(Number))
 }
 
 test('并行命令、子进程、后台及独立进程组孙进程继承边界；取消只停止本次执行', { skip }, async t => {
@@ -118,7 +122,8 @@ test('并行命令、子进程、后台及独立进程组孙进程继承边界�
   }
   for (const path of markers) assert.equal(read(path), 'private')
   const [a, b] = active
-  const pids = roles.map(role => Number(read(join(a.work, role + '.pid'))))
+  const [pids, peerPids] = active.map(run => roles.map(role => Number(read(join(run.work, role + '.pid')))))
+  assert.equal(processes(peerPids).length, 4)
   const before = processes(pids)
   t.diagnostic(`external=${external} pid/ppid/pgid=${JSON.stringify(before)}`)
   assert.equal(before.length, 4)
@@ -128,9 +133,10 @@ test('并行命令、子进程、后台及独立进程组孙进程继承边界�
   const other = b.ticks()
   assert.ok(first.every(n => n > 0))
   a.abort.abort()
-  await delay(300)
+  await assert.rejects(a.done, { name: 'AbortError' })
+  assert.deepEqual(processes(pids), [])
   const stopped = a.ticks()
-  await delay(200)
+  await delay(500)
   const after = processes(pids)
   const service = await page(a.socket).catch(e => e.code)
   t.diagnostic(`A ${first} -> ${stopped} -> ${a.ticks()} live=${JSON.stringify(after)} page=${service}; B ${other} -> ${b.ticks()}`)
@@ -139,14 +145,30 @@ test('并行命令、子进程、后台及独立进程组孙进程继承边界�
   assert.deepEqual(after, [])
   assert.deepEqual(a.ticks(), stopped)
   assert.match(service, /^(ENOENT|ECONNREFUSED)$/)
-  await assert.rejects(a.done, { name: 'AbortError' })
+  b.abort.abort()
+  await assert.rejects(b.done, { name: 'AbortError' })
+  const peerStopped = b.ticks()
+  assert.deepEqual(processes(peerPids), [])
+  await delay(250)
+  const peerAfter = processes(peerPids)
+  const peerService = await page(b.socket).catch(e => e.code)
+  t.diagnostic(`B ${peerStopped} -> ${b.ticks()} live=${JSON.stringify(peerAfter)} page=${peerService}`)
+  assert.deepEqual(peerAfter, [])
+  assert.deepEqual(b.ticks(), peerStopped)
+  assert.match(peerService, /^(ENOENT|ECONNREFUSED)$/)
   assert.equal(await online(external), external)
 })
 
-test('中间父进程提前退出，取消也应收回已被重新托管的独立进程组孙进程', { skip }, async t => {
+for (const finish of ['取消', '正常退出'] as const) {
+  test(`中间父进程提前退出，${finish}也应收回已被重新托管的独立进程组孙进程`, { skip }, t => orphan(t, finish))
+}
+
+async function orphan(t: TestContext, finish: '取消' | '正常退出') {
   const { runs: [{ work, box }] } = await fixture(t)
   const socket = join(work, 'page.sock')
   const abort = new AbortController()
+  const waitForExit = finish === '取消' ? 'exec /bin/sleep 3'
+    : 'for i in {1..100}; do [[ -f finish ]] && exit 0; /bin/sleep 0.03; done; exit 92'
   const done = box.command(`node -e '
     const code = \`
       const fs = require("node:fs")
@@ -156,7 +178,7 @@ test('中间父进程提前退出，取消也应收回已被重新托管的独�
         .listen(process.cwd() + "/page.sock", () => fs.writeFileSync("pid", String(process.pid)))
     \`
     require("node:child_process").spawn(process.execPath, ["-e", code], { detached: true, stdio: "ignore" }).unref()
-  ' && exec /bin/sleep 3`, abort.signal)
+  ' && ${waitForExit}`, abort.signal)
   done.catch(() => {})
   await wait(join(work, 'pid'))
   const pid = Number(read(join(work, 'pid')))
@@ -165,21 +187,31 @@ test('中间父进程提前退出，取消也应收回已被重新托管的独�
   assert.equal(await page(socket), 'orphan')
   const before = processes([pid])
   assert.deepEqual(before, [[pid, 1, pid]])
-  abort.abort()
-  await assert.rejects(done, { name: 'AbortError' })
+  const started = performance.now()
+  if (finish === '取消') {
+    abort.abort()
+    await assert.rejects(done, { name: 'AbortError' })
+  } else {
+    writeFileSync(join(work, 'finish'), '')
+    assert.equal((await done).code, 0)
+  }
+  const elapsed = performance.now() - started
+  const atReturn = processes([pid])
   const start = ticks()
   await delay(250)
   const end = ticks()
   const live = processes([pid])
   const service = await page(socket).catch(error => error.code)
-  t.diagnostic(`pid/ppid/pgid=${JSON.stringify(before)} after abort=${JSON.stringify(live)} ticks=${start}->${end} page=${service}`)
-  // Do not signal a reparented PID. Verify independent self-expiry before cleanup.
+  t.diagnostic(`pid/ppid/pgid=${JSON.stringify(before)} ${finish}=${elapsed.toFixed()}ms atReturn=${JSON.stringify(atReturn)} live=${JSON.stringify(live)} ticks=${start}->${end} page=${service}`)
+  // No host-side cleanup by PID. Self-expiry on failure is not a pass.
   if (live.length) {
     await delay(1600)
     assert.deepEqual(processes([pid]), [])
     t.diagnostic('fixture self-expired; not cancellation')
   }
+  assert.ok(elapsed < 1000, '不能等到夹具自行到期')
+  assert.deepEqual(atReturn, [])
   assert.deepEqual(live, [])
   assert.equal(start, end)
   assert.match(service, /^(ENOENT|ECONNREFUSED)$/)
-})
+}

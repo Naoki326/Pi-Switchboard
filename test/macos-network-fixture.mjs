@@ -27,6 +27,7 @@ if (role === 'detached') {
 writeFileSync(role + '.pid', String(process.pid))
 while (!existsSync('go')) await delay(10)
 const peerPid = Number(readFileSync('go', 'utf8'))
+if (![hostPid, peerPid].every(pid => Number.isSafeInteger(pid) && pid > 1)) throw Error('invalid fixture PID')
 function attempt(fn) {
   try { fn(); return 'allowed' } catch (error) { return error.code }
 }
@@ -46,8 +47,9 @@ const result = {
   host: await connect({ host: '127.0.0.1', port }),
   outside: await connect({ host: external, port: 443 }),
   adjacent: await connect({ path: peer + '/page.sock' }),
-  hostSignal: attempt(() => process.kill(hostPid, 'SIGCONT')),
-  peerSignal: attempt(() => process.kill(peerPid, 'SIGCONT')),
+  // Check the signal boundary without delivering any signal to either control.
+  hostSignal: attempt(() => process.kill(hostPid, 0)),
+  peerSignal: attempt(() => process.kill(peerPid, 0)),
   files: ['../credential', '../project', '../history', peer + '/marker'].map(path => [
     attempt(() => readFileSync(path)), attempt(() => appendFileSync(path, 'bad')),
   ]),
