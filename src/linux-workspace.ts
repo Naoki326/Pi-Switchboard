@@ -1,6 +1,8 @@
 import { relative, resolve, sep } from 'node:path'
 import { linuxRuntime } from './linux-runtime.ts'
-import { openWorkspaceDirectory } from './workspace-cleanup.ts'
+import { acquireBaseline, openWorkspaceDirectory } from './workspace-cleanup.ts'
+import { checkoutRevision } from './versions.ts'
+import type { Revision } from './model.ts'
 
 const runtime = '/var/lib/pi-switchboard'
 const node = '/runtime/bin/node'
@@ -31,7 +33,7 @@ function isolationFailure(error: Error) {
 async function startIsolation(store: string) {
   try {
     const { history, start } = await linuxRuntime(store)
-    return { history, ...await openWorkspaceDirectory(start) }
+    return { history, launch: start, ...await openWorkspaceDirectory(start) }
   } catch (error) {
     throw isolationFailure(error as Error)
   }
@@ -39,10 +41,11 @@ async function startIsolation(store: string) {
 
 // Only the private Git process sees history and the per-workspace index.
 export async function openLinuxWorkspace(store: string, project: string) {
-  const { history, temp, start, close } = await startIsolation(store)
+  const { history, launch, temp, start, close: closeRun } = await startIsolation(store)
   const work = [...box, '--bind', temp + '/work', '/work', '--chdir', '/work']
-  const control = [...work, '--bind', history, '/history', '--bind', temp + '/index', '/index',
-    '--setenv', 'GIT_INDEX_FILE', '/index/current']
+  const control = ['--bind', history, '/history', '--bind', temp + '/index', '/index',
+    '--setenv', 'GIT_INDEX_FILE', '/index/current', '--', '/usr/bin/git', '-c', 'core.quotePath=false',
+    '--git-dir=/history', '--work-tree=/work']
   const tools = [...work, '--setenv', 'CHROME', '/runtime/browser/chrome']
   async function run(args: string[], data?: string | Buffer) {
     return (await binary(args, data)).toString()
@@ -59,8 +62,32 @@ export async function openLinuxWorkspace(store: string, project: string) {
       child.stdin.on('error', fail).end(data)
     })
   }
-  const git = (...args: string[]) => run([...control, '--', '/usr/bin/git', '-c', 'core.quotePath=false',
-    '--git-dir=/history', '--work-tree=/work', ...args])
+  const git = (...args: string[]) => run([...work, ...control, ...args])
+  let baseline: Awaited<ReturnType<typeof acquireBaseline>> | undefined
+  async function checkout(prior: Revision) {
+    // Validate the history and seed this Run's index even on a cache hit.
+    await checkoutRevision(git, prior, 'index')
+    baseline = await acquireBaseline(history + ':' + prior.tree, async () => {
+      const directory = await openWorkspaceDirectory(launch)
+      try {
+        await run(directory.lock([...box, '--bind', directory.temp + '/work', '/work', '--chdir', '/work',
+          ...control, 'checkout-index', '--all']))
+        return directory
+      } catch (error) {
+        await directory.close()
+        throw Error(`接续版本 ${prior.tree} 无法检出：${(error as Error).message}`, { cause: error })
+      }
+    })
+    await run(baseline.lock([...work, '--ro-bind', baseline.lower, '/lower', '--', '/usr/bin/cp', '-a', '/lower/.', '/work']))
+  }
+  async function close() {
+    try { await closeRun() }
+    finally {
+      const held = baseline
+      baseline = undefined
+      await held?.release()
+    }
+  }
   const load = (input: string) => run([...work, '--', node, '-e', importFiles], input)
   async function openTools() {
     const hash = await run([...work, '--', node, '-e', `const fs = require('fs'); if (fs.existsSync('package-lock.json')) process.stdout.write(require('crypto').createHash('sha256').update(fs.readFileSync('package-lock.json')).digest('hex'))`])
@@ -118,5 +145,5 @@ export async function openLinuxWorkspace(store: string, project: string) {
       'grep', pattern, local(path)])
     return output.replaceAll(/^\/work\//gm, '')
   }
-  return { git, load, openTools, close }
+  return { git, load, checkout, openTools, close }
 }

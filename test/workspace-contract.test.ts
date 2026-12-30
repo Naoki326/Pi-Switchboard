@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import childProcess, { execFileSync, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -94,6 +94,7 @@ test('从当前内容开发，关闭后接续所选快照，原项目、暂存�
   } finally { await ws.close() }
   const next = await openWorkspace(dir, crypto.randomUUID(), project, selected)
   try {
+    for (const file of [...hidden, '.git/config']) await assert.rejects(next.read(file))
     assert.equal(await next.read('feature.ts'), 'changed')
     assert.equal(await next.read('new.ts'), 'updated')
     assert.equal((await next.snapshot()).tree, selected.tree)
@@ -106,6 +107,89 @@ test('从当前内容开发，关闭后接续所选快照，原项目、暂存�
   assert.equal(await readFile(join(dir, 'board.sqlite'), 'utf8'), 'private')
   assert.equal(git('ls-files', '--stage'), index)
   assert.equal(git('show', ':feature.ts'), 'staged')
+})
+
+async function savedSource(t: TestContext) {
+  const project = await temporary(t)
+  const dir = join(project, '.switchboard')
+  await mkdir(dir)
+  execFileSync('git', ['init', '-q'], { cwd: project })
+  await writeFile(join(project, '.gitattributes'), 'source.txt filter=observe\n')
+  await writeFile(join(project, 'source.txt'), 'original\n')
+  const seed = await openWorkspace(dir, crypto.randomUUID(), project)
+  let selected
+  try {
+    await seed.write('source.txt', 'selected\n')
+    selected = await seed.snapshot()
+  } finally { await seed.close() }
+
+  const history = join(dir, 'development', selected.root)
+  const open = async (prior = selected) => {
+    const ws = await openWorkspace(dir, crypto.randomUUID(), project, prior)
+    t.after(ws.close)
+    return ws
+  }
+  return { history, open, selected }
+}
+
+test('同一快照并发首次检出只展开一次，最后关闭后可从历史重新准备', async t => {
+  const { history, open, selected } = await savedSource(t)
+  // A real Git smudge filter records each expansion without changing the bytes.
+  execFileSync('git', ['--git-dir=' + history, 'config', 'filter.observe.smudge', 'mktemp /history/expansion.XXXXXX >/dev/null && cat'])
+  const expansions = async () => (await readdir(history)).filter(name => name.startsWith('expansion.')).length
+  const [a, b, c] = await Promise.all([open(), open(), open()])
+  assert.equal(await expansions(), 1)
+  await Promise.all([a.write('source.txt', 'A\n'), b.write('source.txt', 'B\n')])
+  const [left, right, original] = await Promise.all([a.snapshot(), b.snapshot(), c.snapshot()])
+  assert.match(left.patch, /\+A\n/)
+  assert.match(right.patch, /\+B\n/)
+  assert.deepEqual(original, selected)
+  await a.close()
+  await assert.rejects(open({ ...selected, base: selected.tree }), /基准不匹配/)
+  const later = await open()
+  assert.equal(await later.read('source.txt'), 'selected\n')
+  assert.equal(await expansions(), 1)
+  assert.deepEqual(await b.snapshot(), right)
+  await Promise.all([b.close(), c.close(), later.close()])
+  const reopened = await open()
+  assert.equal(await reopened.read('source.txt'), 'selected\n')
+  assert.equal(await expansions(), 2)
+})
+
+test('首次检出缺少文件对象时不留下半成品，恢复后可重新接续', async t => {
+  const { history, open, selected } = await savedSource(t)
+  const oid = execFileSync('git', ['--git-dir=' + history, 'rev-parse', selected.tree + ':source.txt'], { encoding: 'utf8' }).trim()
+  const blob = join(history, 'objects', oid.slice(0, 2), oid.slice(2))
+  await rename(blob, blob + '.saved')
+  await assert.rejects(open(), /接续版本/)
+  await rename(blob + '.saved', blob)
+  const restored = await open()
+  assert.equal(await restored.read('source.txt'), 'selected\n')
+})
+
+test('并行接续不同项目和同一项目的两个版本，不读取活动目录后来的同名文件', async t => {
+  const dir = await temporary(t)
+  async function versions(name: string) {
+    const project = join(dir, name)
+    await mkdir(project)
+    execFileSync('git', ['init', '-q'], { cwd: project })
+    await writeFile(join(project, 'same.txt'), name)
+    const ws = await openWorkspace(join(project, '.switchboard'), crypto.randomUUID(), project)
+    try {
+      const first = await ws.snapshot()
+      await ws.write('same.txt', name + ' v2')
+      const second = await ws.snapshot()
+      await writeFile(join(project, 'same.txt'), 'newer')
+      return { project, first, second }
+    } finally { await ws.close() }
+  }
+  const [a, b] = await Promise.all([versions('one'), versions('two')])
+  const read = async ({ project, first }: typeof a, prior = first) => {
+    const ws = await openWorkspace(join(project, '.switchboard'), crypto.randomUUID(), project, prior)
+    try { return await ws.read('same.txt') }
+    finally { await ws.close() }
+  }
+  assert.deepEqual(await Promise.all([read(a), read(a, a.second), read(b)]), ['one', 'one v2', 'two'])
 })
 
 // Fail one OS launch, not the workspace API. Any fallback can still run.

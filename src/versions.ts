@@ -124,11 +124,11 @@ export async function forkHistory(dir: string, source: Revision, runId: string, 
 // 工作区提供带独立索引的隔离 Git，文件内容不经过文本转换。
 type Git = (...args: string[]) => Promise<string>
 
-export async function checkoutRevision(git: Git, prior: Revision) {
+export async function checkoutRevision(git: Git, prior: Revision, target: 'worktree' | 'index' = 'worktree') {
   try {
     const base = await git('rev-parse', '--verify', 'refs/snapshots/base')
     if (base.trim() !== prior.base) throw Error('历史库的基准不匹配')
-    await git('read-tree', '--reset', '-u', prior.tree)
+    await git('read-tree', '--reset', ...target === 'worktree' ? ['-u'] : [], prior.tree)
   } catch (error) {
     throw Error(`接续版本 ${prior.tree} 缺失、基准不匹配或无法检出`, { cause: error })
   }

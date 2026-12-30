@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { checkoutRevision, commitDelivery, historyPath, snapshotRevision } from './versions.ts'
+import { commitDelivery, historyPath, snapshotRevision } from './versions.ts'
 import { openLinuxWorkspace } from './linux-workspace.ts'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
@@ -54,13 +54,13 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     ? JSON.stringify([...draft.original].map(([name, file]) => [name, file.data.toString('base64'), file.mode]))
     : await sourceFiles(project, dir)
   if (!prior) await mkdir(store, { recursive: true })
-  const { git, load, openTools, close } = await openLinuxWorkspace(store, project)
+  const { git, load, checkout, openTools, close } = await openLinuxWorkspace(store, project)
   let base: string
   let tools
   try {
     if (prior) {
       base = prior.base
-      await checkoutRevision(git, prior)
+      await checkout(prior)
     } else {
       await load(input!)
       await git('init', '-q')
