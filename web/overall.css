@@ -3,3 +3,5 @@
 .overall a, .overall small, .overall label { display: block; margin-block: 5px; }
 .overall p { margin: 4px 0; white-space: pre-wrap; }
 .overall button { white-space: normal; max-width: 100%; }
+.candidates textarea, .candidates select { display: block; width: 100%; min-width: 0; margin: 6px 0; }
+.candidates pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; }

@@ -1,8 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Workspace } from './development.ts'
-import { revisionFor } from './versions.ts'
-import type { ChildReview, OverallCheck, OverallDelivery, ReviewInput } from './model.ts'
+import type { mountCandidates } from './candidates.ts'
+import { candidateRevision, revisionFor } from './versions.ts'
+import type { Candidate, ChildReview, OverallCheck, OverallDelivery, ReviewInput } from './model.ts'
 
 function currentReviews(reviews: ChildReview[]) {
   const latest = new Map<string, ChildReview>()
@@ -112,11 +113,14 @@ export function mountAdoptions(app: Express, db: DatabaseSync) {
     return row ? JSON.parse(String(row.basis)) as OverallDelivery : undefined
   }
   function session(id: number, runId: string, transferId: number | null, projectId: number | null, source: string | null,
-    startRevision: (child: number, source: string, question: string, signal: AbortSignal, agentId?: number) => Promise<string>) {
+    startRevision: (child: number, source: string, question: string, signal: AbortSignal, agentId?: number) => Promise<string>,
+    integration: ReturnType<typeof mountCandidates>, locked?: Candidate) {
     if (!children.get(id)) return
     const original = source ? basis(source) : undefined
     const initial = read(id)
-    const pinned = new Set(original?.reviewIds ?? initial.reviewIds)
+    let candidate = locked
+    let attempted = false
+    const pinned = new Set(candidate?.reviewIds ?? original?.reviewIds ?? initial.reviewIds)
     const adopted = initial.reviews.filter(r => pinned.has(r.id))
     const pending = new Set<number>()
     let checks: OverallCheck[] = []
@@ -131,7 +135,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync) {
         (SELECT json_extract(data,'$.files') FROM revisions WHERE runId=d.id) AS files FROM deliveries d
         JOIN runs r ON r.id=d.id WHERE d.taskId=? AND d.agentId IS NOT NULL AND d.cwd IS (SELECT path FROM projects WHERE id=?)
         ORDER BY r.rowid DESC`)
-      return { ...selection, original: original && { ...original, reviews: selection.reviews.filter(r => original.reviewIds.includes(r.id)) },
+      return { ...selection, candidates: projectId ? integration.list(id) : undefined, original: original && { ...original, reviews: selection.reviews.filter(r => original.reviewIds.includes(r.id)) },
         children: children.all(id).map(({ id, goal, criteria, cycle, acceptedRunId }) => ({
           id, goal, criteria, cycle, acceptedRunId, separateAcceptance: !!separate.get(id, cycle),
           deliveries: list.all(id, projectId).map(d => ({ ...d, files: d.files && JSON.parse(String(d.files)) })),
@@ -197,13 +201,39 @@ export function mountAdoptions(app: Express, db: DatabaseSync) {
         return missing.map(reason => `${requirement}：${reason}`)
       })
       if (selected.length !== reviewIds.length) gaps.push('来源已移出当前项目，需复核')
-      return { requirements, reviewIds, checks, gaps }
+      if (!candidate && (attempted || new Set(selected.filter(r => r.paths.length).map(r => r.runId)).size > 1)) {
+        gaps.push('尚未交回联调通过的整体候选')
+      }
+      if (candidate) {
+        if (candidate.verification?.code !== 0 || candidate.problem) gaps.push('候选联调尚未通过，请修正并复验')
+        if (candidate.cycle !== parent.get(id)?.cycle || JSON.stringify(candidate.requirements) !== JSON.stringify(requirements)) {
+          gaps.push('要求或验收周期已变化，请重新联调')
+        }
+        if (candidate.reviewIds.some(key => !pinned.has(key)) || pinned.size !== candidate.reviewIds.length) {
+          gaps.push('复核选择已变化，需重新集成')
+        }
+      }
+      return { requirements, reviewIds, checks, gaps, candidateId: candidate?.id }
     }
-    function conclude(items: OverallCheck[]) {
+    async function integrate(command: string, signal: AbortSignal) {
       ensureOwner()
+      attempted = true
+      const result = await integration.integrate(id, command, signal)
+      signal.throwIfAborted()
+      ensureOwner()
+      return result
+    }
+    function conclude(items: OverallCheck[], candidateId?: string) {
+      ensureOwner()
+      if (candidateId !== undefined && locked && locked.id !== candidateId) throw Error('本次交回已指定候选，不可换版')
       const current = requirements(id)
       if (items.some(c => !current.includes(c.requirement) || (!c.evidence?.trim() && !c.gap?.trim()))) {
         throw Error('请按现行要求逐项说明验证依据或缺口')
+      }
+      if (candidateId !== undefined && !locked) {
+        candidate = candidateRevision(db, id, candidateId, projectId!).candidate
+        pinned.clear()
+        for (const key of candidate.reviewIds) pinned.add(key)
       }
       checks = items.map(c => ({ ...c, documents: c.documents?.map(({ path, excerpt }) => ({ path, excerpt })) }))
       return snapshot()
@@ -211,7 +241,8 @@ export function mountAdoptions(app: Express, db: DatabaseSync) {
     function finish() {
       db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(runId, JSON.stringify(snapshot(true)))
     }
-    return { adopted, reports, review, revise, conclude, verifyDocuments, finish }
+    return { adopted, get candidate() { return candidate }, integrate: projectId && !locked ? integrate : undefined,
+      reports, review, revise, conclude, verifyDocuments, finish }
   }
-  return { summary, session, basis }
+  return { summary, session, basis, read }
 }

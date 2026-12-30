@@ -137,6 +137,14 @@ Task 可以独立存在。「工作」入口下，独立工作和每个项目分
 
 [复核记录](../src/adoptions.ts)里，同一子任务和要求的下一次复核取代当前选择，旧记录按编号保留。代码集成读取 `activeAdoptions(db, parentTaskId)`，按复核编号 `id` 固定 `childTaskId`、`runId`、`revision` 和 `paths`。全部采用包含该版所有变更文件；部分采用只含明确选定的文件，空列表不代表整版。多条要求可能引用同一交付。历史整体交付按 `run.overall.reviewIds` 回查，不从当前选择反推。构建后运行 `npm run e2e:adoption` 复现[独立调查、返工与文档核对](../test/adoption.browser.ts)。
 
+### 父任务整体候选
+
+在父任务「新建子任务」中，可选本项目的具体交付或本任务的指定候选作为代码起点。只复制所选源码树，交付差异相对于这一起点。若乙从甲的完整交付接续，集成时必须能核对甲和相应文件；只需其中一部分时先形成部分采用的候选，再从它接续。起点不一致且无法证明依赖时列出缺口，不猜测共同版本。
+
+「整体候选」把当前采用的文件在私有 Git 历史中三方合成。每次保留实际起点、交付版本、复核编号、文件范围和现行要求。可查看实际差异；发生冲突时从集成记录切回原候选，安排修正、重新采用再集成。可填写项目联调命令，命令只在该树的一次性隔离副本中执行。退出码和输出只说明本次命令的结果，不替代对测试范围的判断。改要求后按新要求复验，不把原结果转给新候选。
+
+从集成记录选择「交回此候选」启动父任务执行，交回固定版本，不纳入验证副本的临时修改。负责人也可在执行内用 `integrate_candidate` 联调，在 `conclude_overall` 指定 `candidateId` 交回。父任务交付保留 `run.overall.candidateId`；按父任务、项目和该编号调用 `candidateRevision` 可取得固定树、共同基准、所用交付及联调依据。交付仍有独立的 `revision` 和 `deliveryCommit`，联调失败或依据有缺口时只算阶段成果。验收、正式集成、切换服务和推送另行核对。构建后用 `npm run e2e:candidate` 复现[隔离 Git、联调和工作台验收](../test/candidate.integration.ts)。
+
 ### 工作责任与自主推进
 
 [独立调研 #39](https://github.com/Naoki326/Pi-Switchboard/issues/39) 在[协作核心 #11](https://github.com/Naoki326/Pi-Switchboard/issues/11) 上增加了负责人和持续参与关系。使用步骤见 [README](../README.md#委派一项真实调查)。

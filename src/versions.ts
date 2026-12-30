@@ -3,7 +3,7 @@ import { mkdir, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
-import type { CodeStart, Revision } from './model.ts'
+import type { Candidate, CodeStart, Revision } from './model.ts'
 
 const exec = promisify(execFile)
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/
@@ -18,7 +18,8 @@ export async function historyPath(dir: string, root: string) {
 
 // 没有改动的开发也有快照；只有无文件权限或尚未支持副本的旧执行可以没有。
 export function revisionFor(db: DatabaseSync, id: string, taskId: number): Revision | undefined {
-  const row = db.prepare(`SELECT r.access,r.revision,r.deliveryCommit,v.data,t.startRoot,t.startTree,r.cwd,s.cwd AS startPath FROM runs r
+  const row = db.prepare(`SELECT r.access,r.revision,r.deliveryCommit,v.data,t.startRoot,t.startTree,r.cwd,
+    coalesce(s.cwd,(SELECT cwd FROM candidates WHERE id=t.startCandidateId)) AS startPath FROM runs r
     JOIN tasks t ON t.id=r.taskId LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN revisions v ON v.runId=r.id WHERE r.id=? AND r.taskId=?`).get(id, taskId)
   if (!row) throw Error('找不到本工作的执行记录')
   if (!row.data && !row.access && !row.revision) return
@@ -33,7 +34,9 @@ export function revisionFor(db: DatabaseSync, id: string, taskId: number): Revis
   const ownHistory = row.startRoot && row.startPath === row.cwd ? saved.root === row.startRoot && saved.base === row.startTree :
     db.prepare('SELECT 1 FROM runs WHERE id=? AND taskId=? AND cwd IS ?').get(saved.root, taskId, row.cwd)
   // 冲突补充以发布编号另建历史库，基准是发布时的项目树，而非工作的初始树。
-  if (!ownHistory && !db.prepare(`SELECT 1 FROM releases a JOIN runs r ON r.id=a.runId AND r.revision=a.revision
+  const candidateHistory = !ownHistory && db.prepare(`SELECT 1 FROM candidates WHERE id=? AND taskId=? AND cwd=?
+    AND json_extract(summary,'$.base')=?`).get(saved.root, taskId, row.cwd, saved.base)
+  if (!ownHistory && !candidateHistory && !db.prepare(`SELECT 1 FROM releases a JOIN runs r ON r.id=a.runId AND r.revision=a.revision
     JOIN team_changes c ON c.id=a.repairTransferId AND c.taskId=r.taskId AND c.kind='transfer'
     WHERE a.id=? AND r.taskId=? AND r.cwd IS ? AND a.status='conflict'`).get(saved.root, taskId, row.cwd)) {
     throw Error('代码快照与工作历史库不匹配，不能接续')
@@ -57,10 +60,27 @@ export function codeDelivery(db: DatabaseSync, projectId: number, start: CodeSta
   return revision
 }
 
+export function candidateRevision(db: DatabaseSync, taskId: number, candidateId: string, projectId: number) {
+  const row = db.prepare(`SELECT summary,patch FROM candidates c JOIN projects p ON p.path=c.cwd AND p.id=c.projectId
+    WHERE c.taskId=? AND c.id=? AND c.projectId=? AND patch IS NOT NULL`).get(taskId, candidateId, projectId)
+  if (!row) throw Error('请选择本项目下父任务的可用候选')
+  const candidate: Candidate = JSON.parse(String(row.summary))
+  const { id, tree, base, files } = candidate
+  if (id !== candidateId || !uuid.test(id) || !tree || !oid.test(tree) || !base || !oid.test(base) || !files) throw Error('候选快照缺失')
+  return { candidate, revision: { root: id, tree, base, files, patch: String(row.patch) } }
+}
+
 // 没有本工作接续版本时才使用工作起点。不能带入来源补丁，也不能把来源的历史库挂给新执行。
 export function initialRevision(db: DatabaseSync, task: Record<string, unknown>): Revision | undefined {
   const { startTaskId, startRunId, startTree, startRoot } = task
   if ([startTaskId, startRunId, startTree, startRoot].every(value => value === null)) return
+  if (task.startCandidateId) {
+    const row = db.prepare('SELECT projectId FROM candidates WHERE id=?').get(String(task.startCandidateId))
+    if (row && row.projectId !== task.projectId) return
+    const { revision } = candidateRevision(db, Number(startTaskId), String(task.startCandidateId), Number(task.projectId))
+    if (revision.tree !== startTree || typeof startRoot !== 'string' || !uuid.test(startRoot)) throw Error('候选起点不匹配')
+    return { root: startRoot, base: startTree, tree: startTree, files: [], patch: '' }
+  }
   const start = { taskId: Number(startTaskId), runId: String(startRunId), tree: String(startTree) }
   // 已固定的起点看来源执行当时的目录，不随来源工作移动，也不会带到新项目。
   const source = db.prepare('SELECT p.id FROM runs r JOIN projects p ON p.path=r.cwd WHERE r.id=?').get(start.runId)
@@ -125,6 +145,10 @@ export async function snapshotRevision(git: Git, id: string, root: string, base:
   await git('add', '--all', '.')
   const tree = (await git('write-tree')).trim()
   await git('update-ref', `refs/snapshots/${id}/${tree}`, tree)
+  return describeRevision(git, root, base, tree)
+}
+
+export async function describeRevision(git: Git, root: string, base: string, tree: string): Promise<Revision> {
   const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', base, tree]
   const files = (await git(...diff, '--name-only', '-z')).split('\0').filter(Boolean)
   const patch = await git(...diff, '--binary')

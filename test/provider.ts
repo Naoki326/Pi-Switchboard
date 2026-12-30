@@ -69,6 +69,29 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   if (prompt.includes('依据是什么？') && prompt.includes('新装：')) return stop('原版判断：' + prompt.split('新装：')[1].split('。')[0])
+  if (prompt.includes('工作目标：核实组合行为') && available.has('read_children')) {
+    if (!result) return invoke('read_children', {})
+    const { children } = JSON.parse(text(turn.find(m => m.role === 'tool')!.content))
+    if (lastTool === 'read_children' || lastTool === 'review_child') return available.has('integrate_candidate')
+      ? invoke('integrate_candidate', { command: 'node check.cjs' }) : stop('未形成候选')
+    if (lastTool === 'integrate_candidate') {
+      const candidate = JSON.parse(text(result.content))
+      if (candidate.verification.code && calls.length === 2) return invoke('revise_child', {
+        runId: children.find((c: { goal: string }) => c.goal.endsWith('feedback')).deliveries[0].id,
+        issue: candidate.verification.output, agentId: 1,
+      })
+      return invoke('conclude_overall', { candidateId: candidate.id, checks: [{ requirement: '核实组合行为',
+        evidence: candidate.verification.output, documents: [{ path: 'docs/rules.md', excerpt: '追问只讨论' }] }] })
+    }
+    if (lastTool === 'revise_child') return invoke('review_child', { runId: JSON.parse(text(result.content)).id,
+      requirement: '核实组合行为', decision: 'full', content: '正式意见', purpose: '联调', evidence: '收到修订版' })
+    return stop(text(result.content))
+  }
+  const experiment = prompt.match(/工作目标：组合实验 (\w+)/)
+  if (experiment) {
+    if (!result) return invoke('bash', { command: `node experiment.cjs ${experiment[1]}${prompt.includes('补充要求：') ? ' fix' : ''}` })
+    return stop(text(result.content))
+  }
   if (prompt.startsWith('工作目标：无缓存断网实验')) return stop(prompt.includes('补测离线安装包') && prompt.includes('日志 A') ?
     '离线包首次启动成功，日志 C' : '未能启动，日志 A：首次请求超时')
   if (prompt.startsWith('工作目标：清除缓存断网实验')) return stop('同机清缓存后复测，日志 D：首次加载超时')

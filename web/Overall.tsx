@@ -43,8 +43,12 @@ function ReviewEntry({ child, review: r }: { child: Task; review: ChildReview })
 }
 
 export function DeliveryBasis({ task, desk, basis }: { task: Task; desk: Desk; basis: OverallDelivery }) {
+  const candidate = task.candidates?.find(c => c.id === basis.candidateId)
   return <section className="overall" aria-label="本次交付依据">
     <h2>{basis.gaps.length ? '阶段成果' : '整体交付'} · 本次依据</h2>
+    {candidate && <div>整体候选 {candidate.tree} · {candidate.verification ? candidate.verification.code ? '联调失败' : '联调通过' : '未联调'}
+      {candidate.verification && <p>{candidate.verification.command}{'\n'}{candidate.verification.output}</p>}
+    </div>}
     {basis.gaps.map((gap, i) => <strong key={i}>缺口：{gap}</strong>)}
     {basis.checks.map((check, i) => check.evidence && <p key={i}>{check.requirement}：{check.evidence}</p>)}
     {basis.checks.flatMap(c => c.documents ?? []).map((doc, i) => doc.verifiedTree &&

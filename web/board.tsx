@@ -246,6 +246,7 @@ export function Board({
               {!task.acceptedAt && archive}
             </div>
             <h1>{task.goal}</h1>
+            {task.candidateStart && <div className="sb-origin">{task.startDetached && '历史'}候选起点 · {task.candidateStart.tree}</div>}
             {task.startFrom && <CodeOrigin desk={desk} start={task.startFrom} detached={task.startDetached}/>}
             {task.workflowStatus && <a href={'#capabilities/workflows/' + task.id}>
               {task.canceledAt ? '查看工作流记录' : task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试' : '查看工作流进度'}

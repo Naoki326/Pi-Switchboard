@@ -140,6 +140,11 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     await run([...tools, '--', node, '-e', `const fs = require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0))`, local(path)], text)
   }
   const snapshot = () => snapshotRevision(git, id, root, base)
+  // A candidate handback pins the selected tree, not any files produced while checking it.
+  async function pin(revision: Revision) {
+    await git('update-ref', `refs/snapshots/${id}/${revision.tree}`, revision.tree)
+    return revision
+  }
   const commit = (taskId: number, revision: Revision) => commitDelivery(git, taskId, id, revision, prior)
   function command(command: string, signal?: AbortSignal, timeout?: number, stream?: (data: Buffer) => void) {
     return new Promise<{ code: number; text: string }>((ok, fail) => {
@@ -181,5 +186,5 @@ export async function openWorkspace(dir: string, id: string, project: string, pr
     if (!/^100(?:644|755) blob /.test(entry) || !entry.endsWith(`\t${path}\0`)) return false
     return (await git('cat-file', 'blob', `${tree}:${path}`)).includes(excerpt)
   }
-  return { base, read, readFile, write, command, snapshot, commit, close, access, list, grep, mkdirParent, contains }
+  return { base, read, readFile, write, command, snapshot, pin, commit, close, access, list, grep, mkdirParent, contains }
 }

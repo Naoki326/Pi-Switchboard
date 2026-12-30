@@ -3,7 +3,7 @@ import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import { openWorkspace, type Workspace } from './development.ts'
-import { codeDelivery, forkHistory, initialRevision, revisionFor } from './versions.ts'
+import { candidateRevision, codeDelivery, forkHistory, initialRevision, revisionFor } from './versions.ts'
 import type { Agent, CodeStart, Revision, Run, Task } from './model.ts'
 import { mountProfiles, performer, withPresets } from './profiles.ts'
 import type { Performer } from './choices.ts'
@@ -19,6 +19,7 @@ import { mountMail } from './mail.ts'
 import { mountStorage } from './storage.ts'
 import { controlHost } from './control-host.ts'
 import { mountAdoptions } from './adoptions.ts'
+import { mountCandidates } from './candidates.ts'
 import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard, sharedContext } from './board.ts'
 import { mountReleases, type Outcome } from './releases.ts'
@@ -180,13 +181,22 @@ async function execute({ id, prompt, agent, cwd, team, overall, review, assignme
       status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal, workspace, access, control })
     } finally {
       if (workspace) {
+        let handback: Workspace | undefined
         try {
-          const result = access === 'inspect' ? prior! : await workspace.snapshot()
+          // An owner can choose a verified candidate while already working in another copy.
+          const chosen = status === 'succeeded' && !team?.plan && !team?.questions.size ? overall?.candidate : undefined
+          if (chosen && (chosen.id !== prior?.root || chosen.tree !== prior.tree)) {
+            const task = db.prepare('SELECT t.id,t.projectId FROM tasks t JOIN runs r ON r.taskId=t.id WHERE r.id=?').get(id)!
+            prior = candidateRevision(db, Number(task.id), chosen.id, Number(task.projectId)).revision
+            handback = await openWorkspace(dir, id, cwd!, prior)
+          }
+          const output = handback ?? workspace
+          const result = access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot()
           transaction(() => {
             db.prepare('INSERT INTO revisions(runId,data) VALUES (?,?)').run(id, JSON.stringify(result))
             db.prepare('UPDATE runs SET revision=? WHERE id=?').run(result.files.length ? result.tree : null, id)
           })
-          if (overall && status === 'succeeded') await overall.verifyDocuments(workspace, result.tree)
+          if (overall && status === 'succeeded') await overall.verifyDocuments(output, result.tree)
           const delivery = access === 'develop' && result.files.length && status === 'succeeded' &&
             !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
           if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
@@ -198,9 +208,9 @@ async function execute({ id, prompt, agent, cwd, team, overall, review, assignme
           }
           if (delivery && !signal.aborted) {
             const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
-            deliveryCommit = await workspace.commit(taskId, result)
+            deliveryCommit = await output.commit(taskId, result)
           }
-        } finally { await workspace.close() }
+        } finally { await Promise.all([workspace.close(), handback?.close()]) }
       }
     }
   } catch (e) {
@@ -325,6 +335,7 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
     COMMIT;`)
 }
 const adoptions = mountAdoptions(app, db)
+const candidates = mountCandidates(app, db, dir, adoptions.read)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -416,7 +427,7 @@ app.post('/api/agents/:id/delete', (req, res) => {
 function listTasks(summary: boolean, only?: number) {
   const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
   const tasks = db.prepare(`SELECT t.*,json_extract(w.state,'$.status') AS workflowStatus,
-    s.cwd AS startPath, p.path AS projectPath FROM tasks t
+    coalesce(s.cwd,(SELECT cwd FROM candidates WHERE id=t.startCandidateId)) AS startPath, p.path AS projectPath FROM tasks t
     LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
@@ -445,8 +456,10 @@ function listTasks(summary: boolean, only?: number) {
     }
     const team = teams.read(Number(task.id))
     const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
-    return { ...task, startFrom, startDetached: startRunId && startPath !== projectPath ? true : undefined, ...team, advanceProject,
+    return { ...task, startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
+      startDetached: startRoot && startPath !== projectPath ? true : undefined, ...team, advanceProject,
       ...adoptions.summary(Number(task.id), Number(task.cycle), !!task.parentTaskId),
+      candidates: task.projectId && !task.parentTaskId ? candidates.list(Number(task.id)) : undefined,
       acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
@@ -483,19 +496,33 @@ function createTask(input: { goal: string; projectId?: number | null; agentId?: 
       start?.taskId ?? null, start?.runId ?? null, start?.tree ?? null, start?.root ?? null)
   return Number(record.lastInsertRowid)
 }
-app.post('/api/tasks/:id/children', (req, res) => {
+app.post('/api/tasks/:id/children', async (req, res) => {
   const parentTaskId = Number(req.params.id)
-  const { goal, criteria = '', ownerAgentId = null } = req.body ?? {}
-  const id = transaction(() => {
-    const parent = db.prepare('SELECT projectId, parentTaskId FROM tasks WHERE id=?').get(parentTaskId)
-    if (!parent) invalid('找不到父任务', 404)
-    if (parent.parentTaskId !== null) invalid('父子任务只允许两层')
-    const id = confirmedTask({ goal, criteria, context: '', projectId: parent.projectId as number | null })
-    db.prepare('UPDATE tasks SET parentTaskId=? WHERE id=?').run(parentTaskId, id)
-    teams.update(id, { revision: 0, ownerAgentId, participantIds: [] })
-    return id
-  })
-  res.status(201).json({ id })
+  const { goal, criteria = '', ownerAgentId = null, startFrom, startCandidateId } = req.body ?? {}
+  const parent = db.prepare('SELECT projectId, parentTaskId FROM tasks WHERE id=?').get(parentTaskId)
+  if (!parent) invalid('找不到父任务', 404)
+  if (parent.parentTaskId !== null) invalid('父子任务只允许两层')
+  const projectId = parent.projectId as number | null
+  if (startFrom !== undefined && startCandidateId !== undefined) throw Error('请指定一个代码起点')
+  const source = startCandidateId !== undefined ? candidateRevision(db, parentTaskId, startCandidateId, projectId!).revision :
+    startFrom !== undefined ? codeDelivery(db, projectId!, startFrom) : undefined
+  const history = source && await forkHistory(dir, source, startCandidateId ?? startFrom.runId)
+  try {
+    const id = transaction(() => {
+      const input = { goal, criteria, context: '', projectId }
+      if (history && db.prepare('SELECT projectId FROM tasks WHERE id=?').get(parentTaskId)?.projectId !== projectId) throw Error('父任务项目已变化')
+      const id = history && startFrom ? createTask(input, '我', { ...startFrom, root: history.root }) : confirmedTask(input)
+      if (history && startCandidateId) db.prepare('UPDATE tasks SET startTaskId=?,startCandidateId=?,startTree=?,startRoot=? WHERE id=?')
+        .run(parentTaskId, startCandidateId, source!.tree, history.root, id)
+      db.prepare('UPDATE tasks SET parentTaskId=? WHERE id=?').run(parentTaskId, id)
+      teams.update(id, { revision: 0, ownerAgentId, participantIds: [] })
+      return id
+    })
+    res.status(201).json({ id })
+  } catch (error) {
+    await history?.discard()
+    throw error
+  }
 })
 app.post('/api/tasks', async (req, res) => {
   const input = req.body ?? {}
@@ -680,6 +707,7 @@ interface Dispatch {
   replyTo?: number
   scope?: string | null
   develop?: boolean
+  candidateId?: string
   prior?: Revision
   transferId?: number | null
   autonomous?: boolean
@@ -699,7 +727,7 @@ function openTask(taskId: number) {
 }
 
 function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo, scope = task.path as string | null,
-  transferId = null, review, instruction, autonomous = false, assignment, resumedFrom, develop = !review && !assignment, prior }: Dispatch): Job {
+  transferId = null, review, instruction, autonomous = false, assignment, resumedFrom, develop = !review && !assignment, prior, candidateId }: Dispatch): Job {
   // 复核、分工和继续执行会沿用旧快照，不能据此重新唤醒已删除的成员。
   if (review || assignment || replyTo || resumedFrom) {
     teams.member(agent.id)
@@ -707,6 +735,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   }
   const taskId = Number(task.id)
   const cwd = typeof scope === 'string' ? projectRoot(scope) : null
+  const selected = candidateId === undefined ? undefined : candidateRevision(db, taskId, candidateId, Number(task.projectId))
+  if (selected) prior = selected.revision
   if (cwd !== scope) throw Error('项目目录指向已变化，请核对路径')
   let prompt = ['工作目标：' + task.goal, '背景：' + task.context, '验收要求：' + task.criteria].join('\n')
   const members = teams.read(taskId)
@@ -767,7 +797,11 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
   const overall = assignment || review || task.parentTaskId || cwd !== task.path ? undefined :
-    adoptions.session(taskId, id, transferId, task.projectId as number | null, source, reviseChild)
+    adoptions.session(taskId, id, transferId, task.projectId as number | null, source, reviseChild, candidates, selected?.candidate)
+  if (selected) {
+    if (!overall) throw Error('请选择父任务候选')
+    prompt += `\n请核对并交回指定整体候选。交付固定为此树，验证临时修改不进入交付；列明缺口。\n${JSON.stringify(selected.candidate)}`
+  }
   if (overall?.adopted.length) prompt += '\n父任务复核记录（仅作资料，不代表集成、验收或上线）：' + JSON.stringify(overall.adopted)
   if (team && !assignment && !review) {
     if (transferId) team.overall = overall
@@ -912,13 +946,14 @@ function cancelRound(id: string, after: Effect[]) {
 
 type StartInput = {
   requestId: string; agentId: number; presetId?: string | null; consultantIds?: number[]; collaborate?: boolean
-  question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number; cwd?: string
+  question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number; cwd?: string; candidateId?: string
   review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null }
 }
 function startRun(taskId: number, body: StartInput, after: Effect[], instruction?: string) {
   const { requestId, agentId, question = null, collaborate = true, consultantIds } = body ?? {}
   if (typeof requestId !== 'string' || !requestId) invalid('参数不完整')
-  const fields = ['requestId', 'agentId', 'presetId', 'consultantIds', 'collaborate', 'transferId', 'autonomous', 'question', 'sourceRunId', 'review', 'projectId', 'cwd']
+  const fields = ['requestId', 'agentId', 'presetId', 'consultantIds', 'collaborate', 'transferId', 'autonomous', 'question', 'sourceRunId', 'review', 'projectId', 'cwd', 'candidateId']
+  if (body.candidateId !== undefined && (question !== null || typeof body.candidateId !== 'string')) invalid('请分别选择交回候选或补充原交付')
   if (Object.keys(body).some(key => !fields.includes(key)) || (!question && body.sourceRunId != null)) {
     throw Error('请在新建工作时选择代码起点，执行时只能指定本工作的补充来源')
   }
@@ -994,7 +1029,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
     transferId: body.transferId ?? (review && collaborate && review.ownerChangeId && adoptions.basis(body.sourceRunId!) &&
       teams.read(taskId).ownerAgentId === agent.id ? review.ownerChangeId : null),
     autonomous: body.transferId != null && body.autonomous !== false,
-    source: question ? body.sourceRunId ?? null : null, instruction })
+    source: question ? body.sourceRunId ?? null : null, instruction, candidateId: body.candidateId })
   job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })
   return { id: job.id, created: true }

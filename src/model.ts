@@ -101,6 +101,7 @@ export interface OverallCheck {
 }
 
 export interface OverallDelivery {
+  candidateId?: string
   requirements: string[]
   reviewIds: number[]
   checks: OverallCheck[]
@@ -121,7 +122,22 @@ export interface ChildReview extends ReviewInput {
   createdAt: string
 }
 
+export interface Candidate {
+  id: string
+  cycle: number
+  createdAt: string
+  requirements: string[]
+  reviewIds: number[]
+  verification?: { command: string; code: number; output: string }
+  inputs: (CodeStart & { base: string; predecessor?: string; startCandidateId?: string; paths: string[]; reviewIds: number[] })[]
+  base?: string
+  tree?: string
+  files?: string[]
+  problem?: string
+}
+
 export interface Task {
+  candidates?: Candidate[]
   overall?: { requirements: string[]; reviews: ChildReview[]; reviewIds: number[] }
   separateAcceptance?: boolean
   parentTaskId?: number | null
@@ -129,6 +145,7 @@ export interface Task {
   cycle: number
   acceptances: Acceptance[]
   startFrom?: CodeStart
+  candidateStart?: { id: string; tree: string }
   startDetached?: boolean
   presetId?: string | null
   workflowStatus?: string | null

@@ -1,0 +1,113 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Express } from 'express'
+import type { Candidate, Revision } from './model.ts'
+import { openWorkspace } from './development.ts'
+import { activeAdoptions } from './adoptions.ts'
+import { compose, type CandidateInput } from './candidate-git.ts'
+import { candidateRevision, codeDelivery, initialRevision } from './versions.ts'
+
+type Input = CandidateInput & { taskId: number; reviewIds: number[]; predecessor?: string; startCandidateId?: string }
+
+function orderedInputs(inputs: Map<string, Input>, candidate: (id: string) => Candidate) {
+  const ordered = new Set<Input>()
+  let common: string | undefined
+  function include(input: Input) {
+    if (ordered.has(input)) return
+    const { predecessor, revision } = input
+    if (input.startCandidateId) {
+      const prior = candidate(input.startCandidateId)
+      if (prior.tree !== revision.base) throw Error('候选起点不匹配')
+      for (const source of prior.inputs) {
+        const selected = inputs.get(source.runId)
+        const missing = source.paths.filter(path => !selected?.paths.includes(path))
+        if (!selected || selected.revision.tree !== source.tree || missing.length) {
+          throw Error(`候选 ${prior.id} 缺少前置交付 ${source.runId}：${missing.join('、')}，请复核采用范围`)
+        }
+        include(selected)
+      }
+    } else if (predecessor) {
+      const prior = inputs.get(predecessor)
+      const missing = prior?.revision.files.filter(path => !prior.paths.includes(path)) ?? []
+      if (!prior || prior.revision.tree !== revision.base || missing.length) {
+        throw Error(`缺少前置交付 ${predecessor} 的采用：${missing.join('、') || revision.base}。请核对起点或从选定范围的候选重新接续`)
+      }
+      include(prior)
+    } else {
+      common ??= revision.base
+      if (common !== revision.base) throw Error(`无法核对共同起点：${common} 与 ${revision.base}，请从同一版本接续`)
+    }
+    ordered.add(input)
+  }
+  for (const input of inputs.values()) include(input)
+  return [...ordered]
+}
+
+export function mountCandidates(app: Express, db: DatabaseSync, dir: string, basis: (id: number) => { requirements: string[]; reviewIds: number[] }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS candidates (
+    id TEXT PRIMARY KEY, taskId INTEGER NOT NULL REFERENCES tasks, projectId INTEGER NOT NULL REFERENCES projects,
+    cwd TEXT NOT NULL, summary TEXT NOT NULL, patch TEXT
+  ) STRICT; CREATE INDEX IF NOT EXISTS candidates_by_task ON candidates(taskId)`)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name='startCandidateId'").get()) {
+    db.exec('ALTER TABLE tasks ADD COLUMN startCandidateId TEXT REFERENCES candidates')
+  }
+  const history = db.prepare(`SELECT summary FROM candidates c JOIN tasks t ON t.id=c.taskId AND t.projectId=c.projectId
+    JOIN projects p ON p.id=t.projectId AND p.path=c.cwd WHERE t.id=? ORDER BY c.rowid DESC`)
+  function list(id: number): Candidate[] {
+    return history.all(id).map(row => JSON.parse(String(row.summary)))
+  }
+  async function integrate(id: number, command?: string, signal?: AbortSignal) {
+    if (command !== undefined && typeof command !== 'string') throw Error('请填写联调命令')
+    const task = db.prepare(`SELECT projectId,cycle,path FROM tasks JOIN projects ON projects.id=projectId
+      WHERE tasks.id=? AND acceptedAt IS NULL AND canceledAt IS NULL`).get(id)
+    if (!task?.projectId) throw Error('请选择进行中的项目工作')
+    const inputs = new Map<string, Input>()
+    for (const r of activeAdoptions(db, id)) {
+      if (!r.revision || !r.paths.length) continue
+      const { runId } = r
+      const revision = codeDelivery(db, Number(task.projectId), { taskId: r.childTaskId, runId, tree: r.revision })
+      const existing = inputs.get(runId)
+      const paths = [...new Set([...(existing?.paths ?? []), ...r.paths])]
+      const child = db.prepare('SELECT * FROM tasks WHERE id=?').get(r.childTaskId)!
+      const pinned = child.startRoot === revision.root && initialRevision(db, child)
+      const predecessor = pinned && child.startRunId ? String(child.startRunId) : undefined
+      const startCandidateId = pinned && child.startCandidateId ? String(child.startCandidateId) : undefined
+      inputs.set(runId, { runId, revision, paths, predecessor, startCandidateId, taskId: r.childTaskId, reviewIds: [...existing?.reviewIds ?? [], r.id] })
+    }
+    if (!inputs.size) throw Error('尚未采用子交付的变更文件')
+    const { requirements, reviewIds } = basis(id)
+    const candidate: Candidate = { id: crypto.randomUUID(), cycle: Number(task.cycle), createdAt: new Date().toISOString(),
+      requirements, reviewIds, inputs: [] }
+    let ordered = [...inputs.values()]
+    let result: Revision | undefined
+    try {
+      ordered = orderedInputs(inputs, key => candidateRevision(db, id, key, Number(task.projectId)).candidate)
+      result = await compose(dir, candidate.id, ordered)
+      candidate.tree = result.tree
+      candidate.base = result.base
+      candidate.files = result.files
+      if (command?.trim()) {
+        // Throw this workspace away, including generated test files. Never snapshot after verification.
+        const workspace = await openWorkspace(dir, candidate.id, String(task.path), result)
+        try {
+          const { code, text } = await workspace.command(command, signal)
+          candidate.verification = { command, code, output: text }
+        } finally { await workspace.close() }
+      }
+    } catch (error) {
+      candidate.problem = (error as Error).message
+    }
+    candidate.inputs = ordered.map(({ revision, ...input }) => ({ ...input, base: revision.base, tree: revision.tree }))
+    db.prepare('INSERT INTO candidates VALUES (?,?,?,?,?,?)').run(candidate.id, id, task.projectId, task.path,
+      JSON.stringify(candidate), result?.patch ?? null)
+    return { ...candidate, ...result }
+  }
+  app.post('/api/tasks/:id/candidates', async (req, res) => {
+    res.json(await integrate(Number(req.params.id), req.body.command))
+  })
+  app.get('/api/tasks/:id/candidates/:key', (req, res) => {
+    const id = Number(req.params.id)
+    const task = db.prepare('SELECT projectId FROM tasks WHERE id=?').get(id)
+    res.json(candidateRevision(db, id, req.params.key, Number(task?.projectId)).revision)
+  })
+  return { list, integrate }
+}
