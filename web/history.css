@@ -4,7 +4,6 @@
   overflow-wrap: anywhere;
   line-height: 1.65;
 }
-.delivery > h3 { margin: 0 0 10px; }
 .delivery .report { font-size: 15px; line-height: 1.85; }
 .delivery .report > :first-child { margin-top: 0; }
 .delivery .report > :last-child { margin-bottom: 0; }

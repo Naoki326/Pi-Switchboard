@@ -85,7 +85,7 @@ export async function investigate({ db, dir, id, prompt, agent, cwd: project, si
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
     const preferences = sessionPreferences(dir, agent.choice?.options)
     const collaboration = team && coordination(db, id, agent, project, signal, team)
-    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n${collaboration?.instructions ?? ''}`
+    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}`
     const fileTools = workspace ? developmentTools(cwd, workspace) : []
     const { session } = await createAgentSession({
       ...await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, ...collaboration?.tools ?? []]),

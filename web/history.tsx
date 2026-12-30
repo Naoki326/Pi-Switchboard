@@ -1,17 +1,42 @@
-import { useEffect, useState } from 'react'
-import { ChevronRight, FileText, CircleAlert } from 'lucide-react'
-import Markdown from 'react-markdown'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight, FileText, CircleAlert, Network } from 'lucide-react'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Activity, Revision, Run, RunSummary } from '../src/model.ts'
 import { api } from './forms.tsx'
 import { time } from './work.ts'
+import { MindMapView } from './MindMapView.tsx'
+import { embeddedMap, reportMap, type Topic } from './mindmap.ts'
 import './history.css'
 
-export function Formatted({ text }: { text: string }) {
-  return <Markdown remarkPlugins={[remarkGfm]} skipHtml
-      components={{ img: ({ alt }) => <span>{alt}</span>, a: ({ children }) => <span>{children}</span> }}>
+export function Formatted({ text, runId }: { text: string; runId?: string }) {
+  const components = useMemo<Components>(() => ({
+    img: ({ alt }) => <span>{alt}</span>,
+    a: ({ children }) => <span>{children}</span>,
+    pre: ({ node, children }) => {
+      const code = node?.children[0]
+      if (runId && code?.type === 'element' && String(code.properties.className) === 'language-mindmap') {
+        const source = code.children[0]
+        if (source?.type === 'text') return <EmbeddedTree text={source.value} runId={runId}/>
+      }
+      return <pre>{children}</pre>
+    },
+  }), [runId])
+  return <Markdown remarkPlugins={[remarkGfm]} skipHtml components={components}>
       {text}
     </Markdown>
+}
+
+function EmbeddedTree({ text, runId }: { text: string; runId: string }) {
+  const tree = useMemo(() => embeddedMap(text, '思维导图'), [text])
+  const [full, show] = useState(false)
+  if (!tree) return <pre><code>{text}</code></pre>
+  return <div className="mm-embedded">
+    <button onClick={() => show(true)}><Network/>全屏思维导图</button>
+    <MindMapView root={tree} runId={runId}/>
+    {full && <MindMapView root={tree} runId={runId} close={() => show(false)}/>}
+    <details><summary>查看脑图原文</summary><pre><code>{text}</code></pre></details>
+  </div>
 }
 
 export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[]; changes?: Revision }
@@ -139,12 +164,25 @@ function CodeChanges({ changes }: { changes: Revision }) {
 }
 
 export function Report({ run, data, asked }: { run: RunSummary; data: ReportData; asked: boolean }) {
+  const content = useRef<HTMLDivElement>(null)
+  const [map, show] = useState<Topic>()
   const live = run.status === 'running'
   const title = asked ? '提问时的说明' : run.status !== 'succeeded' || run.nextStep ? '阶段说明' : run.assignment ? '调查回报' : run.parentRunId ? '复核意见' : run.revision && run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
   const text = data.output || (run.status !== 'succeeded' && data.events.findLast(e => e.tool === 'note')?.result)
+  const subject = run.executor + ' · ' + title
+  const tree = useMemo(() => !live && text ? embeddedMap(text, subject) : undefined, [live, text, subject])
   return <section className="delivery" key={run.id}>
-    <h3>{title}</h3>
-    <div className="report">{text ? <Formatted text={text}/> : <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>}</div>
+    <div className="mm-entry">
+      <h3>{title}</h3>
+      {!live && text && text.trim() && <button onClick={() => show(tree ?? reportMap(content.current!, text, subject))}>
+        <Network/>{tree ? '全屏思维导图' : '思维导图'}
+      </button>}
+    </div>
+    {map && <MindMapView root={map} runId={run.id} close={() => show(undefined)}/>}
+    {tree && text ? <>
+      <MindMapView root={tree} runId={run.id}/>
+      <details><summary>查看原文</summary><pre>{text}</pre></details>
+    </> : <div className="report" ref={content}>{text ? <Formatted text={text} runId={live ? undefined : run.id}/> : <p className="delivery-empty">{live ? `${run.executor} 正在调查，尚未发回说明。` : '本次没有返回文字说明。'}</p>}</div>}
     {data.changes && <CodeChanges changes={data.changes}/>}
     {run.revision && run.access === 'develop' && !live && !data.events.some(e => e.tool === 'bash') && <p>本次没有命令记录。</p>}
     {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
