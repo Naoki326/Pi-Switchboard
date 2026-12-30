@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import type { Agent, Run } from './model.ts'
 import { post, type Collaboration } from './coordination.ts'
+import { taskTeam } from './team.ts'
 import { mountMail } from './mail.ts'
 import { mountBoard, sharedContext } from './board.ts'
 import { browse, projectRoot } from './project.ts'
@@ -103,14 +104,24 @@ function transaction<T>(write: () => T) {
   }
 }
 
-async function execute({ id, prompt, agent, cwd, team }: ReturnType<typeof schedule>) {
+interface Job {
+  id: string
+  prompt: string
+  agent: Agent
+  cwd: string | null
+  team?: Collaboration
+  review?: string
+}
+
+async function execute({ id, prompt, agent, cwd, team, review }: Job, parent?: AbortSignal) {
   const controller = new AbortController()
   active.set(id, controller)
+  const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
   let status: Run['status']
   let error = null
   try {
     const { investigate } = await import('./pi.ts')
-    status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal: controller.signal })
+    status = await investigate({ db, dir, id, prompt, agent, cwd, team, signal })
   } catch (e) {
     status = 'failed'
     error = e instanceof Error ? e.message : String(e)
@@ -118,12 +129,16 @@ async function execute({ id, prompt, agent, cwd, team }: ReturnType<typeof sched
     active.delete(id)
   }
   transaction(() => {
-    if (!controller.signal.aborted && status === 'succeeded' && team?.questions.size) {
-      post(db, id, 'question', [...team.questions].join('\n'))
+    if (signal.aborted) status = 'stopped'
+    if (status === 'succeeded' && team?.questions.size) post(db, id, 'question', [...team.questions].join('\n'))
+    if (status === 'succeeded' && review) {
+      const output = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
+      post(db, id, 'note', `复核「${review}」\n${output}`)
     }
     db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ? WHERE id = ?')
-      .run(controller.signal.aborted ? 'stopped' : status, new Date().toISOString(), error, id)
+      .run(status, new Date().toISOString(), error, id)
   })
+  return status
 }
 
 const app = express()
@@ -138,6 +153,14 @@ app.use((req, res, next) => {
 })
 app.use(express.json())
 const board = mountBoard(app, db)
+const teams = taskTeam(db)
+if (db.prepare('PRAGMA user_version').get()?.user_version === 5) {
+  db.exec(`BEGIN;
+    ALTER TABLE runs ADD COLUMN transferId INTEGER REFERENCES team_changes;
+    ALTER TABLE runs ADD COLUMN parentRunId TEXT REFERENCES runs;
+    PRAGMA user_version = 6;
+    COMMIT;`)
+}
 const mail = mountMail(app, db, dir)
 const practice = process.env.SWITCHBOARD_PRACTICE === '1' && process.env.SWITCHBOARD_LAB !== '1'
 if (practice) {
@@ -174,17 +197,18 @@ app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
 function listTasks(summary: boolean) {
   const tasks = db.prepare('SELECT * FROM tasks ORDER BY id DESC').all()
   const fields = summary
-    ? 'id, taskId, executor, agentId, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, executor, agentId, transferId, parentRunId, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   const history = db.prepare(`SELECT ${fields} FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
   return tasks.map(task => {
     const runs = history.all(task.id).map(({ file, requestId, consultants, collaborate, ...run }) => ({
-      ...run, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      ...run, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
     }))
-    return { ...task, board: board(Number(task.id)), consultations: envelopes.all(task.id), runs }
+    return { ...task, ...teams.read(Number(task.id)), board: board(Number(task.id)), consultations: envelopes.all(task.id),
+      runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
 }
 app.get('/api/tasks', (_, res) => res.json(listTasks(false)))
@@ -208,6 +232,17 @@ app.post('/api/tasks', (req, res) => {
     VALUES (?, '我', '我', ?, ?, ?, ?, ?, ?)`)
     .run(goal.trim(), new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority)
   res.status(201).json({ id: record.lastInsertRowid })
+})
+app.post('/api/tasks/:id/team', (req, res) => {
+  const id = Number(req.params.id)
+  openTask(id)
+  const updated = transaction(() => teams.update(id, req.body ?? {}))
+  const transfer = updated.teamChanges.findLast(c => c.kind === 'transfer')
+  if (transfer) {
+    const earlier = db.prepare("SELECT id FROM runs WHERE taskId=? AND transferId<>? AND status='running'")
+    for (const run of earlier.all(id, transfer.id)) active.get(String(run.id))?.abort()
+  }
+  res.json(updated)
 })
 app.post('/api/tasks/:id/archive', (req, res) => {
   const archived = req.body?.archived
@@ -234,7 +269,7 @@ app.post('/api/tasks/:id/accept', (req, res) => {
     return res.status(409).send('该任务已验收，不能更换成果')
   }
   const record = db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
-    WHERE id=? AND EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND id=? AND status='succeeded')
+    WHERE id=? AND EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND id=? AND status='succeeded' AND parentRunId IS NULL)
       AND NOT EXISTS (SELECT 1 FROM board WHERE taskId=tasks.id AND kind='question' AND (answer IS NULL OR runId=?))
       AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=tasks.id AND status='running')
     RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId ?? null, req.params.id, runId ?? null, runId ?? null)
@@ -250,6 +285,9 @@ interface Dispatch {
   question: string | null
   source: string | null
   replyTo?: number
+  scope?: string | null
+  transferId?: number | null
+  review?: { parentRunId: string; question: string }
 }
 
 function openTask(taskId: number) {
@@ -260,34 +298,61 @@ function openTask(taskId: number) {
   return task
 }
 
-function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo }: Dispatch) {
+function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo, scope = task.path as string | null,
+  transferId = null, review }: Dispatch): Job {
   const taskId = Number(task.id)
-  if (typeof task.path !== 'string') throw Error('请先指定工作目录')
-  const cwd = projectRoot(task.path)
-  if (cwd !== task.path) throw Error('项目目录指向已变化，请核对路径')
+  const cwd = typeof scope === 'string' ? projectRoot(scope) : null
+  if (cwd !== scope) throw Error('项目目录指向已变化，请核对路径')
   let prompt = ['工作目标：' + task.goal, '背景：' + task.context, '验收要求：' + task.criteria].join('\n')
+  const members = teams.read(taskId)
+  const handovers = members.teamChanges.filter(c => c.kind === 'transfer')
+  const transfer = handovers.at(-1)
+  if (transferId !== null && (transfer?.id !== transferId || members.ownerAgentId !== agent.id || !collaborate)) {
+    throw Error('负责人或授权已变更，请由当前负责人重新安排')
+  }
+  const participants = members.participantIds.map(id => teams.member(id).name)
+  prompt += `\n负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。参与不代表授权。`
+  if (handovers.length) prompt += '\n交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note })))
+  if (transferId && !question) {
+    const latest = db.prepare(`SELECT executor,output FROM runs WHERE taskId=? AND status='succeeded'
+      AND parentRunId IS NULL AND NOT EXISTS (SELECT 1 FROM board WHERE runId=runs.id AND kind='question')
+      ORDER BY rowid DESC LIMIT 1`).get(taskId)
+    if (latest) prompt += `\n上次交付（${latest.executor}）：${latest.output}`
+  }
   if (question) {
-    const prior = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND status='succeeded'
+    const prior = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND status='succeeded' AND parentRunId IS NULL
       AND NOT EXISTS (SELECT 1 FROM board WHERE runId=runs.id AND kind='question')`).get(taskId, source)
     if (!prior) throw Error('请选择本任务的原成果')
     prompt += '\n已有成果：' + prior.output + '\n补充要求：' + question
   }
   const entries = board(taskId)
   prompt += sharedContext(entries)
+  if (review) prompt += '\n公开复核请求：' + review.question + '\n请独立分析，结论和依据将署名发布到本任务黑板。'
   if (replyTo) {
     const entry = entries.find(e => e.id === replyTo)!
     prompt += `\n本轮答复的是黑板 #${entry.id}：${entry.text}\n本次继续依据：${entry.answer}`
   }
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
-      agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo)
-    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo, transferId, parentRunId)
+    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, taskId, requestId, agent.name, new Date().toISOString(), question,
       agent.id, agent.role, agent.provider, agent.model, cwd, source, Number(collaborate),
-      JSON.stringify(consultants), replyTo ?? null)
+      JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? null)
   const team: Collaboration | undefined = collaborate
     ? { taskId, board, consultants, consult: mail.consult, questions: new Set() } : undefined
-  return { id, prompt, agent, cwd, team }
+  if (team && transferId) {
+    team.review = async (member, text, signal) => {
+      const job = schedule({
+        task, scope: cwd, requestId: crypto.randomUUID(), agent: member, consultants: [], collaborate: false,
+        question: null, source: null, review: { parentRunId: id, question: text },
+      })
+      const status = await execute(job, signal)
+      if (status !== 'succeeded') throw Error(`${member.name} 复核未完成：${status}`)
+      return String(db.prepare('SELECT output FROM runs WHERE id=?').get(job.id)!.output)
+    }
+  }
+  return { id, prompt, agent, cwd, team, review: review?.question }
 }
 
 app.post('/api/tasks/:id/runs', (req, res) => {
@@ -300,20 +365,17 @@ app.post('/api/tasks/:id/runs', (req, res) => {
   if (question !== null && (typeof question !== 'string' || !question.trim())) {
     return res.status(400).send('请填写补充要求')
   }
-  const find = db.prepare('SELECT * FROM agents WHERE id=?')
-  const member = (id: number) => find.get(id) as unknown as Agent | undefined
-  const agent = member(agentId ?? null)
-  if (!agent) return res.status(400).send('请选择执行者')
+  const agent = teams.member(agentId ?? null)
   if (typeof collaborate !== 'boolean' || !Array.isArray(consultantIds) ||
       !consultantIds.every(Number.isSafeInteger) || (!collaborate && consultantIds.length)) {
     return res.status(400).send('请核对协作授权')
   }
   const consultants = [...new Set<number>(consultantIds)].map(id => {
-    const to = member(id)
-    if (!to || id === agent.id) throw Error('请选择可咨询的其他成员')
+    const to = teams.member(id)
+    if (id === agent.id) throw Error('请选择可咨询的其他成员')
     return to
   })
-  const job = schedule({ task, agent, consultants, collaborate, question, requestId,
+  const job = schedule({ task, agent, consultants, collaborate, question, requestId, transferId: req.body.transferId,
     source: question ? req.body.sourceRunId ?? null : null })
   void execute(job)
   res.status(201).json({ id: job.id })
@@ -326,7 +388,7 @@ app.post('/api/board/:id/answer', (req, res) => {
   }
   const answer = text.trim()
   const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, r.agentId, r.executor, r.role, r.provider, r.model,
-    r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
+    r.cwd, r.transferId, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.id=?`).get(req.params.id)
   if (!entry) return res.status(404).send('未找到该问题')
@@ -339,9 +401,10 @@ app.post('/api/board/:id/answer', (req, res) => {
     }
     if (!resume) return
     return schedule({
-      task: openTask(Number(entry.taskId)), replyTo: Number(entry.id), requestId: crypto.randomUUID(),
+      task: openTask(Number(entry.taskId)), scope: entry.cwd as string | null, replyTo: Number(entry.id), requestId: crypto.randomUUID(),
       agent: { id: Number(entry.agentId), name: String(entry.executor), role: String(entry.role),
         provider: String(entry.provider), model: String(entry.model) },
+      transferId: entry.transferId as number | null,
       collaborate: true, consultants: JSON.parse(String(entry.consultants)),
       question: entry.question as string | null, source: entry.sourceRunId as string | null,
     })
@@ -374,4 +437,8 @@ const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
     process.send?.(url)
   }
 })
-process.on('disconnect', () => process.exit())
+process.on('disconnect', () => {
+  if (active.size || mail.active() || practice) process.exit()
+  server.close()
+  server.closeAllConnections()
+})

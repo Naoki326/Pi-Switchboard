@@ -37,8 +37,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const calls = turn.flatMap(m => m.tool_calls ?? [])
   const lastTool = calls.find(c => c.id === result?.tool_call_id)?.function.name
   const available = new Set(tools.map(t => t.function.name))
-  const basis = model === 'lead' ? prompt.match(/本次继续依据：(.*)/s)?.[1].trim() : undefined
-  const collaborate = model === 'lead' && basis === undefined && available.has('ask_human')
+  const system = messages.filter(m => m.role === 'system').map(m => text(m.content)).join('\n')
+  const owner = system.includes('你是当前负责人')
+  const basis = model === 'lead' || owner ? prompt.match(/本次继续依据：(.*)/s)?.[1].trim() : undefined
+  const collaborate = (model === 'lead' || owner) && basis === undefined && available.has('ask_human')
   const consultant = collaborate && available.has('consult') && available.has('post_board')
     ? firstConsultant(messages) : undefined
 
@@ -66,6 +68,42 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (system.includes('独立调研。')) {
+    if (prompt.includes('\n公开复核请求：')) {
+      const answer = '断网启动与本地运行是两项检查。除推理服务，还要核对模型下载、状态存储和遥测是否依赖外网。'
+      if (model !== 'review') return stop(answer)
+      const timer = setTimeout(() => stop(answer), 8000)
+      res.once('close', () => clearTimeout(timer))
+      return
+    }
+    if (owner && basis && prompt.includes('协作框架')) return stop(
+      `依据人工答复「${basis}」。\n\n## 本地协作框架调研 · 模拟结论\n\n` +
+      '建议先用 LangGraph 验证可暂停、可恢复的协作流程，再用 AutoGen 对照成员对话。\n\n' +
+      '| 候选 | 适合验证 | 待核对依赖 |\n| --- | --- | --- |\n' +
+      '| LangGraph | 显式步骤与人工决策 | 本地检查点存储、推理端点 |\n' +
+      '| AutoGen | 多成员分工与回信 | 模型客户端、工具和网络访问 |\n\n' +
+      '按复核建议，下一步在断网环境分别冷启动，保存中途决定，再重启验证恢复。**边界**：仅为演练建议，未联网核对版本或实测部署。')
+    if (owner && !basis && !prompt.includes('"answer":"')) {
+      const frameworks = prompt.includes('协作框架')
+      if (!result) return invoke('post_board', { text: frameworks
+        ? '先按本地推理、状态保存和断网启动比较 LangGraph 与 AutoGen，再确定试点范围。'
+        : '先梳理目标和约束，区分已知材料与待验证的假设。' })
+      if (lastTool === 'request_review') return invoke('post_board', { text: '综合复核意见，不能把本地推理等同于全程断网。先明确外部依赖的边界。' })
+      if (consultant && !calls.some(c => c.function.name === 'request_review')) {
+        return invoke('request_review', { agentId: consultant.id, question: '请独立复核本地部署容易遗漏的运行依赖。' })
+      }
+      if (lastTool === 'ask_human') return stop('已整理初步判断，等待你确定调研范围。')
+      return invoke('ask_human', { question: frameworks ? '试点必须完全离线，还是允许首次联网下载模型？' : '哪些条件是必须满足的？' })
+    }
+    if (owner && !basis) return stop('按黑板上已记录的决定继续。建议先做小范围对照验证，再确定方案。演练未联网或读取本地文件。')
+    const goal = prompt.match(/^工作目标：(.*)/m)?.[1]
+    if (basis) return stop(`依据人工答复「${basis}」继续调研。\n\n**${goal}**：建议用同一组材料对照候选方案，记录约束与缺口。仅依据给定材料，未联网验证。`)
+    if (!collaborate) return stop(`模拟调研：${goal}。先对照目标和约束，列出可验证的差异。未读取本地文件或联网。`)
+    if (lastTool === 'ask_human') return stop('等待决定后汇总。')
+    if (consultant && !result) return invoke('consult', { agentId: consultant.id, question: `请指出「${goal}」的验证要点。` })
+    if (lastTool === 'consult') return invoke('post_board', { text: '咨询后建议先明确部署边界，再比较方案。' })
+    return invoke('ask_human', { question: '哪些条件是必须满足的？' })
+  }
   if (!tools.length) return stop(`模拟邮件回复：${prompt}`)
   if (collaborate) {
     if (lastTool === 'ask_human') return stop('已提出验收范围问题，等待人工答复。')

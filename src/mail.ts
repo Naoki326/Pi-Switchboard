@@ -32,7 +32,7 @@ interface Consultation {
   question: string
   runId: string
   taskId: number
-  cwd: string
+  cwd: string | null
   signal: AbortSignal
 }
 
@@ -130,7 +130,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string) {
       db.prepare("UPDATE mail SET status='running' WHERE id=?").run(mail.id)
       const controller = new AbortController()
       const signal = source ? AbortSignal.any([controller.signal, source.signal]) : controller.signal
-      const done = execute(mail, signal, source?.cwd)
+      const done = execute(mail, signal, source?.cwd ?? undefined)
       jobs.set(mail.id, { controller, done })
     }
     return jobs.get(mail.id)?.done

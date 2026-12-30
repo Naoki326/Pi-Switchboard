@@ -36,6 +36,7 @@ function brief(tasks: Task[]) {
   const running: Execution[] = []
   const followUp: Execution[] = []
   const unassigned: Task[] = []
+  const ready: Task[] = []
   const independent: Task[] = []
   let count = 0
 
@@ -49,7 +50,8 @@ function brief(tasks: Task[]) {
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
     let needsAction = pending.length > 0
     if (!run || (run.status === 'succeeded' && !run.agentId)) {
-      if (task.projectId === null) independent.push(task)
+      if (task.ownerAgentId) ready.push(task)
+      else if (task.projectId === null) independent.push(task)
       else unassigned.push(task)
     } else if (run.status === 'succeeded' && !questionFor(task, run)) {
       review.push({ task, run })
@@ -57,10 +59,12 @@ function brief(tasks: Task[]) {
     } else if (run.status !== 'succeeded' && run.status !== 'running') {
       followUp.push({ task, run })
       needsAction = true
+    } else if (run.status === 'succeeded' && !pending.length) {
+      ready.push(task)
     }
     if (needsAction) count++
   }
-  return { questions, review, running, followUp, unassigned, independent, count }
+  return { questions, review, running, followUp, unassigned, independent, ready, count }
 }
 
 export function attentionCount(tasks: Task[]): number {
@@ -78,7 +82,7 @@ function ProjectName({ desk, task }: { desk: Desk; task: Task }) {
   return (
     <small className="today-project" title={project?.path}>
       {project ? <Folder /> : <NotebookPen />}
-      {project?.name ?? '独立工作'}
+      {project?.name ?? '独立工作'}{task.ownerAgentId && ` · ${task.owner} 负责`}
     </small>
   )
 }
@@ -139,10 +143,10 @@ function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'
 }
 
 export function Today({ desk, refresh, letters, openChat, create }: Props) {
-  const { questions, review, running, followUp, unassigned, independent, count } = brief(desk.tasks)
+  const { questions, review, running, followUp, unassigned, independent, ready, count } = brief(desk.tasks)
   questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
   review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
-  const empty = !count && !running.length && !unassigned.length && !independent.length
+  const empty = !count && !running.length && !unassigned.length && !independent.length && !ready.length
   const pending = questions.filter(({ entry }) => !entry.answer).length
   const shortcuts = [
     ['decisions', '待答复', pending],
@@ -150,6 +154,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
     ['reviews', '待复核', review.length],
     ['follow', '需跟进', followUp.length],
     ['running', '进行中', running.length],
+    ['ready', '待推进', ready.length],
     ['assign', '待委派', unassigned.length],
     ['independent', '独立工作', independent.length],
   ] as const
@@ -172,6 +177,8 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
             </>
           ) : running.length ? (
             '调查进行中，暂时不用你处理'
+          ) : ready.length ? (
+            `有 ${ready.length} 件工作待推进`
           ) : unassigned.length ? (
             <>
               <b>{unassigned.length}</b> 件工作待委派
@@ -314,6 +321,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
 
       {(
         [
+          ['ready', '待推进', Hourglass, ready],
           ['assign', '待委派', UserRoundPlus, unassigned],
           ['independent', '独立工作', NotebookPen, independent],
         ] as const
@@ -331,7 +339,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
                   <strong>{task.goal}</strong>
                   {task.projectId !== null && <ProjectName desk={desk} task={task} />}
                   <span className="today-preview">
-                    {post
+                    {id === 'ready' ? `${task.owner} 负责 · 打开工作安排下一步` : post
                       ? `${post.author}：${post.text}`
                       : task.context || (task.projectId === null ? '打开黑板，记录进展和决定' : '打开工作，讨论或安排调查')}
                   </span>

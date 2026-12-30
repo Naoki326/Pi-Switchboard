@@ -287,7 +287,7 @@ function App() {
         <EditorDialog
           editor={editor}
           desk={desk}
-          project={project ?? (practice && projectId === undefined ? desk.projects[0] : undefined)}
+          project={project}
           refresh={refresh}
           close={() => edit(undefined)}
           saved={(route) => {
@@ -317,15 +317,18 @@ function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (cha
         .toSorted((a, b) => Number(b.id === id) - Number(a.id === id))
         .map((a) => {
           const jobs = desk.tasks
-            .flatMap((task) => task.runs.filter((r) => r.agentId === a.id).map((run) => ({ task, run })))
+            .flatMap((task) => [...task.runs, ...task.reviews].filter((r) => r.agentId === a.id).map((run) => ({ task, run })))
             .sort((a, b) => b.run.startedAt.localeCompare(a.run.startedAt))
-          const planned = desk.tasks.filter((t) => t.agentId === a.id && !t.archivedAt && !t.runs.length)
+          const ongoing = desk.tasks.filter(t => !t.archivedAt && !t.acceptedAt)
+          const involved = ongoing.filter(t => t.ownerAgentId === a.id || t.participantIds.includes(a.id))
+          const planned = ongoing.filter(t => t.agentId === a.id && !t.runs.length && !involved.includes(t))
           const live = jobs.filter((j) => j.run.status === 'running')
           const past = jobs.filter((j) => j.run.status !== 'running')
           const row = ({ task, run }: (typeof jobs)[number]) => (
-            <a className="line" key={run.id} href={taskLink(task, run.id)}>
+            <a className="line" key={run.id} href={taskLink(task, run.parentRunId ?? run.id)}>
               {task.goal}
               <small>
+                {run.parentRunId && '复核 · '}
                 {task.board.some((e) => e.kind === 'question' && e.runId === run.id) ? '提出问题' : statuses[run.status]} ·{' '}
                 {time(run.startedAt)}
               </small>
@@ -347,6 +350,10 @@ function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (cha
               <small>
                 {a.provider} / {a.model}
               </small>
+              {involved.map(t => <a className="line" key={t.id} href={taskLink(t)}>
+                {t.goal}
+                <small>{[t.ownerAgentId === a.id && '负责推进', t.participantIds.includes(a.id) && '持续参与'].filter(Boolean).join(' · ')}</small>
+              </a>)}
               {live.map(row)}
               {planned.map((t) => (
                 <a className="line" key={t.id} href={taskLink(t)}>
@@ -370,11 +377,21 @@ function Team({ desk, edit, id, openChat }: Props & { id: number; openChat: (cha
 function Practice({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
-  async function start() {
+  async function start(independent: boolean) {
     setBusy(true)
     fail('')
     const agentId = desk.agents.find((a) => a.model === 'lead')!.id
     try {
+      if (independent) {
+        const { id } = await api('/tasks', {
+          goal: '调研适合本地部署的多 Agent 协作框架',
+          context: '团队想在内网试点。请比较 LangGraph 和 AutoGen，区分本地运行与完全离线。',
+          criteria: '列出候选方案、运行依赖和试点建议，标明仍需验证的内容。',
+        })
+        await refresh()
+        location.hash = 'desk/' + id
+        return
+      }
       const { id } = await api('/tasks', {
         agentId,
         projectId: desk.projects[0].id,
@@ -399,8 +416,9 @@ function Practice({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> 
   }
   return (
     <div className="practice line">
-      <span className="flex">隔离演练 · 北辰咨询林深核对订单源码。模拟模型按脚本响应，不计费。</span>
-      <button disabled={busy} onClick={start}>
+      <span className="flex">隔离演练 · 模拟模型按脚本响应，不计费。试试转交给北辰，启动推进时授权林深复核。</span>
+      <button disabled={busy} onClick={() => start(true)}>新建独立调研</button>
+      <button disabled={busy} onClick={() => start(false)}>
         发起模拟协作
       </button>
       {error && <div role="alert">{error}</div>}

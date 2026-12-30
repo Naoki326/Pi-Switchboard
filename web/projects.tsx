@@ -198,7 +198,7 @@ export function ProjectShelf({
       <header className="project-heading">
         <FolderArt id={id} />
         <h1 title={project?.path}>{projectName(project)}</h1>
-        <p>{project?.path ?? '无需项目，在黑板上记录进展和决定。'}</p>
+        <p>{project?.path ?? '无需项目也能调研、协作和交付，不读取本地文件。'}</p>
         <a href={mode === 'work' ? '#desk' : '#' + mode} className="project-switch">
           {project ? <ArrowLeftRight /> : <ArrowLeft />}
           {project ? '切换项目' : '返回工作'}
@@ -252,6 +252,8 @@ function Library({
     return [
       r.title,
       r.description,
+      r.task.owner,
+      ...r.task.teamChanges.map(c => c.name),
       r.task.context,
       r.task.criteria,
       '#' + r.task.id,
@@ -314,7 +316,7 @@ function Library({
                     <span className="flex">
                       <strong>{task.goal}</strong>
                       <span className="cut" title={description}>
-                        {description}
+                        {task.ownerAgentId && phase !== '待推进' && `${task.owner} 负责 · `}{description}
                       </span>
                     </span>
                     <small>

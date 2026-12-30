@@ -136,6 +136,22 @@
   color: inherit;
   text-decoration: underline;
 }
+.link-project {
+  margin-top: 16px;
+  justify-content: space-between;
+}
+.link-project > .line {
+  min-width: 0;
+  max-width: 100%;
+}
+.link-project select {
+  width: 12em;
+}
+.link-project :is(button, select) {
+  font-size: 13px;
+  padding: 6px 9px;
+  color: var(--muted);
+}
 .setup {
   padding-top: 22px;
   border-top: 1px solid var(--line);
@@ -194,6 +210,19 @@
   padding: 3px 0;
   color: var(--blue);
 }
+.review-note {
+  background: var(--surface);
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-block: 12px;
+}
+.review-note summary {
+  color: var(--blue);
+  font-size: 14px;
+}
+.review-note summary svg { vertical-align: middle; margin: 0 4px; }
+.review-note > .delivery { margin-top: 12px; }
 .question > .delivery {
   margin-top: 18px;
 }
@@ -462,7 +491,7 @@
     gap: 5px 9px;
   }
   .brief .owner span {
-    display: none;
+    font-size: 11px;
   }
   .criteria {
     margin-top: 8px;

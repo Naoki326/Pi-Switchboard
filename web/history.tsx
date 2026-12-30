@@ -44,7 +44,7 @@ export function useReport(run?: RunSummary) {
 }
 
 const collaboration = new Map([
-  ['consult', '定向咨询'], ['post_board', '发布发现'], ['read_board', '查看黑板'], ['ask_human', '请求决定'],
+  ['request_review', '邀请复核'], ['consult', '定向咨询'], ['post_board', '发布发现'], ['read_board', '查看黑板'], ['ask_human', '请求决定'],
 ])
 const tools = new Map([
   ...collaboration, ['ls', '列出目录'], ['read', '读取文件'], ['grep', '搜索文本'], ['note', '阶段说明'],
@@ -122,7 +122,7 @@ function Evidence({ data, live }: { data: ReportData; live: boolean }) {
 
 export function Report({ run, data, asked }: { run: RunSummary; data: ReportData; asked: boolean }) {
   const live = run.status === 'running'
-  const title = asked ? '提问时的说明' : run.status === 'succeeded' ? '调查成果' : '阶段说明'
+  const title = asked ? '提问时的说明' : run.status !== 'succeeded' ? '阶段说明' : run.parentRunId ? '复核意见' : '调查成果'
   const text = data.output || (run.status !== 'succeeded' && data.events.findLast(e => e.tool === 'note')?.result)
   return <section className="delivery" key={run.id}>
     <h3>{title}</h3>
@@ -134,7 +134,7 @@ export function Report({ run, data, asked }: { run: RunSummary; data: ReportData
         <dt>执行者</dt><dd>{run.executor}</dd>
         <dt>执行职责</dt><dd>{run.role || '旧版模拟调查'}</dd>
         {run.model && <><dt>模型</dt><dd>{run.provider} / {run.model}</dd></>}
-        <dt>目录</dt><dd>{run.cwd || '旧版样本'}</dd>
+        <dt>目录</dt><dd>{run.cwd || (run.agentId ? '独立工作 · 无文件访问' : '旧版样本')}</dd>
         <dt>开始</dt><dd>{time(run.startedAt)}</dd>
         {run.endedAt && <><dt>结束</dt><dd>{time(run.endedAt)}</dd></>}
         <dt>Run</dt><dd>{run.id}</dd>

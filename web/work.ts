@@ -7,8 +7,13 @@ export const questionFor = (task: Task, run: RunSummary) =>
   task.board.find((e) => e.kind === 'question' && e.runId === run.id)
 export const deliveries = (task: Task) =>
   task.runs.filter((r) => r.status === 'succeeded' && r.agentId && !questionFor(task, r))
+export const transferFor = (task: Task) => task.teamChanges.findLast(c => c.kind === 'transfer')
+export function mayResume(task: Task, run: RunSummary) {
+  return !run.transferId || run.transferId === transferFor(task)?.id
+}
 export const waiting = (task: Task) =>
-  task.acceptedAt ? [] : task.board.filter((e) => e.kind === 'question' && !e.continuationId)
+  task.acceptedAt ? [] : task.board.filter(e => e.kind === 'question' && !e.continuationId &&
+    (!e.answer || mayResume(task, task.runs.find(r => r.id === e.runId)!)))
 export const statuses = {
   running: '调查中',
   succeeded: '已交付',
@@ -24,7 +29,7 @@ export const mailStatus = {
   stopped: '回复已停止',
   interrupted: '回复中断',
 }
-export const phases = ['待答复', '待复核', '可继续', '需跟进', '进行中', '待委派', '已记录', '已验收'] as const
+export const phases = ['待答复', '待复核', '可继续', '需跟进', '进行中', '待推进', '待委派', '已记录', '已验收'] as const
 export function summarize(task: Task) {
   const [last] = task.runs
   const questions = waiting(task)
@@ -37,6 +42,8 @@ export function summarize(task: Task) {
     return state('已验收', accepted ? `${accepted.executor} 的${attempt(task, accepted.id)}成果` : '工作已验收')
   if (open) return state('待答复', `${open.author} 问：${open.text}`)
   if (last?.status === 'running') {
+    const reviewer = task.reviews.find(r => r.parentRunId === last.id && r.status === 'running')
+    if (reviewer) return state('进行中', `${last.executor} 请 ${reviewer.executor} 独立复核中`)
     const letter = task.consultations.find((m) => m.runId === last.id && m.status === 'running')
     return state(
       '进行中',
@@ -48,6 +55,7 @@ export function summarize(task: Task) {
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
   if (last && last.status !== 'succeeded')
     return state('需跟进', `${last.executor} · ${last.error || statuses[last.status]}`)
+  if (task.ownerAgentId) return state('待推进', `${task.owner} 负责，尚未启动本轮推进`)
   if (task.projectId === null) return state('已记录', task.board.at(-1)?.text || task.context || '在黑板上记录进展和决定')
   return state('待委派', task.board.at(-1)?.text || task.context || '尚未开始调查')
 }
@@ -75,6 +83,28 @@ export type Change = {
 
 export function changes(task: Task) {
   const items: Change[] = [{ key: 'new', at: task.createdAt, who: task.creator, action: '提出了这件工作', kind: '进展' }]
+  let previous = task.creator
+  for (const event of task.teamChanges) {
+    items.push({
+      key: 'team' + event.id, at: event.createdAt, who: event.name, kind: '进展',
+      action: event.kind === 'transfer'
+        ? event.agentId ? `接手负责 · 原负责人 ${previous}` : `从 ${previous} 接回工作`
+        : event.kind === 'join' ? '加入持续协作' : '结束持续参与',
+      text: event.note,
+    })
+    if (event.kind === 'transfer') previous = event.name
+  }
+  for (const review of task.reviews) {
+    const owner = task.runs.find(r => r.id === review.parentRunId)!
+    items.push({
+      key: 'review' + review.id, kind: '进展', at: review.startedAt, who: owner.executor,
+      action: `邀请 ${review.executor} 复核`, runId: owner.id,
+    })
+    if (review.endedAt && review.status !== 'succeeded') items.push({
+      key: 'end' + review.id, kind: '进展', at: review.endedAt, who: review.executor,
+      action: '复核' + statuses[review.status], text: review.error ?? undefined, runId: owner.id,
+    })
+  }
   for (const run of task.runs.toReversed()) {
     const { executor: who, id: runId } = run
     items.push({
@@ -87,7 +117,7 @@ export function changes(task: Task) {
         ? '按答复继续调查'
         : run.sourceRunId
           ? `接着${attempt(task, run.sourceRunId)}成果补充`
-          : '开始调查',
+          : run.transferId ? '以负责人身份开始推进' : '开始调查',
       text: run.question ?? undefined,
     })
     if (!run.endedAt || questionFor(task, run)) continue
@@ -103,13 +133,14 @@ export function changes(task: Task) {
     })
   }
   for (const entry of task.board) {
-    const runId = entry.runId ?? undefined
+    const review = task.reviews.find(r => r.id === entry.runId)
+    const runId = review?.parentRunId ?? entry.runId ?? undefined
     items.push({
       key: 'post' + entry.id,
       kind: entry.kind === 'decision' ? '决定' : '讨论',
       at: entry.createdAt,
       who: entry.author,
-      action: { note: '留言', question: '提出问题', decision: '作出决定' }[entry.kind],
+      action: { note: review ? '提交复核意见' : '留言', question: '提出问题', decision: '作出决定' }[entry.kind],
       text: entry.text,
       runId,
     })

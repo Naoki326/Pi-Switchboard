@@ -37,7 +37,19 @@ export interface BoardEntry {
   continuationId: string | null
 }
 
+export interface TeamChange {
+  id: number
+  kind: 'transfer' | 'join' | 'leave'
+  agentId: number | null
+  name: string
+  note: string
+  createdAt: string
+}
+
 export interface Task {
+  ownerAgentId: number | null
+  participantIds: number[]
+  teamChanges: TeamChange[]
   board: BoardEntry[]
   consultations: {
     id: number
@@ -62,6 +74,7 @@ export interface Task {
   acceptedRunId: string | null
   archivedAt: string | null
   runs: RunSummary[]
+  reviews: RunSummary[]
 }
 
 export interface Activity {
@@ -81,6 +94,8 @@ export interface Run extends RunSummary {
 }
 
 export interface RunSummary {
+  transferId: number | null
+  parentRunId: string | null
   replyTo: number | null
   consultants: Agent[]
   collaborate: boolean

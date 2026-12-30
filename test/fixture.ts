@@ -49,8 +49,7 @@ export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-
     throw error
   })
   return { ...app, project: lab.project, second: lab.second, async close() {
-    await app.close()
-    await lab.close()
+    try { await app.close() } finally { await lab.close() }
   }}
 }
 
@@ -73,6 +72,7 @@ export async function serve(dir: string, agentDir: string, lab = false, practice
   }
   return { dir, url, request, async close() {
     if (proc.connected) proc.disconnect()
-    await exit
+    const [code, signal] = await exit
+    if (code !== 0) throw Error('服务异常退出 ' + (signal ?? code))
   }}
 }

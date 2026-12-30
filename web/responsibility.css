@@ -1,0 +1,44 @@
+.responsibility {
+  margin: 18px 0 6px;
+  background: linear-gradient(115deg, var(--tint), color-mix(in srgb, var(--tint) 45%, var(--surface)));
+  border-radius: 15px;
+  padding: 16px 18px;
+  color: var(--ink);
+}
+.responsibility i {
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  color: var(--blue);
+  border-radius: 38%;
+  width: 38px;
+  height: 38px;
+}
+.responsibility .flex > small, .participant-picker small { display: block; }
+.team-actions { gap: 6px; }
+.team-actions button, .kickoff button { font-size: 13px; padding: 7px 10px; }
+.team-actions button { border-color: transparent; color: var(--blue); }
+.roster, .handover-note, .kickoff { margin-top: 12px; font-size: 13px; }
+.roster span { display: inline-flex; align-items: center; gap: 6px; }
+.handover-note { color: var(--body); white-space: pre-wrap; }
+.kickoff { border-top: 1px solid color-mix(in srgb, var(--blue) 14%, transparent); padding-top: 12px; }
+.kickoff small { flex-basis: 175px; }
+.participant-picker { font-size: 14px; }
+.participant-picker label {
+  display: flex;
+  align-items: center;
+  padding: 10px;
+  gap: 10px;
+  border-radius: 10px;
+  background: var(--soft);
+  cursor: pointer;
+  margin-top: 7px;
+}
+.participant-picker label:has(:checked) { background: var(--tint); color: var(--blue); }
+.participant-picker input { width: 16px; height: 16px; flex: none; }
+@media (max-width: 600px) {
+  .responsibility { padding: 12px; }
+  .team-actions { width: 100%; }
+  .team-actions button { flex: 1 0 auto; }
+  .kickoff button { flex: auto; }
+}
