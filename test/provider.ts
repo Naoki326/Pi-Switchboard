@@ -490,6 +490,11 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('已核实')
   }
 
+  if (history.includes('工作目标：核对原生网页截图')) {
+    if (!result) return invoke('bash', { command: 'node test/macos-preview.mjs', timeout: 12 })
+    return stop('![网页验证](evidence/preview.png)')
+  }
+
   if (history.includes('工作目标：核对副本读写')) {
     const path = 'message.txt'
     if (!result) return invoke('read', { path })

@@ -152,6 +152,20 @@ export async function macosSandbox(work: string, tools: string) {
   if (probe.code !== 0 || !/^ready([a-f0-9]{64})?$/.test(probe.text)) initFailure(probe.text || `沙盒退出 ${probe.code}`)
   if (probe.text !== 'ready') config = await offlineNode(cwd, bin, probe.text.slice(5)).catch(initFailure)
 
+  const browsers = process.env.SWITCHBOARD_MAC_BROWSERS
+  if (nodeRuntime && browsers) {
+    const root = await realpath(browsers).catch(initFailure)
+    const bundle = join(root, 'chromium_headless_shell-1260/chrome-headless-shell-mac-arm64')
+    const chrome = join(bundle, 'chrome-headless-shell')
+    if (await realpath(chrome).catch(initFailure) !== chrome) initFailure('浏览器包不能是链接')
+    config.env.CHROME = chrome
+    config.params.push('-D', `BROWSER=${bundle}`)
+    config.profile += `
+      (allow process-exec file-read* file-map-executable (subpath (param "BROWSER")))
+      (allow sysctl-read (sysctl-name "kern.osproductversion") (sysctl-name "hw.ncpu")
+        (sysctl-name "hw.memsize") (sysctl-name "hw.logicalcpu") (sysctl-name "hw.physicalcpu"))`
+  }
+
   async function file(script: string, path: string, input?: string | Buffer, pattern?: string) {
     const stdout: Buffer[] = []
     const args = pattern === undefined ? [path] : [path, pattern]

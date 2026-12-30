@@ -60,7 +60,7 @@ export async function launch(dir = mkdtempSync(join(tmpdir(), 'switchboard-test-
 export async function serve(dir: string, agentDir: string, lab = false, practice = false, proxy?: string, preload?: URL, cwd?: string) {
   const proc = fork(new URL('../src/server.ts', import.meta.url), {
     cwd,
-    env: { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, SWITCHBOARD_PRACTICE: practice ? '1' : '', SWITCHBOARD_LAB: lab ? '1' : '', PI_CODING_AGENT_DIR: agentDir, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: dir, TMP: dir,
+    env: { SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS, HTTP_PROXY: proxy, HTTPS_PROXY: proxy, SWITCHBOARD_PRACTICE: practice ? '1' : '', SWITCHBOARD_LAB: lab ? '1' : '', PI_CODING_AGENT_DIR: agentDir, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TEMP: dir, TMP: dir,
       HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, PORT: '0', SWITCHBOARD_DIR: dir }, execArgv: preload ? ['--import', preload.href] : [],
   })
   const exit = once(proc, 'exit')
