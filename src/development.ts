@@ -2,7 +2,7 @@ import { openApfsStorage } from './apfs-storage.ts'
 import { macosSandbox } from './macos-sandbox.ts'
 import { lifetime } from './macos-lifetime.ts'
 import { managedWorkspace, serveWorkspaces } from './macos-keeper.ts'
-import { sourceFiles } from './source-files.ts'
+import { hostExcludes, sourceFiles } from './source-files.ts'
 import { checkoutRevision, commitDelivery, historyPath, snapshotRevision } from './versions.ts'
 import { linuxRuntime } from './linux-runtime.ts'
 import { openWorkspaceDirectory } from './workspace-cleanup.ts'
@@ -49,20 +49,22 @@ export type MergeDraft = { original: Map<string, DraftFile>; changes: { name: st
 export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft): Promise<Workspace> {
   if (process.platform !== 'darwin') return openLocal(dir, id, project, prior, draft)
   if (draft) throw Error('macOS 工作区暂不支持合并冲突草稿，未导入当前项目')
-  return managedWorkspace(dir, id, project, prior)
+  return managedWorkspace(dir, id, project, prior, prior ? undefined : await hostExcludes())
 }
 
 // Only the trusted keeper runs this module as an IPC entry point.
-if (import.meta.main && process.platform === 'darwin' && process.send) serveWorkspaces(openLocal)
+if (import.meta.main && process.platform === 'darwin' && process.send) {
+  serveWorkspaces((dir, id, project, prior, excludes) => openLocal(dir, id, project, prior, undefined, excludes))
+}
 
-async function openLocal(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft) {
+async function openLocal(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft, excludes?: string) {
   function local(path: string) {
     const name = relative(project, resolve(project, path))
     if (name === '..' || name.startsWith('..' + sep) || name.includes(':')) throw Error('路径超出开发工作区')
     return process.platform === 'darwin' ? './' + name : '/work/' + name.replaceAll('\\', '/')
   }
   if (process.platform === 'darwin') {
-    const { work, git, base, snapshot, close, rollback } = await openApfsStorage(dir, id, project, prior)
+    const { work, git, base, snapshot, close, rollback } = await openApfsStorage(dir, id, project, prior, excludes)
     try {
       const sandbox = await macosSandbox(work, process.execPath)
       const lease = lifetime(close)

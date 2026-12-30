@@ -1,8 +1,7 @@
 import { fork } from 'node:child_process'
 import type { Workspace } from './development.ts'
-import type { Revision } from './model.ts'
+import type { MacOpen as Open } from './apfs-storage.ts'
 
-type Open = [dir: string, id: string, project: string, prior?: Revision]
 type Method = Exclude<keyof Workspace, 'base' | 'command'>
 type Operation = { [K in Method]: { op: K; args: Parameters<Workspace[K]> } }[Method]
   | { op: 'open'; args: Open }

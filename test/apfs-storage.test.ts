@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { openApfsStorage, prepareApfsStorage } from '../src/apfs-storage.ts'
-
+import { openWorkspace } from '../src/development.ts'
 import { forkHistory } from '../src/versions.ts'
 
 const mac = { skip: process.platform !== 'darwin', timeout: 20000 }
@@ -38,6 +38,28 @@ test('APFS 首次副本取实际文件和未忽略的新文件，排除私有文
   assert.equal(await readFile(join(copy.work, 'new'), 'utf8'), 'new')
   assert.equal(git('show', ':file'), 'staged')
   assert.deepEqual((await copy.snapshot()).files, [])
+})
+
+test('首次工作区遵循全局与默认 XDG 忽略文件，不导入宿主环境或遗漏跟踪文件', mac, async t => {
+  const { dir, project, git } = await fixture(t)
+  const previous = process.env
+  process.env = { ...previous, HOME: dir, XDG_CONFIG_HOME: join(dir, 'xdg') }
+  delete process.env.GIT_CONFIG_GLOBAL
+  t.after(() => { process.env = previous })
+  await mkdir(join(dir, 'xdg/git'), { recursive: true })
+  await writeFile(join(dir, 'xdg/git/ignore'), 'new\nfile\n')
+  await writeFile(join(dir, 'my excludes'), 'private-note\nfile\n')
+  await writeFile(join(project, 'private-note'), 'secret')
+  for (const custom of [false, true]) {
+    if (custom) await writeFile(join(dir, '.gitconfig'), '[core]\nexcludesFile = ~/my excludes\n')
+    const box = await openWorkspace(dir, crypto.randomUUID(), project)
+    t.after(() => box.close())
+    assert.deepEqual((await box.list('.')).trim().split('\n').sort(), ['.gitignore', 'file', custom ? 'new' : 'private-note'])
+    assert.equal(await box.read('file'), 'dirty')
+    assert.equal(git('show', ':file'), 'staged')
+    assert.deepEqual(await box.command('test "$HOME" = "$PWD" && test -z "$XDG_CONFIG_HOME$GIT_CONFIG_GLOBAL"'), { code: 0, text: '' })
+    await box.close()
+  }
 })
 
 test('同一快照并发三份：独立增改删、改名和二进制差异，关闭后仍可按版本接续', mac, async t => {

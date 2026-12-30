@@ -29,7 +29,7 @@ function privateGit(store: string, temp: string) {
 
 const discard = (path: string) => rm(path, { recursive: true, force: true })
 
-async function materialize(dir: string, store: string, project: string, prior?: Revision) {
+async function materialize(dir: string, store: string, project: string, prior?: Revision, excludes?: string) {
   const seed = await mkdtemp(join(dir, 'apfs-'))
   const source = join(seed, 'work')
   try {
@@ -48,7 +48,7 @@ async function materialize(dir: string, store: string, project: string, prior?: 
       await checkoutRevision(git, prior)
       return { seed, source, base: prior.base, tree: prior.tree }
     }
-    for await (const { name, data, mode } of sourceFiles(await realpath(project), dir)) {
+    for await (const { name, data, mode } of sourceFiles(await realpath(project), dir, excludes)) {
       const path = join(source, name)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, data, { mode, flag: 'wx' })
@@ -69,7 +69,8 @@ function storageFailure(error: unknown): never {
 
 // Reserve before awaiting checkout: concurrent opens share the in-flight tree.
 const active = new Map<string, { ready: ReturnType<typeof materialize>; users: number }>()
-async function acquire(dir: string, id: string, project: string, prior?: Revision) {
+export type MacOpen = [dir: string, id: string, project: string, prior?: Revision, excludes?: string]
+async function acquire(...[dir, id, project, prior, excludes]: MacOpen) {
   if (process.platform !== 'darwin') throw Error('需要 macOS 的 APFS 卷')
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)) throw Error('执行标识无效')
   if (prior && !/^[\da-f]{40}$/.test(prior.tree)) throw Error('接续版本标识无效')
@@ -85,7 +86,7 @@ async function acquire(dir: string, id: string, project: string, prior?: Revisio
   let key = prior ? store + ':' + prior.tree : store
   let entry = active.get(key)
   if (!entry) {
-    entry = { ready: materialize(dir, store, project, prior), users: 0 }
+    entry = { ready: materialize(dir, store, project, prior, excludes), users: 0 }
     active.set(key, entry)
   }
   entry.users++
@@ -119,8 +120,9 @@ export async function prepareApfsStorage(dir: string, id: string, project: strin
 }
 
 // Storage only. The caller must provide isolation before exposing work to tools.
-export async function openApfsStorage(dir: string, id: string, project: string, prior?: Revision) {
-  const lease = await acquire(dir, id, project, prior).catch(storageFailure)
+export async function openApfsStorage(...args: MacOpen) {
+  const [, id, , prior] = args
+  const lease = await acquire(...args).catch(storageFailure)
   const { store, root, base, tree, source, release } = lease
   let temp: string | undefined
   let closing: Promise<void> | undefined
