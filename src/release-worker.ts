@@ -3,13 +3,13 @@ import { once } from 'node:events'
 import { cp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { request } from 'node:https'
 import { join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { backup as copyDatabase, DatabaseSync } from 'node:sqlite'
 import { MergeConflict, prepareMerge } from './release-merge.ts'
 import { openWorkspace } from './development.ts'
 import { prepareIntegration } from './release-git.ts'
 import { checkStage } from './release-check.ts'
-import { saveSoftware } from './service-version.ts'
-import type { Outcome, ReleaseJob } from './releases.ts'
+import { restoreSoftware, runtime, saveSoftware, verifySoftware } from './service-version.ts'
+import { releaseStore, type Outcome, type ReleaseJob } from './releases.ts'
 
 // This process is started by the current server, never by the workspace. Keep
 // the old updater loaded until a new single writer has passed probation.
@@ -48,7 +48,13 @@ function checkGateway() {
   })
 }
 
-async function verify(url: string, snapshot: string, gateway: boolean) {
+function checkTasks(desk: {tasks:{id:number}[]}, snapshot: DatabaseSync) {
+  const expected = snapshot.prepare('SELECT id FROM tasks ORDER BY id').all().map(row => row.id)
+  const returned = desk.tasks.map(task => task.id).sort((a,b) => a-b)
+  if (JSON.stringify(expected) !== JSON.stringify(returned)) throw Error('工作台未能完整读出现有工作')
+}
+
+async function verify(url: string, snapshot: string, gateway: boolean, root: string) {
   async function get(path: string, status = 200) {
     const res = await fetch(url + path, { signal: AbortSignal.timeout(10000), redirect: 'manual' })
     if (res.status !== status) throw Error(`${path} 状态异常：${res.status}`)
@@ -59,6 +65,7 @@ async function verify(url: string, snapshot: string, gateway: boolean) {
   const before = new DatabaseSync(join(snapshot, 'board.sqlite'), { readOnly: true })
   const after = new DatabaseSync(board, { readOnly: true })
   try {
+    checkTasks(desk,before)
     for (const name of ['tasks','runs','agents','mail','revisions']) {
       const key = name === 'revisions' ? 'runId' : 'id'
       const ids = (db: DatabaseSync) => JSON.stringify(db.prepare(`SELECT ${key} FROM ${name} ORDER BY ${key}`).all())
@@ -73,7 +80,7 @@ async function verify(url: string, snapshot: string, gateway: boolean) {
   }
   const html = await (await get('/')).text()
   for (const name of ['app.js','app.css']) {
-    if (!html.includes('./' + name) || !(await readFile(join(dist,name))).equals(Buffer.from(await (await get('/' + name)).arrayBuffer()))) {
+    if (!html.includes('./' + name) || !(await readFile(join(root,'dist',name))).equals(Buffer.from(await (await get('/' + name)).arrayBuffer()))) {
       throw Error('入口资源不匹配：' + name)
     }
   }
@@ -81,18 +88,36 @@ async function verify(url: string, snapshot: string, gateway: boolean) {
   if (gateway) await checkGateway()
 }
 
-async function start(job: ReleaseJob, outcome: Outcome, snapshot?: string, integrate?: () => Promise<void>) {
-  const server = fork('src/server.ts', [], { detached: true, execArgv: [], stdio: ['ignore','inherit','inherit','ipc'],
-    env: { ...process.env, PORT: String(job.port), SWITCHBOARD_DIR: dir, SWITCHBOARD_RELEASE: job.id } })
+class Unverified extends Error {}
+
+async function start(job: ReleaseJob, outcome: Outcome | undefined, root: string, snapshot?: string, integrate?: () => Promise<void>) {
+  // An absent outcome is a compatibility probe on a private database copy.
+  const server = fork(join(root,'src/server.ts'), [], { detached: true, execArgv: [], stdio: ['ignore','inherit','inherit','ipc'],
+    env: { ...process.env, PORT: outcome ? String(job.port) : '0', SWITCHBOARD_DIR: outcome ? dir : snapshot,
+      SWITCHBOARD_RELEASE: job.id, SWITCHBOARD_ROLLBACK: job.rollback ? '1' : undefined } })
   const exit = once(server, 'exit')
   const message = async () => {
     const [value] = await Promise.race([once(server,'message',{signal:AbortSignal.timeout(30000)}), exit.then(() => { throw Error('服务启动失败') })])
     return value
   }
   try {
-    const url = await message()
+    const ready = await message()
+    const url = job.rollback ? ready.rollbackUrl : ready
+    if (!outcome) {
+      if (typeof url !== 'string' || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw Error('历史软件不支持保留工作数据的切换协议')
+      const desk = await fetch(url + '/api/desk',{ signal:AbortSignal.timeout(10000) })
+      if (!desk.ok) throw Error('无法读取现有工作')
+      const before = new DatabaseSync(join(snapshot!,'board.sqlite'),{readOnly:true})
+      try { checkTasks(await desk.json(),before) } finally { before.close() }
+      server.disconnect()
+      await exit
+      return
+    }
     if (url !== 'http://127.0.0.1:' + job.port) throw Error('启动端口不匹配')
-    if (snapshot) await verify(url, snapshot, job.port === 4317)
+    if (snapshot) await verify(url, snapshot, job.port === 4317,root)
+    if (job.rollback && outcome.status === 'rolled_back' && !verifySoftware(project,job.rollback.from,root)) {
+      throw new Unverified('恢复后的运行内容与原服务快照不符')
+    }
     await integrate?.()
     const ack = message()
     server.send(outcome)
@@ -108,7 +133,69 @@ async function start(job: ReleaseJob, outcome: Outcome, snapshot?: string, integ
   }
 }
 
+async function handoff(job: ReleaseJob) {
+  if (job.port === 4317) await checkGateway()
+  const disconnected = once(process, 'disconnect')
+  const order = once(process,'message')
+  process.send!('ready')
+  const [command] = await Promise.race([order, disconnected])
+  if (command !== 'switch') return false
+  await disconnected
+  return true
+}
+
+// If even the previous server cannot commit its own recovery receipt, the
+// detached worker is the last writer. Never invent a new active version.
+async function recover(job: ReleaseJob, failure: string, snapshot?: string) {
+  try {
+    await start(job,{status:'rolled_back',message:failure + '已自动恢复并核实原服务。'},runtime,snapshot)
+  } catch (error) {
+    const result = error instanceof Unverified ? '自动恢复结果无法核实' : '自动恢复失败'
+    const message = `${failure}${result}：${describe(error)}。请核对现场，未自动重试。`
+    await exclusive(async () => {
+      const db = new DatabaseSync(board)
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        releaseStore(db,undefined).update(job.id,'failed',message)
+        db.exec('COMMIT')
+      } finally { db.close() }
+    })
+    console.error(message)
+  }
+}
+
+async function rollback(job: ReleaseJob) {
+  const target = job.rollback!
+  const root = restoreSoftware(job.id,target.version)
+  const snapshot = resolve('.scratch/releases',job.id,'validation')
+  await mkdir(snapshot)
+  const db = new DatabaseSync(board,{readOnly:true})
+  try { await copyDatabase(db,join(snapshot,'board.sqlite')) } finally { db.close() }
+  try { await start(job,undefined,root,snapshot) }
+  catch (err) { throw Error('历史软件与现有工作数据兼容性核查失败：' + describe(err)) }
+  if (!await handoff(job)) return
+  const change = `${target.from.slice(0,12)} → ${target.version.slice(0,12)}`
+  try {
+    await exclusive(async () => {
+      const db = new DatabaseSync(board,{readOnly:true})
+      try {
+        const valid = db.prepare(`SELECT 1 FROM releases r JOIN service_switches s ON s.releaseId=r.expectedId
+          JOIN service_switches t ON t.releaseId=r.rollbackId WHERE r.id=? AND r.status='switching'
+          AND s.active=1 AND s.version=? AND t.releaseId=? AND t.version=?`).get(job.id,target.from,target.id,target.version)
+        if (!valid || !verifySoftware(project,target.from,runtime) || !verifySoftware(project,target.version,root)) throw Error('切换前运行版本或历史软件已变化')
+        await copyDatabase(db,join(snapshot,'board.sqlite'))
+      } finally { db.close() }
+    })
+    await start(job,{ status:'succeeded',software:{version:target.version,previousId:job.previousId},
+      message:`主动回退 ${change}，完整软件、服务和工作数据核对通过。` },root,snapshot)
+  } catch (error) {
+    console.error(error)
+    await recover(job,`主动回退 ${change} 失败：${describe(error)}。`,snapshot)
+  }
+}
+
 async function publish(job: ReleaseJob) {
+  if (job.rollback) return rollback(job)
   const work = resolve('.scratch/releases', job.id)
   const stage = join(work,'source')
   const backup = resolve('.scratch/backups', 'release-' + job.id)
@@ -131,13 +218,7 @@ async function publish(job: ReleaseJob) {
   const integration = job.git && await prepareIntegration(project,work,merge.original,merge.merged,job,job.git)
   await checkStage(stage,work)
   const version = saveSoftware(project,merge.merged,join(work,'dist'))
-  if (job.port === 4317) await checkGateway()
-  const disconnected = once(process, 'disconnect')
-  const order = once(process,'message')
-  process.send!('ready')
-  const [command] = await Promise.race([order, disconnected])
-  if (command !== 'switch') return
-  await disconnected
+  if (!await handoff(job)) return
   let applied = false, moved = false, replaced = false, launched = false
   try {
     await exclusive(async () => {
@@ -165,7 +246,7 @@ async function publish(job: ReleaseJob) {
     launched = true
     await start(job, { status:'succeeded', software: { version, previousId: job.previousId }, git: integration?.result, message: '已上线。构建、隔离浏览器、正式服务和数据核对通过。' +
       (job.port === 4317 ? '统一入口登录保护正常，未代登录。https://bs.pc/switchboard/' : '') +
-      (integration ? ' 正式集成 ' + integration.result.commit.slice(0,12) + '，等待推送。' : '') }, snapshot, integration?.install)
+      (integration ? ' 正式集成 ' + integration.result.commit.slice(0,12) + '，等待推送。' : '') }, project, snapshot, integration?.install)
   } catch (err) {
     console.error(err)
     await exclusive(async () => {
@@ -184,7 +265,8 @@ async function publish(job: ReleaseJob) {
         }
       }
     })
-    await start(job, { status: applied ? 'rolled_back' : 'failed', message: (applied ? '已回滚：' : '未上线：') + describe(err) })
+    if (applied) await recover(job,`上线失败：${describe(err)}。`,snapshot)
+    else await start(job,{status:'failed',message:'未上线：' + describe(err)},runtime)
   }
 }
 

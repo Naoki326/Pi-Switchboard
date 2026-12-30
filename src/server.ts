@@ -28,7 +28,12 @@ import { independentChoice, otherProject } from './workbench-project.ts'
 import { browse, projectRoot } from './project.ts'
 import { mountProjectGit } from './project-git.ts'
 
+import { restartEntry, runtime } from './service-version.ts'
+
 const dir = resolve(process.env.SWITCHBOARD_DIR || '.switchboard')
+const entry = restartEntry(dir)
+if (entry) await import(entry)
+else {
 mkdirSync(dir, { recursive: true })
 Object.assign(process.env, {
   PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
@@ -45,6 +50,10 @@ try {
 }
 process.on('exit', () => writer.close())
 const db = new DatabaseSync(join(dir, 'board.sqlite'))
+// Historical software may read current work, never migrate it backwards.
+const restoring = process.send && process.env.SWITCHBOARD_ROLLBACK === '1'
+delete process.env.SWITCHBOARD_ROLLBACK
+if (restoring) db.exec('BEGIN IMMEDIATE')
 db.exec(`
   CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY, goal TEXT NOT NULL, creator TEXT NOT NULL,
@@ -1049,19 +1058,20 @@ mountMailControl(app, db, {
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   res.status('status' in error && typeof error.status === 'number' ? error.status : 400).type('text').send(error.message)
 })
-app.use(express.static('dist'))
+app.use(express.static(join(runtime,'dist')))
 const server = app.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
   if (!paused) for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
   const address = server.address()
   if (address && typeof address === 'object') {
     const url = 'http://127.0.0.1:' + address.port
     console.log(url, dir)
-    process.send?.(url)
+    process.send?.(restoring ? { rollbackUrl:url } : url)
   }
 })
 if (probation) {
   process.once('message', (outcome: Outcome | 'abort') => {
     if (outcome === 'abort') process.exit(1)
+    if (restoring) db.exec('ROLLBACK')
     transaction(() => releases.update(probation, outcome.status, outcome.message, outcome.git, outcome.software))
     paused = false
     process.send?.('committed')
@@ -1072,3 +1082,4 @@ if (probation) {
   server.close()
   server.closeAllConnections()
 })
+}
