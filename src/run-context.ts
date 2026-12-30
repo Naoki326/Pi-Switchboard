@@ -56,7 +56,7 @@ export function workReader(db: DatabaseSync, id: string, work: WorkContext) {
   })
 }
 
-function messageText(entry: SessionEntry) {
+export function messageText(entry: SessionEntry) {
   if (entry.type !== 'message' || !('content' in entry.message)) return
   const content = entry.message.content
   return typeof content === 'string' ? content : content[0]?.type === 'text' ? content[0].text : undefined
@@ -67,7 +67,13 @@ function messageText(entry: SessionEntry) {
 // newer version of the same question during the Run.
 function received(branch: SessionEntry[], current: Map<string, string>) {
   const prompts = new Map<string, Receipt>()
+  let pending: Receipt | undefined
   for (const entry of branch) {
+    if (entry.type === 'custom' && entry.customType === 'switchboard.attempt') pending = entry.data as Receipt
+    if (pending && entry.type === 'message' && entry.message.role === 'user') {
+      if (digest(messageText(entry) ?? '') === pending.hash) prompts.set(entry.id, pending)
+      pending = undefined
+    }
     if (entry.type === 'custom' && entry.customType === 'switchboard.context') {
       const receipt = entry.data as Receipt & { messageId: string }
       prompts.set(receipt.messageId, receipt)
@@ -94,7 +100,7 @@ function received(branch: SessionEntry[], current: Map<string, string>) {
 
 export function runContext(manager: SessionManager, work: WorkContext, request: string) {
   const branch = manager.getBranch()
-  const continuing = branch.some(e => e.type === 'custom' && e.customType === 'switchboard.run')
+  const continuing = branch.some(e => e.type === 'custom' && ['switchboard.run', 'switchboard.attempt'].includes(e.customType))
   const board = work.board()
   const current = new Map([['brief', work.brief], ['team', work.team], ['handovers', work.handovers]])
   for (const entry of board) current.set(boardKey(entry), boardRecord(entry))
@@ -121,5 +127,5 @@ export function runContext(manager: SessionManager, work: WorkContext, request: 
     }
     manager.appendCustomEntry('switchboard.context', { messageId: entry.id, hash: digest(text), changes })
   }
-  return { prompt, confirm }
+  return { prompt, confirm, receipt: { hash: digest(prompt), changes } }
 }

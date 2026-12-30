@@ -102,6 +102,16 @@ test('摘要失败保留原文；窗口可用时接续，溢出时明确失败�
   assert.deepEqual(task.runs, [failed, c, b, a])
   assert.equal(task.acceptedRunId, null)
   await assert.rejects(app.request('/tasks/1/accept', { runId: failed.id }))
+  const { id } = await app.request(`/runs/${failed.id}/retry`, { requestId: 'rebuild' })
+  const restored = await waitRun(app, id, r => r.status !== 'running')
+  assert.equal(restored.sessionMode, 'rebuild')
+  assert.equal(restored.status, 'succeeded')
+  assert.match(restored.recovery!, /压缩.*私有/)
+  const prompt = calls(app.dir).at(-1)!.input
+  assert.match(prompt, /原始决定标记/)
+  assert.match(prompt, /按新意见交付/)
+  assert.match(prompt, /模拟真实溢出/)
+  assert.equal(summaries(app).length, 3)
 })
 
 test('未配置时 Pi 自动压缩，重启后携带摘要和近期消息；早期交付仍从原位置分叉', async t => {

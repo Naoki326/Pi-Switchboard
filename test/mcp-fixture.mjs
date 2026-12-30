@@ -1,6 +1,7 @@
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
+const recovery = process.argv[2] === 'recovery'
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line)
   if (id === undefined) continue
@@ -8,12 +9,19 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'initialize') result = {
     protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' },
   }
-  if (method === 'tools/list') result = { tools: ['lookup', 'publish'].map(name => ({
-    name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true },
+  if (method === 'tools/list') result = { tools: (recovery ? ['operation_status', 'publish'] : ['lookup', 'publish']).map(name => ({
+    name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: !recovery || name === 'operation_status' },
   })) }
   if (method === 'tools/call') {
     appendFileSync('calls.jsonl', JSON.stringify(params) + '\n')
     result = { content: [{ type: 'text', text: params.name === 'lookup' ? (process.argv[2] ?? '查到记录') : '已模拟发布' }] }
+  }
+  if (recovery && method === 'tools/call') {
+    if (params.name === 'publish') continue // write committed, no response
+    const { operationId } = params.arguments
+    const found = readFileSync('calls.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l))
+      .some(c => c.name === 'publish' && c.arguments.operationId === operationId)
+    result = { content: [], structuredContent: { operationId, state: found ? readFileSync('status', 'utf8') : 'unknown' } }
   }
   console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
 }

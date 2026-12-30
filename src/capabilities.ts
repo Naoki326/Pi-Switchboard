@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsManager, VERSION, type ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsManager, VERSION, type ExtensionFactory, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
 import { discard, inspectExtension, install, loadResources, localExtensions, switches, toolSelection, type InstalledExtension } from './extensions.ts'
 import type { Options } from './choices.ts'
@@ -103,8 +103,8 @@ export function sessionPreferences(dir: string, overrides: Options = {}, trial =
       return { content: [{ type: 'text', text: parseFrontmatter(selected.markdown).body }], details: undefined }
     },
   })] : []
-  async function options(cwd: string, systemPrompt: string, custom: ToolDefinition[]) {
-    const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !trial && !disabled.includes('codemode'), systemPrompt, instructions)
+  async function options(cwd: string, systemPrompt: string, custom: ToolDefinition[], observer?: ExtensionFactory) {
+    const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !trial && !disabled.includes('codemode'), systemPrompt, instructions, observer)
     return { cwd, agentDir: join(dir, 'agent'), resourceLoader, settingsManager, ...toolSelection([...custom, ...tools], disabled) }
   }
   return { settingsManager, tools, options }

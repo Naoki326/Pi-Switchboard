@@ -213,5 +213,8 @@ export interface RunSummary {
   error: string | null
   sessionId: string | null
   sessionFrom?: string | null
-  sessionMode?: 'resume' | 'fork' | 'separate' | 'unverified' | null
+  sessionMode?: 'resume' | 'fork' | 'separate' | 'rebuild' | null
+  recovery?: string | null
+  deliveryState?: 'unsent' | 'unknown' | 'received' | null
+  retryOf?: string | null
 }

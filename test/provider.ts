@@ -227,6 +227,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!available.has('codemode')) return stop('没有脚本工具')
     return invoke('codemode', { code: `return [typeof process, typeof fetch, typeof models, await tools.demo({})]` })
   }
+  if (history.includes('核对发布回执')) {
+    if (!result) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'release-61' } })
+    return stop(text(result.content).includes('已核实') ? '未重复发布，整理完毕' : '无法核对')
+  }
   if (history.includes('检查工具名单')) return stop([...available].sort().join(',') || '无工具')
   if (prompt.includes('脚本外部操作')) {
     if (result) return stop(text(result.content))
@@ -264,6 +268,12 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('已核实')
   }
 
+  if (history.includes('工作目标：接续阶段写入')) {
+    if (!result && !prompt.includes('接续执行')) return invoke('read', { path: 'private.txt' })
+    if (!result || calls.length === 1 && lastTool === 'read') return invoke('write', { path: 'version.txt', content: '阶段甲' })
+    if (lastTool === 'write') return invoke('read', { path: 'version.txt' })
+    return stop(text(result.content))
+  }
   if (history.includes('工作目标：接续私有尝试')) {
     const tag = prompt.match(/补充要求：(\w+)/)?.[1] ?? 'A'
     if (!result) return invoke('read', { path: `private-${tag}.txt` })

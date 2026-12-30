@@ -113,6 +113,8 @@ export function Board({
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
   const canReview = delivery && canAct && report.data
+  const incomplete = run && ['failed', 'interrupted'].includes(run.status)
+  const continued = run && task.runs.find(r => r.retryOf === run.id)
   const scopeChanged = run && run.cwd !== (project?.path ?? null)
   const changedCode = scopeChanged && run.access
   const canRelease = delivery && !releaseBlock(run, receipts[run.id])
@@ -125,12 +127,12 @@ export function Board({
   const posts = changes(task).map((change) => ({ task, change }))
   const reply = task.board.find((e) => e.id === run?.replyTo)
   const props = { desk, task, refresh }
-  async function send(path: string, data: object, afterSave?: () => void) {
+  async function send(path: string, data: object, afterSave?: (result: { id: string }) => void) {
     setBusy(true)
     fail('')
     try {
-      await api(path, data)
-      afterSave?.()
+      const result = await api(path, data)
+      afterSave?.(result)
       await refresh()
     } catch (e) {
       fail(String(e))
@@ -306,9 +308,9 @@ export function Board({
                 </>
               )}
               {desk.agents.length ? (
-                <button className={task.ownerAgentId ? '' : 'primary'} onClick={() => show(run && !scopeChanged ? { action: 'retry', run } : { action: 'start' })}>
+                <button className={task.ownerAgentId ? '' : 'primary'} onClick={() => show(run && !scopeChanged && !incomplete ? { action: 'retry', run } : { action: 'start' })}>
                   <Send />
-                  {scopeChanged ? '按当前范围委派' : task.ownerAgentId ? '单独委派' : run?.sourceRunId ? '重新补充' : run ? '再次委派' : '安排工作'}
+                  {scopeChanged ? '按当前范围委派' : incomplete ? '另行委派' : task.ownerAgentId ? '单独委派' : run?.sourceRunId ? '重新补充' : run ? '再次委派' : '安排工作'}
                 </button>
               ) : (
                 <button onClick={() => edit({ kind: 'agent' })}>添加成员</button>
@@ -358,14 +360,29 @@ export function Board({
                 <a href={taskLink(task, run.sessionFrom)}>
                   {run.sessionMode === 'resume' ? `已恢复并续用${attempt(task, run.sessionFrom)}执行的会话`
                     : run.sessionMode === 'fork' ? `从${attempt(task, run.sessionFrom)}执行结束处分叉新会话`
-                    : run.sessionMode === 'unverified' ? `${attempt(task, run.sessionFrom)}执行未记录会话位置，已新建会话`
+                    : run.sessionMode === 'rebuild' ? `依据${attempt(task, run.sessionFrom)}执行的工作记录重建会话`
                     : `基于${attempt(task, run.sessionFrom)}执行的共享材料，新建独立会话`}
                 </a>
               </div>}
+              {run.retryOf && <a href={taskLink(task, run.retryOf)}>接续{attempt(task, run.retryOf)}执行</a>}
+              {continued && <a href={taskLink(task, continued.id)}>查看后续尝试：{attempt(task, continued.id)}执行</a>}
+              {run.recovery && <p className="notice">{run.recovery}</p>}
+              {run.status === 'running' && run.deliveryState && <p>{run.deliveryState === 'unsent' ? '准备中，尚未投递要求' : run.deliveryState === 'unknown' ? '已开始投递，等待接收记录' : '要求已接收，正在执行'}</p>}
               {!delivery && connections}
               {!delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
               {run.error && <div role="alert">{run.error}</div>}
               {run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
+              {incomplete && <div className="notice">
+                <p>{run.deliveryState === 'unsent' ? '本次要求未送达。请排除故障后继续。'
+                  : run.deliveryState === 'received' ? '要求已接收。继续前将核对已有结果，不重复投递原要求。'
+                  : '送达状态未知。请核对原会话和工具记录，不能直接重发。'}</p>
+                {run.lastActivity && <p>最后活动：{run.lastActivity}（不代表完成）</p>}
+                {run.access && <p>{run.revision ? `阶段快照：${run.revision.slice(0, 12)}，不是交付。` : '没有已确认的代码变更，请核对原版快照。'}</p>}
+                {canAct && !continued && !scopeChanged && run.cycle === task.cycle && !run.agentDeleted &&
+                  (run.deliveryState === 'unsent' || run.deliveryState === 'received') &&
+                  <button disabled={busy} onClick={() => void send(`/runs/${run.id}/retry`, { requestId: `continue:${run.id}` },
+                    result => { location.hash = taskLink(task, result.id) })}>核对并继续</button>}
+              </div>}
               <ReleaseStatus run={run} receipt={receipts[run.id]} />
               {report.error ? (
                 <div className="line" role="alert">

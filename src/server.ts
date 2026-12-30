@@ -20,6 +20,7 @@ import { mountStorage } from './storage.ts'
 import { controlHost } from './control-host.ts'
 import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard } from './board.ts'
+import { reconcileMessages } from './run-session.ts'
 import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
@@ -146,8 +147,20 @@ async function execute({ id, prompt, work, agent, cwd, team, review, assignment,
   let error = null
   let deliveryCommit: string | undefined
   try {
+    // Capture the actual request, including answer/round additions, before
+    // opening any workspace. Never serialize this private record to the desk.
+    const { selected, priorRequest, requestEntry } = work
+    db.prepare('UPDATE runs SET intent=? WHERE id=?').run(JSON.stringify({
+      prompt, selected, priorRequest, requestEntry, tree: prior?.tree, relocateFrom,
+    }), id)
     const { investigate } = await import('./pi.ts')
     let workspace: Workspace | undefined
+    function save(result: Revision) {
+      transaction(() => {
+        db.prepare('INSERT OR REPLACE INTO revisions(runId,data) VALUES (?,?)').run(id, JSON.stringify(result))
+        db.prepare('UPDATE runs SET revision=? WHERE id=?').run(result.files.length ? result.tree : null, id)
+      })
+    }
     if (access) {
       db.prepare("UPDATE runs SET lastActivity='准备独立工作区' WHERE id=?").run(id)
       // Do not write new snapshots under a history root owned by the old path.
@@ -158,6 +171,7 @@ async function execute({ id, prompt, work, agent, cwd, team, review, assignment,
         prior = { root: id, base: prior.tree, tree: prior.tree, patch: '', files: [] }
       }
       workspace = await openWorkspace(dir, id, cwd!, prior)
+      save(prior ?? { root: id, base: workspace.base, tree: workspace.base, files: [], patch: '' })
       if (prior) work.version = '接续版本：' + prior.tree
       if (prior?.files.length) {
         const { truncateHead } = await import('@earendil-works/pi-coding-agent')
@@ -168,15 +182,13 @@ async function execute({ id, prompt, work, agent, cwd, team, review, assignment,
       if (team) team.workspace = workspace
     }
     try {
-      status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control })
+      status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control,
+        checkpoint: workspace && access === 'develop' ? async () => save(await workspace!.snapshot()) : undefined })
     } finally {
       if (workspace) {
         try {
           const result = access === 'inspect' ? prior! : await workspace.snapshot()
-          transaction(() => {
-            db.prepare('INSERT INTO revisions(runId,data) VALUES (?,?)').run(id, JSON.stringify(result))
-            db.prepare('UPDATE runs SET revision=? WHERE id=?').run(result.files.length ? result.tree : null, id)
-          })
+          save(result)
           const delivery = access === 'develop' && result.files.length && status === 'succeeded' &&
             !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
           if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
@@ -317,6 +329,19 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='sessionLeaf
     ALTER TABLE runs ADD COLUMN sessionLeaf TEXT;
     COMMIT;`)
 }
+if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='recovery'").get()) {
+  db.exec(`BEGIN;
+    ALTER TABLE runs ADD COLUMN recovery TEXT;
+    ALTER TABLE runs ADD COLUMN contextLost INTEGER;
+    ALTER TABLE runs ADD COLUMN intent TEXT;
+    ALTER TABLE runs ADD COLUMN deliveryState TEXT;
+    ALTER TABLE runs ADD COLUMN retryOf TEXT REFERENCES runs;
+    CREATE TABLE run_actions(id INTEGER PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs,
+      label TEXT NOT NULL, fingerprint TEXT NOT NULL, external TEXT, state TEXT) STRICT;
+    CREATE INDEX actions_by_run ON run_actions(runId);
+    COMMIT;`)
+}
+reconcileMessages(db, dir)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
 function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
@@ -412,18 +437,22 @@ function listTasks(summary: boolean, only?: number) {
     LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
-    ? 'id, taskId, cycle, choice, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, cycle, choice, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, recovery, deliveryState, retryOf, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   // Resolve the recorded directory independently of the task's movable project and release status.
-  const history = db.prepare(`SELECT ${fields}, (SELECT id FROM projects WHERE path=runs.cwd) AS sourceProjectId
+  const history = db.prepare(`SELECT ${fields}, (SELECT id FROM projects WHERE path=runs.cwd) AS sourceProjectId,
+    (SELECT group_concat(label, '、') FROM run_actions WHERE runId=runs.id AND state IS NULL) AS pendingActions
     FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
     const release = releases.forTask(Number(task.id))
-    const runs = history.all(task.id).map(({ file, sessionLeaf, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
+    const runs = history.all(task.id).map(({ file, sessionLeaf, contextLost, intent, pendingActions, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
+      if (pendingActions && run.status !== 'running') {
+        run.recovery = `${run.recovery ?? ''}${pendingActions} 结果待核对。请检查实际状态，继续时先查回执。`
+      }
       return { ...run, deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
@@ -661,6 +690,7 @@ interface Dispatch {
   transferId?: number | null
   autonomous?: boolean
   resumedFrom?: string
+  retryOf?: string
   instruction?: string
   assignment?: { parentRunId: string; question: string }
   review?: { parentRunId: string; question: string }
@@ -676,7 +706,7 @@ function openTask(taskId: number) {
 }
 
 function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo, scope = task.path as string | null,
-  transferId = null, review, instruction, autonomous = false, assignment, resumedFrom, develop = !review && !assignment, prior }: Dispatch): Job {
+  transferId = null, review, instruction, autonomous = false, assignment, resumedFrom, retryOf, develop = !review && !assignment, prior }: Dispatch): Job {
   // 复核、分工和继续执行会沿用旧快照，不能据此重新唤醒已删除的成员。
   if (review || assignment || replyTo || resumedFrom) {
     teams.member(agent.id)
@@ -704,7 +734,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     board: () => board(taskId), selected: source, requestEntry: replyTo, priorRequest: '',
   }
   let sessionFrom = review || assignment ? null : resumedFrom ?? source
-  if (!question && !replyTo && !resumedFrom && (transferId || (task.cycle && !source && !review && !assignment))) {
+  if (!retryOf && !question && !replyTo && !resumedFrom && (transferId || (task.cycle && !source && !review && !assignment))) {
     // After reopening, start from the exact accepted version, not a later unselected draft.
     const latest = db.prepare(`SELECT d.id,d.cycle,d.executor,d.output,d.cwd FROM deliveries d JOIN runs r ON r.id=d.id
       WHERE d.taskId=? AND (d.cycle=? OR d.id=(SELECT runId FROM acceptances WHERE taskId=d.taskId AND cycle=?-1))
@@ -775,6 +805,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       return { output: String(db.prepare('SELECT output FROM runs WHERE id=?').get(job.id)!.output), runId: job.id }
     }
   }
+  db.prepare("UPDATE runs SET deliveryState='unsent', retryOf=? WHERE id=?").run(retryOf ?? null, id)
   return { id, prompt, work, agent, cwd, team, access, prior, review: review?.question, assignment: assignment?.question }
 }
 
@@ -804,7 +835,7 @@ function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Coll
   })
 }
 
-function continueAs(origin: Record<string, unknown>) {
+function continueAs(origin: Record<string, unknown>, version = origin.runId ?? origin.id) {
   return {
     task: openTask(Number(origin.taskId)), requestId: crypto.randomUUID(), scope: origin.cwd as string | null,
     agent: { id: Number(origin.agentId), name: String(origin.executor), role: String(origin.role),
@@ -812,7 +843,7 @@ function continueAs(origin: Record<string, unknown>) {
     transferId: origin.transferId as number | null, consultants: JSON.parse(String(origin.consultants)),
     collaborate: true, autonomous: !!origin.autonomous, develop: origin.access === 'develop',
     instruction: origin.assignment as string | undefined,
-    prior: revisionFor(db, String(origin.runId ?? origin.id), Number(origin.taskId)),
+    prior: revisionFor(db, String(version), Number(origin.taskId)),
     source: origin.sourceRunId as string | null, question: origin.question as string | null,
   }
 }
@@ -901,10 +932,10 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   if (Object.keys(body).some(key => !fields.includes(key)) || (!question && body.sourceRunId != null)) {
     throw Error('请在新建工作时选择代码起点，执行时只能指定本工作的补充来源')
   }
-  const previous = db.prepare(`SELECT id,agentId,question,sourceRunId,json_extract(choice,'$.id') AS presetId
+  const previous = db.prepare(`SELECT id,retryOf,agentId,question,sourceRunId,json_extract(choice,'$.id') AS presetId
     FROM runs WHERE taskId=? AND requestId=?`).get(taskId, requestId)
   if (previous) {
-    if ((question !== null || previous.question !== null) && (previous.question !== question ||
+    if (previous.retryOf || (question !== null || previous.question !== null) && (previous.question !== question ||
         previous.sourceRunId !== body.sourceRunId || previous.agentId !== agentId ||
         (body.presetId != null && previous.presetId !== body.presetId))) {
       invalid('本次请求已经提交，补充内容或执行者不同', 409)
@@ -977,7 +1008,60 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
 }
 app.post('/api/tasks/:id/runs', (req, res) => {
   const { id, created } = commit(after => startRun(Number(req.params.id), req.body, after))
-  res.status(created ? 201 : 200).json({ id })
+  res.status(created ? 201 : 200).json({ id, status: db.prepare('SELECT status FROM runs WHERE id=?').get(id)!.status })
+})
+
+function retryRun(id: string, requestId: string, after: Effect[]) {
+  if (typeof requestId !== 'string' || !requestId) invalid('请提供请求标识')
+  const origin = db.prepare('SELECT * FROM runs WHERE id=? AND parentRunId IS NULL').get(id)
+  if (!origin) invalid('没有这次执行', 404)
+  const previous = db.prepare('SELECT id,retryOf FROM runs WHERE taskId=? AND requestId=?').get(origin.taskId, requestId)
+  if (previous) {
+    if (previous.retryOf !== id) invalid('本次请求已经提交，接续来源不同', 409)
+    return String(previous.id)
+  }
+  if (!origin.deliveryState || origin.deliveryState === 'unknown') invalid('送达状态未知，请核对会话与工具结果，不重复投递', 409)
+  if (!['interrupted', 'failed'].includes(String(origin.status)) ||
+      db.prepare('SELECT 1 FROM runs WHERE retryOf=?').get(id)) invalid('请核对原执行状态和后续尝试', 409)
+  const taskId = Number(origin.taskId)
+  const task = openTask(taskId)
+  const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
+  if (origin.cycle !== task.cycle || origin.ownerChangeId !== (change?.id ?? null) || origin.cwd !== task.path) {
+    invalid('验收周期、责任或项目已变化，请重新安排', 409)
+  }
+  teams.member(Number(origin.agentId))
+  if (!origin.intent) invalid('原执行缺少请求依据，请按所选成果重新安排', 409)
+  const intent = JSON.parse(String(origin.intent))
+  // Only a failure before opening the copy can fall back to the recorded
+  // input tree. A lost checkpoint after execution is a different failure.
+  const beforeOpen = origin.deliveryState === 'unsent' && origin.access && !origin.sessionId && !origin.revision &&
+    !db.prepare('SELECT 1 FROM revisions WHERE runId=?').get(id)
+  const version = beforeOpen && intent.tree ? intent.selected ?? origin.sessionFrom : id
+  const next = continueAs(origin, version)
+  if (beforeOpen && next.prior?.tree !== intent.tree) invalid('原代码快照不匹配，请补回指定版本', 409)
+  const job = schedule({ ...next, requestId, retryOf: id, collaborate: !!origin.collaborate,
+    consultants: next.consultants.filter((a: Agent) => teams.active(a.id)) })
+  if (beforeOpen) job.relocateFrom = intent.relocateFrom
+  job.work.selected = intent.selected
+  job.work.requestEntry = intent.requestEntry
+  job.work.priorRequest = intent.priorRequest
+  if (intent.selected && !job.work.delivery) {
+    const selected = db.prepare('SELECT executor,output FROM runs WHERE id=? AND taskId=?').get(intent.selected, taskId)!
+    job.work.delivery = `上次交付（${selected.executor}）：${selected.output}`
+  }
+  job.prompt = intent.prompt
+  if (origin.deliveryState === 'received') {
+    job.work.priorRequest += job.prompt
+    if (origin.output) job.work.priorRequest += `\n阶段输出（不是交付）：${origin.output}`
+    job.prompt = `接续执行 ${id}，依据已收到的要求和已核实结果，只处理剩余事项。`
+  }
+  db.prepare('UPDATE runs SET sessionFrom=? WHERE id=?').run(origin.deliveryState === 'received' ? id : origin.sessionFrom, job.id)
+  after.push(() => { void execute(job) })
+  return job.id
+}
+app.post('/api/runs/:id/retry', (req, res) => {
+  const id = commit(after => retryRun(req.params.id, req.body?.requestId, after))
+  res.json({ id, status: db.prepare('SELECT status FROM runs WHERE id=?').get(id)!.status })
 })
 
 function answerQuestion(id: number, body: { text: string; resume: boolean; developmentProjectId?: number | null }, after: Effect[]) {
