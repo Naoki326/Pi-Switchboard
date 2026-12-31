@@ -58,7 +58,6 @@ export function legacyArtifact(runId: string, output: string, title: string, dig
     add(artifact.visual.title, 1, lines.length, 'diagram', output)
   } else {
     const trimmed = output.trim()
-    // Only a complete, recognized fence reaches this branch of readArtifact.
     const json = trimmed.startsWith('```') ? trimmed.slice(trimmed.indexOf('\n') + 1, -3).trim() : trimmed
     if (artifact.kind === 'map') {
       const map = nativeMap(JSON.parse(json))
@@ -66,8 +65,6 @@ export function legacyArtifact(runId: string, output: string, title: string, dig
       add(map?.name ?? draft.title, 1, lines.length, 'diagram', output)
     } else {
       let line = 1 + (output.slice(0, output.indexOf(json)).match(breaks)?.length ?? 0)
-      // readArtifact already validated JSON. Use source tokens so duplicate keys, large
-      // numbers and the original line coordinates survive even inside a fence.
       const stack: { section: Section; index: number }[] = []
       let key: string | undefined
       const tokens = /\r\n?|\n|"(?:[^"\\]|\\.)*"(?=\s*(:)?)|[{}[\]]|[^\s,:{}[\]"]+/g
@@ -86,7 +83,6 @@ export function legacyArtifact(runId: string, output: string, title: string, dig
           continue
         }
         if (stack.length === 32) {
-          // A deeper tree cannot be represented by v1. Keep the complete original.
           sections.length = 0
           break
         }

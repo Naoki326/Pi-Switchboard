@@ -14,8 +14,6 @@ const exec = promisify(execFile)
 const decompress = promisify(inflate)
 const MiB = 1024 * 1024
 
-// Only static, non-interlaced PNGs have a bounded decoder here. Never expand
-// an image on the strength of its declared MIME type or dimensions alone.
 async function checkPng(data: Buffer) {
   const width = data.readUInt32BE(16), height = data.readUInt32BE(20)
   const channels = [1, 0, 3, 1, 2, 0, 4][data[25]]
