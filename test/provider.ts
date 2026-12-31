@@ -80,6 +80,18 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  const pending = brief.match(/^背景：待决演练=(.+)$/m)
+  if (pending) {
+    if (prompt.includes('本次继续依据：')) return stop('已按答复继续')
+    if (owner && calls.length < 4) {
+      const index = Math.floor(calls.length / 2) + 1
+      if (calls.length % 2) return invoke('manage_work', { action: 'file', planId: index })
+      return invoke('plan_work', { key: `part-${index}`, ownerAgentId: 1, goal: `分项 ${index}`,
+        criteria: '核对样本', requirementKeys: [`1:${index}`] })
+    }
+    if (lastTool === 'ask_human') return stop(text(result!.content))
+    return invoke('ask_human', JSON.parse(pending[1]))
+  }
   if (brief.startsWith('工作目标：分配指定快照')) {
     if (!result) return invoke('plan_work', { key: 'snapshot', requirementKeys: [], goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
       criteria: '读出功能模块', materials: 'https://example.invalid/spec', startFrom: JSON.parse(brief.split('\n')[1].slice(3)) })

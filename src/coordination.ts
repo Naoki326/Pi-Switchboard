@@ -7,7 +7,8 @@ import type { mountMail } from './mail.ts'
 import { performer } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { briefSchema, actionSchema, type PlanTools } from './work-plan.ts'
-import { proofSchema } from './requirements.ts'
+import { proofSchema, type Requirement } from './requirements.ts'
+import { choicesFor, requirementQuestion, type RequirementChoice } from './requirement-answers.ts'
 import { adoptionTools, type OverallSession } from './adoption-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 import { boardResult } from './run-context.ts'
@@ -19,7 +20,8 @@ export interface Collaboration {
   consultants: Agent[]
   consult: ReturnType<typeof mountMail>['consult']
   board: (taskId: number) => BoardEntry[]
-  questions: Set<string>
+  items: Requirement[]
+  questions: Map<string, RequirementChoice[]>
   workspace?: Workspace
   mode: 'owner' | 'member' | 'direct'
   dependencies?: (command: unknown) => unknown
@@ -98,12 +100,16 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
     },
   }))
   if (team.mode !== 'member') tools.push(defineTool({
-    name: 'ask_human', label: '请求决定', description: '请求用户答复，接下来应直接结束本轮。正常结束后发布问题。',
-    parameters: Type.Object({ question: nonempty }),
-    async execute(_, { question }) {
+    name: 'ask_human', label: '请求决定',
+    description: '请求用户答复，然后结束本轮。若在本工作现行要求上作取舍，必须附 requirement。不得用于建议、临时分工或操作回执。' +
+      'quote 只摘录要改变的原文片段，options 按问题顺序列出互不相同的短答 answer 与相应替换片段 replacement（维持原要求填原片段）。' +
+      'key 为对应编号，已有材料无法区分对象时省略编号并说明不同影响。本工作目标、各条非空验收要求的编号依次为：' +
+      team.items.filter(i => i.sourceId === taskId && i.text).map(i => i.key).join('、'),
+    parameters: Type.Object({ question: nonempty, requirement: Type.Optional(requirementQuestion) }),
+    async execute(_, { question, requirement }) {
       signal.throwIfAborted()
       if (team.plan) throw Error('本轮已安排分工，请在收齐反馈后再提问')
-      questions.add(question.trim())
+      questions.set(question.trim(), requirement ? choicesFor(taskId, team.items, question, requirement) : [])
       return result('请结束本轮，系统将等待人工答复。')
     },
   }))
