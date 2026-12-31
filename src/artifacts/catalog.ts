@@ -1,46 +1,84 @@
 import { execFile } from 'node:child_process'
 import type { DatabaseSync } from 'node:sqlite'
-import { promisify } from 'node:util'
 import { historyPath, revisionFor } from '../versions.ts'
 import type { Snapshot } from './store.ts'
 import { matchViews, moduleDigest, packageLimit, parseViewIndex, parseViewManifest, validateViewPackage, type View } from './view-package.ts'
 
 type Tree = { root: string; tree: string }
 type Entry = View & { manifestDigest: string }
-const exec = promisify(execFile)
 const indexPath = 'artifact-views/index.json'
 
 async function fixedFiles(dir: string, { root, tree }: Tree, ref?: string) {
   if (!/^[a-f0-9]{40}$/.test(tree)) throw Error('视图树无效')
   const cwd = await historyPath(dir, root)
-  const git = async (...args: string[]) => (await exec('git', ['--git-dir=.', '--literal-pathspecs', ...args], {
-    cwd, encoding: 'buffer', maxBuffer: packageLimit, timeout: 5000, windowsHide: true,
-    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '', GIT_NO_REPLACE_OBJECTS: '1' },
-  })).stdout
-  if (ref && (await git('rev-parse', '--verify', `refs/snapshots/${ref}`)).toString().trim() !== tree) throw Error('视图树与固定版本不符')
-  return async (path: string) => {
-    const entry = (await git('ls-tree', '-lz', tree, '--', path)).toString()
-    if (!entry) return
-    const match = /^100(?:644|755) blob ([a-f0-9]{40}) +(\d+)\t/.exec(entry)
-    if (!match || entry.slice(match[0].length) !== path + '\0' || Number(match[2]) > packageLimit) throw Error('视图文件无效')
-    const bytes = await git('cat-file', 'blob', match[1])
-    if (bytes.length !== Number(match[2])) throw Error('视图文件长度不符')
-    return bytes
+  function git(args: string[], input = '', maxBuffer = packageLimit) {
+    return new Promise<Buffer>((resolve, reject) => {
+      const child = execFile('git', ['--git-dir=.', '--literal-pathspecs', ...args], {
+        cwd, encoding: 'buffer', maxBuffer, timeout: 5000, windowsHide: true,
+        env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' },
+      }, (error, stdout) => error ? reject(error) : resolve(stdout))
+      child.stdin!.on('error', reject).end(input)
+    })
+  }
+  if (ref && (await git(['rev-parse', '--verify', `refs/snapshots/${ref}`])).toString().trim() !== tree) throw Error('视图树与固定版本不符')
+  return async (paths: string[]) => {
+    const files = new Map<string, Buffer>()
+    if (!paths.length) return files
+    const expected = new Set(paths)
+    const listing = await git(['ls-tree', '-lz', tree, '--', ...paths])
+    if (!listing.length) return files
+    if (listing.at(-1) !== 0) throw Error('视图文件无效')
+    const entries = listing.toString().slice(0, -1).split('\0').map(line => {
+      const match = /^100(?:644|755) blob ([a-f0-9]{40}) +(\d+)\t(.+)$/.exec(line)
+      if (!match || !expected.delete(match[3]) || Number(match[2]) > packageLimit) throw Error('视图文件无效')
+      const [, oid, size, path] = match
+      return { oid, path, size: Number(size), header: Buffer.from(`${oid} blob ${size}\n`) }
+    })
+    // Split large batches by bytes, not by the number of small packages.
+    for (let i = 0; i < entries.length;) {
+      let length = 0, input = ''
+      const first = i
+      while (i < entries.length && length < 8 * packageLimit) {
+        const { oid, header, size } = entries[i++]
+        length += header.length + size + 1
+        input += oid + '\n'
+      }
+      const batch = await git(['cat-file', '--batch'], input, length)
+      if (batch.length !== length) throw Error('视图文件长度不符')
+      let offset = 0
+      for (const { header, path, size } of entries.slice(first, i)) {
+        const start = offset + header.length
+        if (!batch.subarray(offset, start).equals(header) || batch[start + size] !== 10) throw Error('视图文件无效')
+        files.set(path, batch.subarray(start, start + size))
+        offset = start + size + 1
+      }
+    }
+    return files
   }
 }
 
-async function workspaceViews(dir: string, fixed: Tree, ref?: string): Promise<Entry[]> {
+async function workspaceViews(dir: string, fixed: Tree, ref?: string, previous: Entry[] = []): Promise<Entry[]> {
   const read = await fixedFiles(dir, fixed, ref)
-  const index = await read(indexPath)
+  const index = (await read([indexPath])).get(indexPath)
   if (!index) return []
-  const views = []
-  for (const pin of parseViewIndex(index)) {
-    const folder = `artifact-views/${pin.id}/`
-    const manifest = await read(folder + 'manifest.json')
+  const pins = parseViewIndex(index).map(pin => ({ pin, folder: `artifact-views/${pin.id}/` }))
+  const manifests = await read(pins.map(({ folder }) => folder + 'manifest.json'))
+  const packages = pins.map(({ pin, folder }) => {
+    const manifest = manifests.get(folder + 'manifest.json')
     if (!manifest) throw Error('缺少 manifest.json')
-    const module = await read(folder + parseViewManifest(pin, manifest).entry)
+    const view = parseViewManifest(pin, manifest)
+    return { pin, manifest, view, path: folder + view.entry }
+  })
+  const modules = await read(packages.map(p => p.path))
+  const validated = new Map(previous.map(v => [v.manifestDigest, v.digest]))
+  const views: Entry[] = []
+  for (const { pin, manifest, view, path } of packages) {
+    const module = modules.get(path)
     if (!module) throw Error('缺少视图模块')
-    views.push({ ...await validateViewPackage(pin, manifest, module), manifestDigest: moduleDigest(manifest) })
+    const manifestDigest = moduleDigest(manifest)
+    const digest = validated.get(manifestDigest)
+    if (!digest || digest !== moduleDigest(module)) await validateViewPackage(pin, manifest, module)
+    views.push({ ...view, manifestDigest })
   }
   return views
 }
@@ -79,16 +117,21 @@ export async function recordViews(db: DatabaseSync, dir: string, runId: string, 
   const fixed = revisionFor(db, runId, Number(origin.taskId))
   if (!fixed) return
   const { root, tree } = fixed
+  let previous: Entry[] = []
   if (source === 'project') {
     if (root !== runId || tree !== fixed.base) return
+    // The generation fences older starts. Only a committed start owns the root.
     const reserved = db.prepare(`INSERT INTO view_catalog VALUES(?,?,?,NULL,NULL,'[]')
-      ON CONFLICT(project,path) DO UPDATE SET generation=excluded.generation WHERE generation < excluded.generation`)
-      .run(project, path, generation)
-    if (!reserved.changes) return
+      ON CONFLICT(project,path) DO UPDATE SET generation=excluded.generation
+      WHERE generation < excluded.generation OR (generation = excluded.generation AND root IS NOT ?)
+      RETURNING views`).get(project, path, generation, root)
+    if (!reserved) return
+    previous = JSON.parse(String(reserved.views))
   } else if (tree === source.startingTree) return
-  let views = await workspaceViews(dir, fixed, source === 'project' ? 'base' : `${runId}/${tree}`)
+  let views = await workspaceViews(dir, fixed, source === 'project' ? 'base' : `${runId}/${tree}`, previous)
   if (source !== 'project') {
-    const before = await (await fixedFiles(dir, { root, tree: source.startingTree }))(indexPath)
+    const read = await fixedFiles(dir, { root, tree: source.startingTree })
+    const before = (await read([indexPath])).get(indexPath)
     const pins = before ? parseViewIndex(before) : []
     views = views.filter(v => !pins.some(p => p.id === v.id && p.version === v.version && p.digest === v.digest))
     if (!views.length) return
@@ -140,7 +183,8 @@ export function deliveryViews(db: DatabaseSync, art: Snapshot) {
 
 export async function viewModule(dir: string, view: Entry & Tree) {
   const read = await fixedFiles(dir, view)
-  const bytes = await read(`artifact-views/${view.id}/${view.entry}`)
+  const path = `artifact-views/${view.id}/${view.entry}`
+  const bytes = (await read([path])).get(path)
   if (!bytes || moduleDigest(bytes) !== view.digest) throw Error('视图模块缺失或损坏')
   return bytes.toString()
 }
