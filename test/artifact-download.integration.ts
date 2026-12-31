@@ -105,10 +105,11 @@ test('历史导出区分损坏的清单、已删除的路径和缺失的图片',
   await writeFile(join(cwd, 'new.png'), Buffer.from(png.split(',')[1], 'base64'))
   git('add', 'new.png')
   const renamed = git('write-tree')
-  function record(tree: string, files: unknown = git('diff', '--no-renames', '--name-only', '-z', base, tree).split('\0').filter(Boolean)) {
+  function record(tree: string, override?: unknown) {
+    const files = override ?? git('diff', '--no-renames', '--name-only', '-z', base, tree).split('\0').filter(Boolean)
+    const patch = git('diff', '--no-renames', '--binary', base, tree)
     db.prepare('UPDATE runs SET revision=? WHERE id=?').run(tree, codeId)
-    db.prepare('INSERT OR REPLACE INTO revisions VALUES(?,?)').run(codeId,
-      JSON.stringify({ root: codeId, base, tree, files, patch: git('diff', '--no-renames', '--binary', base, tree) }))
+    db.prepare('INSERT OR REPLACE INTO revisions VALUES(?,?)').run(codeId, JSON.stringify({ root: codeId, base, tree, files, patch }))
   }
   async function rejectIncomplete() {
     const res = await download()
@@ -150,6 +151,13 @@ test('历史导出区分损坏的清单、已删除的路径和缺失的图片',
     assert.equal(html.match(/<img /g)?.length, 1)
     assert.ok(html.includes(`<img alt="new.png" src="${png}">`))
     assert.equal((await fetch(url + '/image?path=' + encodeURIComponent('旧 图.png'))).status, 404)
+  })
+  await t.test('树差异不能补入清单外的图片', async () => {
+    record(renamed, ['旧 图.png'])
+    assert.equal((await fetch(url + '/image?path=new.png')).status, 404)
+    const res = await download()
+    assert.equal(res.status, 200)
+    assert.doesNotMatch(await res.text(), /<img /)
   })
   await t.test('真实删除不能掩盖另一张缺图', async () => {
     record(renamed, ['旧 图.png', 'new.png', 'missing.png'])
