@@ -83,6 +83,17 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (brief.startsWith('工作目标：目录隔离回环')) {
+    if (!calls.length) return invoke('artifact_help', {})
+    const preview = prompt.match(/预览索引 (\{[^\n]+\})/)
+    if (preview && calls.length === 1) return invoke('write', { path: 'artifact-views/index.json', content: preview[1] })
+    if (lastTool === 'prepare_artifact') return stop('目录隔离正文')
+    return invoke('prepare_artifact', { draft: {
+      formatVersion: 1, title: '目录隔离', assets: [],
+      sections: [{ id: 's', title: '正文', blocks: [{ id: 'b', kind: 'text', text: '目录隔离正文' }] }],
+      projections: [{ schema: 'sample', schemaVersion: 1, anchors: [{ sectionId: 's' }], dataRef: { sectionId: 's', blockId: 'b' } }],
+    } })
+  }
   if (history.includes('分开交回稿件与说明') && available.has('prepare_artifact')) {
     const version = prompt.includes('换作清晨') ? '清晨' : '黄昏'
     if (!calls.length) return invoke('artifact_help', {})
