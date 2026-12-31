@@ -51,8 +51,8 @@ export function temporaryRoot(prefix: string) {
   return process.platform === 'darwin' ? realpathSync(dir) : dir
 }
 
-export async function launch(dir = temporaryRoot('switchboard-test-'), options?: { unknownTool?: boolean; preload?: URL; beforeReply?: () => Promise<void>; contextWindow?: number }) {
-  const lab = await simulator(dir, options?.unknownTool, options?.beforeReply, options?.contextWindow)
+export async function launch(dir = temporaryRoot('switchboard-test-'), options?: { unknownTool?: boolean; preload?: URL; beforeReply?: () => Promise<void>; contextWindow?: number; rehearsal?: () => object | undefined }) {
+  const lab = await simulator(dir, options?.unknownTool, options?.beforeReply, options?.contextWindow, options?.rehearsal)
   const app = await serve(dir, lab.agentDir, true, false, undefined, options?.preload).catch(async error => {
     await lab.close()
     throw error

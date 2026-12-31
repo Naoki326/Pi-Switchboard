@@ -32,7 +32,7 @@ function consultants(messages: Static<typeof completion>['messages']) {
   return members
 }
 
-function reply({ model, messages, tools = [] }: Static<typeof completion>, res: ServerResponse, unknownTool: boolean) {
+function reply({ model, messages, tools = [] }: Static<typeof completion>, res: ServerResponse, unknownTool: boolean, rehearsal?: () => object | undefined) {
   const turn = messages.slice(messages.findLastIndex(m => m.role === 'user'))
   const prompt = text(turn[0].content)
   const history = messages.filter(m => m.role === 'user').map(m => text(m.content)).join('\n')
@@ -88,6 +88,11 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (result) return stop('已核对')
     const matches = prompt.includes('黄昏，雨停了。') && prompt.includes('清晨，雨停了。')
     return invoke('verify_feedback', { matches, evidence: matches ? '两版时间已核对' : '未见两版正文' })
+  }
+  if (rehearsal && brief.startsWith('工作目标：独立阅读演练') && available.has('prepare_artifact')) {
+    const args = rehearsal()
+    if (!calls.length && args) return invoke('prepare_artifact', args)
+    return stop('已核对项目副本。')
   }
   if (brief.startsWith('工作目标：新项目视图演练')) {
     if (!calls.length) return invoke('artifact_help', {})
@@ -1088,7 +1093,7 @@ function sample(dir: string, readme: string, source: string) {
   }
 }
 
-export async function simulator(dir: string, unknownTool = false, beforeReply?: () => Promise<void>, contextWindow?: number) {
+export async function simulator(dir: string, unknownTool = false, beforeReply?: () => Promise<void>, contextWindow?: number, rehearsal?: () => object | undefined) {
   const agentDir = join(dir, 'pi-config')
   const project = join(dir + '-samples', '订单看板')
   const second = join(dir + '-samples', '库存查询')
@@ -1123,7 +1128,7 @@ export async function simulator(dir: string, unknownTool = false, beforeReply?: 
       appendFileSync(log, JSON.stringify(body) + '\n')
       Value.Assert(completion, body)
       await beforeReply?.()
-      reply(body, res, unknownTool)
+      reply(body, res, unknownTool, rehearsal)
       unknownTool = false
     } catch (error) {
       res.writeHead(400).end(String(error))
