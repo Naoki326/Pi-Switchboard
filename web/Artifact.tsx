@@ -105,10 +105,10 @@ function OpinionButton({ onClick }: { onClick: () => void }) {
   return <button className="primary" onClick={onClick}><MessageSquarePlus/>提出意见</button>
 }
 
-export function Report({ run, data, asked, task, onReview, onInquiry, onRead, reviewActions, onStart }: Source & Context & {
-  asked: boolean; reviewActions?: ReactNode; onStart?: () => void
+export function Report({ run, data, asked, task, onReview, onInquiry, onRead, reviewActions, onStart, returnTo }: Source & Context & {
+  returnTo?: Anchor; asked: boolean; reviewActions?: ReactNode; onStart?: () => void
 }) {
-  const [start, setStart] = useState<Destination>()
+  const [start, setStart] = useState<Destination | Anchor | undefined>(returnTo)
   function open(target: Destination, trigger: HTMLButtonElement) {
     // Touch and Safari don't always focus the button before showModal().
     trigger.focus({ preventScroll: true })
@@ -151,7 +151,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, re
 }
 
 function Reader({ run, data, title, start, task, onReview, onInquiry, close: finish }: Source & Context & {
-  title: string; start: Destination; close: (id: string) => void
+  title: string; start: Destination | Anchor; close: (id: string) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [full, expand] = useState(false)
@@ -160,6 +160,7 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close: fin
   const versions = task ? deliveries(task) : []
   const version = (pane?: Pane) => pane && (task ? versions.find(v => v.id === pane.runId) : run)
   const primary = version(main)
+  const anchor = primaryAnchor(session)
   const close = () => finish(main.runId)
   const read = (runId: string) => dispatch({ type: 'read', runId })
   // Requests belong to stable slots. Swapping roles must not restart either request.
@@ -172,13 +173,14 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close: fin
     if (!source) return <p key={key} role="alert">找不到所读交付，无法继续阅读或追问。</p>
     if (!report) return <Loading key={key} {...reports[pane.slot]}/>
     return <ReadingPage key={key} task={task} onReview={pane === main ? onReview : undefined} read={read} close={close}
-      run={source} data={report} start={pane.slot === 0 && source.id === run.id ? start : 'top'} compare={!!side}
+      run={source} data={report} start={pane.slot === 0 && source.id === run.id && typeof start !== 'object' ? start : 'top'} compare={!!side}
       secondary={pane === side} pane={pane} dispatch={dispatch} linked={side?.runId === main.runId}/>
   }
   useLayoutEffect(() => {
     const node = dialog.current!, y = window.scrollY, route = location.hash
     const focus = document.activeElement
     node.showModal()
+    if (typeof start === 'object') dispatch({ type: 'select', slot: 0, anchor: start })
     return () => {
       node.close()
       if (route === location.hash && focus instanceof HTMLElement && focus.isConnected) {
@@ -196,9 +198,9 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close: fin
       <button className="quiet" aria-label="关闭阅览器" onClick={close}><X/></button>
     </div>
     <Panes session={session} dispatch={dispatch}>{page(main)}{side && page(side)}</Panes>
-    {task && (onInquiry || onReview) && primary && loaded(main) && <div className="art-actions" data-section={primaryAnchor(session)?.sectionId}>
-      <small>正在阅读 · {attempt(task, primary.id)} · {primary.executor}</small>
-      {onInquiry && <Inquiry key={primary.id} run={primary} open={id => { close(); onInquiry(id) }}/>}
+    {task && (onInquiry || onReview) && primary && loaded(main) && <div className="art-actions" data-section={anchor?.sectionId}>
+      <small>正在阅读 · {attempt(task, primary.id)} · {primary.executor}{anchor && ' · 已选片段'}</small>
+      {onInquiry && <Inquiry key={primary.id} run={primary} anchor={anchor} open={id => { close(); onInquiry(id) }}/>}
       {onReview && <OpinionButton onClick={() => onReview(primary)}/>}
     </div>}
   </dialog>, document.body)

@@ -305,6 +305,8 @@ function App() {
               desk={desk}
               task={current}
               runId={version}
+              returnTo={view === 'desk' && route[3] === 'inquiry' ? mail.letters?.find(m =>
+                m.id === Number(route[4]) && m.taskId === current.id && m.runId === version && m.anchor?.runId === version) : undefined}
               rememberReading={runId => reading.current.set(current.id, runId)}
               refresh={refresh}
               edit={edit}
