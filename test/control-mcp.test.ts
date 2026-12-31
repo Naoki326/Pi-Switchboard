@@ -113,24 +113,44 @@ test('私聊经固定工作台接口处理用户指定工作；不读无关工�
   const denied = await (await chat(app, '内置管理测试，测试越权')).done()
   assert.match(denied.answer, /只可操作/)
   assert.doesNotMatch(denied.answer, /未授权的标题/)
+  assert.equal(denied.work, undefined)
   const report = await (await chat(app, '内置管理测试，测试无关报告')).done()
   assert.match(report.answer, /只可读取/)
 
-  // 直接归档只打开本地核对卡，即使话题默认允许工具也不会自动写入。
+  const question = '内置管理测试，测试归档工作 #1'
   const before = calls(app.dir).length
-  const local = await (await chat(app, '内置管理测试，测试归档工作 #1')).done()
-  assert.equal(local.work.action, 'archive')
-  assert.deepEqual(local.work.ids, [1])
+  await assert.rejects(request('/mail', { agentId: 1, requestId: crypto.randomUUID(), question, localOnly: true }), /旧版本地查询已停用/)
   assert.equal(calls(app.dir).length, before)
+  assert.equal((await request('/tasks'))[0].archivedAt, null)
+
+  // task_get 返回工作卡片。打开卡片不再调用模型，也不归档。
+  const lookup = await (await chat(app, '工作 #1 核对现行工作 task_get 1')).done()
+  assert.ok(lookup.sessionId)
+  assert.deepEqual(lookup.work.ids, [1])
+  assert.equal(JSON.parse(JSON.parse(lookup.answer).content[0].text).goal, '未授权的标题')
+  const path = `/mail/${lookup.id}/work/1`
+  const { task } = await request(path)
+  assert.equal(task.id, 1)
+  assert.equal(task.archivedAt, null)
+  assert.equal(calls(app.dir).length, before + 1)
   assert.equal((await request('/desk')).approvals, undefined)
   assert.equal((await request('/tasks'))[0].archivedAt, null)
 
-  // 明确要求分析才走模型路径，在逐次确认的话题里核对 MCP 审批。
+  // 默认话题直接执行明确指令，恢复后再核对逐次确认的话题。
+  const direct = await (await chat(app, question)).done()
+  assert.ok(direct.sessionId)
+  assert.deepEqual(JSON.parse(JSON.parse(direct.answer).content[0].text), { archived: true })
+  assert.equal((await request('/desk')).approvals, undefined)
+  assert.ok((await request('/tasks'))[0].archivedAt)
+  const { stamp } = await request(path)
+  await request(path, { agentId: lookup.agentId, stamp, command: { action: 'restore' } })
+  assert.equal((await request('/tasks'))[0].archivedAt, null)
+
   const letter = await chat(app, '内置管理测试，分析一下并测试归档工作 #1', { confirmTools: true })
   const approval = await poll(async () => (await request('/desk')).approvals?.[0])
   assert.equal(approval.mailId, letter.id)
   assert.equal(approval.tool, 'task_archive')
-  assert.equal(approval.args.taskId, 1)
+  assert.deepEqual(approval.args, { taskId: 1, archived: true })
   assert.equal((await request('/tasks'))[0].archivedAt, null)
   await request('/mail/' + letter.id + '/tools', { confirmTools: false })
   assert.match((await letter.done()).answer, /archived/)
