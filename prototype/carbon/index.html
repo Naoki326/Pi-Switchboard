@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>我的一天 · Switchboard</title>
+<title>第二阶段交互原型 · Switchboard</title>
 <style>
 :root {
   --ink: #22201c;
@@ -157,6 +157,43 @@ textarea { width: 100%; padding: 10px 12px; font-size: 14px; line-height: 1.6; r
   .mobile-dock a { color: var(--muted); font-weight: 550; padding: 8px 10px; border-radius: 8px; }
   .mobile-dock a[aria-current="page"] { color: var(--accent); background: var(--tint); font-weight: 700; }
 }
+:root[data-theme="dark"] {color-scheme:dark;--ink:#f2ece1;--rule:var(--ink);--body:#c9c1b3;--muted:#968d7e;--canvas:#151412;--paper:#1e1c19;--soft:#282520;--line:#3a352e;--accent:#e0633e;--tint:#36211a;--jade:#38b89f;--amber:#e59e42;--jade-bg:#15332d;--amber-bg:#342512}
+[data-theme="dark"] .ask-box {background:var(--tint)}
+[data-theme="dark"] .ledger {background:var(--soft)}
+[data-theme="dark"] .auto-row {border-color:var(--line)}
+[data-theme="dark"] .btn-primary,[data-theme="dark"] .badge {color:var(--canvas)}
+[data-theme="dark"] .btn-primary:hover {color:var(--ink)}
+.nav a {padding:7px 11px}
+#list .desk {grid-template-columns:240px minmax(0,1fr);gap:28px}
+#list .directory .scopes {display:none}
+[hidden] { display:none !important }
+:root { overflow-wrap:anywhere; scroll-padding:75px 0 }
+input,textarea,.desk > *, .folio > * { min-width:0; max-width:100% }
+input[type=search] { min-width:0; max-width:100%; flex:1; padding:7px 11px; font-size:13.5px }
+select { font:inherit; font-size:13.5px; color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:6px; padding:7px }
+.mast,textarea { background:var(--paper) }
+button:disabled,[aria-disabled] { cursor:default }
+#list .directory { margin-top:0 }
+#list .dir-list small { display:block; color:var(--muted) }
+#list .dir-list [aria-current] { color:var(--accent); background:var(--tint) }
+#list .col-head,.btn-group { flex-wrap:wrap; gap:8px }
+#list [data-child] { border-left:3px solid var(--line); margin-left:24px }
+#detail { padding-bottom:64px }
+#detail .actions { margin:10px 0 }
+@media(max-width:860px){
+ .mast-bar { gap:4px }
+ .brand { font-size:14px; gap:4px }
+ .mark { width:23px;height:23px }
+ .btn,.mobile-dock a,select,input[type=search],#ranges a { min-height:44px; padding:6px 8px; align-items:center }
+ .mobile-dock a { display:flex; align-items:center; justify-content:center; flex:1; padding:6px 4px; font-size:11.5px; flex-wrap:wrap }
+ #list .desk {grid-template-columns:minmax(0,1fr);gap:18px}
+ #list .directory .scopes {display:flex}
+ #list .dir-list {display:none}
+ #list .scopes a {display:flex;align-items:center;min-height:44px}
+ .btn-group .btn { min-height:44px }
+ .col-head { flex-wrap:wrap }
+}
+
 </style>
 </head>
 <body>
@@ -165,18 +202,19 @@ textarea { width: 100%; padding: 10px 12px; font-size: 14px; line-height: 1.6; r
     <a class="brand" href="#top"><span class="mark">S</span>Switchboard</a>
     <nav class="nav" aria-label="主导航">
       <a href="#top" aria-current="page">我的一天 <span class="badge">3</span></a>
-      <a href="#all-work">全部工作</a>
-      <a href="#team">团队</a>
-      <a href="#chat">对话</a>
+      <a href="#all-work">工作</a>
+      <a href="#team" aria-disabled="true">团队</a>
+      <a href="#chat" aria-disabled="true">对话</a>
+      <a href="#abilities" aria-disabled="true">能力</a>
     </nav>
-    <button class="btn btn-primary" type="button">+ 交代工作</button>
+    <button class="btn btn-quiet" id="theme">深色</button><button class="btn btn-primary" type="button" disabled>+ 交代工作</button>
   </div>
 </header>
 
 <main class="wrap" id="top">
   <section class="folio" aria-label="今日总览与全局检索">
     <div>
-      <p class="folio-meta">12 月 31 日 星期四 · 研发工作室</p>
+      <p class="folio-meta">离线原型 · 研发工作室</p>
       <h1>我的一天</h1>
       <p class="folio-lead"><b>3</b> 件工作有 <b>3</b> 项等你处理；另有 <b>3</b> 件正由负责人自行推进。</p>
     </div>
@@ -202,7 +240,7 @@ textarea { width: 100%; padding: 10px 12px; font-size: 14px; line-height: 1.6; r
         <small>拍板取舍与核验交付</small>
       </div>
 
-      <div class="sheet">
+      <div class="sheet"><div class="item" id="done" hidden>待办已清空，同事仍在推进 3 件工作。可在上方查找全部工作。</div>
         <article class="item">
           <div class="item-top">
             <span class="tag">待答复</span>
@@ -226,19 +264,18 @@ textarea { width: 100%; padding: 10px 12px; font-size: 14px; line-height: 1.6; r
           </div>
         </article>
 
-        <article class="item" id="independent">
+        <article class="item">
           <div class="item-top">
             <span class="tag">待答复</span>
-            <span class="tag indep">独立工作</span>
-            <span>#19</span>
+            <span>订单看板 · #1</span>
             <span>·</span>
-            <span>林深 负责</span>
+            <span>负责人：我 · 林深 执行中</span>
           </div>
-          <h3><a href="#task-19">整理年末重点客户访谈纪要与需求取舍 ↗</a></h3>
-          <p class="context">不绑定本地项目目录；已完成 8 份录音初筛，待确认脱敏粒度后交回报告。</p>
+          <h3><a href="#task-1">历史订单归档保留七天，按月生成对账单 ↗</a></h3>
+          <p class="context">导出对账单前需要确认客户名称的脱敏范围。</p>
           <div class="ask-box">
             <p class="ask-who">林深 等你答复</p>
-            <p class="ask-q">对外共享版纪要是否保留客户所属行业与团队规模标签？</p>
+            <p class="ask-q">共享版对账单是否保留客户名称？</p>
           </div>
           <textarea aria-label="答复林深" placeholder="写明你的取舍或补充限制…"></textarea>
           <div class="actions">
@@ -253,24 +290,24 @@ textarea { width: 100%; padding: 10px 12px; font-size: 14px; line-height: 1.6; r
         <article class="item" id="task-2">
           <div class="item-top">
             <span class="tag verify">待核验交付</span>
-            <span>订单看板 · #2</span>
+            <span>订单看板 · #1</span>
             <span>·</span>
-            <span>北辰 提交了第 1 次成果 · 14 分钟前</span>
+            <span>北辰 提交了第 2 版交付 · 14 分钟前</span>
           </div>
-          <h3><a href="#task-2">核查订单首屏重复请求的原因 ↗</a></h3>
-          <p class="context">2 项现行要求已全部核对：定位重复请求触发点，并列出验证依据与未覆盖场景。</p>
+          <h3><a href="#task-1">历史订单归档保留七天，按月生成对账单 ↗</a></h3>
+          <p class="context">已交回月度对账单，请核对所选版本。</p>
           <div class="delivery-excerpt">
-            <strong>交付摘要：</strong>首屏挂载时 <code>useOrderFilter</code> 与默认路由同时触发拉取，合并初始化后首屏请求降至 1 次。附 <code>README.md</code> 统计摘录与回归记录。
+            <strong>交付摘要：</strong>第 2 版交付 · 复核记录与修订清单
           </div>
           <div class="actions">
             <span class="actions-note">进入工作后可查看交付、提出意见或验收</span>
             <div class="btn-group">
-              <a class="btn btn-quiet" href="#task-2">打开阅览器</a>
-              <a class="btn btn-primary" href="#task-2">进入工作核验 →</a>
+              <a class="btn btn-quiet" href="#task-1">打开阅览器</a>
+              <a class="btn btn-primary" href="#task-1">进入工作核验 →</a>
             </div>
           </div>
         </article>
-      </div>
+      </div><div id="responses" aria-live="polite"></div>
     </section>
 
     <aside aria-labelledby="team-auto">
@@ -314,10 +351,125 @@ textarea { width: 100%; padding: 10px 12px; font-size: 14px; line-height: 1.6; r
 </main>
 
 <nav class="mobile-dock" aria-label="底部导航">
-  <a href="#top" aria-current="page">我的一天 (3)</a>
-  <a href="#all-work">全部工作</a>
-  <a href="#team">团队</a>
-  <a href="#chat">对话</a>
+  <a href="#top" aria-current="page">我的一天 <span class="badge">3</span></a>
+  <a href="#all-work">工作</a>
+  <a href="#team" aria-disabled="true">团队</a>
+      <a href="#chat" aria-disabled="true">对话</a>
+  <a href="#abilities" aria-disabled="true">能力</a>
 </nav>
+<main class="wrap" id="list" hidden>
+ <section class="folio"><div><p class="folio-meta">离线原型 · 研发工作室</p><h1>工作</h1></div>
+ <div class="finder"><div class="finder-row"><input type="search" id="filter" aria-label="搜索工作" placeholder="搜索目标、编号、负责人或黑板摘要"><select id="phase" aria-label="按状态筛选"><option value="">所有状态</option><option>待答复</option><option>待核验</option><option>进行中</option><option>已交回</option></select></div></div></section>
+ <div class="desk"><aside class="directory"><div class="col-head"><h2>工作范围</h2><button class="btn btn-quiet" disabled>登记项目</button></div><div class="finder-row"><input type="search" id="project" placeholder="搜索项目名或目录" aria-label="搜索项目"></div><div class="dir-list" id="ranges"></div><div class="scopes" id="mobileRanges"></div></aside>
+ <section><div class="col-head"><h2 id="range"></h2><div class="btn-group" id="views"><button class="btn">工作列表</button><button class="btn">动态</button><button class="btn">归档</button></div></div>
+ <div id="results" class="sheet"></div></section></div>
+</main>
+<main class="wrap" id="detail" hidden>
+ <section class="folio"><div><button class="btn btn-quiet" id="back">← 返回</button><p id="about" class="folio-meta"></p><h1 id="title"></h1></div><p>工作详情节选 · 仅模拟交付阅读</p></section>
+ <div class="sheet item"><div class="actions"><label>所读交付 <select id="version"></select></label><button class="btn btn-quiet" id="arrive">模拟新版到达</button><button class="btn btn-quiet" id="newer">新版已交回，切换到新版</button></div><p class="delivery-excerpt" id="content"></p><button class="btn btn-primary" id="verify">模拟处理完这份核验请求</button></div>
+</main>
+<script>
+const $=(s,root=document)=>root.querySelector(s), all=(s,root=document)=>[...root.querySelectorAll(s)]
+const home=$('#top'), list=$('#list'), detail=$('#detail')
+const projects=['跨项目全部','独立工作','订单看板','公会大厅','客户端壳层']
+const data=[
+ [1,2,'历史订单归档保留七天，按月生成对账单','我','待答复'],
+ [2,2,'核查订单首屏重复请求的原因','北辰','进行中',1],
+ [3,2,'排查月末退款单重复入账','陈拓','进行中',1],
+ [19,1,'整理年末重点客户访谈纪要与需求取舍','林深','已交回'],
+ [14,2,'排查财务导出大表时的内存峰值','陈拓','进行中'],
+ [6,3,'修订窄屏聚焦模式下的角色名重叠','沈岚','进行中'],
+ [21,1,'汇总同业协作工具的席位计费对比表','林深','进行中'],
+ [25,3,'核对大厅加载期间的回退说明','沈岚','已交回'],
+ [26,2,'清点仓库库存并复核导出清单','陈拓','已交回'],
+ [27,3,'核对协作者头像与姓名','北辰','已交回'],
+ [28,1,'汇总仓库库存与在途记录','林深','已交回'],
+ [29,2,'复核库存同步延迟的原因','北辰','已交回'],
+ [12,2,'核对上季发票','我','已归档']
+].map(([id,scope,title,owner,state,parent])=>({id,scope,title,owner,state,parent}))
+const find=id=>data.find(t=>t.id===id), items=all('article.item',home), notes=[]
+const versions=new Map(), latest=new Map(), expanded=new Set()
+let scope=0,view=0,q='',phase='',origin,selected
+function show(target){for(const el of [home,list,detail])el.hidden=el!==target;for(const a of all('nav a'))a.setAttribute('aria-current',(a.hash==='#top'&&target===home)||(a.hash==='#all-work'&&target!==home)?'page':'false');window.scrollTo(0,0)}
+function refresh(){
+ const count=items.filter(it=>!it.hidden).length
+ all('.badge').forEach(b=>b.textContent=count)
+ $('.folio-lead').innerHTML=`<b>${+!!count}</b> 件工作有 <b>${count}</b> 项等你处理；另有 <b>3</b> 件正由负责人自行推进。`
+ $('#need-me').lastChild.textContent='需要我处理 · '+count
+ $('#done').hidden=!!count
+ find(1).state=items.slice(0,2).some(i=>!i.hidden)?'待答复':count?'待核验':'进行中'
+}
+function answer(index,resume){const it=items[index], input=$('textarea',it);if(!input.value.trim())return input.focus();it.hidden=true;const msg=document.createElement('p');msg.className='item';msg.textContent=`#1 · ${$('.ask-who',it).textContent.split(' ')[0]} · ${input.value} `;notes.push(msg.textContent);const act=document.createElement('button');act.className='btn btn-quiet';act.textContent='按已记答复继续';act.onclick=()=>act.replaceWith('已按答复继续（模拟）');if(resume)msg.append('已答复并继续（模拟）');else msg.append('已记录，尚未继续 ',act);$('#responses').append(msg);refresh()}
+for(const [i,it] of items.slice(0,2).entries())all('button',it).forEach((b,j)=>b.onclick=()=>answer(i,j===1))
+function openList(s=0,term='',tab=0){scope=s;q=term;view=tab;phase='';show(list);render()}
+function openTask(id,trigger,review=false){
+ const t=find(id);origin={trigger,y:scrollY,el:list.hidden?home:list};selected=id
+ if(review)versions.set(id,latest.get(id)||2)
+ show(detail);read();$('#back').focus({preventScroll:true})
+}
+function read(){
+ const t=find(selected),max=latest.get(t.id)||2,version=versions.get(t.id)||max
+ versions.set(t.id,version)
+ $('#about').textContent=`${projects[t.scope]} · #${t.id} · ${t.owner} 负责`
+ $('#title').textContent=t.title
+ $('#version').innerHTML=Array.from({length:max},(_,i)=>`<option value="${i+1}">第 ${i+1} 版</option>`).join('');$('#version').value=version
+ $('#content').textContent=`第 ${version} 版交付 · `+['初查记录与问题范围','复核记录与修订清单','补充证据与最终对照表'][version-1]
+ $('#newer').hidden=version===max;$('#arrive').hidden=max===3
+ $('#verify').hidden=t.id!==1||items[2].hidden||version!==2
+}
+$('#back').onclick=()=>{show(origin.el);origin.trigger.focus({preventScroll:true});scrollTo(0,origin.y)}
+$('#version').onchange=e=>{versions.set(selected,+e.target.value);read()}
+$('#arrive').onclick=()=>{latest.set(selected,3);read()}
+$('#newer').onclick=()=>{versions.set(selected,latest.get(selected)||2);read()}
+$('#verify').onclick=()=>{items[2].hidden=true;refresh();show(home)}
+$('#all-work').onsubmit=e=>{e.preventDefault();openList(0,$('.finder input').value)}
+all('.scopes a,.dir-list a').forEach((a,i)=>a.onclick=e=>{e.preventDefault();openList(i%4)})
+all('.item a,.auto-row').forEach(a=>a.onclick=e=>{e.preventDefault();openTask(a.closest('.auto-row')?+a.hash.split('-')[1]:1,a,items[2].contains(a))})
+all('nav a,.brand').forEach(a=>a.onclick=e=>{e.preventDefault();if(a.hash==='#all-work')openList();else if(a.hash==='#top')show(home)})
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!detail.hidden)$('#back').click()})
+refresh()
+
+function matched(){
+ const inScope=data.filter(t=>(!scope||scope===t.scope)&&(view===2?t.state==='已归档':t.state!=='已归档'))
+ const term=q.trim().toLowerCase()
+ return inScope.filter(t=>(!phase||phase===t.state)&&[`#${t.id}`,t.owner,t.title,t.state,projects[t.scope],t.id===19?'昨天':'今天',t.id===1?notes.join(' '):''].join(' ').toLowerCase().includes(term))
+}
+function group(rows){
+ const visible=new Set(rows.map(t=>t.parent||t.id))
+ const result=[]
+ for(const t of data){if(t.parent||!visible.has(t.id))continue
+  const children=rows.filter(child=>child.parent===t.id),open=!!(q.trim()||phase||expanded.has(t.id))
+  result.push(row(t,children.length,open));if(open)for(const child of children)result.push(row(child,0,false))
+ }
+ return result.join('')
+}
+function chooseTheme(dark){document.documentElement.dataset.theme=dark?'dark':'light';$('#theme').textContent=dark?'浅色':'深色'}
+$('#theme').onclick=()=>chooseTheme(document.documentElement.dataset.theme!=='dark')
+chooseTheme(matchMedia('(prefers-color-scheme:dark)').matches)
+
+const dirs=['','','/srv/order-board','/srv/guild-hall','/srv/client']
+function renderRanges(){
+ const term=$('#project').value.trim().toLowerCase()
+ $('#ranges').innerHTML=projects.map((name,i)=>i>1&&!(name+dirs[i]).toLowerCase().includes(term)?'':`<a href="#" data-id="${i}" ${scope===i?'aria-current="page"':''}><span>${name}<small>${dirs[i]}</small></span><b>${data.filter(t=>(i===0||t.scope===i)&&t.state!=='已归档').length}</b></a>`).join('')
+ $('#mobileRanges').innerHTML=all('#ranges a').map(a=>`<a href="#" data-id="${a.dataset.id}" class="${+a.dataset.id===scope?'direct':''}">${projects[a.dataset.id]}</a>`).join('')
+ for(const a of all('#ranges a,#mobileRanges a'))a.onclick=e=>{e.preventDefault();scope=+a.dataset.id;render();$(`#${a.parentElement?.id|| (innerWidth<=860?"mobileRanges":"ranges")} [data-id="${scope}"]`).focus({preventScroll:true})}
+}
+function row(t,n,open){return `<article class="${t.parent?'ledger auto-row':'item'}" ${t.parent?'data-child':''}>
+ <div class="item-top"><span class="tag ${t.state==='进行中'?'state-pill':t.state==='待核验'?'verify':t.state==='已归档'||t.scope===1?'indep':''}">${t.state}</span><span>${projects[t.scope]} · #${t.id}</span><span>${t.owner} 负责</span><span>${t.id===19?'昨天':'今天'}</span>${t.parent?`子任务 · 父任务 #${t.parent}`:''}</div>
+ <h3><a href="#" data-open="${t.id}">${t.title} ↗</a></h3>
+ ${n?`<button class="btn btn-quiet" data-fold="${t.id}" aria-expanded="${open}">${open?'收起':'展开'} ${n} 个子任务</button>`:''}</article>`}
+function render(){
+ renderRanges();$('#range').textContent=projects[scope];$('#filter').value=q;$('#phase').value=phase;$('#phase').hidden=view!==0
+ all('#views button').forEach((btn,i)=>{btn.className=i===view?'btn btn-primary':'btn btn-quiet';btn.setAttribute('aria-pressed',i===view)})
+ const rows=matched()
+ $('#results').innerHTML=(view===1?rows.map(t=>`<article class="item"><div class="item-top">${projects[t.scope]} · ${t.owner} 负责 · ${t.state}</div><h3><a href="#" data-open="${t.id}">#${t.id} ${t.title} ↗</a></h3></article>`).join(''):group(rows))||`<div class="item">${q||phase?'没有匹配的工作 <button class="btn btn-quiet" id="clear">清除筛选</button>':['还没有工作，可交代一件工作。','暂无协作动态','暂无归档工作'][view]}</div>`
+ for(const a of all('[data-open]',list))a.onclick=e=>{e.preventDefault();openTask(+a.dataset.open,a)}
+ for(const b of all('[data-fold]',list))b.onclick=()=>{const id=+b.dataset.fold;if(q||phase)return;expanded.has(id)?expanded.delete(id):expanded.add(id);render();$(`[data-fold="${id}"]`).focus({preventScroll:true})}
+ if($('#clear'))$('#clear').onclick=()=>{q=phase='';render();$('#filter').focus()}
+}
+$('#filter').oninput=e=>{q=e.target.value;render()};$('#phase').onchange=e=>{phase=e.target.value;render()};$('#project').oninput=renderRanges
+all('#views button').forEach((btn,i)=>btn.onclick=()=>{view=i;phase='';render()})
+
+</script>
 </body>
 </html>
