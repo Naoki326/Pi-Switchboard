@@ -4,8 +4,18 @@ import { DatabaseSync } from 'node:sqlite'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
+import { chromium, type Locator } from 'playwright-core'
 import { launch, prepare } from './fixture.ts'
+
+async function decodedWidth(image: Locator) {
+  const img = await image.elementHandle()
+  await img.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await image.page().waitForFunction(el => el instanceof HTMLImageElement && el.complete, img, { timeout: 5000 })
+  return img.evaluate(async (el: HTMLImageElement) => {
+    await el.decode()
+    return el.naturalWidth
+  })
+}
 
 test('成果插图、表格里的路径和图片链接读取各自的快照，不加载外部图片或未交付文件', async t => {
   const app = await launch()
@@ -66,10 +76,8 @@ test('成果插图、表格里的路径和图片链接读取各自的快照，�
     await report.getByText('行走', { exact: true }).waitFor({ timeout: 5000 })
     const images = report.locator('img')
     assert.equal(await images.count(), 4)
-    const widths = await images.evaluateAll((imgs: HTMLImageElement[]) => Promise.all(imgs.map(async img => {
-      await img.decode()
-      return img.naturalWidth
-    })))
+    const widths = []
+    for (const image of await images.all()) widths.push(await decodedWidth(image))
     assert.deepEqual(widths, [width, width, width, width])
     await report.getByText(/missing\.png/).waitFor()
     await images.first().click()
@@ -81,7 +89,7 @@ test('成果插图、表格里的路径和图片链接读取各自的快照，�
     await reader.waitFor({ state: 'hidden' })
     const changes = page.locator('.art-site .delivery-code')
     await changes.locator('summary').getByText(file).click()
-    await changes.locator('img').evaluate((img: HTMLImageElement) => img.decode())
+    assert.equal(await decodedWidth(changes.locator('img')), width)
     const get = (path: string) => fetch(app.url + '/api/runs/' + run + '/image?path=' + encodeURIComponent(path))
     const result = await get(file)
     assert.equal(result.headers.get('content-type'), 'image/png')
