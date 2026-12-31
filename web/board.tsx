@@ -84,7 +84,9 @@ export function Board({
   edit,
   letters,
   openChat,
+  rememberReading,
 }: Work & {
+  rememberReading?: (id: string) => void
   runId?: string
   edit: (v: Editor) => void
   letters: Letter[]
@@ -442,7 +444,8 @@ export function Board({
                 <Report key={run.id} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
                   onStart={startFrom ? () => edit({ kind: 'task', startFrom }) : undefined}
                   reviewActions={reviewActions}
-                  onRead={open => {
+                  onRead={(open, primary) => {
+                    if (delivery && primary) rememberReading?.(primary)
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
                   }}
                   onInquiry={delivery ? id => openChat({ kind: 'thread', id }) : undefined}

@@ -117,11 +117,12 @@ function App() {
       if (route[0] !== 'desk' || task) search(undefined)
       if (!task) setOrigin(undefined)
       else if (!workId(previous.slice(1).split('/'))) {
-        const fromList = ['#desk', '#events', '#archive'].includes(previous)
+        const fromList = /^#(?:home|desk|archive|events(?:\/[^/]+)?)$/.test(previous)
         setOrigin(fromList ? previous : undefined)
         const version = fromList && reading.current.get(task)
-        if (version && route[0] === 'desk' && !route[2]) {
-          route[2] = version
+        const index = isScoped(route[0]) ? 3 : 2
+        if (version && !route[index]) {
+          route[index] = version
           history.replaceState(history.state, '', '#' + route.join('/'))
         }
       }
@@ -157,7 +158,7 @@ function App() {
     if (origin && current && version && current.runs.some(run => run.id === version)) {
       reading.current.set(current.id, version)
     }
-  }, [origin, current, version])
+  }, [origin, current?.id, version])
   const projectId = current ? current.projectId : selected ? scope : undefined
   const project = desk?.projects.find((p) => p.id === projectId)
   const projectTasks = tasks.filter((t) => t.projectId === projectId)
@@ -304,6 +305,7 @@ function App() {
               desk={desk}
               task={current}
               runId={version}
+              rememberReading={runId => reading.current.set(current.id, runId)}
               refresh={refresh}
               edit={edit}
               back={back}

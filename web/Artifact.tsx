@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch, type ReactNode } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { BookOpen, Maximize, MessageSquarePlus, Minimize, Network, NotebookText, X } from 'lucide-react'
 import type { RunSummary, Task } from '../src/model.ts'
@@ -10,7 +10,9 @@ import { ArtifactVisual } from './ArtifactVisual.tsx'
 import { Inquiry } from './Overall.tsx'
 import { MindMapView } from './MindMapView.tsx'
 import { embeddedMap } from './mindmap.ts'
-import type { Target } from '../src/artifacts/contract.ts'
+import type { Anchor, Target } from '../src/artifacts/contract.ts'
+import { PaneControls, Panes } from './reader/Panes.tsx'
+import { primaryAnchor, startSession, transition, type Action, type Pane, type View } from './reader/session.ts'
 import { ReaderMap } from './reader/Map.tsx'
 import { raster, ReportImage } from './ReportImages.tsx'
 import { isStage } from '../src/delivery-facts.ts'
@@ -22,7 +24,7 @@ import './artifact.css'
 type Source = { run: RunSummary; data: ReportData }
 type Context = {
   task?: Task
-  onRead?: (open: boolean) => void
+  onRead?: (open: boolean, primary?: string) => void
   onInquiry?: (id: number) => void
   onReview?: (run: RunSummary, remaining?: boolean) => void
 }
@@ -144,28 +146,35 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, re
     </div>}
     {task && <Feedback task={task} source={run} onReview={onReview}/>}
     <Records run={run} data={data} compact onStart={onStart}/>
-    {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} onInquiry={onInquiry} close={() => { setStart(undefined); onRead?.(false) }}/>}
+    {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} onInquiry={onInquiry} close={id => { setStart(undefined); onRead?.(false, id) }}/>}
   </section>
 }
 
-function Reader({ run, data, title, start, task, onReview, onInquiry, close }: Source & Context & {
-  title: string; start: Destination; close: () => void
+function Reader({ run, data, title, start, task, onReview, onInquiry, close: finish }: Source & Context & {
+  title: string; start: Destination; close: (id: string) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [full, expand] = useState(false)
-  const [selected, select] = useState(run.id)
-  const [against, compare] = useState('')
+  const [session, dispatch] = useReducer(transition, run.id, startSession)
+  const { main, side } = session
   const versions = task ? deliveries(task) : []
-  const read = (id: string) => { select(id); compare('') }
-  const primary = task ? versions.find(v => v.id === selected) : run
-  const other = primary && versions.find(v => v.id === against && v.id !== selected)
-  const current = useReport(selected === run.id ? undefined : primary)
-  const previous = useReport(other?.id === run.id ? undefined : other)
-  const mainData = selected === run.id ? data : current.data
-  const otherData = other?.id === run.id ? data : previous.data
-  const options = (list: RunSummary[]) => list.map(v => <option key={v.id} value={v.id}>
-    {attempt(task!, v.id)} · {v.executor}{v.revision && ` · ${v.revision.slice(0, 8)}`}{v.rejectedAt ? ' · 已退回' : ''}
-  </option>)
+  const version = (pane?: Pane) => pane && (task ? versions.find(v => v.id === pane.runId) : run)
+  const primary = version(main)
+  const close = () => finish(main.runId)
+  const read = (runId: string) => dispatch({ type: 'read', runId })
+  // Requests belong to stable slots. Swapping roles must not restart either request.
+  const request = (pane?: Pane) => pane?.runId === run.id ? undefined : version(pane)
+  const reports = [useReport(request(main.slot === 0 ? main : side)), useReport(request(main.slot === 1 ? main : side))]
+  const loaded = (pane: Pane) => pane.runId === run.id ? data : reports[pane.slot].data
+  function page(pane: Pane) {
+    const source = version(pane), report = loaded(pane)
+    const key = `${pane.slot}:${pane.runId}`
+    if (!source) return <p key={key} role="alert">找不到所读交付，无法继续阅读或追问。</p>
+    if (!report) return <Loading key={key} {...reports[pane.slot]}/>
+    return <ReadingPage key={key} task={task} onReview={pane === main ? onReview : undefined} read={read} close={close}
+      run={source} data={report} start={pane.slot === 0 && source.id === run.id ? start : 'top'} compare={!!side}
+      secondary={pane === side} pane={pane} dispatch={dispatch} linked={side?.runId === main.runId}/>
+  }
   useLayoutEffect(() => {
     const node = dialog.current!, y = window.scrollY, route = location.hash
     const focus = document.activeElement
@@ -182,25 +191,12 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close }: S
     onCancel={e => { if (e.target === e.currentTarget) { e.preventDefault(); close() } }}>
     <div className="art-toolbar">
       <strong>{task ? `#${task.id} · 成果阅览` : title}</strong>
-      {(versions.length > 1 || !primary) && <div className="art-versions">
-        <select value={selected} aria-label="正在阅读的版本" onChange={e => read(e.target.value)}>
-          {!primary && <option value={selected} disabled>所读交付已失效</option>}{options(versions)}
-        </select>
-        <select value={other?.id ?? ''} aria-label="对照版本" disabled={!primary} onChange={e => compare(e.target.value)}>
-          <option value="">对照版本…</option>{options(versions.filter(v => v.id !== selected))}
-        </select>
-      </div>}
+      <PaneControls session={session} dispatch={dispatch} task={task} versions={versions}/>
       <button className="quiet" aria-label={full ? '退出全屏' : '全屏阅读'} title={full ? '退出全屏' : '全屏阅读'} onClick={() => expand(!full)}>{full ? <Minimize/> : <Maximize/>}</button>
       <button className="quiet" aria-label="关闭阅览器" onClick={close}><X/></button>
     </div>
-    <div className={'art-pages' + (other ? ' art-compare' : '')}>
-      {!primary ? <p role="alert">找不到所读交付，无法继续阅读或追问。</p>
-        : mainData ? <ReadingPage key={primary.id} task={task} onReview={onReview} read={read} close={close} run={primary} data={mainData} start={primary.id === run.id ? start : 'top'} compare={!!other}/>
-        : <Loading {...current}/>}
-      {other && (otherData ? <ReadingPage key={other.id} task={task} read={read} close={close} run={other} data={otherData} start="top" compare secondary/>
-        : <Loading {...previous}/>)}
-    </div>
-    {task && (onInquiry || onReview) && primary && mainData && <div className="art-actions">
+    <Panes session={session} dispatch={dispatch}>{page(main)}{side && page(side)}</Panes>
+    {task && (onInquiry || onReview) && primary && loaded(main) && <div className="art-actions" data-section={primaryAnchor(session)?.sectionId}>
       <small>正在阅读 · {attempt(task, primary.id)} · {primary.executor}</small>
       {onInquiry && <Inquiry key={primary.id} run={primary} open={id => { close(); onInquiry(id) }}/>}
       {onReview && <OpinionButton onClick={() => onReview(primary)}/>}
@@ -212,15 +208,18 @@ function Loading({ error, reload }: ReturnType<typeof useReport>) {
   return <div className="art-loading">{error ? <p role="alert">报告加载失败。<button onClick={reload}>重新加载</button></p> : '正在读取成果…'}</div>
 }
 
-export function ReadingPage({ run, data, task, start, compare, secondary, read, close, onReview }: Source & Context & {
+export function ReadingPage({ run, data, task, start, compare, secondary, read, close, onReview, pane, dispatch, linked }: Source & Context & {
   start: Destination; compare: boolean; secondary?: boolean; read?: (id: string) => void; close?: () => void
+  pane?: Pane; dispatch?: Dispatch<Action>; linked?: boolean
 }) {
   const root = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const raw = useRef<HTMLDetailsElement>(null)
-  const [view, show] = useState<'body' | 'map' | 'summary'>('body')
+  const { view = 'body', target: current, slot = 0 } = pane ?? {}
+  const show = (view: View) => dispatch?.({ type: 'view', slot, view })
   const [fullMap, enlarge] = useState(false)
-  const [current, select] = useState<Target>()
+  const positions = useRef({ body: 0, summary: 0, map: 0 })
+  const applied = useRef<Anchor | undefined>(undefined)
   const tabs = useRef<HTMLDivElement>(null)
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
@@ -230,23 +229,32 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const structured = data.hasArtifact || artifact.kind === 'json'
   const label = secondary ? '对照' : '正在阅读'
   const collaborators = task?.reviews.filter(r => r.parentRunId === run.id || (run.resumedFrom && r.parentRunId === run.resumedFrom)) ?? []
+  useLayoutEffect(() => { root.current!.scrollTop = positions.current[view] }, [view])
+  useLayoutEffect(() => {
+    if (!reading || !current || view !== 'body' || applied.current === current) return
+    applied.current = current
+    body.current?.locate(current)
+  }, [reading, current, view])
+  function select(anchor: Anchor) {
+    if (anchor === applied.current) return
+    applied.current = anchor
+    dispatch?.({ type: 'select', slot, anchor })
+  }
   function locate(target: Target) {
-    flushSync(() => { enlarge(false); show('body'); select(target) })
-    tabs.current?.querySelector('button')?.focus({ preventScroll: true })
-    body.current?.locate({ ...target, runId: run.id })
+    enlarge(false)
+    dispatch?.({ type: 'select', slot, anchor: { ...target, runId: run.id }, reveal: true })
   }
   const navigate = (target: Destination | string) => {
-    if (view === 'summary') flushSync(() => show('body'))
     const entry = typeof target === 'number' && !data.hasArtifact ? reading?.sections.find(s => s.line === target)
       : typeof target === 'string' && target.startsWith('section:') ? reading?.sections.find(s => s.id === target.slice(8)) : undefined
     if (entry) {
-      const anchor = { sectionId: entry.id }
-      select(anchor)
+      dispatch?.({ type: 'select', slot, anchor: { sectionId: entry.id, runId: run.id }, reveal: view === 'summary' })
       if (view === 'map') tabs.current?.scrollIntoView({ block: 'start' })
-      else body.current?.locate({ ...anchor, runId: run.id })
       return
     }
-    if (view === 'map' && (target === 'body' || target === 'top' || typeof target === 'number')) flushSync(() => show('body'))
+    if (view !== 'body' && (target === 'body' || target === 'top' || (typeof target === 'number' && !data.hasArtifact))) {
+      flushSync(() => show('body'))
+    }
     if (target === 'raw' && raw.current) raw.current.open = true
     const selector = typeof target === 'number' ? `[data-source-line="${target}"]` : `[data-target="${target}"]`
     const scope = typeof target === 'number' && data.hasArtifact ? content.current : root.current
@@ -278,7 +286,8 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   if (collaborators.length) links.push({ title: '分工与复核', key: 'team' })
   if (long && data.hasArtifact) artifact.headings.forEach(h => links.push({ title: h.title, key: h.line, nested: true }))
   if (text) links.push({ title: '查看原文', key: 'raw' })
-  return <div className="art-page" ref={root} role="region" aria-label={label}>
+  return <div className="art-page" ref={root} role="region" aria-label={label} data-run={run.id}
+    onScroll={event => { positions.current[view] = event.currentTarget.scrollTop }}>
     <nav aria-label="阅读目录" className="art-index">
       <strong>目录</strong>
       {links.map(link => <button key={link.key} className={link.nested ? 'art-indent' : ''} onClick={() => navigate(link.key)}>{clip(link.title, 50)}</button>)}
@@ -290,7 +299,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       </select>
     </div>
     <div className="art-column">
-      <div className="art-meta" data-target="top">{compare && label + ' · '}{task && attempt(task, run.id) + ' · '}{run.executor} · {time(run.startedAt)}
+      <div className="art-meta" data-target="top">{compare && label + ' · '}{linked && '同版联动 · '}{task && attempt(task, run.id) + ' · '}{run.executor} · {time(run.startedAt)}
         {task && ` · ${task.acceptedAt && task.acceptedRunId === run.id ? '已验收' : runLabel(task, run)}`}
       </div>
       {reading?.kind === 'snapshot' ? <h2>{reading.title}</h2> : task && !compare && <h2 title={task.goal}>{clip(task.goal, 72)}</h2>}
@@ -330,7 +339,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
         </section>)}
       </section>}
       {text && <details ref={raw} className="art-raw" data-target="raw"><summary>查看原文</summary><pre>{text}</pre></details>}
-      {reading && fullMap && <ReaderMap reading={reading} target={view === 'map' ? current : undefined} onLocate={locate} close={() => enlarge(false)}/>}
+      {reading && fullMap && <ReaderMap reading={reading} target={current} onLocate={locate} close={() => enlarge(false)}/>}
     </div>
   </div>
 }
