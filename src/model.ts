@@ -51,6 +51,8 @@ export interface BoardEntry {
   answer: string | null
   answeredAt: string | null
   remainingQuestion?: string | null
+  requirementChoices?: import('./requirement-answers.ts').RequirementChoice[]
+  requirementDecision?: number | null
   environmentResolvedAt?: string | null
   developmentProjectId?: number | null
   continuationId: string | null
@@ -264,7 +266,19 @@ export interface Release {
   updatedAt: string
 }
 
+export interface FeedbackAttempt {
+  id: string
+  owner: string
+  ownerAgentId: number | null
+  checkRunId?: string
+  checked?: string
+  gap?: string
+  response?: { kind: 'revision' | 'report'; evidence: string } |
+    { kind: 'unchanged'; evidence: string; impact: string; recommendation: string }
+}
+
 export interface RunSummary {
+  feedback?: FeedbackAttempt
   overall?: OverallDelivery
   deliveryCommit?: string
   gitTarget?: GitTarget

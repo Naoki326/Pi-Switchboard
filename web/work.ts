@@ -1,15 +1,13 @@
 import type { RunSummary, Task } from '../src/model.ts'
 import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
-import { deliveries } from '../src/delivery-facts.ts'
-export { awaitingTeam, deliveries }
+import { deliveries, questionFor } from '../src/delivery-facts.ts'
+export { awaitingTeam, deliveries, questionFor }
 
 export const historyPreviewSize = 5
 export const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
 export const taskLink = (task: Task, runId?: string) => `#desk/${task.id}` + (runId ? '/' + runId : '')
 export const attempt = (task: Task, id: string) => `第 ${task.runs.length - task.runs.findIndex((r) => r.id === id)} 次`
-export const questionFor = (task: Task, run: RunSummary) =>
-  task.board.find((e) => e.kind === 'question' && e.runId === run.id)
 export const reopened = (task: Task) => !task.canceledAt && !task.acceptedAt && task.cycle > 0 && task.runs[0]?.cycle !== task.cycle
 export function advanceFrom(task: Task) {
   const previous = task.acceptances?.at(-1)?.runId
@@ -26,6 +24,7 @@ export function runLabel(task: Task, run: RunSummary) {
   if (run.nextStep) return awaitingTeam(task, run) ? '等待反馈' : '已安排协作'
   if (run.parentRunId) return '已回报'
   if (run.overall?.gaps.length) return '阶段成果'
+  if (run.feedback && !run.feedback.response && !questionFor(task, run)) return run.feedback.gap ? '意见受阻' : '尚未交付'
   return questionFor(task, run) ? '提出问题' : '已交付'
 }
 
@@ -103,6 +102,7 @@ export function summarize(task: Task) {
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
   if (last && last.status !== 'succeeded')
     return state('需跟进', `${last.executor} · ${last.error || statuses[last.status]}`)
+  if (last?.feedback && !last.feedback.response) return state('待推进', `${task.owner} 跟进意见 · ${last.feedback.gap ?? '尚未交回回应成果'}`)
   if (task.ownerAgentId) return state('待推进', `${task.owner} 负责，尚未启动本轮推进`)
   if (task.projectId === null) return state('已记录', task.board.at(-1)?.text || task.context || '在黑板上记录进展和决定')
   return state('待委派', task.board.at(-1)?.text || task.context || '尚未开始调查')
@@ -168,6 +168,7 @@ export function changes(task: Task) {
       action: (review.assignment ? '调查' : '复核') + statuses[review.status], text: review.error ?? undefined, runId: owner.id,
     })
   }
+  const delivered = new Set(deliveries(task))
   for (const run of task.runs.toReversed()) {
     const { executor: who, id: runId } = run
     items.push({
@@ -192,14 +193,14 @@ export function changes(task: Task) {
       })
       continue
     }
-    const done = run.status === 'succeeded' && run.agentId !== null
+    const done = delivered.has(run)
     items.push({
       key: 'end' + runId,
       kind: done ? '交付' : '进展',
       at: run.endedAt,
       who,
       runId,
-      action: done ? `提交了${attempt(task, runId)}成果` : !run.agentId ? '留下旧版样本' : statuses[run.status],
+      action: done ? `提交了${attempt(task, runId)}成果` : !run.agentId ? '留下旧版样本' : runLabel(task, run),
       text: run.error ?? undefined,
     })
   }
@@ -221,7 +222,7 @@ export function changes(task: Task) {
         kind: '决定',
         at: entry.answeredAt,
         who: '我',
-        action: `答复了 ${entry.author}`,
+        action: `答复了 ${entry.author}` + (entry.requirementDecision ? ` · 问题 #${entry.id} · 决定 #${entry.requirementDecision}` : ''),
         text: entry.answer,
         runId,
       })

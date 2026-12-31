@@ -1,8 +1,10 @@
 import { isAdopted } from './adoption-state.ts'
 import type { ChildReview, RunSummary, Task } from './model.ts'
 
+export const questionFor = (task: Task, run: RunSummary) =>
+  task.board.find(e => e.kind === 'question' && e.runId === run.id)
 export const deliveries = (task: Task) => task.runs.filter(r => r.status === 'succeeded' && r.agentId && !r.nextStep &&
-  !task.board.some(e => e.kind === 'question' && e.runId === r.id))
+  !questionFor(task, r) && (!r.feedback || r.feedback.response))
 
 export function runningServiceFor(task: Task) {
   return task.runs.find(r => r.runningService)?.runningService

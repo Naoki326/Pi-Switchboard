@@ -291,7 +291,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   })
   app.post('/api/tasks/:id/inquiry', (req, res) => {
     const taskId = Number(req.params.id)
-    const { runId, question, requestId } = req.body
+    const { runId, question, requestId, replyTo = null } = req.body
     const agent = typeof runId === 'string' && db.prepare(`SELECT a.* FROM deliveries d LEFT JOIN active_agents a ON a.id=d.agentId
       WHERE d.taskId=? AND d.id=?`).get(taskId, runId)
     if (!agent) throw Error('在这项工作中找不到所读交付，无法追问。')
@@ -299,8 +299,14 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     if (typeof question !== 'string' || !question.trim() || typeof requestId !== 'string' || !requestId) {
       throw Error('请核对追问内容和请求编号')
     }
-    const mail = deliver('inquiry:' + requestId, performer(db, agent as unknown as Agent), question.trim(), null, { taskId, runId })
-    if (mail.runId !== runId || mail.question !== question.trim()) return res.status(409).send('该追问已提交，内容不同')
+    if (replyTo !== null) {
+      const prior = Number.isSafeInteger(replyTo) ? find(replyTo) : undefined
+      if (prior?.status !== 'succeeded' || prior.fromId !== null || prior.taskId !== taskId || prior.runId !== runId || prior.agentId !== agent.id) {
+        return res.status(400).send('只能接着原交付人的回信追问同一份交付。')
+      }
+    }
+    const mail = deliver('inquiry:' + requestId, performer(db, agent as unknown as Agent), question.trim(), replyTo, { taskId, runId })
+    if (mail.runId !== runId || mail.replyTo !== replyTo || mail.question !== question.trim()) return res.status(409).send('该追问已提交，内容不同')
     void wake(mail)
     res.json({ id: mail.id })
   })

@@ -102,8 +102,8 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false)
   // ask_human and dispatch_team only take effect in the final Run transaction.
   function observe(checkpoint?: () => Promise<void>): ExtensionFactory {
     const pending = new Map<string, ReturnType<typeof begin>>()
-    const skip = ['codemode', 'post_board', 'consult', 'request_review', 'mcp_call', 'mcp_list', 'load_skill', 'read_board', 'read', 'ls', 'grep', 'ask_human', 'dispatch_team',
-      'read_plan', 'read_children', 'conclude_overall', 'revise_child', 'integrate_candidate']
+    const skip = ['codemode', 'post_board', 'record_documentation', 'consult', 'request_review', 'mcp_call', 'mcp_list', 'load_skill', 'read_board', 'read', 'ls', 'grep', 'ask_human', 'dispatch_team',
+      'read_plan', 'read_children', 'deliver_feedback', 'verify_feedback', 'conclude_overall', 'revise_child', 'integrate_candidate']
     // A rejected local transaction has no side effect. Unknown external actions still require reconciliation.
     const transactional = ['plan_work', 'manage_work', 'verify_requirement', 'review_child', 'task_dependencies']
     return pi => {

@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { knowledgeReport } from './knowledge-report.ts'
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -6,6 +7,7 @@ import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
+import { documentationReply } from './documentation-lab.ts'
 
 const content = Type.Union([Type.String(), Type.Null(), Type.Array(Type.Object({ text: Type.Optional(Type.String()) }))])
 const tool = Type.Object({ name: Type.String() })
@@ -47,6 +49,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
 
   const error = system.includes('context summarization assistant') && prompt.includes('模拟摘要失败')
     ? '摘要服务不可用' : prompt.endsWith('模拟真实溢出') ? 'maximum context length exceeded'
+    : prompt.endsWith('\n本轮分工：整理验收规则冲突') ? '模拟整理中断'
     : lastTool === 'revise_child' && prompt.includes('模拟返工后故障') ? '模拟返工后故障' : null
   if (error) {
     res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: error } }))
@@ -80,6 +83,45 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (brief.startsWith('工作目标：核对导出说明')) {
+    if (available.has('verify_feedback')) {
+      if (result) return stop('核对完毕')
+      const gap = !prompt.includes('针对意见交回：修订版：仅导出状态为已付款的两笔订单。')
+      return invoke('verify_feedback', { matches: !gap, evidence: gap ? '仍缺筛选条件' : '已逐句核对状态条件' })
+    }
+    if (!result && prompt.includes('补充要求：修订说明')) return invoke('deliver_feedback', {
+      kind: 'report', evidence: '复查导出清单', artifact: prompt.endsWith('未通过') ? '修订版：导出两笔。' : '修订版：仅导出状态为已付款的两笔订单。',
+    })
+    if (available.has('write') && (!prompt.includes('补充要求：') || prompt.includes('修改导出范围'))) {
+      const content = prompt.includes('修改导出范围') ? '仅筛选结果' : '全部记录'
+      if (!result) return invoke('write', { path: 'export.txt', content })
+      return stop('已写入：' + content)
+    }
+    if (!prompt.includes('补充要求：')) return stop('原说明：按当前筛选导出。')
+    if (!result && /评估是否保留筛选|缺少影响的建议/.test(prompt)) return invoke('deliver_feedback', {
+      kind: 'unchanged', evidence: '样本中只有两笔符合条件', recommendation: '保留筛选',
+      impact: prompt.includes('缺少影响') ? ' ' : '清空筛选会带出其他订单',
+    })
+    return stop('不建议改。')
+  }
+  const pending = brief.match(/^背景：待决演练=(.+)$/m)
+  if (pending) {
+    if (prompt.includes('本次继续依据：')) return stop('已按答复继续')
+    if (owner && calls.length < 4) {
+      const index = Math.floor(calls.length / 2) + 1
+      if (calls.length % 2) return invoke('manage_work', { action: 'file', planId: index })
+      return invoke('plan_work', { key: `part-${index}`, ownerAgentId: 1, goal: `分项 ${index}`,
+        criteria: '核对样本', requirementKeys: [`1:${index}`] })
+    }
+    if (lastTool === 'ask_human') return stop(text(result!.content))
+    return invoke('ask_human', JSON.parse(pending[1]))
+  }
+  if (brief.startsWith('工作目标：文档演练：')) return documentationReply(brief,
+    turn.filter(m => m.role === 'tool').map(m => text(m.content)), invoke, stop)
+  if (brief.startsWith('工作目标：出具候选变更后的验收报告')) {
+    const report = knowledgeReport(prompt, path => invoke('read', { path }), result && text(result.content))
+    return report && stop(report)
+  }
   if (brief.startsWith('工作目标：分配指定快照')) {
     if (!result) return invoke('plan_work', { key: 'snapshot', requirementKeys: [], goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
       criteria: '读出功能模块', materials: 'https://example.invalid/spec', startFrom: JSON.parse(brief.split('\n')[1].slice(3)) })
@@ -845,12 +887,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const file = basis !== undefined ? 'src/start.ts' :
     prompt.replaceAll('\\', '/').match(/(?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.[a-zA-Z][\w-]*/g)?.at(-1)
   const path = file ?? 'README.md'
-  if (lastTool !== 'read') {
+  const supplement = available.has('deliver_feedback') && prompt.includes('补充核对启动目标')
+  if (lastTool !== 'read' && !(supplement && lastTool === 'deliver_feedback')) {
     if (!file && !result) return invoke('ls', { path: '.' })
     return invoke('read', { path })
   }
 
-  const lines = text(result?.content).trimEnd().split(/\r?\n/)
+  const excerpt = supplement ? turn.find(m => m.role === 'tool') : result
+  const lines = text(excerpt?.content).trimEnd().split(/\r?\n/)
   const points = new Map<string, number[]>()
   lines.forEach((line, index) => {
     for (const [, name] of line.matchAll(/\bawait\s+(\w+)\s*\(/g)) {
@@ -862,10 +906,13 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const facts = Array.from(points, ([name, positions]) =>
     `\`${name}()\` 在源码中被 await 调用 ${positions.length} 次，位于第 ${positions.join('、')} 行。`).join('\n')
   const citation = basis === undefined ? '' : `依据人工答复「${basis}」继续核对。\n\n`
-  send({ role: 'assistant', content: `${citation}${facts || lines.find(line => line && !line.startsWith('#')) || path}\n\n` })
+  const summary = `${citation}${facts || lines.find(line => line && !line.startsWith('#')) || path}\n\n`
+  const body = `**模拟摘录** · \`${path}\` · 仅按文本统计，未运行代码。\n\n` +
+    '```\n' + lines.slice(0, 8).join('\n') + '\n```'
+  if (supplement && lastTool === 'read') return invoke('deliver_feedback', { kind: 'report', evidence: path, artifact: summary + body })
+  send({ role: 'assistant', content: summary })
   const timer = setTimeout(() => {
-    send({ content: `**模拟摘录** · \`${path}\` · 仅按文本统计，未运行代码。\n\n` +
-      '```\n' + lines.slice(0, 8).join('\n') + '\n```' })
+    send({ content: body })
     finish('stop')
   }, model === 'review' ? 8000 : 1500)
   res.once('close', () => clearTimeout(timer))
