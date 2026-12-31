@@ -96,17 +96,17 @@ for (const change of ['transfer', 'move']) {
 }
 
 test('负责人已离开工位，服务在子任务快照落盘后退出，重启接原树完成联调', async t => {
-  let checkpoint = false
+  const pendingSnapshots = new Set(['draft', 'B'])
   const app = await launch(undefined, { async beforeReply() {
     const last = JSON.parse(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
-    if (last.messages.at(-1).role === 'tool' && JSON.stringify(last.messages.at(-1)).includes('draft')) {
-      checkpoint = true
-      await delay(6500)
-    }
+    const result = last.messages.at(-1)
+    if (result.role !== 'tool') return
+    pendingSnapshots.delete(result.content)
+    if (result.content === 'draft') await delay(6500)
   } })
   t.after(app.close)
   const root = await assign(app, true)
-  await until(app, task => checkpoint && task.runs[0].supervision?.state === 'waiting')
+  await until(app, task => pendingSnapshots.size === 0 && task.runs[0].supervision?.state === 'waiting')
   await app.close()
   const next = await launch(app.dir)
   t.after(next.close)
@@ -121,6 +121,7 @@ test('负责人已离开工位，服务在子任务快照落盘后退出，重�
   assert.equal(resumed.revision, original.revision)
   assert.equal(resumed.output, 'draft')
   assert.equal(revision.output, 'final')
+  assert.equal(tasks.find(t => t.id === 3)!.runs[0].output, 'B')
   const events = (await next.request('/runs/' + resumed.id + '/report')).events
   assert.ok(!events.some((e: { tool: string }) => e.tool === 'bash'))
 })
