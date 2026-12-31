@@ -11,7 +11,7 @@ export function Toggle({ label, checked, busy, update }: { label: string; checke
     disabled={busy} onClick={() => update(!checked)}><span/></button>
 }
 
-const files = [
+export const files = [
   ['read', '读取文字、图片与截图'], ['ls', '列出目录'], ['grep', '搜索文本'], ['edit', '编辑文件'], ['write', '写入文件'], ['bash', '在断网的独立副本执行命令，已配置 CHROME 时可运行浏览器测试'],
   ['image_gen', '用 Pi 的 ChatGPT 登录生成或编辑图片。提示词和所选参考图会发送到图像服务，消耗订阅额度。'],
 ]
@@ -24,20 +24,19 @@ export function Builtins({ data, busy, save }: Props) {
   const skills = data.skills.filter(s => s.enabled).length
   const services = data.services.filter(s => s.enabled).length
   return <div className="cap-runtime">
-    <section className="panel cap-list">
+    <section className="panel cap-list" data-config="codemode">
       <header><h2><CodeXml/>Codemode <small>Pi {data.piVersion} · 工作和对话</small></h2>{toggle('codemode')}</header>
       <p>用 JavaScript 组合当前会话的工具，筛选结果再交给模型。脚本不能直接访问宿主机、网络或额外模型。MCP 调用沿用当前工作或私聊的工具授权。</p>
     </section>
     <section className="panel cap-list">
       <h2><FolderCode/>项目工具 <small>仅限项目副本</small></h2>
       <p>开关对所有成员生效。停用只会移除该工具，例如停用 write 后，bash 仍能写文件。</p>
-      <div className="cap-grid">{files.map(([name, description]) => <div className="cap-item" key={name}>
+      <div className="cap-grid">{files.map(([name, description]) => <div className="cap-item" key={name} data-config={name}>
         <div><strong>{name}</strong><p>{description}</p></div>{toggle(name)}
       </div>)}</div>
     </section>
-    <section className="panel cap-list">
-      <h2><Network/>按场景提供 <small>Switchboard</small></h2>
-      <p>取决于启用的能力和成员在这次工作中的职责，无需逐人配置。</p>
+    <details className="panel cap-list" data-config="context">
+      <summary><Network/> 按场景自动装配 · 无需手动开关</summary>
       {[
         ['load_skill', skills ? `${skills} 项技能可加载` : '尚未启用技能'],
         ['mcp_list · mcp_call', services ? `${services} 个服务可按需连接` : '尚未启用 MCP 服务'],
@@ -46,7 +45,7 @@ export function Builtins({ data, busy, save }: Props) {
         ['consult · request_review', '有其他成员时可咨询，负责人和直接执行者还可邀请复核'],
         ['dispatch_team', '负责人可向其他成员分工'],
       ].map(([name, description]) => <div className="cap-item" key={name}><strong>{name}</strong><p>{description}</p></div>)}
-    </section>
+    </details>
   </div>
 }
 
@@ -95,10 +94,15 @@ export function Extensions({ data, busy, save }: Props) {
   const [pending, ask] = useState<{ item: InstalledExtension; action: 'remove' | 'edit' }>()
   const section = 'extensions'
   const { extensions } = data
-  async function refresh() {
+  const [expanded, expand] = useState(false)
+  async function refresh(manual = false) {
     scan(true)
     fail('')
-    try { list(await api('/capabilities/local', { section })) }
+    try {
+      const found: LocalExtension[] = await api('/capabilities/local', { section })
+      list(found)
+      expand(manual || found.some(item => !item.managed && !extensions.some(x => x.digest === item.digest)))
+    }
     catch (e) { fail(String(e)) }
     finally { scan(false) }
   }
@@ -106,11 +110,22 @@ export function Extensions({ data, busy, save }: Props) {
   return <div className="cap-runtime">
     <section className="panel cap-list">
       <header><h2><Puzzle/>Pi 扩展 <small>{extensions.filter(e => e.enabled).length} / {extensions.length} 已启用</small></h2>
-        <button disabled={busy || scanning} onClick={refresh}><RefreshCw/>{scanning ? '扫描中…' : '扫描本机'}</button>
+        <button aria-label="扫描本机" disabled={busy || scanning} onClick={() => refresh(true)}><RefreshCw/>{scanning ? '扫描中…' : '扫描本机'}{local && ` (${local.length})`}</button>
       </header>
       <p>自动扫描本机 Pi 包以及 Pi 和工作台的 extensions 目录，不执行代码。安装后默认停用。Pi 包在原位置加载，保留依赖；单个 .ts 或 .js 文件会复制到工作台。</p>
       {error && <div role="alert">{error}</div>}
-      {local && <div className="cap-local"><h3>本机扫描结果 · {local.length}</h3>
+      {!extensions.length && <div className="cap-empty"><Puzzle/><strong>尚未安装扩展</strong>
+        <button className="primary" disabled={busy || scanning} onClick={() => refresh(true)}>扫描本机可安装扩展</button></div>}
+      {extensions.map(item => <div className="cap-item" key={item.name} data-config={item.name}>
+        <div><h3>{item.name}</h3><p>{extensionSource(item)} · {item.enabled ? '新会话加载' : '已停用'}</p></div>
+        <div className="cap-controls">
+          <Toggle label={item.name} checked={item.enabled} busy={busy} update={enabled => enabled ? ask({ item, action: 'edit' }) :
+            save({ section, action: 'edit', name: item.name, enabled }, `${item.name} 已停用`)}/>
+          {item.enabled && <Discover key={data.revision} section={section} name={item.name} revision={data.revision}/>}
+          <button className="quiet danger" aria-label={'移除 ' + item.name} disabled={busy} onClick={() => ask({ item, action: 'remove' })}><Trash2/></button>
+        </div>
+      </div>)}
+      {local && <details className="cap-local" open={expanded} onToggle={e => expand(e.currentTarget.open)}><summary>本机扫描结果 · {local.length}</summary>
         {!local.length && <p>未发现 Pi 包或单文件扩展。</p>}
         {local.map(item => {
           const previous = extensions.find(e => e.name === item.name)
@@ -122,19 +137,9 @@ export function Extensions({ data, busy, save }: Props) {
                 {installed ? '已安装' : previous ? '替换并停用' : '安装'}</button>}
           </div>
         })}
-      </div>}
-      {!extensions.length && <div className="cap-empty"><Puzzle/><strong>尚未安装扩展</strong><span>从本机扫描结果中选择要安装的扩展。</span></div>}
-      {extensions.map(item => <div className="cap-item" key={item.name}>
-        <div><h3>{item.name}</h3><p>{extensionSource(item)} · {item.enabled ? '新会话加载' : '已停用'}</p></div>
-        <div className="cap-controls">
-          <Toggle label={item.name} checked={item.enabled} busy={busy} update={enabled => enabled ? ask({ item, action: 'edit' }) :
-            save({ section, action: 'edit', name: item.name, enabled }, `${item.name} 已停用`)}/>
-          {item.enabled && <Discover key={data.revision} section={section} name={item.name} revision={data.revision}/>}
-          <button className="quiet danger" aria-label={'移除 ' + item.name} disabled={busy} onClick={() => ask({ item, action: 'remove' })}><Trash2/></button>
-        </div>
-      </div>)}
+      </details>}
     </section>
-    <section className="panel"><h2>扩展运行在宿主机</h2><p>已启用的扩展会在新工作和对话中执行。「检查加载」也会执行初始化代码。扩展不受项目副本隔离和 MCP 逐次审批的约束，只启用你信任的代码。</p></section>
+    <p className="cap-warning">扩展运行在宿主机，不受项目副本隔离和 MCP 逐次审批约束。「检查加载」也会执行初始化代码。仅启用你信任的代码。</p>
     {pending && <Modal title={pending.item.name} close={() => ask(undefined)}>
       <form className="sb-editor" onSubmit={e => {
         e.preventDefault()

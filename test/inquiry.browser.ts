@@ -133,7 +133,7 @@ for (const width of [1440, 390, 320]) for (const action of ['追问这份成果'
   const { app, page, reader, open, press } = await setup(t, width)
   await seed(app)
   await assignOwner(app)
-  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { timeout: 5000 })
   t.after(() => db.close())
   db.exec(`INSERT INTO delivery_documentation VALUES('report','[]',1);
     UPDATE runs SET output='{"末段":"正文末段保留"}' WHERE id='report'`)

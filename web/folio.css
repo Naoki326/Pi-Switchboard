@@ -1,34 +1,8 @@
-[data-carbon=true] {
-  --ink: light-dark(#22201c, #f2ece1);
-  --body: light-dark(#4a463e, #c9c1b3);
-  --muted: light-dark(#746d61, #968d7e);
-  --canvas: light-dark(#f4f1ea, #151412);
-  --surface: light-dark(#fcfbf8, #1e1c19);
-  --raised: var(--surface);
-  --soft: light-dark(#ece7dc, #282520);
-  --line: light-dark(#dcd5c7, #3a352e);
-  --control: light-dark(#c9c1b1, #756d60);
-  --blue: light-dark(#b43c19, #e0633e);
-  --accent: light-dark(#b43c19, #e0633e);
-  --accent-hover: light-dark(#923114, #ef7954);
-  --tint: light-dark(#fbeee6, #36211a);
-  --green: light-dark(#0a7464, #38b89f);
-  --green-bg: light-dark(#dff4ec, #15332d);
-  --amber: light-dark(#894a09, #e59e42);
-  --amber-bg: light-dark(#faecd6, #342512);
-  --gutter: clamp(16px, 3.5vw, 44px);
-  color: var(--ink);
-}
-[data-carbon=true] .dock { font-variant-numeric: tabular-nums; }
-#root:has(> .mast[data-carbon=true]) {
-  background: light-dark(#f4f1ea, #151412);
-  min-height: 100dvh;
-}
-.mast[data-carbon=true] .wrap,
-.office[data-carbon=true][data-side=false] { max-width: 1240px; }
-.office[data-carbon=true][data-side=false] { grid-template-columns: minmax(0, 1fr); }
-.mast[data-carbon=true] .wrap { height: calc(64px + env(safe-area-inset-top)); }
-.mast[data-carbon=true] .brand { font-size: 18px; gap: 10px; letter-spacing: -.02em; }
+.dock { font-variant-numeric: tabular-nums; }
+#root { min-height: 100dvh; }
+.mast .wrap, .office[data-task=false][data-side=false] { max-width: 1240px; }
+.office[data-task=false][data-side=false] { grid-template-columns: minmax(0, 1fr); }
+.mast .brand { font-size: 18px; gap: 10px; letter-spacing: -.02em; }
 .folio-mark {
   display: grid;
   place-items: center;
@@ -51,21 +25,20 @@
   border: 2px solid var(--surface);
   background: var(--accent);
 }
-.mast[data-carbon=true] .dock svg { display: none; }
-.mast[data-carbon=true] .dock :is(a,button) { border-radius: 9px; padding: 7px 11px; }
-[data-carbon=true] :is(button.primary, .dock b) { color: light-dark(white, #151412); }
+.mast .dock svg { display: none; }
+.mast .dock :is(a,button) { border-radius: 9px; padding: 7px 11px; }
 @media (max-width: 980px) {
-  .mast[data-carbon=true] .dock { gap: 0; }
-  .mast[data-carbon=true] .dock :is(a,button) {
+  .mast .dock { gap: 0; }
+  .mast .dock :is(a,button) {
     flex: 1;
     justify-content: center;
     min-height: 44px;
     font-size: 11.5px;
     padding: 6px 4px;
   }
-  .mast[data-carbon=true] .dock b { top: -5px; right: 0; }
-  .mast[data-carbon=true] .brand { font-size: 14px; gap: 4px; }
-  .mast[data-carbon=true]:not(:has(.lab)) .brand span { display: inline; }
-  .mast[data-carbon=true] .primary { padding-inline: 8px; }
+  .mast .dock b { top: -5px; right: 0; }
+  .mast .brand { font-size: 14px; gap: 4px; }
+  .mast:not(:has(.lab)) .brand span { display: inline; }
+  .mast .primary { padding-inline: 8px; }
   .folio-mark { width: 23px; height: 23px; }
 }

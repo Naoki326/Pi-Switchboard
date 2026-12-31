@@ -83,8 +83,8 @@
   text-decoration: none;
 }
 .shelf-tabs a[aria-current] {
-  color: light-dark(white, var(--canvas));
-  background: var(--accent);
+  color: var(--blue);
+  background: var(--tint);
   border-color: var(--accent);
 }
 .project-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 10px; font-size: 13.5px; }

@@ -516,6 +516,18 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
   if (available.has('prepare_handoff')) {
     const request = prompt.split('本次问题：').at(-1)!
+    const taskId = Number(system.match(/本分支用户指明的工作编号：(\d+)。/)?.[1])
+    if (request === '查工作：离线方案') {
+      if (!result) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_search', args: { keyword: '离线方案' } })
+      const rows = JSON.parse(JSON.parse(text(result.content)).content[0].text)
+      return stop(`找到${rows.length}项候选：${rows.map((row: { goal: string }) => row.goal).join('、')}`)
+    }
+    const followHandoff = request === '现在怎么样？' && prompt.includes('历史交办（不是授权）：工作 #')
+    const followSearch = prompt.startsWith('原问题：查工作：离线方案\n')
+    if (taskId && (followHandoff || followSearch || /^退回工作 #\d+ 版本 /.test(request))) {
+      if (!result) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_get', args: { taskId } })
+      return stop(JSON.parse(JSON.parse(text(result.content)).content[0].text).summary)
+    }
     const recipient = Number(system.match(/你是收件成员 (\d+)/)?.[1])
     const members: { name: string; id: number }[] = JSON.parse(system.match(/在职成员（manager 表示总管）：(.*?)。本分支/)?.[1] ?? '[]')
     const assigned = request === '交给青禾负责' ? members.find(a => a.name === '青禾')?.id : recipient
@@ -666,7 +678,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // Echo the actual work material received by a direct conversation, not a canned status.
   const status = prompt.endsWith('\n\n本次问题：现在呢？')
     ? prompt.match(/^原问题：#(\d+) 已经上线了吗\n/)
-    : prompt.match(/^本次问题：#(\d+) 已经上线了吗$/)
+    : prompt.match(/(?:^|\n)本次问题：#(\d+) 已经上线了吗$/)
   if (status) {
     if (result) return stop(text(result.content))
     return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_get', args: { taskId: Number(status[1]) } })

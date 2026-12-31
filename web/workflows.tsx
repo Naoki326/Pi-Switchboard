@@ -6,7 +6,7 @@ import { api, Modal } from './forms.tsx'
 import { Toggle } from './discovery.tsx'
 import { selected } from '../src/choices.ts'
 import { PresetPicker } from './selection.tsx'
-import { ProjectPicker } from './events.tsx'
+import { DraftModal, ProjectPicker, useAutomation, useFieldMerge } from './events.tsx'
 import { time } from './work.ts'
 
 const types = {
@@ -109,11 +109,15 @@ function StepFields({ step, later, index, desk, change }: {
 }
 
 type Editor = { kind: 'edit'; item?: Workflow; first?: Step['kind'] } | { kind: 'start'; item: Workflow; requestId: string }
-function EditorForm({ desk, editor, send, close, error, busy, fail }: {
+function EditorForm({ desk, editor, send, close, error, busy, fail: clearError, recover }: {
+  recover: (apply: (latest: Workflow) => void) => void
   desk: Desk; editor: Editor; send: (path: string, body: object) => void; close: () => void; error: string; busy: boolean; fail: (message: string) => void
 }) {
   const { item } = editor
-  const [steps, set] = useState<Step[]>(() => item?.steps ?? (editor.kind === 'edit' && editor.first ? [newStep(editor.first)] : []))
+  const [validation, validate] = useState('')
+  function fail(message: string) { clearError(''); validate(message) }
+  const [draft, set] = useState<Step[]>(() => item?.steps ?? (editor.kind === 'edit' && editor.first ? [newStep(editor.first)] : []))
+  const steps = editor.kind === 'start' ? editor.item.steps : draft
   const [selected, select] = useState(steps[0]?.id)
   const index = steps.findIndex(s => s.id === selected)
   const step = steps[index]
@@ -133,7 +137,18 @@ function EditorForm({ desk, editor, send, close, error, busy, fail }: {
     next.splice(index + delta, 0, step)
     update(next, index + delta)
   }
+  const { form, common, merge, review } = useFieldMerge()
+  function rebase(latest: Workflow) {
+    if (!item || start) return
+    common(item, latest)
+    merge('流程步骤', item.steps, steps, latest.steps, next => {
+      set(next)
+      select(id => next.some(s => s.id === id) ? id : next[0]?.id)
+    })
+  }
   function submit(data: FormData) {
+    if (review || busy) return
+    validate('')
     if (editor.kind === 'start') {
       const projectId = Number(data.get('projectId')) || null
       if (hasProgram && !projectId) return fail('本地程序需要关联已登记项目。')
@@ -148,8 +163,9 @@ function EditorForm({ desk, editor, send, close, error, busy, fail }: {
     }
     send(item ? '/' + item.id : '', { name: data.get('name'), goal: data.get('goal'), enabled: data.has('enabled'), steps, revision: item?.revision })
   }
-  return <Modal title={start ? '启动工作流' : item ? '编辑工作流' : '新建工作流'} close={close}>
-    <form className={'sb-editor auto-editor' + (start ? '' : ' builder')} onSubmit={e => { e.preventDefault(); submit(new FormData(e.currentTarget)) }}>
+  const Dialog = start ? Modal : DraftModal
+  return <Dialog title={start ? '启动工作流' : item ? '编辑工作流' : '新建工作流'} close={close} busy={busy}>
+    <form ref={form} className={'sb-editor auto-editor' + (start ? '' : ' builder')} onSubmit={e => { e.preventDefault(); submit(new FormData(e.currentTarget)) }}>
       <fieldset disabled={busy}>
         {start ? <>
           <h3>{item!.name} · 版本 {item!.revision}</h3><p>{item!.goal}</p>
@@ -197,69 +213,79 @@ function EditorForm({ desk, editor, send, close, error, busy, fail }: {
         </>}
       </fieldset>
       <footer>
-        {error && <div role="alert">{error}</div>}
+        {validation && <div role="alert">{validation}</div>}
+        {error && <div role="alert">{error}{item && <button type="button" disabled={busy} onClick={() => recover(rebase)}>刷新最新配置并保留草稿</button>}</div>}
+        {review}
         {(hasAgent || hasProgram) && <small>{hasAgent && '成员执行会调用模型，可能产生费用。'}{hasAgent && hasProgram && '混排时，成员中断或网络异常会核对记录后尝试接续。'}已绑定的事件会自动启动启用中的最新版本。</small>}
-        {!start && <label className="cap-check"><input name="enabled" type="checkbox" defaultChecked={item?.enabled ?? true}/>启用工作流</label>}
-        <button type="button" className="end" onClick={close} disabled={busy}>取消</button>
-        <button className="primary" disabled={busy || !steps.length || (start && hasProgram && !desk.projects.length)}>{start ? '确认启动' : '保存工作流'}</button>
+        {!start && <label className="cap-check"><input name="enabled" disabled={busy} type="checkbox" defaultChecked={item?.enabled ?? true}/>启用工作流</label>}
+        <button type="button" className="end" onClick={close} disabled={busy}>{!start && (error || review) ? '放弃草稿' : '取消'}</button>
+        <button className="primary" disabled={busy || !!review || !steps.length || (start && hasProgram && !desk.projects.length)}>{start ? '确认启动' : '保存工作流'}</button>
       </footer>
     </form>
-  </Modal>
+  </Dialog>
 }
 
 function needsAction(item: Instance) { return ['approval', 'question', 'failed', 'paused'].includes(item.status) }
 
 export function Workflows({ desk, focus }: { desk: Desk; focus?: string }) {
-  const [view, show] = useState<WorkflowView>()
+  const { view, feedback, loading, refresh, recover, busy, saving, error, fail, notify } = useAutomation<WorkflowView>('/workflows', desk)
   const [editor, edit] = useState<Editor>()
-  const [error, fail] = useState('')
-  const [busy, saving] = useState(false)
-  const [revision, refresh] = useState(0)
   const [selected, select] = useState(Number(focus))
   const [pendingOnly, filter] = useState(false)
   const focused = useRef<HTMLElement>(null)
-  useEffect(() => { select(Number(focus)); filter(false) }, [focus])
+  const lastFocus = useRef(focus)
   useEffect(() => {
-    let live = true
-    api('/workflows').then(v => { if (live) show(v) }).catch(e => { if (live) fail(String(e)) })
-    return () => { live = false }
-  }, [desk, revision])
+    if (focus && focus !== lastFocus.current) { select(Number(focus)); filter(false) }
+    lastFocus.current = focus
+  }, [focus])
   function open(next?: Editor) { if (!busy) { fail(''); edit(next) } }
-  async function send(path: string, body: object) {
-    saving(true); fail('')
+  async function send(path: string, body: object, message = editor?.kind === 'start' ? '已启动工作流' : '已保存工作流') {
+    saving(true); fail(''); notify('')
     try {
       const result = await api('/workflows' + path, body)
       edit(undefined)
       if (editor?.kind === 'start' && result.taskId) { select(result.taskId); filter(false) }
-      refresh(n => n + 1)
-    } catch (e) { fail(String(e)) }
+      notify(message)
+      refresh()
+    } catch (e) { fail(`${editor?.kind === 'start' ? '启动' : editor ? '保存' : '操作'}未成功：${e instanceof Error ? e.message : e}`) }
     finally { saving(false) }
   }
+  const locked = busy || !!editor
   const instances = [...view?.instances ?? []].sort((a, b) => Number(b.taskId === selected) - Number(a.taskId === selected))
   const canceled = new Set(desk.tasks.filter(t => t.canceledAt).map(t => t.id))
   const pending = instances.filter(item => !canceled.has(item.taskId) && needsAction(item))
   const matched = instances.find(i => i.taskId === selected)?.taskId
-  useEffect(() => { if (matched) focused.current?.scrollIntoView({ block: 'nearest' }) }, [matched])
+  useEffect(() => {
+    const card = focused.current
+    if (!matched || !card) return
+    if (matched === Number(focus)) {
+      card.querySelector('details')!.open = true
+      card.querySelector('h3')?.focus({ preventScroll: true })
+    }
+    card.scrollIntoView({ block: 'start' })
+  }, [matched, focus])
   return <div className="automation">
     <header className="auto-head"><div><h2>工作流</h2><p>手动启动，或绑定事件自动执行。</p></div>
-      <button className="primary" disabled={busy} onClick={() => open({ kind: 'edit' })}><Plus/>新建工作流</button></header>
-    {!editor && error && <div role="alert">{error}</div>}
-    {!view ? <p>正在读取…</p> : !view.definitions.length ? <section className="auto-empty">
+      <button className="primary" disabled={locked} onClick={() => open({ kind: 'edit' })}><Plus/>新建工作流</button></header>
+    {feedback}
+    {!editor && error && <div role="alert">{error}<button onClick={() => { fail(''); refresh() }}>重新读取</button></div>}
+    {loading && <p>正在读取…</p>}
+    {!view ? null : !view.definitions.length ? <section className="auto-empty">
       <h3>还没有工作流</h3><p>选择第一步，开始编排。</p>
       <div className="auto-choices">{kinds.map(kind => {
         const { name, icon: Icon, hint } = types[kind]
-        return <button key={kind} aria-label={'从' + name + '开始'} onClick={() => open({ kind: 'edit', first: kind })}>
+        return <button key={kind} disabled={locked} aria-label={'从' + name + '开始'} onClick={() => open({ kind: 'edit', first: kind })}>
           <span className="auto-icon" data-kind={kind}><Icon/></span><Plus/><strong>{name}</strong><span>{hint}</span>
         </button>
       })}</div>
     </section> : <section className="panel cap-list auto-list">
-      {view.definitions.map(item => <div className="cap-item" key={item.id}>
+      {view.definitions.map(item => <div className="cap-item" data-config={String(item.id)} key={item.id}>
         <span className="auto-icon"><FlowIcon/></span>
         <div className="flex"><h3>{item.name}</h3><p>版本 {item.revision} · {item.steps.length} 步 · {item.enabled ? '已启用' : '已停用'}</p>
           <details><summary>查看步骤</summary><StepList steps={item.steps} desk={desk}/></details></div>
-        <div className="cap-controls"><Toggle label={item.name} busy={busy} checked={item.enabled} update={enabled => send('/' + item.id, { ...item, enabled })}/>
-          <button disabled={busy} onClick={() => open({ kind: 'edit', item })}><Pencil/>编辑</button>
-          <button className="launch" disabled={busy || !item.enabled} onClick={() => open({ kind: 'start', item, requestId: crypto.randomUUID() })}><Play/>启动</button></div>
+        <div className="cap-controls"><Toggle label={item.name} busy={locked} checked={item.enabled} update={enabled => send('/' + item.id, { ...item, enabled }, `已${enabled ? '启用' : '停用'} ${item.name}`)}/>
+          <button disabled={locked} onClick={() => open({ kind: 'edit', item })}><Pencil/>编辑</button>
+          <button className="launch" disabled={locked || !item.enabled} onClick={() => open({ kind: 'start', item, requestId: crypto.randomUUID() })}><Play/>启动</button></div>
       </div>)}
       <p>编辑和停用只影响新启动的工作。</p>
     </section>}
@@ -274,9 +300,9 @@ export function Workflows({ desk, focus }: { desk: Desk; focus?: string }) {
         const { definition, taskId, status, cursor, log } = item
         const current = definition.steps[cursor]
         const retryAt = status === 'ready' && !canceled.has(taskId) && item.retryAt
-        const act = (action: string) => send('/tasks/' + taskId, { action, revision: item.revision })
+        const act = (action: string) => send('/tasks/' + taskId, { action, revision: item.revision }, `已更新工作 #${taskId} 的流程状态`)
         return <article key={taskId} ref={taskId === selected ? focused : null} className="panel flow-instance" data-focus={taskId === selected}>
-          <header><h3>{definition.name}<span className="auto-state" data-status={status}> · {retryAt ? '等待重试' : statuses[status]}</span></h3><a href={'#desk/' + taskId}>查看工作 #{taskId}</a></header>
+          <header><h3 tabIndex={-1}>{definition.name}<span className="auto-state" data-status={status}> · {retryAt ? '等待重试' : statuses[status]}</span></h3><a href={'#desk/' + taskId}>查看工作 #{taskId}</a></header>
           <p>{item.origin} · 版本 {definition.revision} · {time(log[0].at)}</p>
           {current && <div className="flow-now"><b>第 {cursor + 1} / {definition.steps.length} 步</b><StepSummary step={current} desk={desk}/>
             {current.kind === 'program' && !!item.attempt && <p>第 {item.attempt} 次尝试</p>}
@@ -288,11 +314,11 @@ export function Workflows({ desk, focus }: { desk: Desk; focus?: string }) {
             {status === 'question' && <a href={'#desk/' + taskId}>到工作黑板答复</a>}
             {status === 'completed' && <p>流程已结束，工作验收请到工作页办理。</p>}
             <div className="cap-controls">
-              {status === 'approval' ? <><button disabled={busy} onClick={() => act('reject')}>拒绝并停止</button>
-                <button disabled={busy} className="primary" onClick={() => act('approve')}>确认继续</button></> :
-                status !== 'completed' && status !== 'stopped' && <button disabled={busy} onClick={() => act('stop')}>停止流程</button>}
-              {status === 'paused' && <button className="primary" disabled={busy} onClick={() => act('resume')}>继续流程</button>}
-              {status === 'failed' && <button className="primary" disabled={busy} onClick={() => act('retry')}>重试此步</button>}
+              {status === 'approval' ? <><button disabled={locked} onClick={() => act('reject')}>拒绝并停止</button>
+                <button disabled={locked} className="primary" onClick={() => act('approve')}>确认继续</button></> :
+                status !== 'completed' && status !== 'stopped' && <button disabled={locked} onClick={() => act('stop')}>停止流程</button>}
+              {status === 'paused' && <button className="primary" disabled={locked} onClick={() => act('resume')}>继续流程</button>}
+              {status === 'failed' && <button className="primary" disabled={locked} onClick={() => act('retry')}>重试此步</button>}
             </div>
           </>}
           <details><summary>步骤记录</summary>{log.map((entry, i) => <p key={i}>{time(entry.at)} · 第 {entry.index + 1} 步 · {entry.message}
@@ -300,6 +326,12 @@ export function Workflows({ desk, focus }: { desk: Desk; focus?: string }) {
         </article>
       })}
     </section>
-    {editor && <EditorForm desk={desk} editor={editor} send={send} error={error} busy={busy} fail={fail} close={() => open()}/>}
+    {editor && <EditorForm desk={desk} editor={editor} send={send} error={error} busy={busy} fail={fail} close={() => open()}
+      recover={apply => recover(latest => {
+        const current = latest.definitions.find(w => w.id === editor.item?.id)
+        if (!current || !editor.item) throw Error('找不到工作流')
+        apply(current)
+        edit({ ...editor, item: current })
+      })}/>}
   </div>
 }

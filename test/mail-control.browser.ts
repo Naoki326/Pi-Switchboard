@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { calls, launch, prepare } from './fixture.ts'
 import type { Task } from '../src/model.ts'
@@ -28,14 +30,14 @@ for (const [width, height] of [[1360,900],[390,844],[320,640]]) {
     }
     const send = async (text: string) => {
       await field.fill(text)
-      await panel.getByText(/只查工作台记录/).waitFor()
+      await panel.getByText(/发给 lab \/ scout，模拟演练，不产生实际费用/).waitFor()
       await panel.getByRole('button', { name: '发送', exact: true }).click()
       await current.locator('.mail-question').filter({ hasText: text }).waitFor()
       await current.locator('.mail-control').first().waitFor()
     }
     const open = async (name: string) => {
-      await current.getByRole('button',{name: `核对${name} #1`, exact:true}).click()
-      await dialog.waitFor()
+      await current.getByRole('button', { name: '处理工作 #1', exact: true }).click()
+      await dialog.getByLabel('处理方式').selectOption({ label: name })
     }
     const confirm = async (name: string) => {
       const button = dialog.getByRole('button', { name: '确认' + name, exact:true })
@@ -55,13 +57,16 @@ for (const [width, height] of [[1360,900],[390,844],[320,640]]) {
     await send('请启动')
     await open('启动负责人')
     assert.match(await dialog.innerText(), /负责人：北辰/)
-    assert.equal(calls(app.dir).length, 0)
+    assert.equal(calls(app.dir).length, 3)
+    assert.equal((await task()).runs.length, 0)
     await confirm('启动负责人')
-    await current.getByText(/哪些条件是必须满足的/).waitFor()
+    await current.getByText(/^问题 #\d+ · 北辰：哪些条件是必须满足的？$/).waitFor()
     const q = (await task()).board.find(b => b.kind === 'question')!
-    await send(`答复问题 #${q.id}：只用内网，暂不做“离线方案复测”`)
+    const privateQuestion = `答复问题 #${q.id}：只用内网，暂不做“离线方案复测”`
+    await send(privateQuestion)
     await open('答复问题')
     assert.match(await dialog.innerText(), /#1 · 离线方案对比/)
+    assert.equal(await dialog.getByLabel('公开答复').inputValue(), '')
     await dialog.getByLabel('公开答复').fill('只用内网')
     await dialog.getByLabel('答复后继续执行').check()
     await shot('answer')
@@ -79,13 +84,38 @@ for (const [width, height] of [[1360,900],[390,844],[320,640]]) {
     for (const action of ['归档', '恢复工作']) {
       await send(action); await open(action); await confirm(action)
     }
-    const result = await task()
+    const [other, result]: Task[] = await request('/tasks')
     assert.equal(result.runs.length,2); assert.equal(result.ownerAgentId, agentId)
     assert.equal(result.acceptedRunId,result.runs[0].id); assert.equal(result.archivedAt,null)
     assert.equal(result.board.find(b => b.id === q.id)?.answer,'只用内网')
-    assert.equal((await request('/tasks'))[0].runs.length,0)
-    assert.equal(calls(app.dir).length,2)
-    assert.doesNotMatch(JSON.stringify(calls(app.dir)),/暂不做/)
+    assert.equal(other.runs.length,0)
+    assert.doesNotMatch(JSON.stringify([result.board, other.board]), /暂不做/)
+
+    const requests = calls(app.dir)
+    assert.equal(requests.length, 9)
+    const execution = requests.filter(c => !c.input.includes('本次问题：'))
+    assert.equal(execution.length, 2)
+    assert.match(execution[0].input, /^工作目标：离线方案对比/m)
+    assert.equal(execution[1].input, `本轮答复的是黑板 #${q.id}\n本次继续依据：只用内网`)
+    assert.doesNotMatch(JSON.stringify(execution), /暂不做/)
+
+    const mail = requests.filter(c => c.input.includes('本次问题：'))
+    assert.deepEqual(mail.map(c => c.input.split('本次问题：').at(-1)), [
+      '查工作：离线方案', '工作 #1 的进度', '请启动', privateQuestion, '验收成果', '归档', '恢复工作',
+    ])
+    const allowed = mail.slice(3).map(({ input }, i) => {
+      assert.ok(input.split('\n').includes(`${i ? '原问题' : '本次问题'}：${privateQuestion}`))
+      return input
+    })
+    const log = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+    for (const [index, line] of log.entries()) {
+      const { messages } = JSON.parse(line)
+      const user = messages.findLast((m: { role: string }) => m.role === 'user')
+      const input = typeof user.content === 'string' ? user.content : user.content.map((p: { text: string }) => p.text).join('')
+      const privateTurn = allowed.includes(input)
+      if (privateTurn) assert.match(messages[0].content, /^你是 青禾。/)
+      assert.equal(line.match(/暂不做/g)?.length ?? 0, privateTurn ? 1 : 0, `模型请求 #${index + 1}`)
+    }
     assert.deepEqual(errors,[])
   })
 }
@@ -103,10 +133,13 @@ test('手机选定旧版退回、断线重试、错误收件人只能导航，�
     const version = selected.tree.slice(0,12)
     await field.fill(`退回工作 #1 版本 ${version}：请核实手机图标`)
     await panel.getByRole('button',{ name: '发送', exact:true }).tap()
-    await panel.getByText('核对退回版本 #1').tap()
+    await panel.getByText('处理工作 #1').tap()
     const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('处理方式').selectOption('reject')
     assert.equal(await dialog.getByLabel('指定交付').inputValue(), selected.runId)
-    assert.equal(await dialog.getByLabel('公开退回原因').inputValue(), '请核实手机图标')
+    const reason = dialog.getByLabel('公开退回原因')
+    assert.equal(await reason.inputValue(), '')
+    await reason.fill('请核实手机图标')
     await dialog.getByText('核对全文与版本差异').waitFor()
     await page.waitForTimeout(300) // let the touch highlight fade before capturing the version
     await page.screenshot({ path: 'evidence/mail-control/390-reject.png' })
@@ -121,15 +154,24 @@ test('手机选定旧版退回、断线重试、错误收件人只能导航，�
     await panel.locator('strong[role=status]').filter({ hasText: version }).waitFor()
     const [task]: Task[] = await app.request('/tasks')
     assert.deepEqual(task.runs.filter(r => r.rejectedAt).map(r => r.id), [selected.runId])
-    assert.equal(task.board.filter(b => b.kind === 'decision').length,1)
+    const decisions = task.board.filter(b => b.kind === 'decision')
+    assert.equal(decisions.length, 1)
+    assert.match(decisions[0].text, /请核实手机图标/)
     await field.fill(`上线 #1 ${version}，冲突交给你处理`)
     await panel.getByText('确认上线', { exact: true }).tap()
+    await panel.getByText(/请向这项工作的当前负责人发送上线指令/).waitFor()
+    assert.equal(calls(app.dir).length, 1)
+    assert.equal((await app.request('/mail')).length, 2)
+    await field.fill('#1 已经上线了吗')
+    await panel.getByRole('button',{ name: '发送', exact:true }).tap()
     const link = panel.getByText('找负责人北辰确认上线（不自动发送）')
     await link.waitFor(); await link.tap()
     await page.waitForURL(`**/#mail/new/${task.ownerAgentId}`)
     assert.equal(await field.inputValue(), '')
-    assert.equal((await app.request('/mail')).length, 2)
-    assert.deepEqual(calls(app.dir), [])
+    assert.equal((await app.request('/mail')).length, 3)
+    const requests = calls(app.dir)
+    assert.equal(requests.length, 2)
+    assert.match(requests[0].input, /本次问题：退回工作 #1 版本/)
     assert.ok((await app.request('/tasks'))[0].runs.every((r: Task['runs'][number]) => !r.release))
   } })
 })

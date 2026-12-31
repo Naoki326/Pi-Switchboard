@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, ChevronRight, Folder, FolderOpen, LockKeyhole, X } from 'lucide-react'
 import { attempt, deliveries, taskLink } from './work.ts'
 import type { Agent, CodeStart, Desk, Model, Project } from '../src/model.ts'
@@ -20,14 +20,19 @@ export function FastButton({ enabled, disabled, toggle }: { enabled: boolean; di
   </button>
 }
 
-export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+export function Modal({ title, close, dismiss, children }: { title: string; close: () => void; dismiss?: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current!
+    const trigger = document.activeElement
     dialog.showModal()
     dialog.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
+    return () => {
+      dialog.close()
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({preventScroll:true})
+    }
   }, [])
-  return <dialog ref={ref} onCancel={e => { e.preventDefault(); close() }} aria-label={title}>
+  return <dialog ref={ref} onCancel={e => { e.preventDefault(); (dismiss ?? close)() }} aria-label={title}>
     <header><h2>{title}</h2><button type="button" aria-label="关闭" onClick={close}><X/></button></header>
     {children}
   </dialog>

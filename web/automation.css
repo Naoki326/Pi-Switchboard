@@ -1,17 +1,25 @@
-.automation { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; overflow-wrap: anywhere; }
+.automation { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow-wrap: anywhere; }
 .auto-head, .auto-history > header, .flow-instance header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
-.automation .auto-head h2 { font-size: 26px; }
+.automation :is(.auto-head, .auto-history) h2 { font-size: 18px; font-weight: 700; }
+.automation > [role=alert], .auto-editor footer [role=alert], .auto-success {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px; padding: 10px 12px; border-radius: 8px; font-size: 13px; overflow-wrap: anywhere;
+  color: var(--red); background: color-mix(in srgb, var(--red) 8%, var(--surface));
+}
+.automation .auto-success { color: var(--green); background: var(--green-bg); animation: auto-fade .25s 2.75s forwards; }
+@keyframes auto-fade { to { opacity: 0; } }
+.flow-instance h3:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .auto-head button { flex: none; padding: 10px 16px; }
-.auto-head p, .auto-empty p, .auto-history > p { font-size: 14px; color: var(--muted); margin-top: 5px; }
+.auto-head p, .auto-empty p, .auto-history > p { font-size: 13px; color: var(--muted); margin-top: 5px; }
 .auto-empty {
-  padding: 30px;
+  padding: 20px 24px;
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: 12px;
   background: radial-gradient(ellipse at top right, var(--tint), transparent 74%), var(--surface);
 }
 .auto-empty h3 { font-size: 19px; }
@@ -29,7 +37,7 @@
   box-shadow: var(--shadow);
   transition: border-color .15s, box-shadow .15s;
 }
-.auto-choices button:hover:not(:disabled) { background: var(--raised); box-shadow: 0 5px 18px #544cc519; }
+.auto-choices button:hover:not(:disabled) { background: var(--raised); border-color: var(--accent); }
 .auto-choices button > svg { color: var(--muted); }
 .auto-choices button:hover > svg { color: var(--blue); }
 .auto-choices strong { grid-column: 1 / -1; font-size: 16px; margin-top: 10px; }
@@ -58,7 +66,7 @@
 .auto-state[data-status=failed] { color: var(--red); }
 .auto-state[data-status=running] { color: var(--blue); }
 .flow-instance { font-size: 14px; margin-bottom: 12px; scroll-margin: 10px; }
-.flow-instance[data-focus=true] { border-color: color-mix(in srgb, var(--accent) 52%, var(--line)); }
+.flow-instance[data-focus=true] { border-color: var(--amber); }
 .flow-instance header { flex-wrap: wrap; }
 .flow-instance p { margin-top: 5px; }
 .flow-instance details p, .flow-program { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -118,15 +126,12 @@ dialog:has(.auto-editor) > header { margin: 0; padding: 15px var(--pad); border-
   .auto-choices :is(.auto-icon, button > svg) { grid-row: 1 / 3; }
   .auto-choices button > svg { grid-column: 3; }
   .auto-choices strong, .auto-choices button > span:last-child { grid-column: 2; margin: 0; }
-  .auto-empty { padding: 18px; }
+  .auto-empty { padding: 16px; }
   .auto-list .cap-item { flex-wrap: wrap; }
   .auto-list .cap-controls { margin-left: auto; }
   .auto-list .cap-item .flex { flex-basis: 55%; }
 }
 @container (max-width: 480px) {
-  .automation { gap: 16px; }
-  .automation .auto-head h2 { font-size: 22px; }
-  .auto-head p { font-size: 13px; }
   .auto-head button { padding: 10px; font-size: 13px; }
   .auto-choices button { padding: 12px; }
   .auto-choices strong { font-size: 14px; }

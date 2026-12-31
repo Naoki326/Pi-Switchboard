@@ -1,28 +1,28 @@
 :root {
   color-scheme: light dark;
-  --ink: light-dark(#24231f, #edf0fc);
-  --muted: light-dark(#716b60, #adb7ce);
-  --body: light-dark(#4f4b42, #cbd3e5);
-  --canvas: light-dark(#f5f3ee, #10131d);
-  --surface: light-dark(#fff, #1a1f2e);
-  --raised: light-dark(#fff, #22293a);
-  --soft: light-dark(#f4f1ea, #252b3b);
-  --line: light-dark(#ded9ce, #30384d);
-  --control: light-dark(#cbc4b6, #47506a);
-  --blue: light-dark(#a53a1a, #b5afff);
-  --accent: light-dark(#b43c19, #6458dd);
-  --accent-hover: light-dark(#923114, #5146c7);
-  --tint: light-dark(#fbeee6, #302e53);
-  --green: light-dark(#0a7464, #73dec8);
-  --green-bg: light-dark(#dff6ef, #183e3c);
-  --amber: light-dark(#894a09, #ffc67d);
-  --amber-bg: light-dark(#fff3dc, #433326);
+  --ink: light-dark(#22201c, #f2ece1);
+  --body: light-dark(#4a463e, #c9c1b3);
+  --muted: light-dark(#746d61, #968d7e);
+  --canvas: light-dark(#f4f1ea, #151412);
+  --surface: light-dark(#fcfbf8, #1e1c19);
+  --raised: var(--surface);
+  --soft: light-dark(#ece7dc, #282520);
+  --line: light-dark(#dcd5c7, #3a352e);
+  --control: light-dark(#c9c1b1, #756d60);
+  --blue: light-dark(#b43c19, #e0633e);
+  --accent: light-dark(#b43c19, #e0633e);
+  --accent-hover: light-dark(#923114, #ef7954);
+  --tint: light-dark(#fbeee6, #36211a);
+  --green: light-dark(#0a7464, #38b89f);
+  --green-bg: light-dark(#dff4ec, #15332d);
+  --amber: light-dark(#894a09, #e59e42);
+  --amber-bg: light-dark(#faecd6, #342512);
   --red: light-dark(#b3344f, #ff99a7);
   --red-bg: light-dark(#ffeaed, #482737);
   --shadow: 0 2px 4px #0e194004, 0 6px 22px light-dark(#29345e08, #04071224);
   --dock: 0px;
-  --head: calc(70px + env(safe-area-inset-top));
-  --gutter: clamp(24px, 4vw, 60px);
+  --head: calc(64px + env(safe-area-inset-top));
+  --gutter: clamp(16px, 3.5vw, 44px);
   scroll-padding: calc(var(--head) + 12px) 0 calc(var(--dock) + 12px);
   font: 15px/1.65 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
   color: var(--ink);
@@ -32,7 +32,7 @@
 }
 :root[data-theme="dark"] { color-scheme: dark; }
 :root[data-theme="light"] { color-scheme: light; }
-::selection { background: light-dark(#f2cbb6, #554c9b); color: var(--ink); }
+::selection { background: light-dark(#f2cbb6, #704431); color: var(--ink); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation: none !important; }
 }
@@ -116,11 +116,11 @@ button:hover:not(:disabled) {
 button.codex-fast { flex: none; white-space: nowrap; padding-inline: 9px; }
 button.codex-fast[aria-pressed=true] { color: var(--blue); border-color: var(--blue); background: var(--tint); font-weight: 650; }
 button.primary {
-  color: white;
+  color: light-dark(white, #151412);
   background: var(--accent);
   border-color: var(--accent);
   font-weight: 600;
-  box-shadow: inset 0 1px #ffffff26, 0 2px 5px #31258220;
+  box-shadow: inset 0 1px #ffffff26, 0 2px 5px #4829121a;
 }
 button.primary:hover:not(:disabled) {
   background: var(--accent-hover);
@@ -162,7 +162,7 @@ input[type='checkbox'] {
 }
 :focus-visible {
   outline: 2px solid var(--blue);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 .line {
   display: flex;
@@ -214,7 +214,7 @@ dialog {
   overscroll-behavior: contain;
 }
 dialog::backdrop {
-  background: light-dark(#11183165, #030614a8);
+  background: #17130f80;
   backdrop-filter: blur(5px);
 }
 body:has(dialog[open]) {
@@ -271,7 +271,6 @@ dialog form footer {
   gap: 9px;
 }
 .brand:hover, .dock a:hover, .lab:hover { text-decoration: none; }
-.brand-mark { width: 36px; height: 36px; }
 .tools { gap: 8px; }
 .lab, .tools .appearance {
   gap: 5px;
@@ -320,17 +319,17 @@ dialog form footer {
   width: 100%;
   height: 48px;
   border-radius: 8px;
-  border: 1px solid #8086a244;
-  --preview: #edf0fb;
+  border: 1px solid #746d6144;
+  --preview: #f4f1ea;
   --sheet: #fff;
-  --stroke: #d3d6e3;
+  --stroke: #dcd5c7;
   background: var(--preview);
 }
-.sample.dark { --preview: #141a2c; --sheet: #303951; --stroke: #7783a6; }
+.sample.dark { --preview: #151412; --sheet: #282520; --stroke: #968d7e; }
 .sample.system {
-  --preview: linear-gradient(110deg, #edf0fb 50%, #141a2c 51%);
-  --sheet: linear-gradient(110deg, #fff 48%, #303951 49%);
-  --stroke: #abaec7;
+  --preview: linear-gradient(110deg, #f4f1ea 50%, #151412 51%);
+  --sheet: linear-gradient(110deg, #fff 48%, #282520 49%);
+  --stroke: #c9c1b1;
 }
 .sample::before, .sample::after {
   content: '';
@@ -344,7 +343,7 @@ dialog form footer {
   width: 16px;
   height: 4px;
   border-radius: 2px;
-  background: #8579fa;
+  background: #b43c19;
   box-shadow: 0 9px var(--stroke), 12px 9px var(--stroke), 0 16px var(--stroke);
 }
 [aria-pressed=true] .sample { outline: 2px solid var(--blue); }
@@ -398,7 +397,7 @@ dialog form footer {
   border-radius: 10px;
   text-align: center;
   background: var(--accent);
-  color: white;
+  color: light-dark(white, #151412);
 }
 .companion:not([hidden]) {
   display: flex;
@@ -565,7 +564,6 @@ button.chat-return { color: var(--blue); min-height: 44px; font-size: 13px; }
 }
 @media (max-width: 980px) {
   :root {
-    --head: calc(58px + env(safe-area-inset-top));
     --dock: calc(64px + env(safe-area-inset-bottom));
   }
   .brand span { display: inline; }
@@ -608,10 +606,6 @@ button.chat-return { color: var(--blue); min-height: 44px; font-size: 13px; }
   .brand {
     font-size: 17px;
     gap: 6px;
-  }
-  .brand-mark {
-    width: 29px;
-    height: 29px;
   }
   .lab svg { display: none; }
   .tools .appearance, .companion > header button { min-height: 44px; width: 44px; }
@@ -687,7 +681,6 @@ button.chat-return { color: var(--blue); min-height: 44px; font-size: 13px; }
 }
 @media (max-width: 480px) {
   .brand span { display: none; }
-  .brand-mark { width: 34px; height: 34px; }
   .lab { font-size: 13px; }
   .mast .primary { font-size: 14px; padding: 9px 11px; }
 }

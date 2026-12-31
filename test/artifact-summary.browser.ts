@@ -54,7 +54,9 @@ test('双窗摘要各回所读版本，拒用另一版的摘要，保留原报�
     await fits()
     await shot('article')
     await click(entry)
-    const target = main.locator(`[data-located][data-source-line="${line}"]`)
+    const sourceLine = app.real ? line : article.output.split('\n').indexOf('|导入|人工|已复核|示例|') + 1
+    const target = main.locator(`[data-located][data-source-line="${sourceLine}"]`)
+    if (!app.real) assert.match(await target.innerText(), /导入\s*人工\s*已复核\s*示例/)
     await target.waitFor()
     assert.ok(await target.evaluate(el => {
       const rect = el.getBoundingClientRect()

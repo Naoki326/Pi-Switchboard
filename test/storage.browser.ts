@@ -50,7 +50,9 @@ async function open(t: test.TestContext, width: number) {
   const backup = page.getByLabel('备份保留天数', { exact: true })
   const failed = page.getByLabel('失败发布副本保留天数', { exact: true })
   const fits = async () => assert.ok(await page.evaluate(() =>
-    [...document.querySelectorAll('html,.cap-nav,.storage,.storage .panel,dialog[open]')].every(el => el.scrollWidth <= el.clientWidth + 1)))
+    [...document.querySelectorAll('html,.cap-nav,.storage,.storage .panel,dialog[open]')].every(el =>
+      el.scrollWidth <= el.clientWidth + 1 || (el.matches('.cap-nav') && innerWidth < 960 &&
+        getComputedStyle(el).overflowX === 'auto' && el.getBoundingClientRect().right <= innerWidth))))
   return { page, data, posts, errors, button, dialog, backup, failed, fits }
 }
 

@@ -23,10 +23,3 @@
   .storage-usage dd { font-size: 15px; }
   .storage .cap-item button { width: 100%; }
 }
-@media (max-width: 980px), (max-height: 560px) {
-  .capabilities .cap-nav { flex-wrap: wrap; }
-}
-@media (max-width: 768px) {
-  /* 八个入口占两行。 */
-  .capabilities .cap-nav h1 { display: none; }
-}

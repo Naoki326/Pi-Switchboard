@@ -104,7 +104,7 @@ export function StoragePanel() {
       <p>预览和手动清理使用已保存的策略。成功发布的验证副本自动回收；启用前的旧成功副本仅可按预览手动回收。</p>
       {result?.action !== 'policy' && feedback}
     </section>
-    <form className="panel" onSubmit={e => {
+    <form className="panel" data-config="policy" onSubmit={e => {
       e.preventDefault()
       if (!busy && dirty && !invalid) confirm({ backupDays, failedDays })
     }}>

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Activity, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MailContext } from '../src/mail.ts'
 import { PageSelection, pageContext, workContext } from './MailContext.tsx'
 import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks } from 'lucide-react'
@@ -77,6 +77,10 @@ function App() {
   const [route, navigate] = useState(readRoute)
   const [view, key, sub, detail] = route
   const [listOrigin, setOrigin] = useState<string>()
+  const mailOrigin = useRef('#home')
+  const [capRoute, setCapRoute] = useState(view === 'capabilities' ? route : undefined)
+  const capOriginRef = useRef<string>(undefined)
+  const capScroll = useRef(0)
   const teamMemory = useRef<TeamMemory>({})
   const teamTrigger = useRef<HTMLElement>(null)
   const [initialQuery, search] = useState<string>()
@@ -124,7 +128,7 @@ function App() {
     showChat(direct ? chat : { kind: 'people' }, reference)
   }
   function hideChat() {
-    if (mailbox) location.hash = 'home'
+    if (mailbox) location.hash = mailOrigin.current
     fold(true)
     cover(false)
     const trigger = teamTrigger.current
@@ -171,9 +175,19 @@ function App() {
       const route = readRoute()
       const previous = new URL(event.oldURL).hash
       const task = workId(route)
+      const [from] = previous.slice(1).split('/')
+      if (route[0] === 'mail' && from !== 'mail' && !(from === 'capabilities' && capOriginRef.current === location.hash)) {
+        mailOrigin.current = previous || '#home'
+      }
+      if (route[0] === 'capabilities') {
+        setCapRoute(route)
+        if (from !== 'capabilities' && from !== 'mail')
+          capOriginRef.current = ['desk','project','events','archive','agents'].includes(from) ? previous : undefined
+        if (from === 'mail' && !mailOrigin.current.startsWith('#capabilities')) capOriginRef.current = previous
+      }
       if (route[0] !== 'desk' || task) search(undefined)
-      if (!task) setOrigin(undefined)
-      else if (!workId(previous.slice(1).split('/'))) {
+      if (!task && route[0] !== 'mail' && route[0] !== 'capabilities') setOrigin(undefined)
+      else if (task && !workId(previous.slice(1).split('/')) && !['mail','capabilities'].includes(from)) {
         const fromList = /^#(?:home|desk|archive|events(?:\/[^/]+)?)$/.test(previous)
         const fromTeam = /^#agents(?:\/(?:\d+|manage))?$/.test(previous)
         setOrigin(fromList || fromTeam ? previous : undefined)
@@ -193,7 +207,10 @@ function App() {
         mail.reload()
         foldWork(true)
       }
+      if (from === 'capabilities' && route[0] !== 'capabilities') capScroll.current = window.scrollY
       window.scrollTo(0, 0)
+      if (route[0] === 'capabilities' && from === 'mail' && previous && mailOrigin.current === location.hash)
+        requestAnimationFrame(() => window.scrollTo(0, capScroll.current))
       navigate(route)
       edit(undefined)
     }
@@ -255,6 +272,10 @@ function App() {
   }, [returning, current?.id, view, version])
   useEffect(() => {
     function move(e: KeyboardEvent) {
+      if (mailbox && e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !document.querySelector('dialog[open], :popover-open')) {
+        hideChat()
+        return
+      }
       if (active === 'agents') {
         if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !document.querySelector('dialog[open], :popover-open')) {
           if (shown) hideChat()
@@ -279,7 +300,8 @@ function App() {
       }
       if (e.key === '/') {
         e.preventDefault()
-        if (!index || mode === 'events')
+        if (active === 'capabilities') document.querySelector<HTMLInputElement>('.cap-search input')?.focus()
+        else if (!index || mode === 'events')
           location.hash = projectId === undefined ? 'desk' : shelfLink('work', projectId)
         else document.querySelector<HTMLInputElement>('.filters input')?.focus()
         return
@@ -290,7 +312,7 @@ function App() {
     }
     window.addEventListener('keydown', move)
     return () => window.removeEventListener('keydown', move)
-  }, [active, key, current, list, index, modalChat, mode, origin, shown, projectId, returning])
+  }, [active, mailbox, key, current, list, index, modalChat, mode, origin, shown, projectId, returning])
   if (!desk)
     return (
       <main className="loading" role="status">
@@ -304,17 +326,16 @@ function App() {
   const count = attentionCount(tasks)
   const inTeam = active === 'agents'
   const selectedMember = inTeam && desk.agents.find(a => a.id === Number(key))
-  const carbon = active === 'home' || index || inTeam
   const readingId = context?.taskId === current?.id ? context?.runId : undefined
   const editions = current && readingId ? deliveries(current) : []
   const edition = editions.findIndex(r => r.id === readingId)
   const back = origin ?? shelfLink(view === 'events' ? 'events' : current?.archivedAt ? 'archive' : 'work', current?.projectId ?? null)
   return (
     <>
-      <header className="mast" data-carbon={carbon} inert={modalChat}>
+      <header className="mast" inert={modalChat}>
         <div className="wrap">
           <a aria-label="Switchboard" className="brand" href="#home">
-            {carbon ? <b className="folio-mark" aria-hidden="true">S</b> : <img className="brand-mark" src="./favicon.svg" alt="" />}
+            <b className="folio-mark" aria-hidden="true">S</b>
             <span>Switchboard</span>
           </a>
           <nav className="dock" aria-label="个人工作栏">
@@ -361,18 +382,21 @@ function App() {
         </div>
       </header>
       <PageSelection task={current} onChat={openSelection} onInquiry={id => openChat({ kind: 'thread', id })} />
-      <div className="wrap office" data-carbon={carbon} data-side={shown} data-team={inTeam} data-task={!!current} data-mailbox={mailbox}>
+      <div className="wrap office" data-settings={active === 'capabilities'} data-side={shown} data-team={inTeam} data-task={!!current} data-mailbox={mailbox}>
         <main hidden={mailbox} inert={modalChat}>
           {returning && inTeam && !selectedMember && <button className="quiet chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button>}
           {error && <div role="alert">{error}</div>}
           {desk.approvals?.map(item => shown && chat.kind === 'thread' && item.mailId === chat.id
             ? null : <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
           {practice ? <Practice desk={desk} refresh={refresh} /> : desk.lab && <p className="notice">隔离环境 · 模拟模型</p>}
+          {capRoute && !practice && <Activity mode={active === 'capabilities' ? 'visible' : 'hidden'}>
+            <CapabilitiesPage desk={desk} refresh={refresh} tab={capRoute[1]} focus={capRoute[2]} origin={capOriginRef.current}/>
+          </Activity>}
           {mailbox ? null : active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask}
               findWork={query => { search(query); location.hash = 'desk' }} />
           ) : active === 'capabilities' ? (
-            practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : <CapabilitiesPage desk={desk} tab={key} focus={sub} />
+            practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : null
           ) : active === 'agents' ? (
             <TeamPage desk={desk} refresh={refresh} edit={edit} route={key} memory={teamMemory.current}
               returnToChat={returning ? returnToChat : undefined}
@@ -423,7 +447,6 @@ function App() {
           ref={panel}
           tabIndex={-1}
           className="companion"
-          data-carbon="true"
           data-directory={mailbox && chat.kind === 'people'}
           aria-label="同事与对话"
           hidden={!shown}

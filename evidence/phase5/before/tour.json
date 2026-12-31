@@ -1,0 +1,1365 @@
+{
+  "results": [
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "home",
+      "overflow": 0,
+      "clipped": [
+        "待复核"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "desk",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "desk-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "project-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "archive",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "mail",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "agents",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "agents-2",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "agents-manage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "profile",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "capabilities",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "capabilities-tools",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "capabilities-skills",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "capabilities-mcp",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "mcp-editor",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "capabilities-extensions",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "capabilities-storage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "capabilities-events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "light",
+      "name": "capabilities-workflows",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "home",
+      "overflow": 0,
+      "clipped": [
+        "待复核"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "desk",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "desk-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "project-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "archive",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "mail",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "agents",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "agents-2",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "agents-manage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "profile",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "capabilities",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "capabilities-tools",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "capabilities-skills",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "capabilities-mcp",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "mcp-editor",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "capabilities-extensions",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "capabilities-storage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "capabilities-events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 1440,
+      "colorScheme": "dark",
+      "name": "capabilities-workflows",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "home",
+      "overflow": 0,
+      "clipped": [
+        "待复核"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "desk",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "desk-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "project-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "archive",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "mail",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "agents",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "agents-2",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "agents-manage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "profile",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "capabilities",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "capabilities-tools",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "capabilities-skills",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "capabilities-mcp",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "mcp-editor",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "capabilities-extensions",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "capabilities-storage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "capabilities-events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "light",
+      "name": "capabilities-workflows",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "home",
+      "overflow": 0,
+      "clipped": [
+        "待复核"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "desk",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "desk-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "project-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "archive",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "mail",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "agents",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "agents-2",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "agents-manage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "profile",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "capabilities",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "capabilities-tools",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "capabilities-skills",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "capabilities-mcp",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "mcp-editor",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "capabilities-extensions",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "capabilities-storage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "capabilities-events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 390,
+      "colorScheme": "dark",
+      "name": "capabilities-workflows",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "home",
+      "overflow": 0,
+      "clipped": [
+        "待复核"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "desk",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "desk-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "project-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "archive",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "mail",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "agents",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "agents-2",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "agents-manage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "profile",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "capabilities",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "capabilities-tools",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "capabilities-skills",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "capabilities-mcp",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "mcp-editor",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "capabilities-extensions",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "capabilities-storage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "capabilities-events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "light",
+      "name": "capabilities-workflows",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "home",
+      "overflow": 0,
+      "clipped": [
+        "待复核"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "desk",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "desk-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "project-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "archive",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "mail",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "agents",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "agents-2",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "agents-manage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "profile",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "capabilities",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "capabilities-tools",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "capabilities-skills",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "capabilities-mcp",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "mcp-editor",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "capabilities-extensions",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "capabilities-storage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "capabilities-events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 320,
+      "colorScheme": "dark",
+      "name": "capabilities-workflows",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "home",
+      "overflow": 0,
+      "clipped": [
+        "待复核"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "desk",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "desk-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "project-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "archive",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "mail",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "agents",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "agents-2",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "agents-manage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "profile",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "capabilities",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "capabilities-tools",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "capabilities-skills",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "capabilities-mcp",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "mcp-editor",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "capabilities-extensions",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "capabilities-storage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "capabilities-events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "light",
+      "name": "capabilities-workflows",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "light"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "home",
+      "overflow": 0,
+      "clipped": [
+        "待复核"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "desk",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "desk-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "project-1",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "archive",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "mail",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "agents",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "agents-2",
+      "overflow": 0,
+      "clipped": [
+        "北辰",
+        "青禾",
+        "林深"
+      ],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "agents-manage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "profile",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "capabilities",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "capabilities-tools",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "capabilities-skills",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "capabilities-mcp",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "mcp-editor",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "capabilities-extensions",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "capabilities-storage",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "capabilities-events",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    },
+    {
+      "width": 820,
+      "colorScheme": "dark",
+      "name": "capabilities-workflows",
+      "overflow": 0,
+      "clipped": [],
+      "theme": "dark"
+    }
+  ],
+  "errors": []
+}
