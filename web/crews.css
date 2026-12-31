@@ -1,0 +1,48 @@
+.crew-bar { margin-bottom: 16px; }
+.crew-switch {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.crew-switch > button { flex: none; color: var(--blue); }
+.crew-bar button, .crew-editor button { min-height: 44px; }
+.crew-switch .roster-filters { min-width: 0; padding: 0; border: 0; }
+.crew-switch .roster-filters button { flex: 0 1 auto; font-size: 14px; padding: 6px 14px; }
+.crew-summary {
+  margin-top: 10px;
+  padding: 10px 16px;
+  border-left: 3px solid var(--blue);
+  background: var(--tint);
+  border-radius: 0 10px 10px 0;
+  color: var(--body);
+  font-size: 14px;
+}
+.crew-summary h2 { font: 700 18px/1.4 var(--team-serif); color: var(--ink); }
+.crew-summary p { margin: 6px 0; }
+.crew-habit { white-space: pre-wrap; max-height: 10em; overflow: auto; }
+.crew-habit b { margin-right: 6px; }
+.crew-duty { display: block; margin-top: 3px; font-size: 13px; color: var(--blue); }
+.crew-editor small { display: block; margin: 3px 0 6px; }
+.crew-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-block: 5px;
+}
+.crew-member label { display: flex; align-items: center; flex: 1; min-height: 44px; cursor: pointer; }
+.crew-member label > span { min-width: 0; }
+.crew-member .team-pill { margin-left: 6px; }
+.crew-member small { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crew-member input[type=checkbox] { flex: none; width: 17px; height: 17px; }
+.crew-member > input { flex: 1.4; }
+.crew-member > button { flex: none; }
+@media (max-width: 819px) {
+  .crew-bar { margin-bottom: 8px; }
+  .crew-switch .roster-filters button, .crew-switch > button { padding-inline: 9px; font-size: 13px; }
+  .crew-summary { padding: 8px 10px; }
+}
+@media (max-width: 520px) {
+  .crew-member:has(> input) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-bottom: 10px; }
+}

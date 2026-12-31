@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, ChevronRight, Folder, FolderOpen, LockKeyhole, X } from 'lucide-react'
 import { attempt, deliveries, taskLink } from './work.ts'
-import type { Agent, CodeStart, Desk, Model, Project } from '../src/model.ts'
+import type { Agent, CodeStart, Crew, Desk, Model, Project } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import './forms.css'
 
@@ -46,7 +46,13 @@ export function initialAssignment(agentId: number | null, presetId: string | nul
 
 const modelName = ({ provider, model }: Model) => `${provider} / ${model}`
 
-export function Assignment({ agents, value, onChange, lab, project, advancing, revision }: {
+function crewAgents(agents: Agent[], crew: Crew) {
+  return agents.filter(a => crew.members.some(m => m.agentId === a.id))
+}
+
+export function Assignment({ agents, crew, checkBy, value, onChange, lab, project, advancing, revision }: {
+  crew?: Crew
+  checkBy?: number | null
   project: boolean
   revision?: string | null
   advancing?: number[]
@@ -56,12 +62,21 @@ export function Assignment({ agents, value, onChange, lab, project, advancing, r
   lab: boolean
 }) {
   const { agentId } = value
-  const colleagues = agents.filter(a => a.id !== agentId)
+  const team = crew ? crewAgents(agents, crew) : agents
+  const colleagues = agents.filter(a => a.id !== agentId && (a.id === checkBy || !crew || team.includes(a)))
   const executor = agents.find(a => a.id === agentId)
   return <div className="sb-assignment">
+    {crew && <div className="sb-crew-brief" role="group" aria-label="协作说明">
+      <strong>交办团队 · {crew.name}</strong>
+      {crew.members.map(({ agentId, duty }) => {
+        const member = team.find(a => a.id === agentId)
+        return member && <span key={agentId}>{member.name}{agentId === crew.leadId && '（团队负责人）'}{duty && ` · ${duty}`}</span>
+      })}
+      {crew.habit && <span>协作习惯：{crew.habit}</span>}
+    </div>}
     {!advancing && <label>执行者<select aria-label="执行者" value={agentId ?? ''} disabled={!agents.length}
       onChange={e => onChange(initialAssignment(Number(e.target.value) || null))}>
-      <option value="">{agents.length ? '稍后选择' : '暂无成员，可先记录工作'}</option>
+      {(!crew || !executor) && <option value="">{agents.length ? '稍后选择' : '暂无成员，可先记录工作'}</option>}
       {agents.map(a => <option key={a.id} value={a.id}>{a.name}{!a.presets?.length && ' · ' + modelName(a)}</option>)}
     </select></label>}
     {executor && <>
@@ -115,6 +130,11 @@ export function CodeOrigin({ desk, start, preview, detached }: { desk: Desk; sta
   </div>
 }
 
+function taskAssignment(crews: Crew[], crewId?: number | null) {
+  const crew = crews.find(c => c.id === crewId)
+  return { crewId: crewId ?? null, crewRevision: crew?.revision, assignment: initialAssignment(crew?.leadId ?? null) }
+}
+
 export function EditorDialog({ editor, desk, project, close, refresh, saved }: Props) {
   const practice = desk.practice === 'active'
   const [chosen, choose] = useState(String(project?.id ?? ''))
@@ -127,22 +147,41 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
       label: `#${task.id} · ${attempt(task, run.id)}执行 · ${run.revision!.slice(0, 12)} · ${run.executor} · ${task.goal}${run.rejectedAt ? '（已退回）' : ''}`,
     }))) : []
   const missing = startFrom && !versions.some(({ start }) => start.runId === startFrom.runId && start.tree === startFrom.tree)
-  const [assignment, assign] = useState(() => initialAssignment(null))
+  const crews = desk.crews ?? []
+  const defaultId = selectedProject?.defaultCrewId
+  const [draft, setDraft] = useState(() => taskAssignment(crews, editor.kind === 'task' ? defaultId : null))
+  const { crewId, crewRevision, assignment } = draft
+  const crew = crews.find(c => c.id === crewId)
+  const stale = crewId !== null && (!crew || crew.revision !== crewRevision)
+  const members = crew ? crewAgents(desk.agents, crew) : []
+  const invalidCrew = stale || (!!crew && (members.length !== crew.members.length || !members.some(a => a.id === crew.leadId)))
+  const agents = crewId === null ? desk.agents : invalidCrew ? [] : members
+  const clearDefault = defaultId != null && (defaultId === crewId || crewId === null)
   const [codexFast, setCodexFast] = useState(false)
   const [submission, setSubmission] = useState<Submission>({ state: 'editing' })
   const busy = submission.state === 'saving'
   const agent = editor.kind === 'agent' ? editor.agent : undefined
   const title = { project: '添加本地项目', agent: agent ? '编辑 Agent' : '新建 Agent', task: '交代工作' }[editor.kind]
-  const canDelegate = assignment.agentId !== null
-  const lead = canDelegate ? desk.agents.find(a => a.id === assignment.agentId) :
-    desk.agents.find(a => a.role.includes('总管')) ?? desk.agents[0]
+  const canDelegate = !invalidCrew && assignment.agentId !== null
+  const lead = canDelegate ? agents.find(a => a.id === assignment.agentId) :
+    agents.find(a => a.role.includes('总管')) ?? agents[0]
   const request = useRef<{ key: string; id: string } | null>(null)
   if (practice && editor.kind !== 'task') return <Modal title={title} close={close}>
     <p className="notice">演练仅使用示例目录和模拟成员。</p>
   </Modal>
 
+  async function saveDefault() {
+    if (!selectedProject) return
+    setSubmission({ state: 'saving' })
+    try {
+      await api(`/projects/${selectedProject.id}/default-crew`, { crewId: clearDefault ? null : crewId })
+      await refresh()
+      setSubmission({ state: 'editing' })
+    } catch (e) { setSubmission({ state: 'editing', error: message(e) }) }
+  }
+
   async function save(form: FormData, action: 'record' | 'delegate' | 'advance') {
-    if (missing) return
+    if (busy || missing || invalidCrew) return
     setSubmission({ state: 'saving' })
     let route: string
     let savedError = ''
@@ -155,11 +194,22 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         })
         route = 'agents/' + id
       } else {
-        const projectId = data.path !== undefined ? (await api('/projects', { path: data.path })).id : Number(chosen) || null
+        const added: Project | undefined = data.path !== undefined ? await api('/projects', { path: data.path }) : undefined
+        const projectId = added ? added.id : Number(chosen) || null
+        if (editor.kind === 'task' && added?.defaultCrewId && !crew) {
+          await refresh()
+          choose(String(added.id))
+          setDraft(taskAssignment(crews, added.defaultCrewId))
+          setSubmission({ state: 'editing', error: '这个目录已登记，已带入项目常用团队。请按本次分工交办。' })
+          return
+        }
         if (editor.kind === 'project') route = 'project/' + projectId
         else {
           const { goal, context, criteria, priority } = data
-          const input = { goal, context, criteria, priority, projectId, independent: projectId === null || undefined, startFrom, codexFast, ...assignment }
+          const input = {
+            goal, context, criteria, priority, projectId, independent: projectId === null || undefined, startFrom, codexFast,
+            ...assignment, ...(crew && { crewId, crewRevision }),
+          }
           const advance = action === 'advance'
           if (advance && lead) input.agentId = lead.id
           const key = JSON.stringify(input)
@@ -208,7 +258,13 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
               <label>优先级<select aria-label="优先级" name="priority" defaultValue="普通"><option>高</option><option>普通</option><option>低</option></select></label>
             </div>
           </details>
-          <label>项目<select aria-label="项目" value={chosen} onChange={e => { choose(e.target.value); setStart(undefined) }}>
+          <label>项目<select aria-label="项目" value={chosen} onChange={e => {
+            const id = e.target.value
+            choose(id)
+            setStart(undefined)
+            const next = desk.projects.find(p => p.id === Number(id))?.defaultCrewId
+            if (crewId !== null || next != null) setDraft(taskAssignment(crews, next))
+          }}>
             <option value="">独立工作（不关联项目）</option>
             {desk.projects.map(p => <option key={p.id} value={p.id}>{p.name} · {p.path}</option>)}
             {!practice && <option value="new">＋ 添加本地项目</option>}
@@ -229,7 +285,21 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
             <FastButton enabled={codexFast} toggle={() => setCodexFast(!codexFast)}/>
             <small>用于整项工作及其子任务</small>
           </div>}
-          <Assignment revision={startFrom?.tree} project={!!chosen} agents={desk.agents} value={assignment} onChange={assign} lab={desk.lab}/>
+          {crews.length > 0 || crewId !== null || defaultId != null ? <div className="sb-crew-choice">
+            <label>执行团队<select aria-label="执行团队" value={stale ? 'stale' : crewId ?? ''}
+              onChange={e => setDraft(taskAssignment(crews, Number(e.target.value) || null))}>
+              <option value="">不选团队</option>
+              {stale && <option disabled value="stale">{crew?.name ?? '所选团队'}已变更，请重新选择</option>}
+              {crews.map(c => <option key={c.id} value={c.id}>{c.name}{c.id === defaultId && '（项目常用）'}</option>)}
+            </select></label>
+            {selectedProject && (clearDefault || crew && !invalidCrew) && <button type="button" onClick={saveDefault}>
+              {clearDefault ? '取消项目常用' : '设为项目常用'}
+            </button>}
+            {invalidCrew ? <div role="alert">团队已变更或有成员不可用，请重新选择，或去「团队」页调整。</div> :
+              selectedProject && crewId !== (defaultId ?? null) && <small>改选只影响本次交办。</small>}
+          </div> : <small>可在「团队」页创建执行团队，或直接选择执行者。</small>}
+          {!invalidCrew && <Assignment revision={startFrom?.tree} project={!!chosen} agents={agents} crew={crew}
+            value={assignment} onChange={assignment => setDraft({ ...draft, assignment })} lab={desk.lab}/>}
           <small>仅记录不调用模型。直接委派时你仍是负责人。</small>
           {lead && <small>自主推进由{lead.name}负责，可更换上方执行者。系统会分工、复核并在中断后接续。{!canDelegate && !desk.lab && '工作材料会发给参与成员的模型，可能多次计费。'}</small>}
         </>}
@@ -239,7 +309,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         {submission.state === 'editing' && submission.error && <div role="alert">{submission.error}</div>}
         <button type="button" className="quiet" disabled={busy} onClick={close}>取消</button>
         {editor.kind === 'task' ? <>
-          <button type="submit" className={lead ? '' : 'primary'} disabled={busy || missing}>仅记录</button>
+          <button type="submit" className={lead ? '' : 'primary'} disabled={busy || missing || invalidCrew}>仅记录</button>
           <button type="button" disabled={busy || missing || !canDelegate} onClick={e => {
             const form = e.currentTarget.form!
             if (form.reportValidity()) void save(new FormData(form), 'delegate')

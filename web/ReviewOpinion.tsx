@@ -159,7 +159,7 @@ export function ReviewOpinion({ task, desk, run, remaining, anchor, refresh, clo
         {mode === 'modify' && <>
           {project && <small>项目目录：{project.path}</small>}
           {verified && <small>{proof?.registration === 'earlier-switch' ? '已核实原执行目录当时登记在项目' : '已核实发布时同属项目'} #{task.projectId}，将从所选版本建立独立副本，保留原执行记录。</small>}
-          <Assignment agents={desk.agents} lab={desk.lab} value={assignment} onChange={assign}
+          <Assignment crew={task.crew} checkBy={task.ownerAgentId} agents={desk.agents} lab={desk.lab} value={assignment} onChange={assign}
             project={!!task.projectId} revision={cannotModify ? undefined : run.revision ?? (task.startDetached ? undefined : task.startFrom?.tree)}/>
         </>}
       </fieldset>

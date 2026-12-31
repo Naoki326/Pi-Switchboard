@@ -166,7 +166,8 @@ function Fields({ mode, mail, task, agents, lab, busy, error, confirm, close }: 
   const proposed = mode === mail.work?.action && mail.work.ids.length === 1
     ? mail.question.match(/[:：]([^\n]+)$/)?.[1].trim() ?? '' : ''
   const [delegates, delegate] = useState([{ ...assignment, text: proposed }])
-  const [consultants, allow] = useState<number[]>([])
+  const [consultants, allow] = useState(() => task.crew?.members.map(m => m.agentId)
+    .filter(id => id !== task.ownerAgentId && agents.some(a => a.id === id)) ?? [])
   const [owner, setOwner] = useState(given && given !== task.ownerAgentId ? String(given) : '')
   const [resume, setResume] = useState(false)
   const [text, write] = useState(mode === 'transfer' ? '' : proposed)
@@ -247,7 +248,7 @@ function Fields({ mode, mail, task, agents, lab, busy, error, confirm, close }: 
       {(mode === 'resume' || resume) && origin && <small>由{origin.executor}沿用提问时的模型、协作与文件范围继续。{lab ? '模拟演练。' : '可能产生费用。'}</small>}
       {mode === 'start' && <>
         <strong>由{task.owner}推进 · {prior ? `接续${attempt(task, prior.id)}成果 · ${(prior.revision ?? prior.id).slice(0, 12)}` : '无交付起点'}</strong>
-        <div>本轮允许负责人咨询、分工（默认不授权其他成员）
+        <div>{task.crew ? `本轮协作 · ${task.crew.name}` : '本轮允许负责人咨询、分工（默认不授权其他成员）'}
           {people.filter(a => a.id !== task.ownerAgentId).map(a => <label className="line" key={a.id}><input type="checkbox" checked={consultants.includes(a.id)}
             onChange={e => allow(e.target.checked ? [...consultants, a.id] : consultants.filter(id => id !== a.id))}/>{a.name}</label>)}
         </div>

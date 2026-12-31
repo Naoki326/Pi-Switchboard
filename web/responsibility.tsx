@@ -36,6 +36,13 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
         {owner && <button onClick={() => edit('takeback')}><CornerUpLeft />接回工作</button>}
       </div>}
     </div>
+    {task.crew && <details className="handover-note">
+      <summary>交办团队 · {task.crew.name}</summary>
+      {task.crew.members.map(({ agentId, duty }) => <div key={agentId}>
+        {desk.agents.find(a => a.id === agentId)?.name ?? `已离职成员 #${agentId}`}{duty && ' · ' + duty}
+      </div>)}
+      {task.crew.habit && <div>协作习惯 · {task.crew.habit}</div>}
+    </details>}
     {participants.length > 0 && <div className="line roster">
       <small><UsersRound /> 持续参与</small>
       {participants.map(a => <span key={a.id}><Avatar id={a.id} size={23} />{a.name}</span>)}

@@ -8,6 +8,7 @@ import { guild, type Envelope, type GuildMember } from './guild.ts'
 import { GuildHall, poseLabel } from './guild-hall.tsx'
 import { PixelHall } from './pixel-hall.tsx'
 import { MemberDetail } from './member-detail.tsx'
+import { CrewBar } from './crews.tsx'
 import type { Chat } from './mail.tsx'
 import { brief } from './today.tsx'
 import { mailStatus } from './work.ts'
@@ -22,6 +23,7 @@ export type TeamActions = {
 
 type Position = { y: number; focus?: string }
 export type TeamMemory = {
+  crewId?: number
   panorama?: boolean
   zones?: boolean
   detail?: { id: number; y: number; focus?: string; history?: boolean }
@@ -35,6 +37,7 @@ export type TeamMemory = {
 
 type Props = {
   desk: Desk
+  refresh: () => Promise<void>
   route?: string
   letters: Envelope[]
   openChat: (chat: Chat) => void
@@ -140,19 +143,26 @@ function Ledger({ rows, actions, openChat }: { rows: Row[]; actions?: TeamAction
 
 function select(id: number) { location.hash = 'agents/' + id }
 
-export function Team({ desk, route, letters, openChat, actions, memory, chatOpen, returnToChat }: Props) {
+export function Team({ desk, refresh, route, letters, openChat, actions, memory, chatOpen, returnToChat }: Props) {
   const root = useRef<HTMLElement>(null)
   const search = useRef<HTMLInputElement>(null)
+  const [crewId, setCrewId] = useState(memory.crewId)
   const [query, setQuery] = useState(memory.query ?? '')
   const [filter, setFilter] = useState<Filter>(memory.filter ?? 'all')
   const [narrow, setNarrow] = useState(mobile.matches)
   const manage = route === 'manage'
   const editable = desk.practice !== 'active'
-  const { members, decisions } = guild(desk, letters)
-  const current = members.find(m => m.agent.id === Number(route))
+  const { members: people, decisions: allDecisions } = guild(desk, letters)
+  const current = people.find(m => m.agent.id === Number(route))
   const id = current?.agent.id
   const covered = narrow && !!current
-  const reviews = new Map(brief(desk.tasks).review.map(({ task, run }) =>
+  const crews = desk.crews ?? []
+  const crew = manage ? undefined : crews.find(c => c.id === crewId && (id === undefined || c.members.some(m => m.agentId === id)))
+  const duties = new Map(crew?.members.map(m => [m.agentId, m.duty]))
+  const members = crew ? people.filter(m => duties.has(m.agent.id)) : people
+  const work = crew && new Set(members.flatMap(m => [...m.responsibilities.map(t => t.id), ...m.activities.map(a => a.taskId)]))
+  const decisions = work ? allDecisions.filter(a => a.taskId !== undefined && work.has(a.taskId)) : allDecisions
+  const reviews = new Map(brief(desk.tasks).review.filter(({ task }) => !work || work.has(task.id)).map(({ task, run }) =>
     [task.id, isStage(run) ? '阶段成果待你核对' : '成果待你验收']))
   const tasks = new Map(desk.tasks.map(t => [t.id, t]))
   const rows = members.map(m => describe(m, reviews, tasks))
@@ -160,14 +170,20 @@ export function Team({ desk, route, letters, openChat, actions, memory, chatOpen
   const term = query.trim().toLowerCase()
   const visible = rows.filter(row => {
     const { name, agent } = row.member
-    return match(row) && [name, agent.role, agent.model, agent.provider].some(s => s.toLowerCase().includes(term))
+    return match(row) && [name, agent.role, agent.model, agent.provider, duties.get(agent.id) ?? ''].some(s => s.toLowerCase().includes(term))
   })
+  function clearFilters() {
+    setQuery(memory.query = '')
+    setFilter(memory.filter = 'all')
+  }
   function reset() {
-    memory.query = ''
-    memory.filter = 'all'
-    setQuery('')
-    setFilter('all')
+    clearFilters()
     search.current?.focus()
+  }
+  function chooseCrew(next?: number) {
+    setCrewId(memory.crewId = next)
+    clearFilters()
+    if (route) location.hash = 'agents'
   }
 
   useEffect(() => {
@@ -254,8 +270,11 @@ export function Team({ desk, route, letters, openChat, actions, memory, chatOpen
       </div>
     </div>
     {manage ? <Ledger rows={rows} actions={editable ? actions : undefined} openChat={openChat}/> : <>
+      <div inert={covered}>
+        <CrewBar crews={crews} crew={crew} people={people} editable={editable} choose={chooseCrew} refresh={refresh}/>
+      </div>
       {route && !current && <p role="status" className="team-missing">找不到这位成员。<a href="#agents">返回团队名录</a></p>}
-      <div className="stage-grid" data-has-detail={!!current}>
+      {(!crew || members.length > 0) && <div className="stage-grid" data-has-detail={!!current}>
         <div className="stage-left" inert={covered}>
           <div className="hall-wrap">
             <GuildHall members={members} decisions={decisions} selected={id} onSelect={select} Scene={PixelHall}
@@ -290,7 +309,8 @@ export function Team({ desk, route, letters, openChat, actions, memory, chatOpen
                     data-focus={'row-' + agent.id} onClick={() => select(agent.id)}>
                     <Portrait member={row.member}/>
                     <span className="roster-main">
-                      <span className="roster-title"><b>{name}</b><small>{agent.role}</small></span>
+                      <span className="roster-title"><b>{name}</b>{crew?.leadId === agent.id && <span className="team-pill reported">团队负责人</span>}<small>{agent.role}</small></span>
+                      {duties.get(agent.id) && <span className="crew-duty">组内职责：{duties.get(agent.id)}</span>}
                       {row.progress && <span className="roster-sub">{row.progress}</span>}
                       <Badges row={row}/>
                     </span>
@@ -304,7 +324,7 @@ export function Team({ desk, route, letters, openChat, actions, memory, chatOpen
         </div>
         {current && <MemberDetail member={current} desk={desk} actions={actions} openChat={openChat}
           close={() => { location.hash = 'agents' }} memory={memory} chatOpen={chatOpen} returnToChat={returnToChat}/>}
-      </div>
+      </div>}
     </>}
   </section>
 }

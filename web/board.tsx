@@ -868,7 +868,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
             </> : <>
               <small>{attach ? `启动时关联工作台项目：${attach.name} #${attach.id}` : path ? '项目目录：' + path : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
-              <Assignment revision={revision}
+              <Assignment crew={task.crew} revision={revision}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
                 project={!!projectId} advancing={advance ? task.participantIds : undefined} />
             </>}

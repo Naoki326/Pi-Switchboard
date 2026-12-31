@@ -549,7 +549,7 @@ function TeamPage({ desk, edit, refresh, ...view }: {
   const member = desk.agents.find(a => a.id === dialog?.id)
   const close = () => show(undefined)
   return <>
-    <Team desk={desk} {...view} actions={{
+    <Team desk={desk} refresh={refresh} {...view} actions={{
       add: () => edit({ kind: 'agent' }),
       edit: agent => edit({ kind: 'agent', agent }),
       profile: agent => show({ kind: 'profile', id: agent.id }),
