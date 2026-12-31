@@ -9,7 +9,9 @@ import { Feedback } from './Feedback.tsx'
 import { ArtifactVisual } from './ArtifactVisual.tsx'
 import { Inquiry } from './Overall.tsx'
 import { MindMapView } from './MindMapView.tsx'
-import { embeddedMap, reportMap, type Topic } from './mindmap.ts'
+import { embeddedMap } from './mindmap.ts'
+import type { Target } from '../src/artifacts/contract.ts'
+import { ReaderMap } from './reader/Map.tsx'
 import { raster, ReportImage } from './ReportImages.tsx'
 import { isStage } from '../src/delivery-facts.ts'
 import { Body, type BodyHandle } from './reader/Body.tsx'
@@ -216,23 +218,35 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const root = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const raw = useRef<HTMLDetailsElement>(null)
-  const [map, show] = useState<Topic>()
+  const [view, show] = useState<'body' | 'map' | 'summary'>('body')
+  const [fullMap, enlarge] = useState(false)
+  const [current, select] = useState<Target>()
+  const tabs = useRef<HTMLDivElement>(null)
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
   const { reading, error, reload } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
   const body = useRef<BodyHandle>(null)
-  const [brief, setBrief] = useState(false)
   const structured = data.hasArtifact || artifact.kind === 'json'
-  const subject = task?.goal ?? run.executor
   const label = secondary ? '对照' : '正在阅读'
   const collaborators = task?.reviews.filter(r => r.parentRunId === run.id || (run.resumedFrom && r.parentRunId === run.resumedFrom)) ?? []
+  function locate(target: Target) {
+    flushSync(() => { enlarge(false); show('body'); select(target) })
+    tabs.current?.querySelector('button')?.focus({ preventScroll: true })
+    body.current?.locate({ ...target, runId: run.id })
+  }
   const navigate = (target: Destination | string) => {
-    if (brief) flushSync(() => setBrief(false))
-    if (typeof target === 'string' && target.startsWith('section:')) {
-      body.current?.locate({ runId: run.id, sectionId: target.slice(8) })
+    if (view === 'summary') flushSync(() => show('body'))
+    const entry = typeof target === 'number' && !data.hasArtifact ? reading?.sections.find(s => s.line === target)
+      : typeof target === 'string' && target.startsWith('section:') ? reading?.sections.find(s => s.id === target.slice(8)) : undefined
+    if (entry) {
+      const anchor = { sectionId: entry.id }
+      select(anchor)
+      if (view === 'map') tabs.current?.scrollIntoView({ block: 'start' })
+      else body.current?.locate({ ...anchor, runId: run.id })
       return
     }
+    if (view === 'map' && (target === 'body' || target === 'top' || typeof target === 'number')) flushSync(() => show('body'))
     if (target === 'raw' && raw.current) raw.current.open = true
     const selector = typeof target === 'number' ? `[data-source-line="${target}"]` : `[data-target="${target}"]`
     const scope = typeof target === 'number' && data.hasArtifact ? content.current : root.current
@@ -248,14 +262,6 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
     const frame = requestAnimationFrame(() => navigate(start))
     return () => cancelAnimationFrame(frame)
   }, [start, reading])
-  function openMap() {
-    const region = content.current
-    if (!region && reading) {
-      show({ name: subject, children: reading.sections.map(s => ({ name: s.title, children: [] })) })
-      return
-    }
-    if (region) show(embeddedMap(text, subject) ?? reportMap(region.querySelector<HTMLElement>(':scope > .report') ?? region, text, subject))
-  }
   const links: { title: string; key: string | number; nested?: boolean }[] = [{ title: '完整正文', key: 'body' }]
   if (structured && reading) {
     reading.sections.forEach(s => links.push({ title: s.title, key: 'section:' + s.id, nested: !!s.parentId }))
@@ -289,22 +295,20 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       </div>
       {reading?.kind === 'snapshot' ? <h2>{reading.title}</h2> : task && !compare && <h2 title={task.goal}>{clip(task.goal, 72)}</h2>}
       {run.revision && <small>代码版本 {run.revision}</small>}
-      <div className="reader-views" role="group" aria-label="阅读视图">
-        <button aria-pressed={!brief} onClick={() => setBrief(false)}><BookOpen/>正文</button>
-        <button aria-pressed={brief} onClick={() => setBrief(true)}><NotebookText/>摘要</button>
+      <div className="art-views reader-views" ref={tabs} role="group" aria-label="阅读视图">
+        <button aria-pressed={view === 'body'} onClick={() => show('body')}><BookOpen/>正文</button>
+        <button aria-pressed={view === 'summary'} onClick={() => show('summary')}><NotebookText/>摘要</button>
+        <button aria-pressed={view === 'map'} onClick={() => show('map')}><Network/>导图</button>
+        {view === 'map' && reading && <button onClick={() => enlarge(true)}><Maximize/>全屏导图</button>}
       </div>
-      {brief && (reading ? <WorkSummary reading={reading} onLocate={target => {
-        setBrief(false)
-        body.current?.locate({ ...target, runId: reading.runId })
-      }}/> : <p>{error || (data.hasArtifact ? '正在读取作品…' : '本版没有可定位的正文，请查看核对资料。')}</p>)}
-      <div hidden={brief}>
-      {reading ? <Body ref={body} reading={reading} json={reading.kind === 'legacy' && artifact.kind === 'json'}>
+      {reading && view === 'summary' && <WorkSummary reading={reading} onLocate={locate}/>}
+      {reading && view === 'map' && <ReaderMap reading={reading} target={current} onLocate={locate}/>}
+      {reading ? <Body ref={body} hidden={view !== 'body'} onTarget={select} reading={reading} json={reading.kind === 'legacy' && artifact.kind === 'json'}>
         {long ? <div ref={content} className="report"><Formatted text={text} runId={run.id} files={data.changes?.files}/></div>
           : <div className="art-summary" ref={content}>{artifact.kind === 'plain' ? <pre className="art-plain">{text}</pre>
             : <Summary artifact={artifact} text={text} run={run} compact={false} go={navigate} files={data.changes?.files}/>}</div>}
       </Body> : data.hasArtifact ? <div data-target="body">{error ? <p role="alert">{error}<button onClick={reload}>重试读取作品</button></p> : '正在读取作品…'}</div>
         : <p data-target="body">本次没有返回文字说明。</p>}
-      </div>
       <h3 data-target="records" className="art-records">核对资料</h3>
       {(long || data.hasArtifact) && <div className="art-summary" data-target="summary" ref={long ? undefined : content}>
         <small>原报告提要</small>
@@ -312,7 +316,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       </div>}
       {data.hasArtifact && long && <div ref={content} className="report"><Formatted text={text} runId={run.id} files={data.changes?.files}/></div>}
       {text && <div className="art-links">
-        <button onClick={openMap}><Network/>思维导图</button>
+        {reading && <button onClick={() => enlarge(true)}><Network/>思维导图</button>}
         <button onClick={() => navigate('raw')}>查看原文</button>
         <Download text={text} name={run.id + '.txt'}>下载原文</Download>
       </div>}
@@ -326,7 +330,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
         </section>)}
       </section>}
       {text && <details ref={raw} className="art-raw" data-target="raw"><summary>查看原文</summary><pre>{text}</pre></details>}
-      {map && <MindMapView root={map} runId={run.id} close={() => show(undefined)}/>}
+      {reading && fullMap && <ReaderMap reading={reading} target={view === 'map' ? current : undefined} onLocate={locate} close={() => enlarge(false)}/>}
     </div>
   </div>
 }
