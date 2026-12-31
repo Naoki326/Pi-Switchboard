@@ -14,6 +14,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { workPlans } from './work-plan.ts'
 import { requirements, type Requirement } from './requirements.ts'
+import { checkStatus, requirementChecks, requirementVersions } from './requirement-checks.ts'
 import { currentWork } from './current-work.ts'
 import { selectedRequirement } from './requirement-answers.ts'
 import { decide, pendingApprovals } from './mcp.ts'
@@ -534,7 +535,8 @@ function listTasks(summary: boolean, only?: number) {
       if (pendingActions && run.status !== 'running') {
         run.recovery = `${run.recovery ?? ''}${pendingActions} 结果待核对。请检查实际状态，继续时先查回执。`
       }
-      return { ...run, feedback: run.feedback ? JSON.parse(String(run.feedback)) : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      return { ...run, requirementReceipts: needs.receipts(String(run.id)),
+        feedback: run.feedback ? JSON.parse(String(run.feedback)) : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
@@ -790,7 +792,7 @@ app.post('/api/tasks/:id/reject', (req, res) => {
   res.json({ rejectedAt: transaction(() => rejectDelivery(Number(req.params.id), req.body)) })
 })
 // Work page and mail confirmations both call this inside their own transaction.
-function acceptDelivery(id: number, body: { runId: string; revision?: string | null; latestRunId?: string }) {
+function acceptDelivery(id: number, body: { runId: string; revision?: string | null; latestRunId?: string; versions?: string }) {
   const { runId, revision = null, latestRunId } = body ?? {}
   if (typeof runId !== 'string' || (revision !== null && typeof revision !== 'string')) invalid('请选择交付成果')
   const task = db.prepare('SELECT acceptedAt, acceptedRunId, cycle FROM tasks WHERE id=?').get(id)
@@ -801,6 +803,8 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
     }
     invalid('该任务已验收，不能更换成果', 409)
   }
+  const items = needs.read(id)
+  if (body.versions !== undefined && body.versions !== requirementVersions(items)) invalid('现行要求已变化，请重新核对指定交付', 409)
   const stale = latestRunId !== undefined && latestRunId !== db.prepare(`SELECT id FROM runs
     WHERE taskId=? AND parentRunId IS NULL ORDER BY rowid DESC LIMIT 1`).get(id)?.id
   const accepted = !stale && canReview(db, id) && db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
@@ -808,8 +812,10 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
       AND rejectedAt IS NULL AND agentId IS NOT NULL AND revision IS ?)
     RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId, id, runId, revision)
   if (!accepted) invalid('请选择本轮成功交付的成果，请刷新后核对工作状态')
-  db.prepare(`INSERT INTO acceptances(taskId,cycle,runId,revision,actor,acceptedAt,conclusion)
+  const { lastInsertRowid } = db.prepare(`INSERT INTO acceptances(taskId,cycle,runId,revision,actor,acceptedAt,conclusion)
     VALUES (?,?,?,?,'我',?,'通过')`).run(id, task.cycle, runId, revision, accepted.acceptedAt)
+  const checks = requirementChecks(items, needs.receipts(runId))
+  db.prepare('INSERT INTO acceptance_checks VALUES (?,?)').run(lastInsertRowid, JSON.stringify(checks))
   dependencies.withdraw(p => !p.runId && (p.organizer === id || p.target === id), `#${id} 本轮已验收`, [])
   flows.accepted(id)
   queueMicrotask(dependencies.reconcile)
@@ -888,7 +894,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     return consultants.some(member => member.id === id) ? `${name}（成员 #${id}）` : name
   })
   const work: WorkContext = {
-    brief, materials: review || assignment ? '' : dependencies.context(taskId),
+    brief, requirements: '现行要求（优先于摘要，空表示已取消）：' + JSON.stringify(items.map(({ key, decision, text }) => ({ key, decision, text }))),
+    materials: review || assignment ? '' : dependencies.context(taskId),
     team: `负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。`,
     handovers: handovers.length ? '交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note }))) : '',
     board: () => board(taskId), selected: source, requestEntry: replyTo, priorRequest: '',
@@ -956,6 +963,14 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const team: Collaboration | undefined = collaborate
     ? { taskId, board, consultants, consult: mail.consult, items, questions: new Map(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
+  if (team && review && source) team.verifyDelivery = input => needs.verify(taskId, id, input)
+  if (work.selected && work.delivery) {
+    const checks = requirementChecks(items, needs.receipts(work.selected))
+    if (review || checks.some(c => c.decision || c.proof)) {
+      work.delivery += `\n所选交付逐项核对（taskId=${taskId}，runId=${work.selected}，previous 仅作历史依据）：` +
+        JSON.stringify(checks.map(c => ({ ...c, status: checkStatus(c) })))
+    }
+  }
   if (team?.mode === 'owner' && transferId && cwd === task.path) {
     team.work = plans.owner(taskId, id, transferId, task.projectId as number | null, [agent.id, ...consultants.map(a => a.id)])
   }
@@ -1131,7 +1146,11 @@ function resumeRound(id: string) {
     const implementation = reports.find(r => r.access === 'develop' && r.status === 'succeeded')
     const next = continueAs(origin, implementation?.id ?? id)
     const job = schedule({ ...next, resumedFrom: id })
-    job.prompt += '\n本轮回报：' + JSON.stringify(reports)
+    job.prompt += '\n本轮回报：' + JSON.stringify(reports.map(report => {
+      const checks = requirementChecks(job.items, needs.receipts(String(report.id)))
+      const missing = checks.filter(c => !c.received).map(c => c.key)
+      return missing.length ? { ...report, '分工未确认获得这些现行要求，待核对': missing } : report
+    }))
     if (replies.length) job.prompt += '\n给你的私信（只提炼必要结论，不公开原文）：' + JSON.stringify(replies)
     job.prompt += '\n按计划继续：' + origin.nextStep
     void execute(job)

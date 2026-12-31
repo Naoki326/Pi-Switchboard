@@ -105,6 +105,12 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     })
     return stop('阶段交付：阅读页')
   }
+  if (brief.startsWith('工作目标：核对导出样本')) {
+    if (!prompt.includes('公开复核请求：')) return stop('第 17 行导出为 CSV，保留列名。')
+    if (result) return stop(text(result.content))
+    return invoke('verify_requirement', { taskId: 1, runId: prompt.match(/所选成果：(\S+)/)![1], key: '1:1',
+      quote: '第 17 行导出为 CSV', reason: '比对样本行与导出格式' })
+  }
   if (brief.startsWith('工作目标：核对导出说明')) {
     if (available.has('verify_feedback')) {
       if (result) return stop('核对完毕')

@@ -4,6 +4,7 @@ import { Type, type Static } from 'typebox'
 const text = Type.String({ pattern: '\\S' })
 export const proofSchema = Type.Object({ taskId: Type.Integer(), runId: text, key: text, quote: text, reason: text })
 interface Evidence { runId: string; quote: string; reason: string; reviewer: string; decision: number }
+export interface RequirementReceipt { key: string; decision: number; proof?: Evidence }
 export interface Requirement {
   key: string; sourceId: number; original: string; text: string; decision: number
   receipt?: string; proof?: Evidence; previous?: Evidence; stale: boolean
@@ -28,16 +29,20 @@ export function requirements(db: DatabaseSync) {
     id INTEGER PRIMARY KEY, runId TEXT NOT NULL REFERENCES runs, item TEXT NOT NULL, reviewerRun TEXT NOT NULL REFERENCES runs,
     quote TEXT NOT NULL, reason TEXT NOT NULL, FOREIGN KEY(runId,item) REFERENCES requirement_receipts(runId,item)
   ) STRICT;
-  CREATE INDEX IF NOT EXISTS proofs_by_item ON requirement_proofs(item);`)
+  CREATE INDEX IF NOT EXISTS proofs_by_item ON requirement_proofs(item);
+  CREATE INDEX IF NOT EXISTS proofs_by_run ON requirement_proofs(runId,item);`)
   const source = db.prepare('SELECT id,goal,criteria,projectId FROM tasks WHERE id=?')
   const latest = db.prepare('SELECT * FROM requirement_changes WHERE item=? ORDER BY decision DESC LIMIT 1')
   const links = db.prepare(`SELECT s.*, l.item FROM requirement_links l JOIN tasks s ON s.id=l.sourceId
     JOIN tasks t ON t.id=l.taskId WHERE l.taskId=? AND t.projectId IS l.projectId AND s.projectId IS l.projectId`)
   const receipt = db.prepare(`SELECT r.id FROM requirement_receipts a JOIN runs r ON r.id=a.runId
-    WHERE a.item=? AND a.decision=? AND r.taskId=? ORDER BY r.rowid DESC LIMIT 1`)
+    WHERE a.item=? AND a.decision=? AND r.taskId=? AND (r.parentRunId IS NULL OR r.assignment IS NOT NULL)
+    ORDER BY r.rowid DESC LIMIT 1`)
   const delivered = db.prepare('SELECT 1 FROM deliveries WHERE taskId=? LIMIT 1')
-  const proof = db.prepare(`SELECT p.runId,p.quote,p.reason,v.executor reviewer,a.decision FROM requirement_proofs p
-    JOIN runs v ON v.id=p.reviewerRun JOIN requirement_receipts a ON a.runId=p.runId AND a.item=p.item
+  const reviewed = `FROM requirement_proofs p JOIN runs v ON v.id=p.reviewerRun
+    AND (v.parentRunId IS NULL OR v.status='succeeded')`
+  const proof = db.prepare(`SELECT p.runId,p.quote,p.reason,v.executor reviewer,a.decision ${reviewed}
+    JOIN requirement_receipts a ON a.runId=p.runId AND a.item=p.item
     JOIN deliveries d ON d.id=p.runId JOIN tasks t ON t.id=d.taskId
     WHERE p.item=? AND d.taskId=? AND d.cycle=t.cycle AND d.rejectedAt IS NULL ORDER BY p.id DESC LIMIT 1`)
   function read(id: number): Requirement[] {
@@ -94,17 +99,30 @@ export function requirements(db: DatabaseSync) {
   function received(run: string, items: Requirement[]) {
     for (const item of items) record.run(run, item.key, item.decision)
   }
-  function verify(parent: number, reviewerRun: string, input: Static<typeof proofSchema>) {
+  const obtained = db.prepare('SELECT 1 FROM requirement_receipts WHERE runId=? AND item=? AND decision=?')
+  function verify(reviewerTask: number, reviewerRun: string, input: Static<typeof proofSchema>) {
     const { taskId, runId, key, quote, reason } = input
-    const delivery = db.prepare(`SELECT d.output FROM deliveries d JOIN tasks t ON t.id=d.taskId JOIN tasks s ON s.id=t.parentTaskId
-      WHERE d.taskId=? AND d.id=? AND s.id=? AND t.projectId IS s.projectId AND d.rejectedAt IS NULL AND d.cycle=t.cycle`).get(taskId, runId, parent)
-    if (!delivery || !String(delivery.output).includes(quote)) throw Error('请摘录指定子任务交付中的实际证据')
+    const delivery = db.prepare(`SELECT d.output FROM deliveries d JOIN tasks t ON t.id=d.taskId
+      JOIN runs v ON v.id=? JOIN tasks s ON s.id=v.taskId
+      WHERE d.taskId=? AND d.id=? AND s.id=? AND t.projectId IS s.projectId AND d.rejectedAt IS NULL AND d.cycle=t.cycle
+        AND ((v.parentRunId IS NULL AND t.parentTaskId=s.id) OR (s.id=t.id AND v.parentRunId=d.id AND v.sourceRunId=d.id))`)
+      .get(reviewerRun, taskId, runId, reviewerTask)
+    if (!delivery || !String(delivery.output).includes(quote)) throw Error('请摘录指定交付中的实际证据')
     const item = read(taskId).find(i => i.key === key)
-    if (!item?.text || !db.prepare('SELECT 1 FROM requirement_receipts WHERE runId=? AND item=? AND decision=?').get(runId, key, item.decision)) {
+    if (!item?.text || !obtained.get(runId, key, item.decision) ||
+        ((reviewerTask === taskId || item.sourceId === reviewerTask) && !obtained.get(reviewerRun, key, item.decision))) {
       throw Error('这次执行未获得此版要求，请重新核对')
     }
     db.prepare('INSERT INTO requirement_proofs(runId,item,reviewerRun,quote,reason) VALUES (?,?,?,?,?)').run(runId, key, reviewerRun, quote, reason)
     return { taskId, key, runId }
   }
-  return { current, read, change, share, received, verify }
+  const byRun = db.prepare(`SELECT a.item AS key,a.decision,p.quote,p.reason,v.executor AS reviewer
+    FROM requirement_receipts a LEFT JOIN requirement_proofs p ON p.id=(
+      SELECT p.id ${reviewed} WHERE p.runId=a.runId AND p.item=a.item ORDER BY p.id DESC LIMIT 1)
+    LEFT JOIN runs v ON v.id=p.reviewerRun WHERE a.runId=?`)
+  function receipts(runId: string): RequirementReceipt[] {
+    return byRun.all(runId).map(({ key, decision, ...row }) => ({ key: String(key), decision: Number(decision),
+      proof: row.quote ? { runId, decision, ...row } as Evidence : undefined }))
+  }
+  return { current, read, change, share, received, receipts, verify }
 }

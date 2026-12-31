@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import type { Desk, Task } from '../src/model.ts'
 import { selected } from '../src/choices.ts'
+import { Checks } from './RequirementChecks.tsx'
 import { api, Modal } from './forms.tsx'
 import { attempt, taskLink, time, transferFor } from './work.ts'
 
@@ -11,12 +12,15 @@ export function AcceptanceHistory({ task }: { task: Task }) {
   if (!task.acceptances?.length) return null
   return <details className="acceptance-history">
     <summary>验收记录 · {task.acceptances.length}</summary>
-    {task.acceptances.toReversed().map(record => <div className="line" key={record.id}>
-      {record.runId ? <a href={taskLink(task, record.runId)}>
-        {attempt(task, record.runId)}成果{record.revision && ` · ${record.revision.slice(0, 12)}`}
-      </a> : '旧记录未指定成果'}
-      <span>{record.actor ?? '验收人未记载'} · 验收{record.conclusion}</span>
-      <time dateTime={record.acceptedAt}>{time(record.acceptedAt)}</time>
+    {task.acceptances.toReversed().map(record => <div key={record.id}>
+      <div className="line">
+        {record.runId ? <a href={taskLink(task, record.runId)}>
+          {attempt(task, record.runId)}成果{record.revision && ` · ${record.revision.slice(0, 12)}`}
+        </a> : '旧记录未指定成果'}
+        <span>{record.actor ?? '验收人未记载'} · 验收{record.conclusion}</span>
+        <time dateTime={record.acceptedAt}>{time(record.acceptedAt)}</time>
+      </div>
+      {record.checks && <Checks title="验收时核对" checks={record.checks} />}
     </div>)}
   </details>
 }

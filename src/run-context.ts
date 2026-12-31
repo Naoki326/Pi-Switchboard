@@ -9,6 +9,7 @@ export interface WorkContext {
   feedback?: import('./feedback.ts').FeedbackWork
   feedbackCheck?: import('./feedback.ts').FeedbackCheck
   brief: string
+  requirements: string
   team: string
   handovers: string
   materials: string
@@ -100,7 +101,11 @@ function received(branch: SessionEntry[], current: Map<string, string>) {
     }
   }
   const seen = new Map<string, string>()
+  let restoreRequirements = false
   for (const entry of branch) {
+    // Raw receipts still prevent replaying old board posts. A summary, however,
+    // cannot stand in for the exact requirements in the next model request.
+    if (entry.type === 'compaction') restoreRequirements = true
     if (entry.type !== 'message') continue
     const message = entry.message
     const receipt = message.role === 'user' ? prompts.get(entry.id) :
@@ -112,10 +117,13 @@ function received(branch: SessionEntry[], current: Map<string, string>) {
     for (const [key, value] of Object.entries(receipt.changes)) {
       // A partial message proves only the individual records still present.
       const record = current.get(key)
-      if (intact || (record && text.includes(record))) seen.set(key, value)
+      if (intact || (record && text.includes(record))) {
+        seen.set(key, value)
+        if (key === 'brief' || key === 'requirements') restoreRequirements = false
+      }
     }
   }
-  return seen
+  return { seen, restoreRequirements }
 }
 
 export function runContext(manager: SessionManager, work: WorkContext, request: string) {
@@ -124,7 +132,11 @@ export function runContext(manager: SessionManager, work: WorkContext, request: 
   const board = work.board()
   const current = new Map([['brief', work.brief], ['team', work.team], ['handovers', work.handovers], ['materials', work.materials]])
   for (const entry of board) current.set(boardKey(entry), boardRecord(entry))
-  const seen = received(branch, current)
+  const { seen, restoreRequirements } = received(branch, current)
+  if (restoreRequirements && seen.get('brief') === digest(work.brief)) {
+    current.set('requirements', work.requirements)
+    seen.delete('requirements')
+  }
   const changes: Record<string, string> = {}
   for (const [key, text] of current) {
     const hash = digest(text)
@@ -133,7 +145,7 @@ export function runContext(manager: SessionManager, work: WorkContext, request: 
   // Answering a question or continuing after acceptance records the request
   // on the board too. Count that row once, via the explicit request.
   const entries = board.filter(e => changes[boardKey(e)] && e.id !== work.requestEntry)
-  const parts = [work.version, !continuing && work.patch, changes.brief && work.brief,
+  const parts = [work.version, !continuing && work.patch, changes.brief && work.brief, changes.requirements && work.requirements,
     changes.team && work.team, changes.handovers && work.handovers, changes.materials && work.materials,
     !continuing && work.delivery, !continuing && work.priorRequest, sharedContext(entries), request]
   const prompt = parts.filter(Boolean).join('\n').trim()

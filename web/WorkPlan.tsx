@@ -40,6 +40,7 @@ export function WorkPlan({ task, refresh }: { task: Task; refresh: () => Promise
     </section>}
     <section className="task-family" aria-label="现行要求">
       <h2>现行要求</h2>
+      {task.runs.length > 1 && <small>汇总本工作的执行和交付。证据只适用于链接所指的交付。</small>}
       {task.requirements?.map(item => <div key={item.key}>
         <Evidence item={item} taskId={task.id} />
         {task.board.filter(q => q.requirementDecision === item.decision).map(q =>
