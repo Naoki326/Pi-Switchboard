@@ -130,7 +130,7 @@ try {
         if (option('trace')) {
           const trace = new Promise<void>(done => session.once('Tracing.tracingComplete', () => done()))
           session.on('Tracing.dataCollected', ({ value }) => {
-            for (const { name, dur, ts, tid } of value) if (dur > 500) appendFileSync(path + '.trace', JSON.stringify({ name, dur, ts, tid }) + '\n')
+            for (const { name, dur, ts, tid } of value) if (Number(dur) > 500) appendFileSync(path + '.trace', JSON.stringify({ name, dur, ts, tid }) + '\n')
           })
           await session.send('Tracing.end')
           await trace
