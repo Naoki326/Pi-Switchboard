@@ -1,3 +1,4 @@
+import { documentText } from './document-text.ts'
 import { openApfsStorage } from './apfs-storage.ts'
 import { macosSandbox } from './macos-sandbox.ts'
 import { lifetime } from './macos-lifetime.ts'
@@ -98,7 +99,7 @@ async function openLocal(dir: string, id: string, project: string, prior?: Revis
   return { base, ...tools, snapshot, close, ...historyTools(git, id, prior) }
 }
 
-function historyTools(git: (...args: string[]) => Promise<string>, id: string, prior?: Revision) {
+function historyTools(git: Awaited<ReturnType<typeof openLinuxWorkspace>>['git'], id: string, prior?: Revision) {
   // A candidate handback pins the selected tree, not any files produced while checking it.
   async function pin(revision: Revision) {
     await git('update-ref', `refs/snapshots/${id}/${revision.tree}`, revision.tree)
@@ -108,8 +109,9 @@ function historyTools(git: (...args: string[]) => Promise<string>, id: string, p
   // Check the committed tree content, not a mutable working file or the host project.
   async function contains(tree: string, path: string, excerpt: string) {
     const entry = await git('--literal-pathspecs', 'ls-tree', '-z', tree, '--', path)
-    if (!/^100(?:644|755) blob /.test(entry) || !entry.endsWith(`\t${path}\0`)) return false
-    return (await git('cat-file', 'blob', `${tree}:${path}`)).includes(excerpt)
+    if (!entry) return null
+    if (!/^100(?:644|755) blob /.test(entry) || !entry.endsWith(`\t${path}\0`)) throw Error('不是可读的文档文件')
+    return documentText(await git.bytes('cat-file', 'blob', `${tree}:${path}`)).includes(excerpt)
   }
   return { pin, commit, contains }
 }

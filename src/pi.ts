@@ -191,11 +191,15 @@ export async function investigate({ received, db, dir, id, prompt, work, agent, 
       db.prepare('UPDATE runs SET sessionMode=? WHERE id=?').run(mode, id)
       if (workspace && ['ls', 'read'].every(name => options.customTools.some(tool => tool.name === name))) {
         const started = now()
-        const { documents, deferred } = await projectKnowledge(workspace, signal)
+        const { documents, deferred, unreadable } = await projectKnowledge(workspace, signal)
         if (signal.aborted) return 'stopped'
-        if (documents.length || deferred.length || work.version) {
+        if (documents.length || deferred.length || unreadable.length || work.version) {
           const version = work.version ?? '项目版本：' + workspace.base
-          work.materials += '\n本次项目文档：' + JSON.stringify({ version, documents, deferred })
+          work.materials += '\n本次项目文档：' + JSON.stringify({ version, documents, deferred, unreadable })
+          for (const path of unreadable) {
+            const row = begin.run(id, 'read', path, '工作台自动读取 · ' + version, started)
+            end.run('文档内容不可读，未作为依据', 1, now(), null, row.lastInsertRowid)
+          }
           for (const { path, text } of documents) {
             const row = begin.run(id, 'read', path, '第 1 行起，工作台自动读取 · ' + version, started)
             end.run(text, 0, now(), null, row.lastInsertRowid)

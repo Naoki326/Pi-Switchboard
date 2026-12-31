@@ -24,6 +24,7 @@ import { mountMail } from './mail.ts'
 import { mountStorage } from './storage.ts'
 import { controlHost } from './control-host.ts'
 import { mountAdoptions } from './adoptions.ts'
+import { deliveryDocumentation } from './documentation-delivery.ts'
 import { mountCandidates } from './candidates.ts'
 import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard } from './board.ts'
@@ -166,6 +167,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
   let status: Run['status'] = 'failed'
   let error = null
   let deliveryCommit: string | undefined
+  let documentation: Awaited<ReturnType<typeof documents.verify>>
   try {
     // Capture the actual request, including answer/round additions, before
     // opening any workspace. Never serialize this private record to the desk.
@@ -228,7 +230,11 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
           const output = handback ?? workspace
           const result = access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot()
           save(result)
-          if (overall && status === 'succeeded') await overall.verifyDelivery(output, result.tree)
+          if (status === 'succeeded' && !team?.questions.size && !team?.plan && (overall || team?.documentation)) {
+            const records = team?.documentation && !team.documentation.length && selected
+              ? documents.read(team.taskId, selected, cwd!) : team?.documentation ?? []
+            documentation = await documents.verify(output, result, cwd!, records, overall?.deliveryBasis(result.tree))
+          }
           const delivery = access === 'develop' && result.files.length && status === 'succeeded' &&
             !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
           if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
@@ -268,9 +274,12 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
         .run(status, new Date().toISOString(), error, status === 'succeeded' ? deliveryCommit ?? null : null, id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
       if (status === 'succeeded' && !team?.questions.size) {
-        if (team?.documentation?.length) db.prepare('UPDATE runs SET output=output || ? WHERE id=?').run(
-          '\n\n### 项目文档（整理时的副本，非项目采纳记录）\n\n' + team.documentation.join('\n\n'), id)
-        overall?.finish()
+        if (documentation) {
+          documents.save(id, documentation.items)
+          db.prepare('UPDATE runs SET output=? || output WHERE id=?').run(documentation.note + '\n\n', id)
+          if (documentation.gaps.length) post(db, id, 'note', documentation.note)
+        }
+        overall?.finish(documentation?.gaps)
       }
       return []
     })
@@ -384,6 +393,7 @@ app.post('/api/tasks/:id/requirements', (req, res) => {
   openTask(id)
   res.json(transaction(() => needs.change(id, req.body)))
 })
+const documents = deliveryDocumentation(db)
 const adoptions = mountAdoptions(app, db, needs.current)
 // Direct delegations also belong to an ownership period, but transferId is
 // reserved for execution on behalf of the owner (including cancellation).

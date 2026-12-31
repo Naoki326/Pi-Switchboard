@@ -21,10 +21,12 @@ if lib.clonefile(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 1):
 
 function privateGit(store: string, temp: string) {
   const work = join(temp, 'work')
-  return async (...args: string[]) => (await exec('/usr/bin/git', [
+  const git = async (...args: string[]) => (await git.bytes(...args)).toString()
+  git.bytes = async (...args: string[]) => (await exec('/usr/bin/git', [
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false',
     '--git-dir=' + store, '--work-tree=' + work, ...args,
-  ], { ...options, cwd: work, env: { ...options.env, GIT_INDEX_FILE: join(temp, 'index') }, maxBuffer: 128 << 20 })).stdout
+  ], { ...options, cwd: work, env: { ...options.env, GIT_INDEX_FILE: join(temp, 'index') }, encoding: 'buffer', maxBuffer: 128 << 20 })).stdout
+  return git
 }
 
 const discard = (path: string) => rm(path, { recursive: true, force: true })

@@ -1,10 +1,38 @@
 // Script the model boundary only. The workbench must supply the actual decision,
 // read the project, publish evidence and return the modified files itself.
 export function documentationReply(brief: string, results: string[], invoke: (name: string, args: object) => void, stop: (text: string) => void) {
+  const file = 'docs/rules.md'
+  if (brief.startsWith('工作目标：文档演练：覆盖')) {
+    if (!results.length) return invoke('write', { path: file, content: '# 验收\n自动验收' })
+    return stop('改过规则。')
+  }
+  if (brief.startsWith('工作目标：文档演练：整体')) {
+    if (!results.length) return invoke('write', { path: file, content: '# 验收\n验收绑定用户选定的交付。' })
+    if (results.length === 1) return invoke('conclude_overall', { checks: [{ requirement: '文档演练：整体',
+      evidence: '文档存在', documents: [{ path: file, excerpt: '# 验收' }] }] })
+    return stop('联调通过。')
+  }
   const item = JSON.parse(brief.match(/原文仅作依据）：(.+)/)![1])[0]
   const decision = { boardId: item.decision, decision: item.text, scope: '项目所有验收' }
+  if (brief.startsWith('工作目标：文档演练：起草')) {
+    if (!results.length) return invoke('write', { path: file, content: '# 验收\n' + item.text })
+    if (results.length === 1) return invoke('record_documentation', { ...decision, documents: [{ path: file, excerpt: item.text }] })
+    return stop('已交回草稿。')
+  }
   const path = '验收.md'
   if (!results.length) return invoke('read', { path })
+  if (brief.startsWith('工作目标：文档演练：不可读')) {
+    if (results.length === 1) return invoke('record_documentation', { ...decision,
+      documents: ['docs/rules.md', 'GLOSSARY.md'].map(path => ({ path, excerpt: item.text })) })
+    return stop('请核对原文。')
+  }
+  if (brief.startsWith('工作目标：文档演练：交回前覆盖')) {
+    if (results.length === 1) return invoke('write', { path, content: item.text })
+    if (brief.includes('摘录不符')) return stop('补回原决定。')
+    if (results.length === 2) return invoke('record_documentation', { ...decision, documents: [{ path, excerpt: item.text }] })
+    if (results.length === 3) return invoke('write', { path, content: '自动验收' })
+    return stop('文件已写入。')
+  }
   if (brief.startsWith('工作目标：文档演练：分工')) {
     const failed = brief.includes('"status":"failed"')
     const pending = failed ? { gap: `委派失败：${results[0]}按旧规则会误换验收对象。`, nextStep: '负责人核对替代范围。' }
@@ -22,7 +50,7 @@ export function documentationReply(brief: string, results: string[], invoke: (na
   }
   if (brief.startsWith('工作目标：文档演练：沿用')) {
     if (results.length === 1) return invoke('record_documentation', { ...decision,
-      documents: [{ path, excerpt: results[0].split('\n').slice(1).join('\n') }] })
+      documents: [{ path, excerpt: results[0].split('\n').slice(1).join('\n') || results[0] }] })
   } else {
     if (results.length === 1) return invoke('read', { path: '0001.md' })
     if (results.length === 2) return invoke('read', { path: '0002.md' })

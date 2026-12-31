@@ -124,7 +124,8 @@ export async function openLinuxWorkspace(store: string, project: string) {
   async function run(mount: string[], args: string[], data?: string | Buffer) {
     return (await binary(mount, args, data)).toString()
   }
-  const git = (...args: string[]) => run([...work, ...control], [...gitArgs, ...args])
+  const git = async (...args: string[]) => (await git.bytes(...args)).toString()
+  git.bytes = (...args: string[]) => binary([...work, ...control], [...gitArgs, ...args])
   let baseline: Awaited<ReturnType<typeof acquireBaseline>> | undefined
   async function prepare(key: string, mounts: string[], args: string[], input?: string) {
     baseline = await acquireBaseline(key, async () => {

@@ -1,6 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
-import type { Workspace } from './development.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 import type { mountCandidates } from './candidates.ts'
 import { candidateRevision, revisionFor } from './versions.ts'
@@ -182,11 +181,10 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       return delivery
     }
     let deliveredTree: string | undefined
-    async function verifyDelivery(workspace: Workspace, tree: string) {
+    function deliveryBasis(tree: string) {
       deliveredTree = tree
-      for (const check of checks) for (const doc of check.documents ?? []) {
-        if (await workspace.contains(tree, doc.path, doc.excerpt)) doc.verifiedTree = tree
-      }
+      const reviews = read(id).reviews.filter(r => pinned.has(r.id) && isAdopted(r))
+      return { checks, reviews }
     }
     function snapshot(final = false): OverallDelivery {
       const { items, requirements, reviews } = read(id)
@@ -203,10 +201,10 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
         const paths = sources.flatMap(r => r.paths)
         for (const path of new Set(paths)) {
           if (document(path) && !documents.some(d => d.path === path)) {
-            missing.push(`待核对项目文档 ${path}`)
+            missing.push(`待核对项目文档 ${path}。下一步：负责人补充原文并重核交回版本。`)
           }
         }
-        if (final) for (const doc of documents) {
+        if (final && !deliveredTree) for (const doc of documents) {
           if (!doc.verifiedTree) missing.push(`交付版本未核实 ${doc.path} 的指定内容`)
         }
         if (!sources.length && !own.length) missing.push('待提供依据')
@@ -261,12 +259,14 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       checks = verified
       return snapshot()
     }
-    function finish() {
+    function finish(documentGaps: string[] = []) {
       if (!children.get(id) && !pinned.size) return
-      db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(runId, JSON.stringify(snapshot(true)))
+      const delivery = snapshot(true)
+      delivery.gaps.push(...documentGaps)
+      db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(runId, JSON.stringify(delivery))
     }
     return { adopted, get candidate() { return candidate }, integrate: projectId && !locked ? integrate : undefined,
-      reports, review, revise, conclude, verifyDelivery, finish }
+      reports, review, revise, conclude, deliveryBasis, finish }
   }
   return { summary, session, basis, read }
 }
