@@ -1,10 +1,14 @@
 import { isAdopted } from './adoption-state.ts'
+import { remainingItems } from './feedback-items.ts'
 import type { ChildReview, RunSummary, Task } from './model.ts'
 
 export const questionFor = (task: Task, run: RunSummary) =>
   task.board.find(e => e.kind === 'question' && e.runId === run.id)
 export const deliveries = (task: Task) => task.runs.filter(r => r.status === 'succeeded' && r.agentId && !r.nextStep &&
   !questionFor(task, r) && (!r.feedback || r.feedback.response))
+
+export const isStage = (run: RunSummary) =>
+  !!(run.overall?.gaps.length || run.documentGaps || remainingItems(run).length)
 
 export function runningServiceFor(task: Task) {
   return task.runs.find(r => r.runningService)?.runningService

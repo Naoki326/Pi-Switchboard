@@ -17,6 +17,7 @@ import type { Mail } from '../src/mail.ts'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { Avatar } from './avatar.tsx'
 import { canCancelTask } from '../src/task-state.ts'
+import { isStage } from '../src/delivery-facts.ts'
 import { pendingSteps, progressOf } from '../src/progress.ts'
 import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
@@ -263,7 +264,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
               <span className="today-byline">
                 {run.agentId !== null && <Avatar id={run.agentId} size={32} />}
                 <span>
-                  {run.executor} 提交了{attempt(task, run.id)}成果{run.overall?.gaps.length || run.documentGaps ? ' · 阶段成果，仍有缺口' : ''}
+                  {run.executor} 提交了{attempt(task, run.id)}成果{isStage(run) ? ' · 阶段成果，仍有缺口' : ''}
                 </span>
                 {run.endedAt && (
                   <time dateTime={run.endedAt} title={time(run.endedAt)}>

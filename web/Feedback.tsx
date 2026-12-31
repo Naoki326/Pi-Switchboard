@@ -1,6 +1,6 @@
 import type { RunSummary, Task } from '../src/model.ts'
 import { attempt, questionFor, runLabel, statuses, taskLink, transferFor } from './work.ts'
-import { remainingItems } from '../src/feedback-items.ts'
+import { isStage } from '../src/delivery-facts.ts'
 import { FeedbackItems } from './FeedbackItems.tsx'
 import { FeedbackContinuation } from './FeedbackContinuation.tsx'
 import './feedback.css'
@@ -9,10 +9,11 @@ function progress(task: Task, run: RunSummary) {
   const { response, gap, checkRunId } = run.feedback!
   const accepted = task.acceptances.find(a => a.cycle === run.cycle)
   if (response) {
+    const stage = isStage(run)
     const next = accepted ? accepted.runId === run.id ? '已验收此版' : accepted.runId ? `本周期已验收${attempt(task, accepted.runId)}成果` : '本周期已验收'
       : run.rejectedAt ? '此版已退回，尚未启动新的修改' : task.canceledAt ? '工作已取消'
-      : remainingItems(run).length ? '仍有缺口，可从这版补充' : task.ownerAgentId === null ? '请作为负责人核对成果，另行决定是否验收' : '请查看成果，决定是否验收'
-    return { status: remainingItems(run).length ? '已有阶段交付' : '已有回应交付', next }
+      : stage ? '仍有缺口，可从这版补充' : task.ownerAgentId === null ? '请作为负责人核对成果，另行决定是否验收' : '请查看成果，决定是否验收'
+    return { status: stage ? '已有阶段交付' : '已有回应交付', next }
   }
   if (run.status === 'running') return { status: '处理中', next: checkRunId ? `等${task.owner}核对交回成果` : `等${run.executor}交回成果` }
   const question = questionFor(task, run)
@@ -35,7 +36,7 @@ export function Feedback({ task, source, read, close, onReview }: {
       <p>{original.question}</p>
       {task.runs.filter(r => r.feedback?.id === original.id).map((run, index) => {
         const { response, owner, ownerChangeId, checked, confirmedActions } = run.feedback!
-        const transferred = !index && !response && run.cycle === task.cycle && ownerChangeId !== (transferFor(task)?.id ?? null)
+        const transferred = !index && (!response || isStage(run)) && !task.acceptedAt && run.cycle === task.cycle && ownerChangeId !== (transferFor(task)?.id ?? null)
         const { status, block, next } = progress(task, run)
         const label = `${response ? '打开回应交付' : '查看处理记录'} · ${attempt(task, run.id)}`
         return <div key={run.id} className="feedback-edition">

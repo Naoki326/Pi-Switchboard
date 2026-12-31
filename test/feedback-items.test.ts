@@ -29,7 +29,7 @@ test('同一版代码逐项交回核查证据和下一步，负责人看到分�
   const desk = await task()
   assert.deepEqual(deliveries(desk).map(r => r.id), [stage.id, original.id])
   assert.equal(runLabel(desk, desk.runs[0]), '阶段成果')
-  assert.match(summarize(desk).description, /仍有 2 项待补/)
+  assert.match(summarize(desk).description, /阶段成果.*仍有 2 项待补/)
 })
 
 test('同一行列举的问题有遗漏时，后续只补两项仍不能把未回应的第四项算作已解决', async t => {
@@ -58,6 +58,12 @@ test('从阶段版本补齐原意见，沿用之前核实项及版本；建议�
   const desk = await task()
   assert.equal(desk.acceptedAt, null)
   assert.equal(runLabel(desk, desk.runs[0]), '已交付')
+  assert.doesNotMatch(summarize(desk).description, /阶段成果/)
+  for (const gap of [{ documentGaps: 1 }, { overall: { items: [], requirements: [], reviewIds: [], checks: [], gaps: ['未核对'] } }]) {
+    const partial = { ...desk, runs: [{ ...desk.runs[0], ...gap }, ...desk.runs.slice(1)] }
+    assert.equal(runLabel(partial, partial.runs[0]), '阶段成果')
+    assert.match(summarize(partial).description, /阶段成果.*仍有缺口/)
+  }
   assert.deepEqual(desk.runs[1].feedback, stage.feedback)
   assert.deepEqual(deliveries(desk).map(r => r.id), [final.id, stage.id, original.id])
 })
