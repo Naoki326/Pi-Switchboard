@@ -6,19 +6,27 @@ import { baseline } from './artifact-baseline.ts'
 import { primaryAnchor, startSession, transition } from '../web/reader/session.ts'
 
 test('只有显式选择绑定片段，迟到的旧窗选择无效，跨版不猜对应关系', () => {
-  const open = transition(startSession('first'), { type: 'compare', runId: 'first' })
+  const chosen = { runId: 'first', sectionId: 'intro' }
+  const main = transition(startSession('first'), { type: 'select', slot: 0, anchor: chosen })
+  const open = transition(main, { type: 'compare', runId: 'first' })
   const anchor = { runId: 'first', sectionId: 'pause' }
   const linked = transition(open, { type: 'select', slot: 1, anchor, reveal: true })
   assert.deepEqual(linked.main.target, anchor)
+  assert.deepEqual(primaryAnchor(linked), chosen)
+  assert.deepEqual(primaryAnchor(transition(linked, { type: 'swap' })), anchor)
   assert.equal(linked.layout, 'main')
   const side = transition(linked, { type: 'compare', runId: 'second' })
   assert.equal(side.side?.target, undefined)
   assert.equal(transition(side, { type: 'select', slot: 1, anchor }), side)
-  assert.deepEqual(primaryAnchor(side), anchor)
-  const swapped = transition(side, { type: 'swap' })
-  assert.equal(primaryAnchor(swapped), undefined)
+  assert.deepEqual(primaryAnchor(side), chosen)
+  assert.equal(primaryAnchor(transition(side, { type: 'swap' })), undefined)
+  const other = { runId: 'second', sectionId: 'end' }
+  const both = transition(side, { type: 'select', slot: 1, anchor: other })
+  assert.deepEqual(primaryAnchor(both), chosen)
+  const swapped = transition(both, { type: 'swap' })
+  assert.deepEqual(primaryAnchor(swapped), other)
   assert.equal(swapped.main.runId, 'second')
-  assert.deepEqual(transition(swapped, { type: 'swap' }), side)
+  assert.deepEqual(transition(swapped, { type: 'swap' }), both)
 })
 
 test('同版导图和摘要定位不抢正文，跨版保留两窗与列表来源', async t => {
@@ -52,14 +60,14 @@ test('同版导图和摘要定位不抢正文，跨版保留两窗与列表来�
       assert.equal(await reader.getByRole('button', { name: '摘要', exact: true }).getAttribute('aria-pressed'), 'true')
       await button('正文')
     }
+    const anchor = await reader.locator('.art-actions').getAttribute('data-section')
     await button('副窗')
     await side.getByRole('region', { name: '成果思维导图' }).waitFor()
     await page.screenshot({ path: '.scratch/panes/' + width + '-linked.png' })
     await side.getByText('摘要', { exact: true }).click()
     await side.locator('.reader-excerpt').first().click()
     await main.locator('.art-body [data-located]').first().waitFor()
-    const anchor = await reader.locator('.art-actions').getAttribute('data-section')
-    assert.ok(anchor)
+    assert.equal(await reader.locator('.art-actions').getAttribute('data-section'), anchor)
     await main.evaluate(el => el.scrollTop = 330)
     if (width < 500) {
       await button('副窗 · 摘要')
