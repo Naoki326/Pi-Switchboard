@@ -35,14 +35,26 @@ export function boardResult(text: string, entries: BoardEntry[]) {
 export function workReader(db: DatabaseSync, id: string, work: WorkContext) {
   return defineTool({
     name: 'read_board', label: '查看黑板',
-    description: '按需核实工作记录，压缩摘要不是原始依据。board（默认）：共享发言、决定、问题和答复；work：目标、要求、交接和所选成果；patch：接续版本差异；history：本分支执行清单，指定 runId 核对原意见与结果。',
+    description: '按需核实工作记录，压缩摘要不是原始依据。board（默认）：共享发言、决定、问题和答复，按 beforeId 向前翻页或用 entryId 查单条；work：目标、要求、交接和所选成果；patch：接续版本差异；history：本分支执行清单，按 beforeRunId 向前翻页，指定 runId 核对原意见与结果。',
     parameters: Type.Object({
       section: Type.Optional(Type.Enum(['board', 'work', 'patch', 'history'])), runId: Type.Optional(Type.String()),
+      beforeRunId: Type.Optional(Type.String()), beforeId: Type.Optional(Type.Integer()), entryId: Type.Optional(Type.Integer()),
     }),
-    async execute(_, { section = 'board', runId }, _signal, _update, ctx) {
+    async execute(_, { section = 'board', runId, beforeRunId, beforeId, entryId }, _signal, _update, ctx) {
+      const pageSize = 40
       if (section === 'board') {
-        const entries = work.board()
-        return boardResult(sharedContext(entries) || '还没有发言', entries)
+        const entries = work.board().filter(e => entryId !== undefined ? e.id === entryId : beforeId === undefined || e.id < beforeId)
+        let start = entries.length
+        let remaining = 12000
+        while (start > 0 && entries.length - start < pageSize) {
+          remaining -= boardRecord(entries[start - 1]).length
+          if (remaining < 0 && start < entries.length) break
+          start--
+        }
+        const page = entries.slice(start)
+        const more = start ? `\n更早记录请用 beforeId=${page[0].id}` : ''
+        const empty = entryId === undefined && beforeId === undefined ? '还没有发言' : '没有匹配的发言'
+        return boardResult((sharedContext(page) || empty) + more, page)
       }
       const result = (text: string) => boardResult(text, [])
       if (section === 'patch') return result(work.patch ?? '没有接续差异')
@@ -54,8 +66,20 @@ export function workReader(db: DatabaseSync, id: string, work: WorkContext) {
       const fields = runId ? ',question,assignment,output,error' : ''
       const read = db.prepare(`SELECT id,sourceRunId,revision,replyTo,status${fields} FROM runs
         WHERE id=? AND taskId=(SELECT taskId FROM runs WHERE id=?)`)
-      const records = ids.filter(key => !runId || key === runId).map(key => read.get(key, id))
-      return result(records.length ? JSON.stringify(records) : '本分支没有该执行')
+      if (runId) {
+        const record = ids.includes(runId) && read.get(runId, id)
+        return result(record ? JSON.stringify([record]) : '本分支没有该执行')
+      }
+      const end = beforeRunId === undefined ? ids.length : ids.indexOf(beforeRunId)
+      if (end <= 0 || (beforeRunId && !read.get(beforeRunId, id))) return result('本分支没有更早的执行')
+      const records = []
+      for (let i = end - 1; i >= 0; i--) {
+        const record = read.get(ids[i], id)
+        if (!record) continue
+        if (records.length === pageSize) return result(JSON.stringify({ records, beforeRunId: records[0].id }))
+        records.unshift(record)
+      }
+      return result(JSON.stringify(records))
     },
   })
 }

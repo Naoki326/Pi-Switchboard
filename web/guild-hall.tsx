@@ -16,6 +16,14 @@ const poses = {
   reported: ['已回报', CheckCheck], idle: ['空闲', Coffee],
 } as const
 
+function poseLabel(member: GuildMember) {
+  if (member.state === 'waiting') {
+    const wait = member.activities.find(a => a.kind === 'waiting')
+    if (wait && wait.label !== '等待反馈') return wait.label
+  }
+  return poses[member.state][0]
+}
+
 function Activities({ items }: { items: Activity[] }) {
   return <div className="guild-activities">
     {items.map((a, i) => <a key={a.href + a.kind + i} href={a.href} data-kind={a.kind}>
@@ -40,11 +48,13 @@ export function GuildHall({ desk, letters, Scene, openChat }: {
   useEffect(() => {
     if (typeof selected === 'number' && !current) select(undefined)
   }, [selected, current])
-  function character({ agent, name, state, activities, workCount: count }: GuildMember, sprite: ReactNode) {
-    const [label, Icon] = poses[state]
+  function character(member: GuildMember, sprite: ReactNode) {
+    const { agent, name, state, activities, workCount: count } = member
+    const label = poseLabel(member)
+    const [, Icon] = poses[state]
     const alert = activities.some(a => a.kind === 'decision')
-    const waiting = state === 'working' && activities.some(a => a.kind === 'waiting')
-    const description = [name, label, waiting && '另有等待反馈', alert && state !== 'decision' && '另有待决问题', count > 1 && `${count} 项`].filter(Boolean).join(' · ')
+    const waiting = state === 'working' && activities.find(a => a.kind === 'waiting')
+    const description = [name, label, waiting && `另有${waiting.label}`, alert && state !== 'decision' && '另有待决问题', count > 1 && `${count} 项`].filter(Boolean).join(' · ')
     return <button key={agent.id} className="guild-character" data-state={state} aria-label={description} title={description}
       aria-haspopup="dialog" onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
       onClick={() => select(agent.id)}>
@@ -69,7 +79,7 @@ export function GuildHall({ desk, letters, Scene, openChat }: {
       {decisions.length ? <Activities items={decisions}/> : '暂无待决问题'}
     </Modal>}
     {current && <Modal title={current.name} close={() => select(undefined)}>
-      <strong>{poses[current.state][0]}</strong>
+      <strong>{poseLabel(current)}</strong>
       {current.activities.length ? <Activities items={current.activities}/> : <p>暂无进行中的工作</p>}
       <div className="guild-actions">
         <button onClick={() => {

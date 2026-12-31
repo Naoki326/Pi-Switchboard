@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import type { BoardEntry, CandidatePreview, Desk, RunSummary, Task } from '../src/model.ts'
 import { isReleaseCommand } from '../src/release-command.ts'
+import { queued, slotProgress, supervisionProgress } from '../src/progress.ts'
 import { api, Assignment, CodeOrigin, type Editor, initialAssignment, Modal } from './forms.tsx'
 import { GitOptions, GitStatus, releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, useReport } from './history.tsx'
@@ -49,7 +50,6 @@ import {
   historyPreviewSize,
   mailStatus,
   questionFor,
-  statuses,
   summarize,
   taskLink,
   time,
@@ -110,7 +110,7 @@ export function Board({
   const version = runId ?? pinned
   const defaultRunId = task.acceptedRunId ?? (reopened(task) ? advanceFrom(task)?.id : last?.id)
   const run = version ? task.runs.find((r) => r.id === version) : (task.runs.find((r) => r.id === defaultRunId) ?? last)
-  const report = useReport(run)
+  const report = useReport(run && !queued(run) ? run : undefined)
   if (version && !run)
     return (
       <p className="notice">
@@ -119,7 +119,10 @@ export function Board({
     )
   const questions = waiting(task)
   const [live] = activeRuns(task)
-  const failed = [...task.runs, ...task.reviews].filter(r => r.cycle === task.cycle && r.status === 'failed')
+  const attempts = [...task.runs, ...task.reviews].filter(r => r.cycle === task.cycle)
+  const backoff = attempts.filter(r => r.supervision?.state === 'retry' && !task.acceptedAt && !task.canceledAt && r !== live)
+  const stoppable = live ? [live, ...backoff] : backoff
+  const failed = attempts.filter(r => r.status === 'failed')
   const previous = deliveries(task).find(r => !r.rejectedAt)
   const canAct = !live && !task.acceptedAt && !task.canceledAt && !questions.some((q) => !q.answer)
   const asked = run && questionFor(task, run)
@@ -137,7 +140,7 @@ export function Board({
     : history && history.status !== 'succeeded' ? '重试上线此版本' : run?.release ? '重新合并此交付' : '上线此版本'
   const canRelease = delivery && action && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
-  const focused = !!(delivery || live || questions.length || task.acceptedAt || task.canceledAt || phase === '需跟进')
+  const focused = !!(delivery || stoppable.length || questions.length || task.acceptedAt || task.canceledAt || phase === '需跟进')
   const startFrom = delivery && project && run.cwd === project.path && run.access === 'develop' && run.revision
     ? { taskId: task.id, runId: run.id, tree: run.revision } : undefined
   const related = task.consultations.filter(m => m.runId === run?.id ||
@@ -316,16 +319,19 @@ export function Board({
           )}
           {reopened(task) && <p className="notice">新周期尚未执行。历史交付仅供参考，请在新交付后重新验收。</p>}
           <AcceptanceHistory task={task} />
-          {live && (
-            <div className="line progress">
-              <strong className="flex">{live.executor} · {attempt(task,live.id)}{live.nextStep ? '分工' : '执行'}</strong>
-              {live !== run && <a href={taskLink(task, live.id)}>查看进度</a>}
-              <button className="danger" disabled={busy} onClick={() => void send(`/runs/${live.id}/stop`, {})}>
+          {stoppable.map(target => {
+            const retry = target.supervision?.state === 'retry'
+            const id = target.parentRunId ?? target.id
+            return <div className="line progress" key={target.id}>
+              <strong className="flex">{target.executor} · {attempt(task, id)}{target.nextStep || target.parentRunId ? '分工' : '执行'}
+                {retry ? ' · 等待自动重试' : queued(target) && ' · 排队中'}</strong>
+              {id !== run?.id && <a href={taskLink(task, id)}>查看进度</a>}
+              <button className="danger" disabled={busy} onClick={() => void send(`/runs/${target.id}/stop`, {})}>
                 <Square />
-                {live.nextStep ? '停止本轮协作' : '中止本次执行'}
+                {retry ? '停止自动接续' : target.nextStep ? '停止本轮协作' : '中止本次执行'}
               </button>
             </div>
-          )}
+          })}
           {!reviewFirst && prompts}
           {focused && !delivery && responsibility}
           {!delivery && correspondence}
@@ -362,7 +368,7 @@ export function Board({
                     <MessageSquare />
                   </button>
                 ) : author}
-                <span className={'pill ' + run.status}>
+                <span className={'pill ' + (queued(run) ? 'queued' : run.status)}>
                   {!run.agentId ? '旧版样本' : runLabel(task, run)}
                 </span>
                 <select
@@ -397,17 +403,17 @@ export function Board({
               </div>}
               {run.retryOf && <a href={taskLink(task, run.retryOf)}>接续{attempt(task, run.retryOf)}执行</a>}
               {continued && <a href={taskLink(task, continued.id)}>查看后续尝试：{attempt(task, continued.id)}执行</a>}
-              {run.recovery && <p className="notice">{run.recovery}</p>}
-              {run.status === 'running' && run.promptDeliveryState && <p>{run.promptDeliveryState === 'unsent' ? '准备中，尚未投递要求' : run.promptDeliveryState === 'unknown' ? '已开始投递，等待接收记录' : '要求已接收，正在执行'}</p>}
+              {run.supervision ? <p className="notice">{supervisionProgress(run)}</p> : run.recovery && <p className="notice">{run.recovery}</p>}
+              {run.status === 'running' && !queued(run) && run.promptDeliveryState && <p>{run.promptDeliveryState === 'unsent' ? '准备中，尚未投递要求' : run.promptDeliveryState === 'unknown' ? '已开始投递，等待接收记录' : '要求已接收，正在执行'}</p>}
               {!delivery && connections}
               {!delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
-              {run.error && <div role="alert">{run.error}</div>}
-              {run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
+              {!run.supervision && run.error && <div role="alert">{run.error}</div>}
+              {!run.supervision && run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
               {incomplete && <div className="notice">
-                <p>{run.promptDeliveryState === 'unsent' ? '本次要求未送达。请排除故障后继续。'
+                <p>{run.promptDeliveryState === 'unsent' ? run.supervision ? '本次要求未送达。' : '本次要求未送达。请排除故障后继续。'
                   : run.promptDeliveryState === 'received' ? '要求已接收。继续前将核对已有结果，不重复投递原要求。'
                   : '送达状态未知。请核对原会话和工具记录，不能直接重发。'}</p>
-                {run.lastActivity && <p>最后活动：{run.lastActivity}（不代表完成）</p>}
+                {!run.supervision && run.lastActivity && <p>最后活动：{run.lastActivity}（不代表完成）</p>}
                 {run.access && <p>{run.revision ? `阶段快照：${run.revision.slice(0, 12)}，不是交付。` : '没有已确认的代码变更，请核对原版快照。'}</p>}
                 {task.workflowRunId === run.id && <p>请在工作流中重试当前步骤。</p>}
                 {canAct && !run.feedback && task.workflowRunId !== run.id && !continued && !scopeChanged && run.cycle === task.cycle && !run.agentDeleted &&
@@ -420,7 +426,7 @@ export function Board({
                 void refresh()
               }}/>}
               <ReleaseStatus run={viewing!} receipt={receipts[run.id]} select={id => selectRelease({ runId: run.id, id })} />
-              {report.error ? (
+              {queued(run) ? <p className="notice">等待空闲工位 · {slotProgress(run)}</p> : report.error ? (
                 <div className="line" role="alert">
                   报告加载失败：{report.error}<button onClick={report.reload}>重新加载</button>
                 </div>
@@ -516,16 +522,17 @@ function Reviews({ task, run }: { task: Task; run: RunSummary }) {
 
 function Review({ task, review }: { task: Task; review: RunSummary }) {
   const [open, toggle] = useState(false)
-  const report = useReport(open ? review : undefined)
+  const report = useReport(open && !queued(review) ? review : undefined)
   return <details className="review-note" onToggle={e => toggle(e.currentTarget.open)}>
     <summary>
       <Avatar id={review.agentId!} size={24} /> {review.executor}{review.presetName && review.presetId !== 'base' && ' · ' + review.presetName} 的{review.access === 'develop' ? '开发' : review.assignment ? '调查' : '复核'}
-      {review.status !== 'succeeded' && ` · ${statuses[review.status]}`}
+      {review.status !== 'succeeded' && ` · ${runLabel(task, review)}`}
     </summary>
     {review.assignment && <p>{review.assignment}</p>}
     {open && <RunChecks task={task} run={review} delivery={false} />}
-    {review.error && <div role="alert">{review.error}</div>}
-    {report.data ? <Report run={review} data={report.data} asked={false} /> :
+    {review.supervision ? <p>{supervisionProgress(review)}</p> : review.error && <div role="alert">{review.error}</div>}
+    {review.slot && <p>{slotProgress(review)}</p>}
+    {queued(review) ? null : report.data ? <Report run={review} data={report.data} asked={false} /> :
       report.error ? <button onClick={report.reload}>重新加载复核</button> : <small>读取中…</small>}
   </details>
 }

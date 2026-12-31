@@ -3,6 +3,7 @@ import type { Desk, Task } from '../src/model.ts'
 import type { Dependency, Input } from '../src/dependencies.ts'
 import { api, Modal } from './forms.tsx'
 import { activeRuns, attempt, deliveries, runLabel, taskLink, time } from './work.ts'
+import { queued, supervisionProgress } from '../src/progress.ts'
 
 const kinds = { delivery: '成果交付', version: '代码版本交付（作为起点）', acceptance: '用户验收通过', verification: '修复上线且原阻塞核查通过' }
 const label = (t: Task) => `#${t.id} ${t.goal} · ${t.owner}`
@@ -127,7 +128,7 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
         {target && attempts.map(r => <div key={r.id}><a href={taskLink(target,r.id)}>启动 {time(r.startedAt)} · {runLabel(target,r)} · 查看执行</a></div>)}
         {plan.withdrawn && <div>已撤下 · {plan.withdrawn.reason} · {time(plan.withdrawn.at)}
           {plan.withdrawn.stopping.map(id => <div key={id}>已请求停止 {id.slice(0,8)} · {target?.runs.find(r => r.id === id)?.status === 'stopped' ? '已停止' : '请核对执行'}</div>)}</div>}
-        {retry && <div>{plan.error || run?.error} 请先核对已发生的操作，再决定是否重试。</div>}
+        {retry && <div>{run?.supervision ? supervisionProgress(run) : plan.error || run?.error} 请先核对已发生的操作，再决定是否重试。</div>}
         <div className="line">
           {canChange && pending(plan) &&
             <button disabled={busy} onClick={() => submit({ op: 'withdraw', planId: plan.id })}>撤下安排 {plan.id}</button>}
@@ -135,7 +136,7 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
         </div>
       </div>
     })}
-    {!!plans.length && live.map(({t,r}) => <a key={r.id} className="task-relative" href={taskLink(t,r.id)}>仍在进行 · #{t.id} {r.executor} · {attempt(t,r.id)}</a>)}
+    {!!plans.length && live.map(({t,r}) => <a key={r.id} className="task-relative" href={taskLink(t,r.id)}>{queued(r) ? '排队中' : '仍在进行'} · #{t.id} {r.executor} · {attempt(t,r.id)}</a>)}
     {task.questionRefs?.map(q => <div key={q.id}><a href={`#desk/${q.taskId}/${q.runId}`}>#{q.taskId} 原问题：{q.text}</a> · {q.answer ?? '待答复'}</div>)}
     <div className="line">
       {!task.canceledAt && !task.acceptedAt && family.length > 1 && <button onClick={() => { fail(''); show(true) }}>安排接续</button>}

@@ -357,7 +357,7 @@ function Library({
         </a>)}
       </div>}
       {!open && blocked.map(({ task: child, phase, description }) => {
-        const handling = activeRuns(child).some(run => run.transferId && run.agentId === child.ownerAgentId)
+        const handling = activeRuns(child).some(run => !run.slot?.queued && run.transferId && run.agentId === child.ownerAgentId)
         return <div key={child.id} className="family-blocked">
           #{child.id} {child.goal} · {phase === '需跟进' ? `受阻，待${child.owner}跟进`
             : `${handling ? `${child.owner}正在处理 · ` : ''}${description}`}

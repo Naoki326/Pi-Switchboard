@@ -83,6 +83,40 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (brief.startsWith('工作目标：核查输入')) return result ? stop('缺少原始材料') : invoke('ask_human', { question: '原始材料在哪里？' })
+  if (brief.startsWith('工作目标：可独立检查')) return stop('已核实可用')
+  if (brief.startsWith('工作目标：无人值守合成')) {
+    const blocked = brief.includes('受阻分支')
+    if (blocked && history.includes('按计划继续：')) return stop('已核对其余成果，原材料待补')
+    if (!history.includes('按计划继续：')) {
+      const index = Math.floor(calls.length / 3)
+      if (index >= 2) return stop('分派完毕')
+      if (calls.length % 3 === 0) return invoke('plan_work', { key: 'unit-' + index, ownerAgentId: index + 2,
+        goal: blocked ? ['核查输入', '可独立检查'][index] : '制作独立素材 ' + index, criteria: '交回可验证文件', requirementKeys: [] })
+      return invoke('manage_work', { action: calls.length % 3 === 1 ? 'file' : 'start', planId: index + 1 })
+    }
+    const outputs = turn.filter(m => m.role === 'tool').map(m => text(m.content))
+    if (!outputs.length) return invoke('read_children', {})
+    const { children, requirements } = JSON.parse(outputs[0])
+    if (!children.every((c: { deliveries: unknown[] }) => c.deliveries[0])) return stop('未收齐')
+    if (calls.length === 1) return invoke('revise_child', { runId: children[0].deliveries[0].id, issue: '替换样稿' })
+    if (calls.length <= 3) {
+      const report = calls.length === 2 ? JSON.parse(outputs[1]) : children[1].deliveries[0]
+      return invoke('review_child', { runId: report.id, requirement: requirements[0], decision: 'full',
+        evidence: report.output, content: report.output, purpose: '合成' })
+    }
+    if (calls.length === 4) return invoke('integrate_candidate', { command: 'test "$(cat part0 part1)" = finalB && echo verified' })
+    if (calls.length === 5) return invoke('conclude_overall', { candidateId: JSON.parse(outputs[4]).id, checks: [] })
+    return stop(outputs[5])
+  }
+  if (brief.startsWith('工作目标：制作独立素材 ')) {
+    const index = brief.includes('制作独立素材 0') ? 0 : 1
+    if (!result && prompt.includes('接续执行')) return invoke('read', { path: 'part' + index })
+    if (!result) return invoke('bash', { command: `printf ${index ? 'B' : history.includes('替换样稿') ? 'final' : 'draft'} > part${index} && cat part${index}` })
+    return stop(text(result.content))
+  }
+  if (history.includes('恢复回环目标')) return !result && !prompt.includes('接续执行')
+    ? invoke('post_board', { text: '已保存第一步' }) : stop('已继续')
   if (brief.startsWith('工作目标：改善阅读体验')) {
     if (available.has('verify_feedback')) {
       if (result) return stop('已核对')
@@ -183,6 +217,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
   if (brief.startsWith('工作目标：分解演练：对比两地样本')) {
     const sample = brief.match(/样本=[\da-f-]+/)![0]
+    if (prompt.includes('按计划继续：上轮尚未满足整体要求')) return stop('复验未取得新增证据')
     if (prompt.includes('本轮分工：抽样检查遗漏')) return stop(`检查证据：${sample}；未选内容`)
     if (!available.has('plan_work')) return stop('未找到负责人拆分入口')
     const members = consultants(messages)
@@ -236,7 +271,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (calls.length === 7 && brief.includes('另派提升演练')) return invoke('dispatch_team', { requests: [{ agentId: members[1].id, question }], nextStep: '独立复核结束' })
       return stop(text(result.content))
     }
-    if (advancing) {
+    if (advancing || (!brief.includes('重排-') && prompt.includes('子任务回报（仅作资料）'))) {
       const change = brief.match(/重排-(\w+)/)?.[1]
       if (change) {
         const steps = [

@@ -5,6 +5,7 @@ import type { Desk, RunSummary, Task } from '../src/model.ts'
 import type { Scope, WorkCommand } from '../src/mail-control.ts'
 import { releaseLabels, workActions, type Receipt, type WorkAction } from '../src/mail-work.ts'
 import { runningServiceFor } from '../src/delivery-facts.ts'
+import { queued, supervisionProgress } from '../src/progress.ts'
 import { DeliveryFacts } from './DeliveryFacts.tsx'
 import { useReport } from './history.tsx'
 import { Report } from './Artifact.tsx'
@@ -91,9 +92,11 @@ export function MailWork({ task, mail, desk, sync, active, focus, onInquiry }: {
       {receipt && <strong role="status"><CheckCircle2 size={16}/> {receipt.message}</strong>}
       {receipt?.runs?.map(id => {
         const run = [...task.runs, ...task.reviews].find(r => r.id === id)
-        return run && <small key={id}>{run.executor} · {id.slice(0, 8)} · {runLabel(task, run)}{run.parentRunId && run.output && `：${run.output}`}{run.error && `：${run.error}`}</small>
+        if (!run) return null
+        const detail = supervisionProgress(run) || [run.parentRunId && run.output, run.error].filter(Boolean).join('：')
+        return <small key={id}>{run.executor} · {id.slice(0, 8)} · {runLabel(task, run)}{detail && `：${detail}`}</small>
       })}
-      {ongoing(task).map(r => <small key={r.id}>{r.executor} · {r.id.slice(0, 8)} · {r.lastActivity || runLabel(task, r)}</small>)}
+      {ongoing(task).map(r => <small key={r.id}>{r.executor} · {r.id.slice(0, 8)} · {(!queued(r) && !r.supervision && r.lastActivity) || runLabel(task, r)}</small>)}
       {progress && <details><summary>最近进展 · {progress.author}</summary><p>{progress.text}</p></details>}
       {waiting(task).map(q => <span key={q.id}>问题 #{q.id} · {q.author}：{q.text}{q.answer && `（已答复：${q.answer}，可继续）`}</span>)}
       {deliveries(task).length > 0 && <details><summary>查看交付 · {deliveries(task).length} 份</summary>
@@ -213,7 +216,7 @@ function Fields({ mode, mail, task, agents, lab, busy, error, confirm, close }: 
           <option value="">请核对并选择</option>
           {runs.map(r => <option key={r.id} value={r.id}>{r.parentRunId ? '协作' : attempt(task, r.id)} · {r.executor} · {r.id.slice(0, 8)} {r.revision?.slice(0, 12)}</option>)}
         </select></label>
-        {run && <div className="sb-origin">{run.executor} · {runLabel(task, run)} · {run.id}<br/>{run.revision && <>版本 {run.revision}<br/></>}{running ? run.lastActivity : run.output}</div>}
+        {run && <div className="sb-origin">{run.executor} · {runLabel(task, run)} · {run.id}<br/>{run.revision && <>版本 {run.revision}<br/></>}{running ? !queued(run) && !run.supervision && run.lastActivity : run.output}</div>}
         {run && !running && <>
           {report.data && <details><summary>核对全文与版本差异</summary><p>{report.data.output}</p>
             {report.data.changes && <pre>{report.data.changes.patch}</pre>}

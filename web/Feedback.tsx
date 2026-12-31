@@ -1,6 +1,7 @@
 import type { RunSummary, Task } from '../src/model.ts'
 import { attempt, questionFor, runLabel, statuses, taskLink, transferFor } from './work.ts'
 import { isStage } from '../src/delivery-facts.ts'
+import { queued, recovering, supervisionProgress } from '../src/progress.ts'
 import { FeedbackItems } from './FeedbackItems.tsx'
 import { FeedbackContinuation } from './FeedbackContinuation.tsx'
 import './feedback.css'
@@ -15,9 +16,12 @@ function progress(task: Task, run: RunSummary) {
       : stage ? '仍有缺口，可从这版补充' : task.ownerAgentId === null ? '请作为负责人核对成果，另行决定是否验收' : '请查看成果，决定是否验收'
     return { status: stage ? '已有阶段交付' : '已有回应交付', next }
   }
+  if (queued(run)) return { status: '排队中', next: `等空闲工位，由${run.executor}处理` }
+  if (recovering(run)) return { status: '等待接续', next: supervisionProgress(run) }
+  if (run.supervision?.state === 'resumed' && run.status !== 'running') return { status: '已接续', next: supervisionProgress(run) }
   if (run.status === 'running') return { status: '处理中', next: checkRunId ? `等${task.owner}核对交回成果` : `等${run.executor}交回成果` }
   const question = questionFor(task, run)
-  const block = gap || (question && !question.answer && question.text) || run.error || (run.status !== 'succeeded' && statuses[run.status])
+  const block = supervisionProgress(run) || gap || (question && !question.answer && question.text) || run.error || (run.status !== 'succeeded' && statuses[run.status])
   const next = accepted ? '本周期已验收，要求新交付请明确重开' : task.canceledAt ? '工作已取消，继续处理请先重新开启'
     : question && !question.answer ? '请答复待决问题' : `尚未交回回应成果，待${task.owner}安排${block ? '处理阻塞' : '补充'}`
   return { status: block ? '受阻' : '待处理', block, next }
@@ -48,7 +52,7 @@ export function Feedback({ task, source, read, close, onReview }: {
           </div>}
           {checked && <p>负责人核对：{checked}</p>}
           {confirmedActions && <p>已确认操作：{confirmedActions}</p>}
-          {run.recovery && <p>{run.recovery}</p>}
+          {!run.supervision && run.recovery && <p>{run.recovery}</p>}
           {block && <p>阻塞：{block}</p>}
           {!index && <><p>下一步：{next}</p><FeedbackContinuation task={task} run={run}/></>}
           {response && read ? <button onClick={() => read(run.id)}>{label}</button> : <a href={taskLink(task, run.id)} onClick={close}>

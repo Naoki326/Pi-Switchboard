@@ -2,7 +2,7 @@ import type { RunSummary, Task } from '../src/model.ts'
 import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
 import { deliveries, isStage, questionFor } from '../src/delivery-facts.ts'
-import { phases, progressOf } from '../src/progress.ts'
+import { awaitingChildren, phases, progressOf, queued, supervisionProgress } from '../src/progress.ts'
 export { awaitingTeam, deliveries, phases, questionFor }
 export { activeRuns, reopened, transferFor, mayResume, waiting } from '../src/progress.ts'
 
@@ -18,6 +18,8 @@ export function advanceFrom(task: Task) {
 export function runLabel(task: Task, run: RunSummary) {
   if (run.rejectedAt) return '已退回'
   if (task.acceptances?.some(a => a.runId === run.id)) return '已验收'
+  if (queued(run)) return '排队中'
+  if (awaitingChildren(task, run)) return '等待子任务'
   if (run.status === 'running' && run.access === 'develop') return '执行中'
   if (run.status !== 'succeeded') return statuses[run.status]
   if (run.nextStep) return awaitingTeam(task, run) ? '等待反馈' : '已安排协作'
@@ -108,7 +110,7 @@ export function changes(task: Task) {
     })
     if (review.endedAt && review.status !== 'succeeded') items.push({
       key: 'end' + review.id, kind: '进展', at: review.endedAt, who: review.executor,
-      action: (review.assignment ? '调查' : '复核') + statuses[review.status], text: review.error ?? undefined, runId: owner.id,
+      action: (review.assignment ? '调查' : '复核') + statuses[review.status], text: supervisionProgress(review) || review.error || undefined, runId: owner.id,
     })
   }
   const delivered = new Set(deliveries(task))
@@ -120,7 +122,7 @@ export function changes(task: Task) {
       at: run.startedAt,
       who,
       runId,
-      action: run.resumedFrom ? `收到${attempt(task, run.resumedFrom)}推进的反馈，自动继续` : run.replyTo
+      action: queued(run) ? '排队等待工位' : run.resumedFrom ? `收到${attempt(task, run.resumedFrom)}推进的反馈，自动继续` : run.replyTo
         ? '按答复继续调查'
         : run.sourceRunId
           ? `接着${attempt(task, run.sourceRunId)}成果补充`
@@ -144,7 +146,7 @@ export function changes(task: Task) {
       who,
       runId,
       action: done ? `提交了${attempt(task, runId)}成果` : !run.agentId ? '留下旧版样本' : runLabel(task, run),
-      text: run.error ?? undefined,
+      text: supervisionProgress(run) || run.error || undefined,
     })
   }
   for (const entry of task.board) {

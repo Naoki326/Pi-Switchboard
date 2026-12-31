@@ -24,6 +24,7 @@ import type { ControlHost } from './management.ts'
 
 interface Investigation {
   received: () => void
+  progress: () => void
   checkpoint?: () => Promise<void>
   control?: ControlHost
   db: DatabaseSync
@@ -87,7 +88,7 @@ export function developmentTools(cwd: string, workspace: Workspace, runtime?: Aw
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
 }
 
-export async function investigate({ received, db, dir, id, prompt, work, agent, cwd: project, signal, team, workspace, access, control, checkpoint }: Investigation): Promise<'succeeded' | 'stopped'> {
+export async function investigate({ received, progress, db, dir, id, prompt, work, agent, cwd: project, signal, team, workspace, access, control, checkpoint }: Investigation): Promise<'succeeded' | 'stopped'> {
   if (signal.aborted) return 'stopped'
   const cwd = project ?? dir
   const scope = workspace
@@ -136,6 +137,8 @@ export async function investigate({ received, db, dir, id, prompt, work, agent, 
     signal.addEventListener('abort', abort)
     let acknowledged = false
     const unsubscribe = session.subscribe(event => {
+      if (event.type === 'message_update' || event.type === 'tool_execution_start' ||
+          event.type === 'tool_execution_end' || event.type === 'tool_execution_update') progress()
       // Pi persists after message_end callbacks. Check the actual user entry
       // on the following event, not the previous turn's user message.
       if (!acknowledged && event.type === 'message_start' && event.message.role === 'assistant' && receivedAttempt(manager.getBranch(), id)) {

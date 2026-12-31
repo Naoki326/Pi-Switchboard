@@ -7,26 +7,62 @@ import { remainingItems } from './feedback-items.ts'
 export const activeRuns = (task: Task) =>
   task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
 
+export const queued = (run: RunSummary) => run.status === 'running' && !!run.slot?.queued
+export const recovering = (run: RunSummary) => run.supervision?.state === 'retry' || run.supervision?.state === 'waiting'
+
+export function awaitingChildren(task: Task, run: RunSummary) {
+  return awaitingTeam(task, run) && !task.reviews.some(r => r.parentRunId === run.id) &&
+    !task.consultations.some(m => m.runId === run.id)
+}
+
+const timestamp = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
+
+export function slotProgress(run: RunSummary) {
+  const slot = run.slot
+  if (!slot || run.status !== 'running') return ''
+  const position = queued(run) && slot.position != null ? `第 ${slot.position} 位 · ` : ''
+  return `${position}工位占用 ${slot.busy}/${slot.limit} · 最近活动 ${timestamp(slot.lastProgressAt)}`
+}
+
+const supervisionLabels = { retry: '等待自动重试', blocked: '自动恢复受阻', waiting: '等待接续', resumed: '已自动接续' }
+export function supervisionProgress(run: RunSummary) {
+  const notice = run.supervision
+  if (!notice) return ''
+  // Only the public explanation from the supervisor, never the original failure or tool output.
+  return [supervisionLabels[notice.state], notice.detail, notice.dueAt && `预计 ${timestamp(notice.dueAt)}`].filter(Boolean).join(' · ')
+}
+
 function waitingForTeam(task: Task, run: RunSummary) {
   const reports = task.reviews.filter(r => r.parentRunId === run.id)
   const letters = task.consultations.filter(m => m.runId === run.id)
   const names = [
-    ...reports.filter(r => r.status === 'running').map(r => r.executor + (r.assignment ? ' 的调查' : ' 的复核')),
+    ...reports.filter(r => r.status === 'running' || recovering(r)).map(r => {
+      const status = r.status === 'running' && r.slot ? (queued(r) ? '排队中' : '执行中') : ''
+      const detail = [status, slotProgress(r), supervisionProgress(r)].filter(Boolean).join(' · ')
+      return r.executor + (r.assignment ? ' 的调查' : ' 的复核') + (detail ? `（${detail}）` : '')
+    }),
     ...letters.filter(m => ['running','queued'].includes(m.status)).map(m => m.toName + ' 的回信'),
   ]
-  const failed = [...reports.filter(r => r.status === 'failed').map(r => r.executor),
+  const failed = [...reports.filter(r => r.status === 'failed' && !r.supervision).map(r => r.executor),
     ...letters.filter(m => m.status === 'failed').map(m => m.toName)]
-  const waiting = names.length ? `${run.executor} 正在等 ${names.join('、')}` : `${run.executor} 已收齐本轮回报`
-  return failed.length ? `${waiting}（${failed.join('、')} 执行失败）` : waiting
+  const waiting = names.length ? `${run.executor} 正在等 ${names.join('、')}` : `${run.executor} 等待本轮接续`
+  const issues = reports.filter(r => r.supervision?.state === 'blocked' && r.status !== 'running')
+    .map(r => `${r.executor} ${supervisionProgress(r)}`)
+  if (failed.length) issues.push(`${failed.join('、')} 执行失败`)
+  return issues.length ? `${waiting}（${issues.join('；')}）` : waiting
 }
 
 function executing(task: Task, run: RunSummary) {
+  if (awaitingChildren(task, run)) return `${run.executor} 等待子任务回报，下一步：${run.nextStep}`
   if (awaitingTeam(task, run)) return `${waitingForTeam(task, run)}，收齐后由${run.executor}接续：${run.nextStep}`
-  const pending = task.reviews.some(r => r.parentRunId === run.id && r.status === 'running') ||
+  const pending = task.reviews.some(r => r.parentRunId === run.id && (r.status === 'running' || recovering(r))) ||
     task.consultations.some(m => m.runId === run.id && ['running','queued'].includes(m.status))
-  if (pending) return waitingForTeam(task, run)
+  if (!queued(run) && pending) return waitingForTeam(task, run)
   const step = task.dependencies?.find(p => p.target === task.id && p.attempts?.includes(run.id))
-  return `${run.executor} 正在执行` + (step ? ` · ${step.step}：${step.action}` : '')
+  const previous = run.retryOf && task.runs.find(r => r.id === run.retryOf && r.supervision?.state === 'resumed')
+  const action = queued(run) ? '排队中' : run.parentRunId && !run.assignment ? '正在复核' : '正在执行'
+  return [previous && !run.supervision && supervisionProgress(previous), `${run.executor} ${action}`, step && `${step.step}：${step.action}`]
+    .filter(Boolean).join(' · ')
 }
 
 export const reopened = (task: Task) => !task.canceledAt && !task.acceptedAt && task.cycle > 0 && task.runs[0]?.cycle !== task.cycle
@@ -69,22 +105,24 @@ export function progressOf(task: Task) {
   const open = questions.filter(q => !q.answer)
   const steps = pendingSteps(task)
   const active = activeRuns(task)
+  const [last] = task.runs
+  const supervised = last?.supervision && last.cycle === task.cycle && last.status !== 'succeeded' && last.status !== 'running'
+  const reviews = task.reviews.filter(r => r.status === 'running' && !active.some(parent => parent.id === r.parentRunId))
   const lines = [
     ...open.map(q => `${q.author} 提问 #${q.id}，等你答复`),
-    ...active.map(r => executing(task,r)),
-    ...task.reviews.filter(r => r.status === 'running' && !active.some(parent => parent.id === r.parentRunId))
-      .map(r => `${r.executor} 正在复核`),
+    ...[...active, ...reviews].map(r => [executing(task, r), slotProgress(r), supervisionProgress(r)].filter(Boolean).join(' · ')),
+    ...(supervised ? [`${last.executor} ${supervisionProgress(last)}`] : []),
     ...steps.map(stepProgress),
   ]
   if (task.workflowStatus === 'approval') lines.push('工作流等待人工确认')
   if (task.workflowStatus === 'failed') lines.push('工作流执行失败，可查看原因并重试')
   if (!active.length && (task.workflowStatus === 'ready' || task.workflowStatus === 'running')) lines.push('工作流正在推进')
   if (lines.length) {
-    const blocked = task.workflowStatus === 'failed' || steps.some(p => p.cycle || p.error)
+    const blocked = task.workflowStatus === 'failed' || steps.some(p => p.cycle || p.error) ||
+      (supervised && last.supervision?.state === 'blocked' && !reviews.length)
     return state(open.length || task.workflowStatus === 'approval' ? '待答复' : blocked && !active.length ? '需跟进' : '进行中', lines.join('；'))
   }
   if (reopened(task)) return state('进行中', `已重新打开，仍由${task.owner}负责，尚未启动执行，下一步尚未安排`)
-  const [last] = task.runs
   if (last?.rejectedAt) return state('需跟进', '交付已退回，尚未安排补充')
   if (last && deliveries(task).includes(last)) {
     const remaining = remainingItems(last).length

@@ -1,7 +1,7 @@
 import type { Mail } from '../src/mail.ts'
 import type { Agent, Desk, RunSummary, Task } from '../src/model.ts'
 import { awaitingTeam, runLabel, taskLink, waiting } from './work.ts'
-import { pendingSteps, stepProgress, progressOf } from '../src/progress.ts'
+import { awaitingChildren, pendingSteps, stepProgress, progressOf, queued, recovering, slotProgress, supervisionProgress } from '../src/progress.ts'
 
 export type Station = 'map' | 'design' | 'workshop' | 'inspect'
 export type Activity = {
@@ -47,11 +47,13 @@ function job(task: Task, run: RunSummary, names: Map<number, string>): Activity 
       .map(m => (names.get(m.agentId) ?? m.toName) + ' 的回信'),
   ]
   const link = { title: task.goal, href: taskLink(task, run.parentRunId ?? run.id), station: post(run) }
+  if (queued(run)) return { ...link, kind: 'waiting', label: '排队中', detail: [slotProgress(run), supervisionProgress(run)].filter(Boolean).join(' · ') }
+  if (awaitingChildren(task, run)) return { ...link, kind: 'waiting', label: '等待子任务', detail: supervisionProgress(run), next: `下一步：${run.nextStep}` }
   if (pending.length || awaitingTeam(task, run)) {
     return { ...link, kind: 'waiting', label: '等待反馈', next: run.nextStep ? `收齐后由${run.executor}接续：${run.nextStep}` : undefined, detail: pending.length ? '在等 ' + pending.join('、') : '等待本轮接续' }
   }
   const label = run.assignment ? '分工执行中' : run.parentRunId ? '复核中' : '执行中'
-  const detail = [run.assignment, run.lastActivity && '最近活动：' + run.lastActivity].filter(Boolean).join('\n')
+  const detail = [run.assignment, slotProgress(run), supervisionProgress(run), !run.supervision && run.lastActivity && '最近活动：' + run.lastActivity].filter(Boolean).join('\n')
   return { ...link, kind: 'working', label, detail }
 }
 
@@ -129,7 +131,8 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
     if (task.archivedAt) continue
     const last = task.runs.find(r => r.cycle === task.cycle)
     if (last?.agentId && !active.includes(last) && !questions.some(q => q.runId === last.id)) {
-      add(last.agentId, { kind: 'related', title, href: taskLink(task, last.id), label: runLabel(task, last) })
+      add(last.agentId, { kind: recovering(last) ? 'waiting' : 'related', title, href: taskLink(task, last.id),
+        label: recovering(last) ? '等待接续' : runLabel(task, last), detail: supervisionProgress(last) })
     }
     for (const id of new Set([task.ownerAgentId, ...task.participantIds, !last ? task.agentId : null])) {
       if (id === null || involved.has(id)) continue

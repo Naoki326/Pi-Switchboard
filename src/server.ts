@@ -12,6 +12,8 @@ import { post, type Collaboration } from './coordination.ts'
 import { canCancelTask, cancellationTarget } from './task-state.ts'
 import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
+import { WorkSlots } from './work-slots.ts'
+import { supervision } from './supervision.ts'
 import { workPlans } from './work-plan.ts'
 import { requirements, type Requirement } from './requirements.ts'
 import { checkStatus, requirementChecks, requirementVersions } from './requirement-checks.ts'
@@ -132,6 +134,7 @@ db.prepare("UPDATE runs SET status = 'interrupted', endedAt = ? WHERE status = '
   .run(new Date().toISOString())
 
 const active = new Map<string, AbortController>()
+const slots = new WorkSlots()
 
 function transaction<T>(write: () => T) {
   db.exec('BEGIN IMMEDIATE')
@@ -162,7 +165,19 @@ interface Job {
   relocateFrom?: string
 }
 
-async function execute({ id, items, prompt, work, agent, cwd, team, overall, review, assignment, access, prior, priorRunId, relocateFrom }: Job, parent?: AbortSignal) {
+function saveIntent(job: Job) {
+  const { id, prompt, work, prior, priorRunId, relocateFrom, overall } = job
+  const { selected, priorRequest, requestEntry } = work
+  db.prepare('UPDATE runs SET intent=? WHERE id=?').run(JSON.stringify({
+    prompt, selected, priorRequest, requestEntry, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
+    candidateId: overall?.candidate?.id,
+  }), id)
+}
+
+async function execute(job: Job, parent?: AbortSignal) {
+  const { id, items, prompt, work, agent, cwd, team, overall, review, assignment, access, relocateFrom } = job
+  let { prior } = job
+  let timedOut = false
   const controller = new AbortController()
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
@@ -171,13 +186,19 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
   let deliveryCommit: string | undefined
   let documentation: Awaited<ReturnType<typeof documents.verify>>
   try {
-    // Capture the actual request, including answer/round additions, before
-    // opening any workspace. Never serialize this private record to the desk.
-    const { selected, priorRequest, requestEntry } = work
-    db.prepare('UPDATE runs SET intent=? WHERE id=?').run(JSON.stringify({
-      prompt, selected, priorRequest, requestEntry, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
-      candidateId: overall?.candidate?.id,
-    }), id)
+    saveIntent(job)
+    const { selected } = work
+    // Inline reviews run in the waiting caller's slot, even with a one-slot pool.
+    if (!parent) {
+      const group = db.prepare('SELECT coalesce(t.parentTaskId,t.id) AS family FROM tasks t JOIN runs r ON r.taskId=t.id WHERE r.id=?').get(id)!
+      await slots.acquire(id, Number(group.family), signal, () => {
+        if (!signal.aborted) {
+          timedOut = true
+          controller.abort()
+        }
+      })
+      signal.throwIfAborted()
+    }
     const { investigate } = await import('./pi.ts')
     let workspace: Workspace | undefined
     function save(result: Revision) {
@@ -217,7 +238,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
     const startingTree = prior?.tree ?? workspace?.base
     try {
       status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control,
-        received: () => needs.received(id, items),
+        received: () => needs.received(id, items), progress: () => slots.touch(id),
         checkpoint: workspace && access === 'develop' ? async () => save(await workspace!.snapshot()) : undefined })
     } finally {
       if (workspace) {
@@ -236,7 +257,8 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
           // Opening the previous attempt's copy isn't a handback. Require a new change or explicit verification.
           if (work.feedback && result.tree !== (work.feedback.originalTree ?? startingTree) &&
               (result.tree !== startingTree || work.feedback.checkpointEvidence)) work.feedback.changedTree = result.tree
-          const returning = status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
+          const returning = status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment &&
+            !(team?.work && supervisor.unreviewed(id))
           if (returning) {
             const current = team?.documentation ?? []
             const records = selected && team ? documents.continued(team.taskId, selected, cwd!, current) : current
@@ -265,8 +287,12 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
     error = e instanceof Error ? e.message : String(e)
   } finally {
     active.delete(id)
+    if (!parent) slots.release(id)
   }
-  if (signal.aborted) status = 'stopped'
+  if (timedOut) {
+    status = 'failed'
+    error = '长时间无进展，已停止本次执行'
+  } else if (signal.aborted) status = 'stopped'
   try {
     const starts = transaction(() => {
       if (status === 'succeeded' && team?.questions.size) {
@@ -281,9 +307,12 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
       }
       db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ?, deliveryCommit = ? WHERE id = ?')
         .run(status, new Date().toISOString(), error, status === 'succeeded' ? deliveryCommit ?? null : null, id)
+      const joining = status === 'succeeded' && team?.work && !team.questions.size && supervisor.join(id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
+      if (joining) return []
       if (status === 'succeeded' && !team?.questions.size) {
         overall?.finish(documentation?.gaps)
+        if (team?.work && overall) supervisor.recheck(id, adoptions.basis(id)?.gaps ?? [])
         if (work.feedback) feedback.finish(id, work.feedback, adoptions.basis(id))
         if (documentation) {
           documents.save(id, documentation)
@@ -298,7 +327,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
     failRun(id, e)
     return 'failed'
   } finally {
-    dependencies.reconcile()
+    reconcile()
   }
   return status
 }
@@ -465,7 +494,7 @@ const mail = mountMail(app, db, dir, letter => {
       collaborate: true, autonomous: true, question: null, source: null })
     return { taskId, runId: job.id, launch: () => { void execute(job) } }
   },
-}, control)
+}, control, slots)
 const occupied = () => !!(active.size || mail.active() || writes)
 const releases = mountReleases(app, db, dir, transaction, () => occupied() || !!control.storage?.busy(), maintenance, value => { paused = value }, scheduleRepair, servicePort)
 control.storage = mountStorage(app, db, dir, () => !maintenance() && !occupied())
@@ -541,6 +570,7 @@ function listTasks(summary: boolean, only?: number) {
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt
     FROM mail WHERE taskId=? ORDER BY id`)
   const waits = dependencies.list()
+  const updates = supervisor.visible()
   const runningService = releases.running()
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
@@ -550,7 +580,7 @@ function listTasks(summary: boolean, only?: number) {
       if (pendingActions && run.status !== 'running') {
         run.recovery = `${run.recovery ?? ''}${pendingActions} 结果待核对。请检查实际状态，继续时先查回执。`
       }
-      return { ...run, requirementReceipts: needs.receipts(String(run.id)),
+      return { ...run, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
         feedback: run.feedback ? { ...JSON.parse(String(run.feedback)), ownerChangeId, confirmedActions } : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
@@ -634,26 +664,53 @@ app.post('/api/tasks/:id/children', async (req, res) => {
     throw error
   }
 })
-app.post('/api/tasks', async (req, res) => {
-  const input = req.body ?? {}
+db.exec(`CREATE TABLE IF NOT EXISTS goal_requests(
+  requestId TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, taskId INTEGER UNIQUE NOT NULL REFERENCES tasks,
+  runId TEXT UNIQUE NOT NULL REFERENCES runs
+) STRICT`)
+app.post(['/api/tasks', '/api/tasks/advance'], async (req, res) => {
+  const advance = /\/advance\/?$/i.test(req.path)
+  const { requestId, ...input } = req.body ?? {}
+  if (advance ? typeof requestId !== 'string' || !requestId.trim() || !Number.isSafeInteger(input.agentId) : requestId !== undefined) {
+    invalid('请核对请求标识和负责人')
+  }
   const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent']
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error('请核对工作信息，不能指定路径或自定义快照')
   if (input.independent !== undefined) {
     if (input.independent !== true || input.projectId !== null || input.startFrom !== undefined) throw Error('请核对独立工作范围')
-    return res.status(201).json({ id: transaction(() => confirmedTask(input)) })
   }
-  if (input.startFrom === undefined) return res.status(201).json({ id: createTask(input, '我') })
-  const start: CodeStart = input.startFrom
-  const source = codeDelivery(db, input.projectId, start)
-  const history = await forkHistory(dir, source, start.runId)
-  let id: number
+  function existing() {
+    if (!advance) return
+    const prior = db.prepare('SELECT * FROM goal_requests WHERE requestId=?').get(requestId)
+    if (!prior) return
+    if (prior.fingerprint !== fingerprint(input)) invalid('同一请求已交办，目标或负责人不同', 409)
+    return { id: prior.taskId, runId: prior.runId }
+  }
+  const previous = existing()
+  if (previous) return res.json(previous)
+  const start: CodeStart | undefined = input.startFrom
+  const history = start !== undefined && await forkHistory(dir, codeDelivery(db, input.projectId, start), start.runId)
   try {
-    id = createTask(input, '我', { ...start, root: history.root })
+    const again = existing()
+    if (again) {
+      if (history) await history.discard()
+      return res.json(again)
+    }
+    const result = commit(after => {
+      const id = input.independent || (advance && input.projectId == null) ? confirmedTask(input) :
+        createTask(input, '我', history && start ? { ...start, root: history.root } : undefined)
+      if (!advance) return { id }
+      const { agentId, presetId } = input
+      const team = teams.update(id, { revision: 0, ownerAgentId: agentId, participantIds: [], presetId })
+      const run = startRun(id, { agentId, transferId: team.teamChanges[0].id, requestId, projectId: input.projectId ?? null }, after)
+      db.prepare('INSERT INTO goal_requests VALUES (?,?,?,?)').run(requestId, fingerprint(input), id, run.id)
+      return { id, runId: run.id }
+    })
+    res.status(201).json(result)
   } catch (error) {
-    await history.discard()
+    if (history) await history.discard()
     throw error
   }
-  res.status(201).json({ id })
 })
 const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId, text, previous, scope, presetId, retryOf) => {
   const agent = performer(db, teams.member(agentId), presetId)
@@ -694,12 +751,23 @@ const dependencies = mountDependencies(app, db, {
       instruction: `${plan.step}：${plan.action}` })
     job.prompt += '\n本步指定的前置交付（仅作资料）：' + evidence
     job.relocateFrom = start?.runId
+    if (plan.origin) {
+      supervisor.track(job.id)
+      saveIntent(job)
+    }
     after.push(() => { void execute(job) })
     return job.id
   },
 })
 const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: requestStop, transfer: changeTeam,
-  create: createTask, start: startRun, withdrawFor: dependencies.withdrawFor })
+  create: createTask, withdrawFor: dependencies.withdrawFor,
+  start(taskId, input, after, leader) {
+    const child = startRun(taskId, input, after)
+    supervisor.link(child.id, leader)
+    return child
+  },
+})
+const supervisor = supervision(db, { commit, retry: (id, after) => retryRun(id, 'recover:' + id, after) })
 const candidates = mountCandidates(app, db, dir, adoptions.read)
 function invalid(message: string, status = 400): never {
   throw Object.assign(Error(message), { status })
@@ -710,6 +778,7 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
   const team = teams.update(id, body ?? {})
   const transfer = team.teamChanges.findLast(c => c.kind === 'transfer')
   if (transfer) {
+    supervisor.withdraw(id)
     dependencies.withdraw(p => (p.organizer === id && p.organizerTransfer !== transfer.id) || (p.target === id && p.transfer !== transfer.id),
       `#${id} 已交接给${transfer.name}`, after)
     const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
@@ -732,7 +801,10 @@ function archive(id: number, archived: boolean, after: Effect[]) {
   const { changes } = db.prepare('UPDATE tasks SET archivedAt = CASE WHEN ? THEN coalesce(archivedAt, ?) END WHERE id = ?')
     .run(Number(archived), new Date().toISOString(), id)
   if (!changes) invalid('没有这项任务', 404)
-  if (archived) plans.withdraw(id, '归档', after)
+  if (archived) {
+    supervisor.withdraw(id)
+    plans.withdraw(id, '归档', after)
+  }
   return { archived }
 }
 app.post('/api/tasks/:id/archive', (req, res) => {
@@ -744,6 +816,7 @@ function taskSummary(id: number) {
 function recordCancellation(id: number, canceled: boolean) {
   const now = new Date().toISOString()
   const canceledAt = canceled ? now : null
+  if (canceled) supervisor.withdraw(id)
   db.prepare('UPDATE tasks SET canceledAt=? WHERE id=?').run(canceledAt, id)
   db.prepare(`INSERT INTO board(taskId,kind,author,text,createdAt) VALUES (?,'decision','我',?,?)`)
     .run(id, canceled ? '取消工作，不再推进此目标。' : '重新开启工作，等待安排。', now)
@@ -783,7 +856,10 @@ app.post('/api/tasks/:id/project', (req, res) => {
   const { changes } = commit(after => {
     const id = Number(req.params.id)
     const updated = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS ?').run(projectId, id, fromProjectId)
-    if (updated.changes && projectId !== fromProjectId) dependencies.withdrawFor(id, '已改变项目', after)
+    if (updated.changes && projectId !== fromProjectId) {
+      supervisor.withdraw(id)
+      dependencies.withdrawFor(id, '已改变项目', after)
+    }
     return updated
   })
   if (!changes) return res.status(409).send('工作不存在或所属项目已变更，请刷新后重新选择')
@@ -1033,7 +1109,12 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       if (work.feedback.stage) work.materials += '\n' + work.feedback.stage
     }
   }
-  return { id, items, prompt, work, agent, cwd, team, overall, access, prior, priorRunId, review, assignment: assignment?.question }
+  const job: Job = { id, items, prompt, work, agent, cwd, team, overall, access, prior, priorRunId, review, assignment: assignment?.question }
+  if (autonomous || (retryOf && db.prepare('SELECT 1 FROM supervised_runs WHERE runId=?').get(retryOf))) {
+    supervisor.track(id, retryOf)
+    saveIntent(job)
+  }
+  return job
 }
 
 // Review the pinned member result, not the latest delivery. Inspection edits never enter the response.
@@ -1100,14 +1181,14 @@ function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Coll
   return plan.requests.map(({ member, question, private: personal, develop }) => {
     if (personal) {
       const send = mail.queue({ from, to: member, taskId, runId: id, cwd, prior, question })
-      return () => send().then(() => resumeRound(id))
+      return () => send().then(reconcile)
     }
     const job = schedule({
       task, agent: member, requestId: crypto.randomUUID(), scope: cwd, prior, develop,
       transferId: Number(origin.transferId), collaborate: true, consultants: consultants.filter(a => a.id !== member.id),
       source: null, question: null, assignment: { parentRunId: id, question },
     })
-    return () => execute(job).then(() => resumeRound(id))
+    return () => execute(job)
   })
 }
 
@@ -1169,32 +1250,76 @@ function failRun(id: string, error: unknown) {
     .run(error instanceof Error ? error.message : String(error), new Date().toISOString(), id)
 }
 
+function reconcile() {
+  if (paused) return
+  try {
+    supervisor.reconcile()
+    dependencies.reconcile()
+    for (const row of db.prepare('SELECT id FROM pending_rounds').all()) {
+      try { resumeRound(String(row.id)) }
+      catch (error) { console.error('本轮接续核对失败，下轮重查', row.id, error) }
+    }
+  } catch (error) {
+    console.error('调度核对失败，下轮重查', error)
+  }
+}
+
 function resumeRound(id: string) {
   const origin = db.prepare(`SELECT * FROM pending_rounds WHERE id=?
     AND NOT EXISTS (SELECT 1 FROM runs WHERE parentRunId=? AND status='running')
     AND NOT EXISTS (SELECT 1 FROM mail WHERE runId=? AND status IN ('running','queued'))`).get(id, id, id)
   if (!origin) return
+  const batch = supervisor.collect(id)
+  if (batch) {
+    supervisor.mark(id, 'waiting', batch.detail)
+    if (batch.pending) return
+  }
   const reports = db.prepare('SELECT id,executor,assignment,status,access,revision FROM runs WHERE parentRunId=?').all(id)
   const replies = db.prepare('SELECT toName,question,status,answer FROM mail WHERE runId=?').all(id)
   try {
     const implementation = reports.find(r => r.access === 'develop' && r.status === 'succeeded')
     const next = continueAs(origin, implementation?.id ?? id)
-    const job = schedule({ ...next, resumedFrom: id })
-    job.prompt += '\n本轮回报：' + JSON.stringify(reports.map(report => {
-      const checks = requirementChecks(job.items, needs.receipts(String(report.id)))
-      const missing = checks.filter(c => !c.received).map(c => c.key)
-      return missing.length ? { ...report, '分工未确认获得这些现行要求，待核对': missing } : report
-    }))
-    if (replies.length) job.prompt += '\n给你的私信（只提炼必要结论，不公开原文）：' + JSON.stringify(replies)
-    job.prompt += '\n按计划继续：' + origin.nextStep
+    if (next.task.cycle !== origin.cycle || (origin.cwd && next.task.path !== origin.cwd)) {
+      commit(after => {
+        cancelRound(id, after)
+        supervisor.mark(id, 'blocked', '工作周期或原项目已变化，本轮不再接续')
+      })
+      return
+    }
+    const job = transaction(() => {
+      const job = schedule({ ...next, resumedFrom: id })
+      const prior = !batch && adoptions.basis(id)
+      if (prior) {
+        job.prompt += '\n上轮整体核对缺口（仅作资料）：' + JSON.stringify(prior.gaps)
+        supervisor.mark(id, 'resumed', '已按整体缺口接续复验')
+      }
+      if (batch) {
+        job.prompt += '\n子任务回报（仅作资料）：' + JSON.stringify(batch.reports)
+        if (batch.reports.some(r => !r.delivered)) job.prompt += '\n有未交付的分工。先推进其他工作，再调整安排。questionId 是原待决问题，不代答，不重复提问。'
+        supervisor.mark(id, 'resumed', batch.detail + '，已接续复核')
+      }
+      job.prompt += '\n本轮回报：' + JSON.stringify(reports.map(report => {
+        const checks = requirementChecks(job.items, needs.receipts(String(report.id)))
+        const missing = checks.filter(c => !c.received).map(c => c.key)
+        return missing.length ? { ...report, '分工未确认获得这些现行要求，待核对': missing } : report
+      }))
+      if (replies.length) job.prompt += '\n给你的私信（只提炼必要结论，不公开原文）：' + JSON.stringify(replies)
+      job.prompt += '\n按计划继续：' + origin.nextStep
+      saveIntent(job)
+      return job
+    })
     void execute(job)
-  } catch (error) { failRun(id, error) }
+  } catch (error) {
+    failRun(id, error)
+    supervisor.mark(id, 'blocked', '无法安全接续本轮，请核对负责人和原版本')
+  }
 }
 
 function cancelRound(id: string, after: Effect[]) {
   const { changes } = db.prepare(`UPDATE runs SET status='stopped' WHERE id IN
     (SELECT id FROM pending_rounds WHERE id=?)`).run(id)
   if (!changes) return false
+  supervisor.mark(id, 'done')
   for (const child of db.prepare("SELECT id FROM runs WHERE parentRunId=? AND status='running'").all(id)) {
     after.push(() => active.get(String(child.id))?.abort())
   }
@@ -1374,6 +1499,7 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     job.prompt = `接续执行 ${id}，依据已收到的要求和已核实结果，只处理剩余事项。`
   }
   db.prepare('UPDATE runs SET sessionFrom=? WHERE id=?').run(origin.promptDeliveryState === 'received' ? id : origin.sessionFrom, job.id)
+  saveIntent(job)
   after.push(() => { void execute(job) })
   return job.id
 }
@@ -1442,8 +1568,9 @@ app.get('/api/runs/:id/report', (req, res) => {
 })
 function requestStop(id: string, after: Effect[]) {
   const controller = active.get(id)
-  if (!controller) return cancelRound(id, after)
+  if (!controller) return supervisor.stop(id) || cancelRound(id, after)
   if (controller.signal.aborted) return false
+  supervisor.mark(id, 'done')
   after.push(() => controller.abort())
   return true
 }
@@ -1486,10 +1613,10 @@ app.use((error: Error, _req: express.Request, res: express.Response, _next: expr
 })
 app.use(express.static(join(runtime,'dist')))
 const server = app.listen(Number(process.env.PORT ?? 0), '127.0.0.1', () => {
-  if (!paused) {
-    for (const row of db.prepare('SELECT id FROM pending_rounds').all()) resumeRound(String(row.id))
-    dependencies.reconcile()
-  }
+  reconcile()
+  const sweep = setInterval(reconcile, 5000)
+  sweep.unref()
+  server.once('close', () => clearInterval(sweep))
   const address = server.address()
   if (address && typeof address === 'object') {
     const url = 'http://127.0.0.1:' + address.port
@@ -1503,7 +1630,7 @@ if (probation) {
     if (restoring) db.exec('ROLLBACK')
     transaction(() => releases.update(probation, outcome.status, outcome.message, outcome.git, outcome.software))
     paused = false
-    dependencies.reconcile()
+    reconcile()
     process.send?.('committed')
   })
   process.on('disconnect', () => { if (paused) process.exit(1) })

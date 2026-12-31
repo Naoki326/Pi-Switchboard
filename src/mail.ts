@@ -6,6 +6,7 @@ import type { Express } from 'express'
 import {
   createAgentSession, defineTool, SessionManager,
 } from '@earendil-works/pi-coding-agent'
+import type { WorkSlots } from './work-slots.ts'
 import type { Agent, Revision, RunSummary } from './model.ts'
 import type { Choice, Performer } from './choices.ts'
 import { performer } from './profiles.ts'
@@ -76,7 +77,7 @@ function workBriefTool(brief: ControlHost['workInfo']['brief'], ids: number[]) {
   })
 }
 
-async function respond(db: DatabaseSync, dir: string, mail: Mail, prompt: string, signal: AbortSignal, workIds: number[], topicId: number, branch: Mail[], handoff?: ReturnType<typeof prepareHandoff>, source?: Address, control?: ControlHost) {
+async function respond(db: DatabaseSync, dir: string, mail: Mail, prompt: string, signal: AbortSignal, workIds: number[], topicId: number, branch: Mail[], handoff?: ReturnType<typeof prepareHandoff>, source?: Address, control?: ControlHost, progress?: () => void) {
   const project = source?.cwd
   const cwd = project ?? dir
   const { role, choice } = db.prepare('SELECT role,choice FROM mail WHERE id=?').get(mail.id)!
@@ -127,6 +128,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, prompt: string
     const abort = () => { void session.abort() }
     const unsubscribe = session.subscribe(event => {
       if (event.type === 'agent_start' && signal.aborted) abort()
+      if (event.type === 'message_update' || event.type === 'tool_execution_end' || event.type === 'tool_execution_update') progress?.()
     })
     try {
       signal.throwIfAborted()
@@ -147,7 +149,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, prompt: string
   } finally { await Promise.all([workspace?.close(), mcp.close(), modelRuntime.dispose()]) }
 }
 
-export function mountMail(app: Express, db: DatabaseSync, dir: string, command?: (mail: Mail) => boolean, host?: HandoffHost, control?: ControlHost) {
+export function mountMail(app: Express, db: DatabaseSync, dir: string, command?: (mail: Mail) => boolean, host?: HandoffHost, control?: ControlHost, slots?: WorkSlots) {
   db.exec(`CREATE TABLE IF NOT EXISTS mail (
     id INTEGER PRIMARY KEY, requestId TEXT NOT NULL UNIQUE, replyTo INTEGER REFERENCES mail,
     taskId INTEGER REFERENCES tasks, runId TEXT REFERENCES runs, fromId INTEGER REFERENCES agents,
@@ -197,8 +199,19 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     return find(Number(id))!
   }
 
-  async function execute(mail: Mail, signal: AbortSignal, workIds: number[], source?: Address) {
+  async function execute(mail: Mail, signal: AbortSignal, workIds: number[], source?: Address, round?: AbortController) {
+    const slot = round ? 'mail:' + mail.id : source?.runId
+    let timedOut = false
     try {
+      if (round && slots && slot) {
+        const group = db.prepare('SELECT coalesce(parentTaskId,id) AS id FROM tasks WHERE id=?').get(mail.taskId)!
+        await slots.acquire(slot, Number(group.id), signal, () => {
+          timedOut = true
+          round.abort()
+        })
+        signal.throwIfAborted()
+        db.prepare("UPDATE mail SET status='running' WHERE id=?").run(mail.id)
+      }
       const history: string[] = []
       const branch: Mail[] = []
       let topicId = mail.id
@@ -220,15 +233,19 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
       const prompt = [...history.reverse(), '本次问题：' + (mail.question || '请查看我发来的附件。')].join('\n\n')
       const handoff = host && !source && mail.taskId === null && mail.fromId === null && mail.runId === null
         ? prepareHandoff(db, mail, branch, workIds) : undefined
-      const { answer, work } = await respond(db, dir, mail, prompt, signal, workIds, topicId, branch, handoff, source, control)
+      const { answer, work } = await respond(db, dir, mail, prompt, signal, workIds, topicId, branch, handoff, source, control,
+        slot && slots ? () => slots.touch(slot) : undefined)
       signal.throwIfAborted()
       db.prepare("UPDATE mail SET status='succeeded', answer=?, handoff=?, work=? WHERE id=?")
         .run(answer, JSON.stringify(handoff?.proposal()) ?? null, JSON.stringify(work) ?? null, mail.id)
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
       db.prepare('UPDATE mail SET status=?, error=? WHERE id=?')
-        .run(signal.aborted ? 'stopped' : 'failed', signal.aborted ? null : error, mail.id)
-    } finally { jobs.delete(mail.id) }
+        .run(signal.aborted && !timedOut ? 'stopped' : 'failed', timedOut ? '咨询长时间无进展' : signal.aborted ? null : error, mail.id)
+    } finally {
+      if (round && slot) slots?.release(slot)
+      jobs.delete(mail.id)
+    }
   }
 
   function wake(mail: Mail, source?: Address, parent?: AbortSignal) {
@@ -262,10 +279,11 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
             ids.length > 1 || (!targets.size && /[#＃]/.test(mail.question))) ids = []
         if (matches.length && ids.length) db.prepare('UPDATE mail SET repairTaskId=? WHERE id=?').run(ids[0], mail.id)
       }
-      db.prepare("UPDATE mail SET status='running' WHERE id=?").run(mail.id)
+      const round = slots && source && !parent
+      if (!round) db.prepare("UPDATE mail SET status='running' WHERE id=?").run(mail.id)
       const controller = new AbortController()
       const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
-      const done = execute(mail, signal, ids, source)
+      const done = execute(mail, signal, ids, source, round ? controller : undefined)
       jobs.set(mail.id, { controller, done })
     }
     return jobs.get(mail.id)?.done
@@ -401,7 +419,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   }
 
   function stopFor(runId: string) {
-    for (const row of db.prepare("SELECT id FROM mail WHERE runId=? AND status='running'").all(runId)) {
+    for (const row of db.prepare("SELECT id FROM mail WHERE runId=? AND status IN ('running','queued')").all(runId)) {
       jobs.get(Number(row.id))?.controller.abort()
     }
   }

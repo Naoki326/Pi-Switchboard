@@ -35,7 +35,7 @@ interface Host {
   transfer(id: number, input: Parameters<Host['teams']['update']>[1], after: Effect[]): ReturnType<Host['teams']['read']>
   commit<T>(write: (after: Effect[]) => T): T
   create(input: { goal: string; criteria: string; projectId: number | null; context: string }, creator: string, start?: CodeStart & { root: string }): number
-  start(id: number, input: { agentId: number; requestId: string; transferId: number; projectId: number | null; consultantIds: number[] }, after: Effect[]): { id: string }
+  start(id: number, input: { agentId: number; requestId: string; transferId: number; projectId: number | null; consultantIds: number[] }, after: Effect[], leader: string): { id: string }
 }
 interface Plan {
   planId: number; sourceId: number; taskId: number | null; brief: string; runId: string | null; transferId: number | null
@@ -66,10 +66,13 @@ export function workPlans(db: DatabaseSync, host: Host) {
       JOIN tasks t ON t.id=p.taskId LEFT JOIN runs r ON p.promotedRun=r.id
       WHERE p.taskId=? AND t.projectId IS s.projectId AND s.projectId IS p.projectId`).get(id)
   }
-  function investigations(id: number) {
-    return db.prepare(`SELECT r.id,r.executor,r.status,r.assignment,r.output,p.taskId promotedTo FROM runs r
-      LEFT JOIN work_plans p ON p.promotedRun=r.id WHERE r.taskId=? AND r.parentRunId IS NOT NULL ORDER BY r.rowid DESC`).all(id)
-  }
+  const investigations = `FROM runs r LEFT JOIN work_plans p ON p.promotedRun=r.id AND p.sourceId=r.taskId
+    AND EXISTS (SELECT 1 FROM tasks s JOIN tasks t ON t.id=p.taskId
+      WHERE s.id=r.taskId AND s.projectId IS p.projectId AND t.projectId IS p.projectId)
+    WHERE r.taskId=? AND r.parentRunId IS NOT NULL`
+  const plannedDeliveries = `FROM deliveries d JOIN tasks t ON t.id=d.taskId JOIN work_plans p ON p.taskId=t.id
+    JOIN tasks s ON s.id=p.sourceId AND s.projectId IS p.projectId
+    WHERE t.parentTaskId=? AND t.projectId IS ? AND p.projectId IS t.projectId AND d.cycle=t.cycle`
   function retire(row: Plan, run: string | null, action: string, after: Effect[], target?: number, note?: string) {
     const { taskId, planId, sourceId } = row
     const parent = taskId && db.prepare('SELECT parentTaskId FROM tasks WHERE id=?').get(taskId)!.parentTaskId
@@ -90,7 +93,9 @@ export function workPlans(db: DatabaseSync, host: Host) {
   // Only the dispatch made by this plan and its own continuations belong to it.
   function stopDispatch(row: Plan, after: Effect[]) {
     if (!row.runId) return
-    const runs = db.prepare(`WITH RECURSIVE chain(id) AS (VALUES (?) UNION SELECT r.id FROM runs r JOIN chain c ON r.resumedFrom=c.id)
+    const runs = db.prepare(`WITH RECURSIVE chain(id) AS (VALUES (?)
+      UNION SELECT r.id FROM runs r JOIN chain c ON r.resumedFrom=c.id OR r.retryOf=c.id
+      UNION SELECT r.id FROM chain c JOIN board b ON b.runId=c.id JOIN runs r ON r.replyTo=b.id)
       SELECT id FROM chain`).all(row.runId)
     for (const r of runs) host.stop(String(r.id), after)
   }
@@ -137,7 +142,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
         if (brief.startFrom) codeDelivery(db, projectId!, brief.startFrom)
         const { promotion } = brief
         if (promotion) {
-          const origin = investigations(sourceId).find(i => i.id === promotion.runId)
+          const origin = db.prepare(`SELECT r.output ${investigations} AND r.id=?`).get(sourceId, promotion.runId)
           if (!origin || !String(origin.output).includes(promotion.quote)) throw Error('请摘录本工作调查中的实际证据')
           if (db.prepare('SELECT 1 FROM work_plans WHERE promotedRun=?').get(promotion.runId)) throw Error('本次调查已有提升安排')
         }
@@ -240,21 +245,53 @@ export function workPlans(db: DatabaseSync, host: Host) {
           throw Error('原调查仍在停止中，尚未派发剩余工作')
         }
         const { id } = host.start(taskId, { agentId: ownerAgentId, transferId, requestId: `plan:${planId}:${row.revision}`,
-          projectId, consultantIds: members.filter(id => id !== ownerAgentId) }, after)
+          projectId, consultantIds: members.filter(id => id !== ownerAgentId) }, after, run)
         db.prepare('UPDATE work_plans SET runId=? WHERE planId=?').run(id, planId)
         log(planId, run, `已分派 · ${teams.read(taskId).owner}`)
         return { planId, taskId, runId: id }
       })
     }
-    function list() {
+    function list({ runId, field, offset }: { runId?: string; field?: 'output' | 'assignment'; offset?: number } = {}) {
       const source = current()
+      if (runId !== undefined) {
+        field ??= 'output'
+        offset ??= 0
+        if (!Number.isSafeInteger(offset) || offset < 0) throw Error('请用返回的 nextOffset 继续读取')
+        const size = 4096
+        const page = (column: string) => `SELECT substr(${column},?,?) AS text,length(${column}) AS length`
+        const column = field === 'assignment' ? 'r.assignment' : 'r.output'
+        const row = db.prepare(`${page(column)} ${investigations} AND r.id=?`).get(offset + 1, size, sourceId, runId)
+          ?? (field === 'output' && db.prepare(`${page('d.output')} ${plannedDeliveries} AND d.id=?`)
+            .get(offset + 1, size, sourceId, projectId, runId))
+        if (!row) throw Error('请指定本工作清单中的调查或交付编号')
+        if (offset > Number(row.length)) throw Error('偏移量超出原文范围')
+        return { id: runId, field, ...row, offset, nextOffset: offset + size < Number(row.length) ? offset + size : undefined }
+      }
+      if (field !== undefined || offset !== undefined) throw Error('请指定调查或交付的 runId')
       const startFrom = source.startRunId && { taskId: source.startTaskId, runId: source.startRunId, tree: source.startTree }
       const versions = db.prepare(`SELECT d.taskId,d.id runId,d.revision tree FROM deliveries d JOIN projects p ON p.path=d.cwd
         WHERE d.taskId=? AND p.id=? AND d.revision IS NOT NULL`).all(sourceId, projectId)
-      return { startFrom, versions, investigations: investigations(sourceId), requirements: requirements.read(sourceId), plans: summaries(sourceId).map(p => ({ ...p,
-        deliveries: db.prepare(`SELECT d.id,d.output,d.revision FROM deliveries d JOIN tasks t ON t.id=d.taskId
-          WHERE t.id=? AND t.parentTaskId=? AND d.cycle=t.cycle ORDER BY d.startedAt DESC`).all(p.taskId, sourceId)
-          .map(d => ({ ...d, checks: requirementChecks(p.requirements, requirements.receipts(String(d.id))) })) })) }
+      const limit = 768
+      const reports = db.prepare(`SELECT r.id,r.executor,r.status,p.taskId promotedTo,
+        substr(r.assignment,1,?) assignment,length(r.assignment) assignmentLength,
+        substr(r.output,1,?) output,length(r.output) outputLength
+        ${investigations} ORDER BY r.rowid DESC`).all(limit, limit, sourceId)
+      const children = db.prepare(`SELECT d.id,d.revision,substr(d.output,1,?) output,length(d.output) outputLength
+        ${plannedDeliveries} AND t.id=? ORDER BY d.startedAt DESC`)
+      const plans = summaries(sourceId).map(p => ({ ...p, deliveries: children.all(limit, sourceId, projectId, p.taskId) }))
+      const fields = plans.reduce((n, p) => n + p.deliveries.length, reports.length * 2)
+      const budget = Math.min(limit, Math.floor(12000 / Math.max(1, fields)))
+      function preview(key: 'output' | 'assignment', text: unknown, length: unknown) {
+        if (Number(length) <= budget) return { [key]: text }
+        return { [key + 'Preview']: Array.from(String(text)).slice(0, budget).join(''), [key + 'Length']: length }
+      }
+      return { startFrom, versions, requirements: requirements.read(sourceId),
+        investigations: reports.map(({ assignment, assignmentLength, output, outputLength, ...row }) => ({ ...row,
+          ...preview('assignment', assignment, assignmentLength), ...preview('output', output, outputLength) })),
+        plans: plans.map(p => ({ ...p,
+          deliveries: p.deliveries.map(({ id, revision, output, outputLength }) => ({
+            id, revision, ...preview('output', output, outputLength), checks: requirementChecks(p.requirements, requirements.receipts(String(id))),
+          })) })) }
     }
     function verify(input: Static<typeof proofSchema>) {
       current()
@@ -262,11 +299,13 @@ export function workPlans(db: DatabaseSync, host: Host) {
     }
     function promoted(agentId: number, question: string, develop: boolean) {
       // runs.revision is empty for an unchanged checkout, but the dispatched tree is still pinned.
-      return db.prepare(`SELECT json_extract(snapshot.data,'$.tree') AS tree FROM runs continuation
-        JOIN runs r ON r.parentRunId=continuation.resumedFrom JOIN work_plans p ON p.promotedRun=r.id
+      return db.prepare(`WITH RECURSIVE rounds(id) AS (
+        VALUES (?) UNION SELECT coalesce(r.resumedFrom,r.retryOf) FROM runs r JOIN rounds c ON r.id=c.id
+      ) SELECT json_extract(snapshot.data,'$.tree') AS tree FROM rounds c
+        JOIN runs r ON r.parentRunId=c.id JOIN work_plans p ON p.promotedRun=r.id
         LEFT JOIN revisions snapshot ON snapshot.runId=r.parentRunId
-        WHERE continuation.id=? AND r.agentId=? AND r.assignment=? AND (r.access IS 'develop')=?
-          AND p.taskId IS NOT NULL AND p.retired IS NULL`).get(run, agentId, question, Number(develop))
+        WHERE r.agentId=? AND r.assignment=? AND (r.access IS 'develop')=?
+          AND p.taskId IS NOT NULL AND p.retired IS NULL ORDER BY r.rowid DESC LIMIT 1`).get(run, agentId, question, Number(develop))
     }
     return { plan, manage, list, verify, promoted }
   }

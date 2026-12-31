@@ -18,7 +18,7 @@ import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { Avatar } from './avatar.tsx'
 import { canCancelTask } from '../src/task-state.ts'
 import { isStage } from '../src/delivery-facts.ts'
-import { pendingSteps, progressOf } from '../src/progress.ts'
+import { pendingSteps, progressOf, recovering, supervisionProgress } from '../src/progress.ts'
 import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
@@ -64,7 +64,8 @@ function brief(tasks: Task[]) {
     const grouped = families.has(task) || parents.has(task)
     const [run] = task.runs
     const active = activeRuns(task)
-    const underway = active.length > 0 || pendingSteps(task).length > 0 || task.reviews.some(r => r.status === 'running')
+    const underway = active.length > 0 || pendingSteps(task).length > 0 || task.reviews.some(r => r.status === 'running') ||
+      (run?.cycle === task.cycle && recovering(run))
     if (!grouped && (underway || reopened(task))) running.push(task)
     // 只从原黑板收集请求。父任务的进展引用不是另一份待办。
     const pending = waiting(task)
@@ -306,7 +307,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
                 <ProjectName desk={desk} task={task} />
                 <span className="today-preview">
                   {run.executor} · {run.rejectedAt ? '已退回' : statuses[run.status]}
-                  {run.error ? `：${run.error}` : run.status === 'interrupted' && '：服务退出时调查中断，未自动重试。'}
+                  {run.supervision ? ` · ${supervisionProgress(run)}` : run.error ? `：${run.error}` : run.status === 'interrupted' && '：服务退出时调查中断，未自动重试。'}
                 </span>
                 <ArrowUpRight />
               </a>

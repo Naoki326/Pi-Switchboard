@@ -18,6 +18,7 @@ import { GuildHall } from './guild-hall.tsx'
 import { PixelHall } from './pixel-hall.tsx'
 import { ChooseWork, ProjectShelf, type Shelf, shelfLink } from './projects.tsx'
 import { prioritized, runLabel, taskLink, time } from './work.ts'
+import { queued } from '../src/progress.ts'
 
 type Props = { desk: Desk; edit: (editor: Editor) => void }
 const readRoute = () => location.hash.slice(1).split('/')
@@ -383,6 +384,8 @@ function Team({ desk, edit, route, openChat, refresh, letters }: Props & {
           const involved = ongoing.filter(t => t.ownerAgentId === a.id || t.participantIds.includes(a.id))
           const planned = ongoing.filter(t => t.agentId === a.id && !t.runs.length && !involved.includes(t))
           const live = jobs.filter((j) => j.run.status === 'running')
+          const inQueue = live.filter(j => queued(j.run)).length
+          const working = live.length - inQueue
           const past = jobs.filter((j) => j.run.status !== 'running')
           const row = ({ task, run }: (typeof jobs)[number]) => (
             <a className="line" key={run.id} href={taskLink(task, run.parentRunId ?? run.id)}>
@@ -399,7 +402,7 @@ function Team({ desk, edit, route, openChat, refresh, letters }: Props & {
               <div className="line">
                 <Avatar id={a.id} size={46} />
                 <h2>{a.name}</h2>
-                <small>{live.length ? `${live.length} 项调查中` : '没有进行中的调查'}</small>
+                <small>{[working && `${working} 项调查中`, inQueue && `${inQueue} 项排队中`].filter(Boolean).join(' · ') || '没有进行中的调查'}</small>
                 <button className="end" onClick={() => openChat({ kind: 'person', id: a.id })}>
                   <MessageCircle />
                   单独聊聊

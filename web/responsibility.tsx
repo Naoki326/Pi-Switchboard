@@ -4,7 +4,8 @@ import type { Desk, Task } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import { Avatar } from './avatar.tsx'
 import { api, Modal } from './forms.tsx'
-import { activeRuns, awaitingTeam, deliveries, mailStatus, statuses, taskLink, transferFor, waiting } from './work.ts'
+import { activeRuns, awaitingTeam, deliveries, mailStatus, runLabel, statuses, taskLink, transferFor, waiting } from './work.ts'
+import { awaitingChildren, queued } from '../src/progress.ts'
 import './responsibility.css'
 
 type Props = { desk: Desk; task: Task; refresh: () => Promise<void> }
@@ -54,9 +55,9 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
 function Rounds({ task }: { task: Task }) {
   const rounds = task.runs.filter(r => r.nextStep)
   if (!rounds.length) return null
-  const pending = rounds.some(r => awaitingTeam(task, r))
-  return <details className="rounds" key={String(pending)} open={pending}>
-    <summary>协作过程 · {rounds.length} 轮{pending && ' · 等待反馈'}</summary>
+  const pending = rounds.find(r => awaitingTeam(task, r))
+  return <details className="rounds" key={String(!!pending)} open={!!pending}>
+    <summary>协作过程 · {rounds.length} 轮{pending && ` · ${runLabel(task, pending)}`}</summary>
     {rounds.map((run, i) => {
       const next = task.runs.find(r => r.resumedFrom === run.id)
       const reports = task.reviews.filter(r => r.parentRunId === run.id).toReversed()
@@ -64,15 +65,15 @@ function Rounds({ task }: { task: Task }) {
       return <div className="round" key={run.id}>
         <div className="line">
           <a href={taskLink(task, run.id)}>第 {rounds.length - i} 轮 · {run.executor} 安排</a>
-          {next ? <a className="end" href={taskLink(task, next.id)}>已自动继续</a>
-            : <small className="end">{awaitingTeam(task, run) ? '全部返回后自动继续' : statuses[run.status]}</small>}
+          {next ? <a className="end" href={taskLink(task, next.id)}>{queued(next) ? '接续排队中' : '已自动继续'}</a>
+            : <small className="end">{awaitingChildren(task, run) ? '等待子任务回报' : awaitingTeam(task, run) ? '全部返回后自动继续' : statuses[run.status]}</small>}
         </div>
         {reports.map(r =>
           <div className="round-item" key={r.id}>
             <Avatar id={r.agentId!} size={26} />
             <span><b>{r.executor}</b>{r.presetId && r.presetId !== 'base' && ' · ' + r.presetName} · {r.access === 'develop' && '开发 · '}{r.assignment}
               {r.revision && <a href={taskLink(task, run.id)}> · 版本 {r.revision.slice(0, 12)}</a>}</span>
-            <small>{r.status === 'succeeded' ? '已回报' : statuses[r.status]}</small>
+            <small>{runLabel(task, r)}</small>
           </div>)}
         {letters.map(m =>
           <div className="round-item" key={m.id}>

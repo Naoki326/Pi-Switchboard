@@ -121,11 +121,14 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
   const agent = editor.kind === 'agent' ? editor.agent : undefined
   const title = { project: '添加本地项目', agent: agent ? '编辑 Agent' : '新建 Agent', task: '交代工作' }[editor.kind]
   const canDelegate = assignment.agentId !== null
+  const lead = canDelegate ? desk.agents.find(a => a.id === assignment.agentId) :
+    desk.agents.find(a => a.role.includes('总管')) ?? desk.agents[0]
+  const request = useRef<{ key: string; id: string } | null>(null)
   if (practice && editor.kind !== 'task') return <Modal title={title} close={close}>
     <p className="notice">演练仅使用示例目录和模拟成员。</p>
   </Modal>
 
-  async function save(form: FormData, action: 'record' | 'delegate') {
+  async function save(form: FormData, action: 'record' | 'delegate' | 'advance') {
     if (missing) return
     setSubmission({ state: 'saving' })
     let route: string
@@ -143,7 +146,12 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         if (editor.kind === 'project') route = 'project/' + projectId
         else {
           const { goal, context, criteria, priority } = data
-          const { id } = await api('/tasks', { goal, context, criteria, priority, projectId, independent: projectId === null || undefined, startFrom, ...assignment })
+          const input = { goal, context, criteria, priority, projectId, independent: projectId === null || undefined, startFrom, ...assignment }
+          const advance = action === 'advance'
+          if (advance && lead) input.agentId = lead.id
+          const key = JSON.stringify(input)
+          if (advance && request.current?.key !== key) request.current = { key, id: crypto.randomUUID() }
+          const { id } = advance ? await api('/tasks/advance', { ...input, requestId: request.current!.id }) : await api('/tasks', input)
           route = 'desk/' + id
           if (action === 'delegate') {
             try {
@@ -205,7 +213,8 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
           </>}
           {chosen === 'new' && <Folders/>}
           <Assignment revision={startFrom?.tree} project={!!chosen} agents={desk.agents} value={assignment} onChange={assign} lab={desk.lab}/>
-          <small>你仍是负责人。仅记录不调用模型。{!canDelegate ? '建档后可以转交负责人，或选执行者直接委派。' : '成员可按需咨询和复核。'}</small>
+          <small>仅记录不调用模型。直接委派时你仍是负责人。</small>
+          {lead && <small>自主推进由{lead.name}负责，可更换上方执行者。系统会分工、复核并在中断后接续。{!canDelegate && !desk.lab && '工作材料会发给参与成员的模型，可能多次计费。'}</small>}
         </>}
       </fieldset>
       {busy && <small role="status">正在保存…</small>}
@@ -213,11 +222,15 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         {submission.state === 'editing' && submission.error && <div role="alert">{submission.error}</div>}
         <button type="button" className="quiet" disabled={busy} onClick={close}>取消</button>
         {editor.kind === 'task' ? <>
-          <button type="submit" className={canDelegate ? '' : 'primary'} disabled={busy || missing}>仅记录</button>
-          <button type="button" className={canDelegate ? 'primary' : ''} disabled={busy || missing || !canDelegate} onClick={e => {
+          <button type="submit" className={lead ? '' : 'primary'} disabled={busy || missing}>仅记录</button>
+          <button type="button" disabled={busy || missing || !canDelegate} onClick={e => {
             const form = e.currentTarget.form!
             if (form.reportValidity()) void save(new FormData(form), 'delegate')
           }}>委派工作</button>
+          {lead && <button type="button" className="primary" disabled={busy || missing} onClick={e => {
+            const form = e.currentTarget.form!
+            if (form.reportValidity()) void save(new FormData(form), 'advance')
+          }}>自主推进</button>}
         </> : <button type="submit" className="primary" disabled={busy}>{editor.kind === 'agent' ? '保存 Agent' : '添加项目'}</button>}
       </footer>
     </form>
