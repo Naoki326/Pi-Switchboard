@@ -74,19 +74,34 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
       await send(art, req, res)
     })
   }
+  function firstPage(art: Artifact, page: object) {
+    if (!art.draft.projections?.length) return page
+    try {
+      const { views, matches } = deliveryViews(db, art)
+      if (!views.length) return page
+      const catalog = { runId: art.runId, digest: art.digest, matches,
+        views: views.map(({ id, name, digest, version }) => ({ id, name, digest, version })) }
+      if (Buffer.byteLength(JSON.stringify({ ...page, catalog })) <= 128 * 1024) return { ...page, catalog }
+      return { ...page, catalog: 'deferred' }
+    } catch { return page }
+  }
   get('', (art, req, res) => {
     const offset = req.query.offset ?? '0'
     if (typeof offset !== 'string' || !/^\d+$/.test(offset)) return res.sendStatus(400)
     const page = indexPage(art, Number(offset))
     if (page === undefined) return res.sendStatus(400)
-    res.json(page)
+    if (offset !== '0' || 'entryOffset' in page) return res.json(page)
+    const first = firstPage(art, page)
+    if (first !== page && Buffer.byteLength(JSON.stringify(first)) > 128 * 1024)
+      return res.json({ runId: art.runId, taskId: art.taskId, digest: art.digest, entryOffset: 0 })
+    res.json(first)
   })
   get('/entries/:offset', (art, req, res) => {
     const offset = req.params.offset
     if (typeof offset !== 'string' || !/^\d+$/.test(offset)) return res.sendStatus(400)
     const item = indexPage(art, Number(offset), true)
     if (!item) return res.sendStatus(404)
-    res.json(item)
+    res.json(offset === '0' ? firstPage(art, item) : item)
   })
   get('/views', (art, _req, res) => {
     const { views, matches } = deliveryViews(db, art)

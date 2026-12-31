@@ -3,17 +3,21 @@ import type { ArtifactDraft, Asset, Section } from '../../src/artifacts/contract
 import { legacyArtifact } from '../../src/artifacts/legacy.ts'
 import { embeddedMap, type Topic } from '../mindmap.ts'
 
+import type { Catalog } from '../views/ProjectTabs.tsx'
+
 type Entry = Omit<Section, 'blocks' | 'order'> & { line?: number; path?: string }
 type Hints = Pick<ArtifactDraft, 'map' | 'summary' | 'projections' | 'basis'>
 type Version = { runId: string; digest: string }
 type BoundHints = Version & Omit<Hints, 'summary'> & { summary?: (NonNullable<Hints['summary']>[number] & Version)[] }
 type IndexPage = {
   runId: string; taskId: number; kind: 'snapshot' | 'legacy'; digest: string; title: string
-  sections: Entry[]; assets: Asset[]; nextOffset?: number
+  sections: Entry[]; assets: Asset[]; nextOffset?: number; catalog?: Catalog | 'deferred'
 }
 export type Reading = {
   runId: string; title: string; kind: 'snapshot' | 'legacy'; sections: Entry[]; assets: Asset[]
   viewsUrl?: (id?: string) => string
+  catalog?: Catalog | 'deferred'
+  digest?: string
   fields?: boolean
   standaloneMap?: () => Topic | undefined
   readSection: (id: string) => Promise<Section>
