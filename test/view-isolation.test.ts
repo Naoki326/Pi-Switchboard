@@ -17,6 +17,13 @@ test('only the pending instance, API, direction and sequence can answer', () => 
   }
 })
 
+test('only a bound VM timeout is reported, never guest error text', () => {
+  const error = { id: 'x', api: 1, n: 1, type: 'error', data: 'timeout' }
+  assert.throws(() => reply(error, 'x', 1, [], false), /^Error: timeout$/)
+  assert.throws(() => reply(error, 'x', 2, [], false), /protocol/)
+  assert.throws(() => reply({ ...error, data: 'private text' }, 'x', 1, [], false), /^Error: compute$/)
+})
+
 test('only a user event may select an exact covered target, never a different version or range', () => {
   assert.deepEqual(reply(message, 'x', 1, [target], true), result)
   assert.throws(() => reply(message, 'x', 1, [target], false), /selection/)

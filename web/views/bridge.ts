@@ -17,6 +17,7 @@ export function openView({ source, context, targets, onResult, onError }: Option
   frame.sandbox.add('allow-scripts')
   frame.referrerPolicy = 'no-referrer'
   const { port1, port2 } = new MessageChannel()
+  const loading = new AbortController()
   let phase: 'connecting' | 'busy' | 'idle' | 'disposing' | 'closed' = 'connecting'
   let n = 0
   let user = false
@@ -27,6 +28,7 @@ export function openView({ source, context, targets, onResult, onError }: Option
   function close() {
     clearTimeout(timer)
     phase = 'closed'
+    loading.abort()
     port1.onmessage = port1.onmessageerror = frame.onload = null
     port1.close()
     port2.close()
@@ -45,7 +47,7 @@ export function openView({ source, context, targets, onResult, onError }: Option
   }
   function invalid(error: unknown) {
     const code = error instanceof Error && error.message
-    fail(code === 'selection' || code === 'limit' || code === 'unsupported' || code === 'compute' ? code : 'protocol')
+    fail(code === 'selection' || code === 'limit' || code === 'unsupported' || code === 'compute' || code === 'timeout' ? code : 'protocol')
   }
   function submit(type: 'mount' | 'update', payload: string) {
     const now = performance.now()
@@ -70,16 +72,23 @@ export function openView({ source, context, targets, onResult, onError }: Option
     phase = 'idle'
     onResult(result)
   }
-  frame.onload = () => {
-    frame.onload = null
-    frame.contentWindow?.postMessage({ id, api: 1, type: 'connect' }, '*', [port2])
+  async function launch() {
+    const response = await fetch('./view-worker.js', { signal: loading.signal, mode: 'same-origin', redirect: 'error' })
+    if (!response.ok || !response.headers.get('content-type')?.includes('javascript')) throw Error('unsupported')
+    const runtime = await response.blob()
+    if (phase !== 'connecting') return
+    frame.onload = () => {
+      frame.onload = null
+      frame.contentWindow?.postMessage({ id, api: 1, type: 'connect', runtime }, '*', [port2])
+    }
+    frame.srcdoc = runner
+    document.body.append(frame)
   }
   try {
     bounded(source, 512 * 1024)
     payload = bounded(JSON.stringify(contextData(context)), 64 * 1024)
     targets = JSON.parse(JSON.stringify(targets))
-    frame.srcdoc = runner
-    document.body.append(frame)
+    void launch().catch(() => fail('unsupported'))
   } catch (error) { invalid(error) }
 
   return {
