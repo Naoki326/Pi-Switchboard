@@ -27,7 +27,7 @@ import { Formatted, useReport } from './history.tsx'
 import { AcceptanceHistory, AfterAcceptance, type AfterAction } from './AfterAcceptance.tsx'
 import { CancelTask } from './CancelTask.tsx'
 import { ReviewOpinion } from './ReviewOpinion.tsx'
-import { Report } from './Artifact.tsx'
+import { Report, type InquiryVisit } from './Artifact.tsx'
 import { FeedbackContinuation } from './FeedbackContinuation.tsx'
 import { TaskInquiries, type Chat } from './mail.tsx'
 import { postLabel } from './MailContext.tsx'
@@ -91,7 +91,7 @@ export function Board({
   returnTo,
   postTarget,
 }: Work & {
-  returnTo?: Letter
+  returnTo?: InquiryVisit
   rememberReading?: (id: string) => void
   runId?: string
   postTarget?: PostTarget
@@ -449,7 +449,7 @@ export function Board({
                   报告加载失败：{report.error}<button onClick={report.reload}>重新加载</button>
                 </div>
               ) : report.data ? (
-                <Report key={returnTo ? `inquiry:${returnTo.id}` : run.id} returnTo={returnTo?.anchor} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
+                <Report key={returnTo ? `inquiry:${returnTo.id}` : run.id} returnTo={returnTo} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
                   onStart={startFrom ? () => edit({ kind: 'task', startFrom }) : undefined}
                   reviewActions={reviewActions}
                   onAccept={canReview ? accept : undefined}

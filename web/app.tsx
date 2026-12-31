@@ -214,6 +214,8 @@ function App() {
     ? shelfLink(current.archivedAt ? 'archive' : 'work', current.projectId)
     : listOrigin
   const version = scoped ? detail : sub
+  const inquiry = current && view === 'desk' && route[3] === 'inquiry' ? mail.letters?.find(m =>
+    m.id === Number(route[4]) && m.taskId === current.id && m.runId === version && m.anchor?.runId === version) : undefined
   useEffect(() => {
     if (origin && current && version && current.runs.some(run => run.id === version)) {
       reading.current.set(current.id, version)
@@ -382,8 +384,7 @@ function App() {
               desk={desk}
               task={current}
               runId={version}
-              returnTo={view === 'desk' && route[3] === 'inquiry' ? mail.letters?.find(m =>
-                m.id === Number(route[4]) && m.taskId === current.id && m.runId === version && m.anchor?.runId === version) : undefined}
+              returnTo={inquiry?.anchor && { id: inquiry.id, anchor: inquiry.anchor, route }}
               rememberReading={runId => reading.current.set(current.id, runId)}
               refresh={refresh}
               edit={edit}
@@ -414,6 +415,8 @@ function App() {
             if (!link || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
             if (/^#(desk|agents)\//.test(link.hash)) {
               e.preventDefault()
+              // 同一引用不会触发 hashchange，仍按一次新的导航处理。
+              if (inquiry && link.hash === location.hash) navigate(readRoute())
               const { postId, contextSection, contextLabel, contextExcerpt } = link.dataset
               visitFromChat(link.hash, { postId, section: contextSection, label: contextLabel, excerpt: contextExcerpt })
             } else cover(false)

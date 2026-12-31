@@ -109,10 +109,16 @@ function OpinionButton({ onClick }: { onClick: () => void }) {
   return <button className="primary" onClick={onClick}><MessageSquarePlus/>提出意见</button>
 }
 
+export type InquiryVisit = { id: number; anchor: Anchor; route: readonly string[] }
+
 export function Report({ run, data, asked, task, onReview, onInquiry, onRead, onAccept, reviewActions, onStart, returnTo }: Source & Context & {
-  returnTo?: Anchor; asked: boolean; reviewActions?: ReactNode; onStart?: () => void
+  returnTo?: InquiryVisit; asked: boolean; reviewActions?: ReactNode; onStart?: () => void
 }) {
-  const [start, setStart] = useState<Destination | Anchor | undefined>(returnTo)
+  const [start, setStart] = useState<Destination | Anchor>()
+  // 信箱轮询会替换信件对象，只有新的导航才重新定位。
+  useLayoutEffect(() => {
+    if (returnTo) setStart(returnTo.anchor)
+  }, [returnTo?.route])
   function open(target: Destination, trigger: HTMLButtonElement) {
     // Touch and Safari don't always focus the button before showModal().
     trigger.focus({ preventScroll: true })
