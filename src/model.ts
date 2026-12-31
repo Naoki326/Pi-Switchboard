@@ -289,6 +289,7 @@ export interface RunSummary {
   requirementReceipts?: import('./requirements.ts').RequirementReceipt[]
   feedback?: FeedbackAttempt
   overall?: OverallDelivery
+  documentGaps?: number | null
   deliveryCommit?: string
   gitTarget?: GitTarget
   cycle: number

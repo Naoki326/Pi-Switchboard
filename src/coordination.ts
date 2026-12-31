@@ -12,11 +12,11 @@ import { choicesFor, requirementQuestion, type RequirementChoice } from './requi
 import { adoptionTools, type OverallSession } from './adoption-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 import { boardResult } from './run-context.ts'
-import { documentationGuide, documentationTool } from './documentation.ts'
+import { documentationGuide, documentationTool, type Documentation } from './documentation.ts'
 
 export interface Collaboration {
   overall?: OverallSession
-  documentation?: string[]
+  documentation?: Documentation[]
   taskId: number
   work?: PlanTools
   verifyDelivery?: PlanTools['verify']
@@ -78,10 +78,10 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
     }),
   ]
   const documentation = team.documentation
-  if (documentation && team.workspace) tools.push(documentationTool(team.workspace, () => board(taskId), note => {
+  if (documentation && team.workspace) tools.push(documentationTool(team.workspace, () => board(taskId), (note, item) => {
     signal.throwIfAborted()
     journal.dispatch('record_documentation', fingerprint(['record_documentation', note]), () => post(db, runId, 'note', '项目文档 · 当前副本\n' + note))
-    documentation.push(note)
+    documentation.push(item)
   }))
   const work = team.work
   if (work) tools.push(defineTool({
