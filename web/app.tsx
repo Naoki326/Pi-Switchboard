@@ -44,7 +44,7 @@ function App() {
   const [desk, update] = useState<Desk>()
   const [route, navigate] = useState(readRoute)
   const [view, key, sub, detail] = route
-  const [origin, setOrigin] = useState<string>()
+  const [listOrigin, setOrigin] = useState<string>()
   const [initialQuery, search] = useState<string>()
   const reading = useRef(new Map<number, string>())
   const [editor, edit] = useState<Editor>()
@@ -153,6 +153,9 @@ function App() {
   const scope = key === 'none' ? null : Number(key)
   // 工作编号全局唯一。旧项目的收藏链接和已打开的页面随工作迁移。
   const current = isWork ? tasks.find(t => t.id === id) : undefined
+  const origin = current && listOrigin?.startsWith('#events/') && listOrigin !== shelfLink('events', current.projectId)
+    ? shelfLink(current.archivedAt ? 'archive' : 'work', current.projectId)
+    : listOrigin
   const version = scoped ? detail : sub
   useEffect(() => {
     if (origin && current && version && current.runs.some(run => run.id === version)) {
