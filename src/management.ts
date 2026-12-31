@@ -7,6 +7,7 @@ import { workFact } from './mail-work.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { revisionFor } from './versions.ts'
 import type { taskTeam } from './team.ts'
+import type { currentWork } from './current-work.ts'
 import type { Agent } from './model.ts'
 import type { MemberProfile, Options } from './choices.ts'
 import { workflowSchema, sourceSchema } from './automation-schema.ts'
@@ -17,6 +18,7 @@ export interface ControlHost {
   create: (input: { goal: string; context: string; criteria: string; projectId: number | null }) => number
   repair: (plan: Repair) => string
   teams: ReturnType<typeof taskTeam>
+  workInfo: ReturnType<typeof currentWork>
   transaction: <T>(write: () => T) => T
   post: (path: string, payload: object, signal: AbortSignal) => Promise<Record<string, unknown>>
   abilities: () => object
@@ -180,21 +182,23 @@ export const commands = [
   command('project_push', '私聊中交代推送时直接推送登记项目当前分支已提交的内容到 origin，默认同名，target 可指定目标分支短名。用 project_list 核对项目，不要求用户再点按钮。只将 verified 视为成功，未核实不重推。不会提交文件、推送开发副本或上线。', 'chat',
     { projectId: id, target: optional(text) }, (ctx, { projectId, target }) =>
       ctx.post(`/projects/${projectId}/git/push`, { target: target ?? '' }, ctx.signal)),
-  command('task_search', '按用户指定的目标关键词选择工作，返回匹配编号和标题。', 'chat', { keyword: text }, (ctx, a) => {
-    const rows = ctx.db.prepare('SELECT id,goal,projectId FROM tasks WHERE instr(goal,?) ORDER BY id DESC').all(a.keyword.trim())
-    const matches = rows.map(row => Number(row.id))
+  command('task_search', '按用户指定的现行目标或原交代关键词选择工作，返回编号、现行目标和负责人。', 'chat', { keyword: text }, (ctx, a) => {
+    const rows = ctx.workInfo.search(a.keyword.trim())
+    const matches = rows.map(row => row.id)
     for (const id of matches) ctx.taskIds.add(id)
     if (ctx.kind === 'chat') ctx.onWork?.(matches, true)
     return rows
   }),
-  command('task_get', '查指定工作状态、负责人、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。', 'read', { taskId: id }, (ctx, { taskId }) => {
-    const { db, teams } = ctx
+  command('task_get', '查指定工作的现行目标、要求、负责人、状态、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。', 'read', { taskId: id }, (ctx, { taskId }) => {
+    const { db } = ctx
     const task = db.prepare('SELECT projectId,canceledAt FROM tasks WHERE id=?').get(taskId)
     if (!task) throw Error('找不到工作 #' + taskId)
-    const team = teams.read(taskId)
+    const current = ctx.workInfo.read(taskId)
     if (ctx.kind === 'chat') ctx.onWork?.([taskId], false)
-    return { summary: workFact(db, taskId), projectId: task.projectId, ownerAgentId: team.ownerAgentId, participantIds: team.participantIds,
-      revision: team.teamChanges.at(-1)?.id ?? 0, transferId: team.teamChanges.findLast(c => c.kind === 'transfer')?.id,
+    return { summary: workFact(db, taskId, current), goal: current.goal, criteria: current.criteria, owner: current.owner,
+      requirementChanges: current.requirements.filter(item => item.decision).map(({ sourceId, key, decision }) => ({ sourceId, key, decision })),
+      projectId: task.projectId, ownerAgentId: current.ownerAgentId, participantIds: current.participantIds,
+      revision: current.teamChanges.at(-1)?.id ?? 0, transferId: current.teamChanges.findLast(c => c.kind === 'transfer')?.id,
       workflow: db.prepare(`SELECT json_extract(state,'$.revision') AS revision,json_extract(state,'$.status') AS status
         FROM workflow_tasks WHERE taskId=?`).get(taskId),
       acceptances: db.prepare('SELECT * FROM acceptances WHERE taskId=? ORDER BY cycle').all(taskId),
