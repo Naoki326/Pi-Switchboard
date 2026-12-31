@@ -372,14 +372,11 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
               {title}
             </h2>
             {tasks.map((task) => {
-              const post = task.board.at(-1)
               return (
                 <a key={task.id} className="today-entry" href={taskLink(task)}>
                   <strong>{task.goal}</strong>
-                  {task.projectId !== null && <ProjectName desk={desk} task={task} />}
-                  <span className="today-preview">
-                    {progressOf(task).description}{post && ` · ${post.author}：${post.text}`}
-                  </span>
+                  <ProjectName desk={desk} task={task} />
+                  <span className="today-preview">{progressOf(task).description}</span>
                   <ArrowUpRight />
                 </a>
               )

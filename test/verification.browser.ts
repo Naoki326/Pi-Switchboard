@@ -38,9 +38,14 @@ test('上线只提供核查条件，失败、重启和无关回报不解阻；�
   const check = { op: 'verify', planId: id, inputIndex: 0, releaseId: f.releaseId, passed: false,
     evidence: '检出报错 E42', next: '核对归属记录' }
   await f.manage(check)
+  const other = await f.manage({ ...order, requestId: 'withdrawn' })
+  await f.manage({ op: 'withdraw', planId: other.id })
+  await assert.rejects(f.manage({ ...check, planId: other.id, passed: true }), /仍有效/)
   await f.restart()
   await f.request('/tasks/2/board', { kind: 'note', text: '已上线，检查通过', requestId: 'unrelated' })
   await assert.rejects(f.manage({ ...check, passed: true, releaseId: 'another' }), /上线/)
+  const unrelated = await f.request('/tasks/2/runs', { agentId: f.agentId, requestId: 'unrelated delivery', collaborate: false })
+  await waitRun(f.app, unrelated.id, r => r.status === 'succeeded', 40000)
   const blocked = await f.parent()
   assert.deepEqual(blocked.runs, [])
   const input = blocked.dependencies![0].inputs[0]
@@ -48,6 +53,9 @@ test('上线只提供核查条件，失败、重启和无关回报不解阻；�
   assert.equal(input.matched, undefined)
   assert.equal(input.checks?.[0].evidence, '检出报错 E42')
   await f.manage({ ...check, passed: true, evidence: '检出成功，核对树一致' })
+  const next = (await f.parent()).runs[0]
+  assert.match(next.assignment!, /继续开发：从原交付补充/)
+  await waitRun(f.app, next.id, r => r.status === 'succeeded', 40000)
   await f.restart()
   const resumed = await f.parent()
   assert.equal(resumed.runs.length, 1)

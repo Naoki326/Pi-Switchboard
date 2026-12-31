@@ -9,7 +9,7 @@ export const deliveries = (task: Task) =>
 export const activeRuns = (task: Task) =>
   task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
 
-export function waitingForTeam(task: Task, run: RunSummary) {
+function waitingForTeam(task: Task, run: RunSummary) {
   const reports = task.reviews.filter(r => r.parentRunId === run.id)
   const letters = task.consultations.filter(m => m.runId === run.id)
   const names = [
@@ -22,11 +22,13 @@ export function waitingForTeam(task: Task, run: RunSummary) {
   return failed.length ? `${waiting}（${failed.join('、')} 执行失败）` : waiting
 }
 
-export function executing(task: Task, run: RunSummary) {
+function executing(task: Task, run: RunSummary) {
   if (awaitingTeam(task, run)) return `${waitingForTeam(task, run)}，收齐后由${run.executor}接续：${run.nextStep}`
   const pending = task.reviews.some(r => r.parentRunId === run.id && r.status === 'running') ||
     task.consultations.some(m => m.runId === run.id && ['running','queued'].includes(m.status))
-  return pending ? waitingForTeam(task, run) : `${run.executor} 正在执行`
+  if (pending) return waitingForTeam(task, run)
+  const step = task.dependencies?.find(p => p.target === task.id && p.attempts?.includes(run.id))
+  return `${run.executor} 正在执行` + (step ? ` · ${step.step}：${step.action}` : '')
 }
 
 export const reopened = (task: Task) => !task.canceledAt && !task.acceptedAt && task.cycle > 0 && task.runs[0]?.cycle !== task.cycle
@@ -91,6 +93,6 @@ export function progressOf(task: Task) {
     return state('需跟进', `${last.executor} ${status}，下一步尚未安排`)
   }
   if (last?.feedback && !last.feedback.response) return state('待推进', `${task.owner} 跟进意见 · ${last.feedback.gap ?? '尚未交回回应成果'}`)
-  if (task.ownerAgentId) return state('待推进', `${task.owner} 负责，下一步尚未安排`)
+  if (task.ownerAgentId) return state('待推进', '下一步尚未安排')
   return state(task.projectId === null ? '已记录' : '待委派', '下一步尚未安排')
 }

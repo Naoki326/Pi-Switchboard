@@ -64,6 +64,14 @@ for (const width of [1360,360]) test(`原请求、并行失败和指定前置在
   await page.getByRole('button', { name: /^北辰 ·/ }).click()
   assert.match(await page.locator('.guild-activities').innerText(), condition)
   await fit()
+  const ongoing = await child('接续演练：延迟回报')
+  await manage({ target: ongoing.id, step: '汇总', action: '整理样例', requestId: 'also',
+    inputs: [{ source: 3, kind: 'delivery', runId: childRun.id }] })
+  const [active] = (await request('/tasks') as Task[]).find(task => task.id === ongoing.id)!.runs
+  await go(`desk/${ongoing.id}`)
+  await page.reload()
+  assert.match(await progress.innerText(), /北辰 正在执行.*汇总.*整理样例/)
+  await request(`/runs/${active.id}/stop`, {})
   await manage({ op: 'pause' })
   await go('desk/1')
   await page.reload()
