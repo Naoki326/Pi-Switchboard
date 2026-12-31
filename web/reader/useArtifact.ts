@@ -25,7 +25,7 @@ async function get<T>(url: string, signal: AbortSignal): Promise<T> {
   return response.json()
 }
 
-async function snapshot(runId: string, taskId: number, signal: AbortSignal): Promise<Reading> {
+async function snapshot(runId: string, taskId: number, signal: AbortSignal, ready: (value: boolean) => void): Promise<Reading> {
   const base = `./api/runs/${encodeURIComponent(runId)}/artifact`
   let query = `?taskId=${taskId}`
   async function directory(offset: number): Promise<IndexPage> {
@@ -50,6 +50,7 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal): Pro
     cursor = page.nextOffset
   }
   const cache = new Map<string, Promise<Section>>()
+  const unresolved = new Set<string>()
   return {
     ...index, kind: 'snapshot', exportUrl: base + '/export' + query,
     assetUrl: id => `${base}/assets/${encodeURIComponent(id)}${query}`,
@@ -57,8 +58,12 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal): Pro
     readSection(id) {
       const pending = cache.get(id)
       if (pending) return pending
+      unresolved.add(id)
+      ready(false)
       const request = get<Section>(`${base}/sections/${encodeURIComponent(id)}${query}`, signal).then(section => {
         if (section.id !== id || !section.blocks?.length) throw Error('区块已失效。')
+        unresolved.delete(id)
+        if (!unresolved.size && !signal.aborted) ready(true)
         return section
       }).catch(error => { cache.delete(id); throw error })
       cache.set(id, request)
@@ -105,10 +110,11 @@ export function useArtifact(runId: string, taskId: number, text: string, sealed 
   const local = useMemo(() => sealed ? undefined : legacy(runId, taskId, text, delivery), [sealed, runId, taskId, text, delivery])
   const key = `${taskId}:${runId}:${attempt}`
   const [result, set] = useState<{ key: string; reading?: Reading; error?: string }>()
+  const [readyKey, setReady] = useState<string>()
   useEffect(() => {
     if (!sealed) return
     const controller = new AbortController()
-    snapshot(runId, taskId, controller.signal).then(reading => {
+    snapshot(runId, taskId, controller.signal, ready => setReady(ready ? key : undefined)).then(reading => {
       if (!controller.signal.aborted) set({ key, reading })
     }, error => {
       if (!controller.signal.aborted) set({ key, error: error.message })
@@ -116,5 +122,6 @@ export function useArtifact(runId: string, taskId: number, text: string, sealed 
     return () => controller.abort()
   }, [key, sealed, runId, taskId])
   const current = sealed && result?.key === key ? result : undefined
-  return { reading: local ?? current?.reading, error: current?.error, reload: () => retry(n => n + 1) }
+  return { reading: local ?? current?.reading, error: current?.error, reload: () => retry(n => n + 1),
+    readable: sealed ? !!current?.reading && readyKey === key : !!local }
 }

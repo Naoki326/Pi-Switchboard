@@ -27,6 +27,7 @@ type Context = {
   onRead?: (open: boolean, primary?: string) => void
   onInquiry?: (id: number) => void
   onReview?: (run: RunSummary, remaining?: boolean) => void
+  onAccept?: (run: RunSummary, accepted: () => void) => void
 }
 type Destination = 'top' | 'changes' | 'evidence' | 'body' | 'raw' | number
 
@@ -105,7 +106,7 @@ function OpinionButton({ onClick }: { onClick: () => void }) {
   return <button className="primary" onClick={onClick}><MessageSquarePlus/>提出意见</button>
 }
 
-export function Report({ run, data, asked, task, onReview, onInquiry, onRead, reviewActions, onStart }: Source & Context & {
+export function Report({ run, data, asked, task, onReview, onInquiry, onRead, onAccept, reviewActions, onStart }: Source & Context & {
   asked: boolean; reviewActions?: ReactNode; onStart?: () => void
 }) {
   const [start, setStart] = useState<Destination>()
@@ -146,11 +147,11 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, re
     </div>}
     {task && <Feedback task={task} source={run} onReview={onReview}/>}
     <Records run={run} data={data} compact onStart={onStart}/>
-    {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} onInquiry={onInquiry} close={id => { setStart(undefined); onRead?.(false, id) }}/>}
+    {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onAccept={onAccept} onReview={onReview} onInquiry={onInquiry} close={id => { setStart(undefined); onRead?.(false, id) }}/>}
   </section>
 }
 
-function Reader({ run, data, title, start, task, onReview, onInquiry, close: finish }: Source & Context & {
+function Reader({ run, data, title, start, task, onReview, onInquiry, onAccept, close: finish }: Source & Context & {
   title: string; start: Destination; close: (id: string) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -172,6 +173,7 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close: fin
     if (!source) return <p key={key} role="alert">找不到所读交付，无法继续阅读或追问。</p>
     if (!report) return <Loading key={key} {...reports[pane.slot]}/>
     return <ReadingPage key={key} task={task} onReview={pane === main ? onReview : undefined} read={read} close={close}
+      onAccept={pane === main ? onAccept : undefined}
       run={source} data={report} start={pane.slot === 0 && source.id === run.id ? start : 'top'} compare={!!side}
       secondary={pane === side} pane={pane} dispatch={dispatch} linked={side?.runId === main.runId}/>
   }
@@ -208,7 +210,7 @@ function Loading({ error, reload }: ReturnType<typeof useReport>) {
   return <div className="art-loading">{error ? <p role="alert">报告加载失败。<button onClick={reload}>重新加载</button></p> : '正在读取成果…'}</div>
 }
 
-export function ReadingPage({ run, data, task, start, compare, secondary, read, close, onReview, pane, dispatch, linked }: Source & Context & {
+export function ReadingPage({ run, data, task, start, compare, secondary, read, close, onReview, onAccept, pane, dispatch, linked }: Source & Context & {
   start: Destination; compare: boolean; secondary?: boolean; read?: (id: string) => void; close?: () => void
   pane?: Pane; dispatch?: Dispatch<Action>; linked?: boolean
 }) {
@@ -224,7 +226,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
-  const { reading, error, reload } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
+  const { reading, error, reload, readable } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
   const body = useRef<BodyHandle>(null)
   const structured = data.hasArtifact || artifact.kind === 'json'
   const label = secondary ? '对照' : '正在阅读'
@@ -304,6 +306,8 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       </div>
       {reading?.kind === 'snapshot' ? <h2>{reading.title}</h2> : task && !compare && <h2 title={task.goal}>{clip(task.goal, 72)}</h2>}
       {run.revision && <small>代码版本 {run.revision}</small>}
+      {task && onAccept && close && delivery && readable && run.cycle === task.cycle && !run.rejectedAt &&
+        <button className="art-accept" onClick={() => onAccept(run, close)}>验收主读整份交付</button>}
       <div className="art-views reader-views" ref={tabs} role="group" aria-label="阅读视图">
         <button aria-pressed={view === 'body'} onClick={() => show('body')}><BookOpen/>正文</button>
         <button aria-pressed={view === 'summary'} onClick={() => show('summary')}><NotebookText/>摘要</button>
