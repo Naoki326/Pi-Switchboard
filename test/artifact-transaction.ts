@@ -15,8 +15,10 @@ DatabaseSync.prototype.exec = function(sql) {
   if (sql === 'BEGIN IMMEDIATE') acquired = performance.now()
   if (sql === 'COMMIT' && finished) {
     const end = performance.now()
+    const delivery = this.prepare('SELECT id FROM deliveries WHERE id=?').get(finished)
+    const visible = delivery?.id === finished ? process.hrtime.bigint().toString() : undefined
     appendFileSync(join(process.env.SWITCHBOARD_DIR!, 'timing.jsonl'),
-      JSON.stringify({ id: finished, lock: acquired - start, held: end - acquired, total: end - start }) + '\n')
+      JSON.stringify({ id: finished, visible, lock: acquired - start, held: end - acquired, total: end - start }) + '\n')
     finished = ''
   }
 }
