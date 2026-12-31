@@ -458,7 +458,7 @@ test('能力页：默认模型、运行指令和技能保存后生效，手机�
   await page.screenshot({ path: '.scratch/screens/extensions.png', fullPage: true })
   await button('移除 sample.ts').click()
   await button('确认移除').click()
-  await page.getByText('还没有扩展').waitFor()
+  await page.getByText('尚未安装扩展', { exact: true }).waitFor()
   await button('MCP 服务').click()
   await button('添加 MCP 服务').click()
   await field('服务名称').fill('docs')
