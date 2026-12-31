@@ -20,10 +20,11 @@ test('B3 百包目录与旧接口', { timeout: 90000 }, async t => {
     const { db, start, digest } = await catalogFixture(app)
     t.after(() => db.close())
     const fixed = start(Array.from({ length: 100 }, (_, i) => sample('view' + i)))
-    if (label === 'head') await recordViews(db, app.dir, fixed.id, 'project')
+    const catalog = label === 'head' || !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='view_catalog'").get()
+    if (catalog) await recordViews(db, app.dir, fixed.id, 'project')
     const prefix = '/api/runs/' + fixed.id
     const paths = { report: prefix + '/report', tasks: '/api/tasks', body: prefix + '/artifact',
-      ...(label === 'head' ? { views: prefix + '/artifact/views', empty: '/api/runs/report/artifact/views' } : {}) }
+      ...(catalog ? { views: prefix + '/artifact/views', empty: '/api/runs/report/artifact/views' } : {}) }
     const page = await browser.newPage()
     await page.goto(app.url + '/favicon.svg')
     sides.push({ label, page, paths, digest })

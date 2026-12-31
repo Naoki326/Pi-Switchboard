@@ -40,3 +40,16 @@
 `summary[]` 每项为 `{text,target}`。`map` 节点有 `name`，可带唯一 `id`、原生 `ref`、独立正文 `target` 和 `children`。缺省子节点规范化为 `[]`。含根最多 32 层。导图节点标识不等于正文位置。
 
 `projections[]` 每项声明 `schema`、正整数 `schemaVersion`、非空 `anchors: Target[]`、`dataRef` 和可选 `preferredView`。`dataRef` 只能引用覆盖区块中的 `{sectionId,blockId}` 或本稿 `{assetId}`。专业数据须保留在正文或完整可读附件中，不能内嵌为投影独有内容。删除投影不应改变原文、出处或材料。结构校验不证明语义完整，交付时仍需逐项核对无插件导出。
+
+## 项目视图 API 1
+
+[开发与升级步骤](../agents/artifact-views.md)使用 `artifact_help({"topic":"views"})` 返回的完整文件模板。包不属于作品，不保存阅读所需的唯一副本。
+
+- `artifact-views/index.json` 是 `{views:[{id,version,digest,default?}]}`，最多 128 项。`id` 在索引内唯一，匹配 `^[a-zA-Z0-9][\w-]{0,63}$`。`version` 为三段数字，`digest` 是入口文件原始字节的 SHA-256 小写十六进制。`default` 是布尔值。
+- `artifact-views/<id>/manifest.json` 必填相同的 `id,version,digest`，另有 `name,apiMajor,accepts,entry,requiredFeatures`。`entry` 是同级 `.js` 或 `.mjs` 单文件，不允许导入。清单与模块共不超过 512 KiB，均使用 UTF-8。已采用的同版本清单字节也不能改变。
+- `apiMajor:1`、`requiredFeatures:[]` 才兼容。`accepts` 为 1 至 32 项 `{schema,min,max}`。正整数闭区间匹配 `schemaVersion`。每个投影优先匹配 `preferredView`，其次选唯一默认包，再次选唯一兼容包。无匹配或有歧义则保留正文。
+- `mount(context)` 和 `update(event)` 返回 `{tree}`。`context` 包含 `title,version,sections,anchors,projection,assetIds`。`version` 是所读交付的 `runId`。`sections` 只含覆盖区块的 `id,title,blocks:[{id,text}]`。`projection` 为 `dataRef` 指定的值，文本能解析为 JSON 时传解析结果。附件数据限 2 MiB 的 UTF-8 文本或 `application/json`，后者必须为有效 JSON。
+- 事件按 `type` 区分。`select,input` 带 `key,value?`，`focus` 带 `target`，`resize` 带 `width,height`，`viewport` 带 `start,end`。只有响应用户操作才能返回 `{tree,selection}`。`selection` 必须等于一个已声明的锚点。`dispose()` 清理实例。模块不能访问宿主 DOM、文件、网络或工作操作。
+- 树的每个节点有唯一 `key` 和 `kind`。`stack,row,grid,list` 用 `children`；`text` 用 `text`；`button` 用 `label,selected?`；`range` 用 `label,min,max,value`；`image` 用 `assetId,alt`；`table` 用 `columns,rows`；`code` 用 `text,startLine?,line?`。结果最多 256 KiB，嵌套深度最多 32，节点与表格单元合计最多 2048。详见[节点验证](../../web/views/nodes.ts)和[消息协议](../../web/views/protocol.ts)。
+
+`check_artifact_view({draft,viewId?})` 严格检查作品和固定树索引所列包。单次检查最多 128 个投影。成功时返回 `tree,structure,packages,matches,preview`。每项 `matches` 给出投影序号、格式、锚点、候选 `ids`、自动选择 `selected` 和可选的 `requested,issue`。指定检查对象不覆盖自动选择。没有投影时返回 `next`。结构有效不代表投影适配，也不代表预览运行成功。
