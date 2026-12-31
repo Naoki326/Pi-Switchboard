@@ -39,6 +39,17 @@ test('同版导图和摘要定位不抢正文，跨版保留两窗与列表来�
     const open = () => page.locator('.art-site').getByText('打开阅览器').click()
     await page.goto(app.url + '/#desk/1/report')
     await open()
+    if (width === 1440) {
+      await button('验证结果')
+      await button('思维导图')
+      const map = page.getByRole('dialog', { name: '成果思维导图' })
+      await map.getByRole('region', { name: '节点说明' }).getByText('验证结果', { exact: true }).first().waitFor()
+      await map.getByLabel('关闭思维导图').click()
+      await button('摘要')
+      await button('核对资料')
+      assert.equal(await reader.getByRole('button', { name: '摘要', exact: true }).getAttribute('aria-pressed'), 'true')
+      await button('正文')
+    }
     await button('副窗')
     await side.getByRole('region', { name: '成果思维导图' }).waitFor()
     await side.getByText('摘要', { exact: true }).click()
