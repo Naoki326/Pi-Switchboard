@@ -1312,14 +1312,18 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     transferId: handover ? (next.transferId ? handover.id : null) : next.transferId,
     consultants: handover ? [] : next.consultants.filter((a: Agent) => teams.active(a.id)) })
   if (beforeOpen) job.relocateFrom = intent.relocateFrom
-  job.work.selected = intent.selected
-  job.work.requestEntry = intent.requestEntry
-  job.work.priorRequest = handover ? '' : intent.priorRequest
-  if (intent.selected && !job.work.delivery) {
-    const selected = db.prepare('SELECT executor,output FROM runs WHERE id=? AND taskId=?').get(intent.selected, taskId)!
-    job.work.delivery = workflowAgent ? '上一位成员的交付：' + selected.output : `上次交付（${selected.executor}）：${selected.output}`
+  // A successor gets the selected delivery and full shared board from schedule(), not
+  // the old private request or its marker suppressing an answer already sent to that session.
+  if (!handover) {
+    job.work.selected = intent.selected
+    job.work.requestEntry = intent.requestEntry
+    job.work.priorRequest = intent.priorRequest
+    if (intent.selected && !job.work.delivery) {
+      const selected = db.prepare('SELECT executor,output FROM runs WHERE id=? AND taskId=?').get(intent.selected, taskId)!
+      job.work.delivery = workflowAgent ? '上一位成员的交付：' + selected.output : `上次交付（${selected.executor}）：${selected.output}`
+    }
+    job.prompt = intent.prompt
   }
-  if (!handover) job.prompt = intent.prompt
   if (origin.promptDeliveryState === 'received') {
     job.work.priorRequest += job.prompt
     if (!handover && origin.output) job.work.priorRequest += `\n阶段输出（不是交付）：${origin.output}`

@@ -1,5 +1,5 @@
 import type { RunSummary, Task } from '../src/model.ts'
-import { attempt, questionFor, statuses, taskLink } from './work.ts'
+import { attempt, questionFor, statuses, taskLink, transferFor } from './work.ts'
 import { FeedbackContinuation, FeedbackHistory } from './FeedbackContinuation.tsx'
 import './feedback.css'
 
@@ -29,11 +29,12 @@ export function Feedback({ task, source, read, close }: {
     <h3>意见跟进</h3>
     {Array.from(Map.groupBy(attempts, r => r.feedback!.id).values(), runs => {
       const [run] = runs
-      const { response, owner, checked } = run.feedback!
+      const { response, owner, ownerChangeId, checked } = run.feedback!
+      const transferred = !response && run.cycle === task.cycle && ownerChangeId !== (transferFor(task)?.id ?? null)
       const { status, block, next } = progress(task, run)
       const label = `${response ? '打开回应交付' : '查看处理记录'} · ${attempt(task, run.id)}`
       return <article key={run.id}>
-        <div><strong>{status}</strong> · 负责人{owner} · 执行者{run.executor}</div>
+        <div><strong>{status}</strong> · 负责人{transferred ? task.owner : owner} · {transferred && `当时负责人${owner} · `}执行者{run.executor}</div>
         <p>{run.question}</p>
         {response && <div>{response.kind === 'unchanged' ? '维持原状报告 · 未改代码' : response.kind === 'revision' ? '修改成果' : '修订报告'}
           <p>核查依据：{response.evidence}</p>

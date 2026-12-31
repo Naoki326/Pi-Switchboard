@@ -116,6 +116,25 @@ for (const change of [false, true]) test(`按答复接续同一意见，不重�
   assert.equal((await task()).board.filter(e => e.kind === 'note').length, 1)
 })
 
+test('按答复处理到一半转交：接手人获得已记录的答复，不能丢在前任的接续请求里', async t => {
+  let fail = false
+  const { app, submit, task, member, transfer } = await setup(t, async () => {
+    if (fail) throw Error('处理答复时中断')
+  })
+  const { id } = await submit('核查条件再修订')
+  await waitRun(app, id, r => r.status === 'succeeded')
+  const question = (await task()).board.find(e => e.kind === 'question')!
+  fail = true
+  const attempt = await app.request(`/board/${question.id}/answer`, { text: '只看已付款', resume: true })
+  await waitRun(app, attempt.id, r => r.status === 'failed')
+  fail = false
+  const ownerChangeId = await transfer(member.id)
+  const next = await app.request(`/runs/${attempt.id}/retry`, { requestId: 'current', ownerChangeId })
+  const done = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.match(calls(app.dir).at(-1)!.input, /只看已付款/)
+  assert.equal(done.feedback?.id, id)
+})
+
 test('中断重启后先查回执；接手人复核实际阶段快照再交回，不重复写入、不转发私聊', async t => {
   const { app, submit, source, member } = await setup(t, async () => {}, true)
   const { dir } = app
