@@ -60,7 +60,7 @@ function Summary({ artifact, text, run, compact, go, files }: {
   if (artifact.kind === 'markdown') {
     if (artifact.short) return <div className="report"><Formatted text={text} runId={live ? undefined : run.id} files={files}/></div>
     if (artifact.excerpts.length) return <div className="art-excerpts report">
-      {artifact.excerpts.map((item, i, all) => <button key={item.line} disabled={live}
+      {artifact.excerpts.map((item, i, all) => <button key={item.line} disabled={live} data-context-line={item.line}
         aria-label={item.cells ? `${item.label} · ${item.text} · 原文 L${item.line}` : undefined}
         className={all[i - 1]?.label === item.label ? 'art-follow' : undefined} onClick={e => go(item.line, e.currentTarget)}>
         <span>{item.label}</span><Passage item={item} previous={all[i - 1]} compact={compact}/>
@@ -81,10 +81,12 @@ function changeTitle(run: RunSummary) {
   return run.access === 'inspect' ? '送审版本' : '代码变更'
 }
 
-function Records({ run, data, compact, onStart }: Source & { compact: boolean; onStart?: () => void }) {
+function Records({ run, data, compact, delivery, onStart }: Source & { compact: boolean; delivery?: boolean; onStart?: () => void }) {
   const live = run.status === 'running'
   return <>
-    {data.changes && <div data-target="changes"><CodeChanges runId={run.id} changes={data.changes} compact={compact} title={changeTitle(run)} onStart={onStart}/></div>}
+    {data.changes && <div data-target="changes" data-context-section={delivery ? 'code' : undefined} data-context-label={delivery ? '代码变更' : undefined}>
+      <CodeChanges runId={run.id} changes={data.changes} compact={compact} title={changeTitle(run)} onStart={onStart}/>
+    </div>}
     <div data-target="evidence">
       {!live && run.access === 'develop' && !data.events.some(e => e.tool === 'bash') && <p className="art-note">本次没有命令记录。</p>}
       {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
@@ -115,7 +117,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, re
     : run.feedback?.response?.kind === 'report' ? '修订报告'
     : run.assignment ? '调查回报' : run.parentRunId ? '复核意见'
     : run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
-  return <section className="delivery art-site">
+  return <section className="delivery art-site" data-context-section={task ? 'delivery' : undefined} data-context-label={task ? '交付正文' : undefined}>
     <div className="art-entry" data-review={!!reviewActions}>
       <h3>{artifact.kind === 'team' ? `团队分工 · ${artifact.proposal.members.length} 人` : title}</h3>
       {!live && <div className="line">
@@ -136,7 +138,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, re
       <Download text={text} name={run.id + '.txt'}>下载原文</Download>
     </div>}
     {task && <Feedback task={task} source={run} onReview={onReview}/>}
-    <Records run={run} data={data} compact onStart={onStart}/>
+    <Records run={run} data={data} compact delivery={!!task} onStart={onStart}/>
     {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} onInquiry={onInquiry} close={() => { setStart(undefined); onRead?.(false) }}/>}
   </section>
 }

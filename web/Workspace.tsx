@@ -10,11 +10,12 @@ type WorkspaceProps = ComponentProps<typeof Board> & {
   narrow: boolean
   scoped: boolean
   onNavigate: () => void
+  returnToChat?: () => void
   back: string
   next?: { task: Task; phase: string }
 }
 
-export function Workspace({ narrow, scoped, back, next, onNavigate, ...board }: WorkspaceProps) {
+export function Workspace({ narrow, scoped, back, next, onNavigate, returnToChat, ...board }: WorkspaceProps) {
   const { desk, task, openChat } = board
   const [folded, fold] = useState(false)
   const [mode, select] = useState<'focus' | 'compare'>('focus')
@@ -51,8 +52,8 @@ export function Workspace({ narrow, scoped, back, next, onNavigate, ...board }: 
         {narrow ? <button className="quiet" aria-label="工作队列" aria-haspopup="dialog" onClick={() => browse(true)}>
           <ListTree />队列
         </button> : folded && <button className="quiet" onClick={() => fold(false)}><PanelLeftOpen />展开队列</button>}
-        <a href={back}><ArrowLeft />{backLabel}</a>
-        {parent ? <a className="end back-parent" href={taskLink(parent)}>
+        {(!narrow || !returnToChat) && <a href={back}><ArrowLeft />{backLabel}</a>}
+        {returnToChat ? <button className="quiet chat-return" onClick={returnToChat}><ArrowLeft />回到原话题</button> : parent ? <a className="end back-parent" href={taskLink(parent)}>
           父任务 #{parent.id}<span> · {parent.goal}</span>
         </a> : next && <a className="end next-task" href={taskLink(next.task)} aria-label={'下一件 · ' + next.phase}>
           下一件<span> · {next.phase}</span><span className="cut">{next.task.goal}</span><ArrowRight />

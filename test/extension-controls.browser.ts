@@ -63,7 +63,8 @@ test('手机私聊直接切换插件选项和执行快捷操作，不投递草�
   await compact(panel, true).waitFor()
   assert.deepEqual(requests(), [{ compact: true, recorded: [true] }])
   await panel.getByRole('button', { name: '另起话题' }).click()
-  await panel.getByText('独立对话 · 新话题', { exact: true }).waitFor()
+  await page.waitForURL('**/#mail/new/' + agentId)
+  assert.equal(await draft.inputValue(), '')
   await compact(panel, false).waitFor()
 
   await page.goto(`${app.url}/#desk/${task.id}`)
