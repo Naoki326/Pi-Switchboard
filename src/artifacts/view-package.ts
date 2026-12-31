@@ -10,8 +10,10 @@ export type View = Pin & {
 export const packageLimit = 512 * 1024
 export const moduleDigest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
+export class ViewPackageError extends Error {}
+
 function check(condition: unknown, field: string): asserts condition {
-  if (!condition) throw Error(`视图包 ${field} 无效`)
+  if (!condition) throw new ViewPackageError(`视图包 ${field} 无效`)
 }
 function json(bytes: Buffer) {
   check(bytes.length <= packageLimit && isUtf8(bytes), 'UTF-8 / 512 KiB')
@@ -78,14 +80,51 @@ export async function validateViewPackage(pin: Pin, manifest: Buffer, module: Bu
   return view
 }
 
+type Projection = NonNullable<ArtifactDraft['projections']>[number]
+
+function viewMismatch(view: View, { schema, schemaVersion }: Projection) {
+  if (view.apiMajor !== 1) return '请适配 apiMajor 1'
+  if (view.requiredFeatures.length) return '宿主不支持 requiredFeatures，请提供不依赖这些能力的实现'
+  if (!view.accepts.some(a => a.schema === schema && a.min <= schemaVersion && schemaVersion <= a.max))
+    return '请核对 accepts 的 schema 和 min/max，验证样本后再扩展范围'
+}
+
 export function matchViews<T extends View>(views: T[], projections: ArtifactDraft['projections'] = []) {
-  const matches = projections.map(({ schema, schemaVersion, preferredView }, projection) => {
-    const ids = views.filter(v => v.apiMajor === 1 && !v.requiredFeatures.length && v.accepts.some(a =>
-      a.schema === schema && a.min <= schemaVersion && schemaVersion <= a.max))
+  const matches = projections.map((item, projection) => {
+    const { preferredView } = item
+    const ids = views.filter(v => !viewMismatch(v, item))
     const defaults = ids.filter(v => v.default)
     const selected = ids.find(v => v.id === preferredView) ?? (defaults.length === 1 ? defaults[0] : ids.length === 1 ? ids[0] : undefined)
     return { projection, ids: ids.map(v => v.id), selected: selected?.id ?? null }
   })
   const allowed = new Set(matches.flatMap(m => m.ids))
   return { views: views.filter(v => allowed.has(v.id)), matches }
+}
+
+function projectionIssue(draft: ArtifactDraft, { dataRef: ref }: Projection) {
+  if ('assetId' in ref) {
+    const asset = draft.assets.find(a => a.id === ref.assetId)!
+    if (asset.byteLength > 2 * 1024 * 1024 || !(asset.mediaType === 'application/json' || asset.mediaType.startsWith('text/')))
+      return 'dataRef 请引用不超过 2 MiB 的文本或 JSON 资源'
+  } else {
+    const section = draft.sections.find(s => s.id === ref.sectionId)!
+    const block = section.blocks.find(b => b.id === ref.blockId)!
+    if (!('text' in block)) return 'dataRef 请引用文本块，引用附件用 assetId'
+  }
+}
+
+export function viewReport(views: View[], draft: ArtifactDraft, viewId?: string) {
+  const projections = draft.projections ?? []
+  if (projections.length > 128) throw Error('请将检查样本拆至每次最多 128 个投影')
+  const { matches } = matchViews(views, projections)
+  return matches.map(match => {
+    const item = projections[match.projection]
+    const requested = viewId ?? item.preferredView
+    const view = views.find(v => v.id === requested)
+    let issue = projectionIssue(draft, item)
+    if (!issue && requested) issue = view ? viewMismatch(view, item) : '固定树索引没有该视图，请检查 id 或补齐包和索引'
+    if (!issue && !match.ids.length) issue = '无兼容包，请核对 apiMajor、requiredFeatures 和 accepts'
+    if (!issue && !match.selected) issue = '匹配不唯一，请指定 preferredView'
+    return { ...match, requested, schema: item.schema, schemaVersion: item.schemaVersion, anchors: item.anchors, issue }
+  })
 }

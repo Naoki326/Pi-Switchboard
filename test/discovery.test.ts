@@ -180,6 +180,7 @@ test('本地目录扩展按入口检查工具重名，加载报错指出插件�
   let view = await request(path)
   for (const [code, reason] of [
     [tool('write'), /local-tools.*write.*重名/],
+    [tool('check_artifact_view'), /local-tools.*check_artifact_view.*重名/],
     [tool('prepare_artifact'), /local-tools.*prepare_artifact.*重名/],
     [tool('artifact_help'), /local-tools.*artifact_help.*重名/],
     [tool('hello'), /local-tools.*hello.*重名/],
