@@ -1,7 +1,8 @@
 import type { RunSummary, Task } from '../src/model.ts'
 import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
-import { deliveries, phases, progressOf, questionFor } from '../src/progress.ts'
+import { deliveries, questionFor } from '../src/delivery-facts.ts'
+import { phases, progressOf } from '../src/progress.ts'
 export { awaitingTeam, deliveries, phases, questionFor }
 export { activeRuns, reopened, transferFor, mayResume, waiting } from '../src/progress.ts'
 

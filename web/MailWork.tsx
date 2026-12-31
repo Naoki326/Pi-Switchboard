@@ -4,10 +4,12 @@ import type { Mail } from '../src/mail.ts'
 import type { Desk, RunSummary, Task } from '../src/model.ts'
 import type { Scope, WorkCommand } from '../src/mail-control.ts'
 import { releaseLabels, workActions, type Receipt, type WorkAction } from '../src/mail-work.ts'
+import { runningServiceFor } from '../src/delivery-facts.ts'
+import { DeliveryFacts } from './DeliveryFacts.tsx'
 import { useReport } from './history.tsx'
 import { Report } from './Artifact.tsx'
 import { api, Assignment, initialAssignment, Modal } from './forms.tsx'
-import { activeRuns, advanceFrom, attempt, deliveries, mayResume, runLabel, summarize, taskLink, transferFor, waiting } from './work.ts'
+import { activeRuns, advanceFrom, attempt, deliveries, mayResume, reopened, runLabel, summarize, taskLink, transferFor, waiting } from './work.ts'
 
 const ongoing = (task: Task) => [...activeRuns(task), ...task.reviews.filter(r => r.status === 'running')]
 function decisionTargets(task: Task) {
@@ -61,7 +63,9 @@ export function MailWork({ task, mail, desk, sync, active, focus, onInquiry }: {
   const path = `/mail/${mail.id}/work/${task.id}`
   const action = suggestion(mail, task)
   const phase = summarize(task)
-  const latest = task.runs.flatMap(r => r.release ? [r.release] : []).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+  const latest = task.runs.flatMap(r => r.release ? [{ ...r.release, runId: r.id }] : [])
+    .sort((a,b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+  const live = runningServiceFor(task)
   const project = desk.projects.find(p => p.id === task.projectId)?.name ?? '独立工作'
   const owner = task.ownerAgentId && desk.agents.find(a => a.id === task.ownerAgentId)
   const candidate = mail.work?.candidates && !receipt
@@ -74,10 +78,15 @@ export function MailWork({ task, mail, desk, sync, active, focus, onInquiry }: {
     <a className="mail-work" href={taskLink(task)}>
       <strong>工作 #{task.id} · {task.goal} <ArrowUpRight /></strong>
       <small>{project} · 负责人：{task.owner}{task.archivedAt && ' · 已归档'}</small>
+      <small>当前：{phase.phase}{reopened(task) && ' · 新周期尚未执行'}</small>
       <small>下一步：{phase.description}</small>
-      <small>当前：{phase.phase} · {latest ? releaseLabels[latest.status] + ' ' + latest.revision.slice(0, 8) : '没有上线记录'}</small>
+      <small>{latest ? `发布记录：${attempt(task, latest.runId)}成果 · ${latest.rollbackId && latest.status === 'succeeded'
+        ? '已回退服务' : releaseLabels[latest.status]}` : '本工作没有上线记录'}</small>
+      {live ? <small>当前运行：{live.version.slice(0, 12)} · 工作 #{live.taskId} 切换</small>
+        : latest && <small>版本关系待核实</small>}
     </a>
     {!candidate && <>
+      <DeliveryFacts task={task} desk={desk} />
       {receipt && <strong role="status"><CheckCircle2 size={16}/> {receipt.message}</strong>}
       {receipt?.runs?.map(id => {
         const run = [...task.runs, ...task.reviews].find(r => r.id === id)

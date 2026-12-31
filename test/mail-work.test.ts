@@ -96,7 +96,7 @@ test('私聊核对原始交办：工单范围不替换工作，工具只读所�
 
 test('工作摘要区分交付与发布，后续失败不抹掉上次成功，私有错误不对外发送', t => {
   const db = new DatabaseSync(':memory:')
-  const summary = () => workFact(db, 7, { goal: '工作标题', owner: '负责人甲' })
+  const summary = () => workFact(db, 7, { goal: '工作标题', owner: '负责人甲' }, { latestDeliveryRunId: 'r2' })
   t.after(() => db.close())
   db.exec(`CREATE TABLE tasks(id,goal,projectId,acceptedAt,archivedAt,cycle,canceledAt); INSERT INTO tasks VALUES(7,'工作标题',1,'now',null,0,null);
     CREATE TABLE projects(id,name); INSERT INTO projects VALUES(1,'项目名');
@@ -107,12 +107,12 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
     INSERT INTO runs VALUES('r1',7,'succeeded','12345678',1,null,null,0),('r2',7,'succeeded','abcdef01',2,null,null,0);
     ALTER TABLE runs ADD COLUMN deliveryCommit TEXT;
     UPDATE runs SET deliveryCommit='de12345678' WHERE id='r2';
-    CREATE TABLE releases(runId,revision,status,message,git); INSERT INTO releases VALUES('r1','12345678','succeeded','私有信息','{"commit":"aa12345678","pushed":true}');`)
+    CREATE TABLE releases(runId,revision,status,message,git,rollbackId); INSERT INTO releases VALUES('r1','12345678','succeeded','私有信息','{"commit":"aa12345678","pushed":true}',null);`)
   assert.match(summary(), /已验收[\s\S]*abcdef01[\s\S]*12345678 已上线[\s\S]*最新交付还没有成功上线记录/)
   assert.match(summary(), /私有交付提交：de12345678[\s\S]*正式集成 aa12345678 · 已推送/)
-  db.exec("INSERT INTO releases VALUES('r2','abcdef01','conflict','私有信息',null)")
+  db.exec("INSERT INTO releases VALUES('r2','abcdef01','conflict','私有信息',null,null)")
   assert.match(summary(), /合并冲突，未上线[\s\S]*上次成功上线：12345678/)
-  db.exec("INSERT INTO releases VALUES('r2','abcdef01','succeeded','私有信息',null)")
+  db.exec("INSERT INTO releases VALUES('r2','abcdef01','succeeded','私有信息',null,null)")
   assert.match(summary(), /abcdef01 已上线/)
   assert.doesNotMatch(summary(), /合并冲突|私有信息/)
   db.exec(`UPDATE tasks SET acceptedAt=NULL,cycle=1; UPDATE runs SET status='failed' WHERE id='r2'`)
