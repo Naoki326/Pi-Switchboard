@@ -126,8 +126,7 @@ export async function readingMap(reading: Reading): Promise<Topic> {
     }
   }
   const root: Topic = { name: reading.title, children: [] }
-  const json = legacy && entries.length > 1 && entries.at(-1)?.title === '原件' && entries.at(-1)?.line === 1
-  for (const entry of json ? entries.slice(0, -1) : entries) {
+  for (const entry of entries) {
     const node = nodes.get(entry.id)!
     const parent = entry.parentId ? nodes.get(entry.parentId) : root
     if (parent) parent.children.push(node)
@@ -135,7 +134,7 @@ export async function readingMap(reading: Reading): Promise<Topic> {
     const part = await reading.readSection(entry.id).catch(() => undefined)
     if (!part) { node.note = '区块读取失败，请在正文重试。'; continue }
     for (const block of part.blocks) {
-      if (json && 'text' in block) node.value = block.text
+      if (reading.fields && 'text' in block) node.value = block.text
       else material(node, entry.id, block, legacy)
     }
   }

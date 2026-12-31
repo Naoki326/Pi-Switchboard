@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ArtifactDraft, Asset, Section } from '../../src/artifacts/contract.ts'
 import { legacyArtifact } from '../../src/artifacts/legacy.ts'
+import { embeddedMap, type Topic } from '../mindmap.ts'
 
 type Entry = Omit<Section, 'blocks' | 'order'> & { line?: number; path?: string }
 type Hints = Pick<ArtifactDraft, 'map' | 'summary' | 'projections' | 'basis'>
@@ -10,6 +11,8 @@ type IndexPage = {
 }
 export type Reading = {
   runId: string; title: string; kind: 'snapshot' | 'legacy'; sections: Entry[]; assets: Asset[]
+  fields?: boolean
+  standaloneMap?: () => Topic | undefined
   readSection: (id: string) => Promise<Section>
   readHints: () => Promise<Hints>
   assetUrl: (id: string) => string
@@ -71,9 +74,18 @@ function legacy(runId: string, taskId: number, text: string, delivery: boolean):
   const sections = original ? draft.sections.slice(0, -1) : draft.sections
   const blocks = new Map(sections.map(section => [section.id, section]))
   const paths = new Map<string, string>()
+  const [first] = sections
+  let tree: Topic | undefined
   return {
     runId, kind: 'legacy', title: draft.title, assets: [], assetUrl: () => '',
     exportUrl: delivery ? `./api/runs/${encodeURIComponent(runId)}/artifact/export?taskId=${taskId}` : '',
+    fields: original,
+    standaloneMap: sections.length === 1 && first.blocks[0].kind === 'diagram' ? () => {
+      if (tree) return tree
+      const topic = embeddedMap(text, first.title)
+      if (topic) tree = { ...topic, target: { sectionId: first.id, blockId: first.blocks[0].id } }
+      return tree
+    } : undefined,
     sections: sections.map(({ id, title, parentId }) => {
       const path = parentId && original ? paths.get(parentId) : undefined
       if (original) paths.set(id, path ? `${path} / ${title}` : title)

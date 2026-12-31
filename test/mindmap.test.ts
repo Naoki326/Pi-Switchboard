@@ -31,7 +31,8 @@ test('无 DOM 的列表、表格、无标题短文和 JSON 保留版内目标', 
   assert.deepEqual(row.target?.range, { kind: 'text', startLine: 5, endLine: 5 })
   assert.equal((await readingMap(sample('短文'))).children[0].name, '短文')
   const json = sample('{"外层":{"内层":42}}')
-  json.sections.at(-1)!.line = 1
+  json.sections = json.sections.slice(0, -1)
+  json.fields = true
   assert.equal(branchAt(branches(await readingMap(json)).all, { sectionId: json.sections[2].id })!.topic.value, '42')
 })
 
