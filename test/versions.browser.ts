@@ -48,7 +48,7 @@ for (const width of [1280, 390, 320]) {
     const back = page.getByRole('link', { name: '查看原版' })
     await back.waitFor()
     assert.equal(await back.getAttribute('href'), `#desk/${taskId}/${selected.runId}`)
-    assert.match(await page.locator('.sb-origin').innerText(), /第 2 次执行的交付/)
+    assert.match(await page.locator('.sb-origin').filter({ has: back }).innerText(), /第 2 次执行的交付/)
     await capture('created')
     await back.click()
     await start.waitFor()
