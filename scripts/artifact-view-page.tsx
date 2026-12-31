@@ -17,17 +17,26 @@ async function start() {
     viewsUrl: id => `/views/${id}?run=preview`, assetUrl: id => `/assets/${encodeURIComponent(id)}`,
     readHints: async () => draft, readSection: async id => draft.sections.find(s => s.id === id)!,
   }
-  // ProjectView notifies once for mount, then for the first ResizeObserver update.
   let replies = 0
   function ready() {
     if (++replies !== 2) return
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const surface = pane.querySelector('.view-surface')
-      if (surface?.querySelector('.vs-media')) return fail('resource')
-      if (!surface?.getBoundingClientRect().height || !surface.textContent?.trim()) return fail('tree')
+    requestAnimationFrame(() => requestAnimationFrame(inspect))
+  }
+  function inspect() {
+    const surface = pane.querySelector('.view-surface')
+    if (!surface?.getBoundingClientRect().height) return fail('tree')
+    if (surface.querySelector('.vs-media [role="status"]')) return fail('resource')
+    const visible = [...surface.querySelectorAll('.vs-media')].filter(el => {
+      const rect = el.getBoundingClientRect()
+      return rect.bottom > 0 && rect.top < innerHeight
+    })
+    if (!visible.length && !surface.textContent?.trim()) return fail('tree')
+    const images = visible.flatMap(el => [...el.querySelectorAll('img')])
+    if (images.length < visible.length) return requestAnimationFrame(inspect)
+    Promise.all(images.map(image => image.decode())).then(() => {
       if (document.documentElement.scrollWidth > innerWidth) return fail('overflow')
-      pane.dataset.ready = 'true'
-    }))
+      pane.dataset.ready = String(images.length)
+    }, () => fail('resource'))
   }
   root.render(<ProjectView reading={reading} choice={choice} ready={ready} fail={fail} select={() => fail('selection')} />)
 }
