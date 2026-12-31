@@ -149,19 +149,7 @@ async function exercise(page: Page, url: string) {
   await page.locator('article').evaluate((el, text) => { el.textContent = text }, shots[1])
   await page.waitForFunction(() => !document.querySelector('iframe'))
   await closeBusy(page)
-  const normalExit = []
-  for (let i = 0; i < 20; i++) {
-    const closed = page.waitForEvent('worker').then(w => w.waitForEvent('close')).then(() => performance.now())
-    assert.deepEqual(await start(page, fixture), { tree: shots[0] })
-    const at = performance.now()
-    await page.evaluate(() => window.view.dispose())
-    normalExit.push(await closed - at)
-    assert.ok(normalExit[i] <= 250)
-    await page.waitForFunction(() => !document.querySelector('iframe'))
-    assert.equal(page.workers().length, 0)
-    assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [0, 0])
-  }
-  log({ normalExit })
+  await page.locator('input').fill('host')
   const worker = page.waitForEvent('worker')
   const busy = start(page, 'export function mount(){while(true){}} export function update(){} export function dispose(){}')
   const busyWorker = await worker
@@ -172,8 +160,7 @@ async function exercise(page: Page, url: string) {
     const frameCleanup = Date.now() - timeoutAt
     return { reason, frameCleanup, cleanup: await stopped - timeoutAt }
   })
-  await page.locator('input').fill('host')
-  await page.waitForFunction(() => window.mountAt > 0)
+  await page.waitForFunction(() => window.mountAt > 0, undefined, { polling: 2 })
   const input = []
   const presses = []
   for (let i = 0; i < 100; i++) {
@@ -192,6 +179,7 @@ async function exercise(page: Page, url: string) {
   log({ cleanup, frameCleanup, input, during, mountMs: failedAt - mountAt, workers: page.workers().length, frames: page.frames().length })
   assert.ok(during > 0)
   assert.ok(input.slice(0, during).sort((a, b) => a - b)[Math.ceil(during * .95) - 1] <= 150)
+  assert.ok(frameCleanup <= 250)
   assert.ok(failedAt - mountAt + cleanup <= 250)
   assert.equal(await previous.evaluate(list => list.length), 1)
   assert.equal(await page.locator('article').textContent(), shots[1])
@@ -201,6 +189,122 @@ async function exercise(page: Page, url: string) {
   assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [0, 0])
   assert.ok(input.sort((a, b) => a - b)[94] <= 150)
   return cleanup
+}
+
+async function auditExit(page: Page, url: string) {
+  const session = await page.context().newCDPSession(page)
+  await session.send('Performance.enable')
+  async function resources() {
+    await page.evaluate(() => { if (!document.querySelector('iframe')) Reflect.deleteProperty(window, 'view') })
+    await session.send('HeapProfiler.collectGarbage')
+    const objectGroup = 'audit'
+    const { result } = await session.send('Runtime.evaluate', { expression: 'MessagePort.prototype', objectGroup })
+    const { objects } = await session.send('Runtime.queryObjects', { prototypeObjectId: result.objectId!, objectGroup })
+    const count = await session.send('Runtime.callFunctionOn', { objectId: objects.objectId!, functionDeclaration: 'function(){return this.length}' })
+    await session.send('Runtime.releaseObjectGroup', { objectGroup })
+    const { metrics } = await session.send('Performance.getMetrics')
+    return { ports: count.result.value, listeners: metrics.find(m => m.name === 'JSEventListeners')!.value }
+  }
+  const framePorts: number[] = []
+  const urls = new Set<string>()
+  let created = 0
+  page.on('console', message => {
+    const [key, value] = message.text().split(' ')
+    if (key === 'frame-ports') framePorts.push(Number(value))
+    if (key === 'create-object-url') { created++; urls.add(value) }
+    if (key === 'revoke-object-url') assert.ok(urls.delete(value))
+  })
+  await page.addInitScript(() => {
+    if (self === top) return
+    const ports = new Set<MessagePort>()
+    window.addEventListener('load', () => window.addEventListener('message', () => {
+      window.addEventListener('pagehide', () => console.debug('frame-ports', ports.size))
+    }, { once: true }))
+    window.addEventListener('message', event => ports.add(event.ports[0]), { once: true })
+    window.MessageChannel = class extends MessageChannel {
+      constructor() { super(); ports.add(this.port1); ports.add(this.port2) }
+    }
+    const { close } = MessagePort.prototype
+    MessagePort.prototype.close = function () { close.call(this); ports.delete(this) }
+    const { postMessage } = Worker.prototype
+    Worker.prototype.postMessage = function (data, transfer: Transferable[] | StructuredSerializeOptions = []) {
+      Reflect.apply(postMessage, this, [data, transfer])
+      for (const item of Array.isArray(transfer) ? transfer : transfer.transfer ?? []) {
+        if (item instanceof MessagePort) ports.delete(item)
+      }
+    }
+  })
+  await page.goto(url)
+  await page.waitForFunction(() => !!document.body)
+  const before = await resources()
+  assert.equal(before.ports, 0)
+  async function released() {
+    await page.waitForFunction(() => !document.querySelector('iframe'))
+    assert.equal(page.workers().length, 0)
+    assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [0, 0])
+    assert.equal(urls.size, 0)
+    assert.equal(framePorts.length, created)
+    assert.equal(framePorts.at(-1), 0, 'unclosed runner ports at pagehide')
+  }
+  const normalExit = []
+  for (let i = 0; i < 20; i++) {
+    const closed = page.waitForEvent('worker').then(w => w.waitForEvent('close')).then(() => performance.now())
+    assert.deepEqual(await start(page, fixture), { tree: shots[0] })
+    assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [2, 1])
+    if (!i) {
+      const active = await resources()
+      log({ active })
+      assert.ok(active.listeners > before.listeners && active.ports > 0)
+    }
+    const at = performance.now()
+    await page.evaluate(() => window.view.dispose())
+    normalExit.push(await closed - at)
+    assert.ok(normalExit[i] >= 0 && normalExit[i] <= 250)
+    await released()
+  }
+  const after = await resources()
+  log({ normalExit, before, after, created, framePorts })
+  assert.equal(created, 20)
+  assert.deepEqual(after, before)
+
+  const download = page.waitForEvent('requestfailed', req => req.url() === url + '/view-worker.js')
+  await page.route('**/view-worker.js', () => {}, { times: 1 })
+  const started = Date.now()
+  assert.equal(await start(page, fixture), 'timeout')
+  assert.match((await download).failure()!.errorText, /ABORTED/)
+  await released()
+  assert.equal(created, 20)
+  assert.deepEqual(await page.evaluate(() => window.replies), ['timeout'])
+  log({ stage: 'download', elapsed: Date.now() - started })
+
+  for (const [stage, body, reason] of [
+    ['load', `self.onmessage = () => console.debug('load')`, 'timeout'],
+    ['mount', `self.onmessage = ({ports:[p]}) => { p.onmessage = e => console.debug(e.data.type); p.postMessage({type:'ready'}) }`, 'timeout'],
+    ['crash', 'throw Error()', 'compute'],
+  ]) {
+    await page.route('**/view-worker.js', route => route.fulfill({ contentType: 'text/javascript', body }), { times: 1 })
+    const closed = page.waitForEvent('worker').then(w => w.waitForEvent('close')).then(() => Date.now())
+    const received = stage === 'crash' ? undefined : page.waitForEvent('console', msg => msg.text() === stage)
+    const at = Date.now()
+    assert.equal(await start(page, fixture), reason)
+    await received
+    const { failedAt, mountAt } = await page.evaluate(() => ({ failedAt: window.failedAt, mountAt: window.mountAt }))
+    assert.equal(mountAt > 0, stage === 'mount')
+    const exit = await closed - failedAt
+    await released()
+    const cleanup = Date.now() - failedAt
+    log({ stage, reason, elapsed: failedAt - at, exit, cleanup })
+    assert.ok(exit <= 250 && cleanup <= 250)
+    assert.deepEqual(await page.evaluate(() => window.replies), [reason])
+  }
+  await page.addInitScript(() => {
+    if (self !== top) window.Worker = new Proxy(Worker, { construct() { throw Error('unavailable') } })
+  })
+  assert.equal(await start(page, fixture), 'unsupported')
+  await released()
+  const afterFailures = await resources()
+  log({ afterFailures, created, framePorts: framePorts.slice(20) })
+  assert.deepEqual(afterFailures, before)
 }
 
 async function measure(page: Page) {
@@ -287,8 +391,8 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
     page.on('pageerror', e => unexpected.push(e.name))
     let created = 0, revoked = 0
     page.on('console', message => {
-      if (message.text() === 'create-object-url') created++
-      if (message.text() === 'revoke-object-url') revoked++
+      if (message.text().startsWith('create-object-url ')) created++
+      if (message.text().startsWith('revoke-object-url ')) revoked++
     })
     let attempts = 0, blocked = 0
     page.on('request', req => {
@@ -301,8 +405,8 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
     await page.addInitScript(() => {
       if (self !== top) {
         const { createObjectURL, revokeObjectURL } = URL
-        URL.createObjectURL = blob => { console.debug('create-object-url'); return createObjectURL(blob) }
-        URL.revokeObjectURL = url => { revokeObjectURL(url); console.debug('revoke-object-url') }
+        URL.createObjectURL = blob => { const url = createObjectURL(blob); console.debug('create-object-url', url); return url }
+        URL.revokeObjectURL = url => { revokeObjectURL(url); console.debug('revoke-object-url', url) }
         return
       }
       window.tasks = []
@@ -329,7 +433,10 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
       }
       window.counts = () => [ports.size, [...ports].filter(p => p.onmessage || p.onmessageerror).length, messages]
     })
-    if (!perf) cleanup = await exercise(page, url)
+    if (!perf) {
+      cleanup = await exercise(page, url)
+      await auditExit(page, url)
+    }
     if (perf) {
       const session = await page.context().newCDPSession(page)
       for (let round = 0; round < 5; round++) for (const cold of [true, false]) {
