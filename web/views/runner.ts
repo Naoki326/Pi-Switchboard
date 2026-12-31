@@ -41,6 +41,9 @@ window.onmessage = event => {
       port1.postMessage(msg)
     }
     worker.postMessage(null, [port2])
-  } catch { fail('unsupported') }
+  } catch {
+    port2.close()
+    fail('unsupported')
+  }
 }
 </script>`
