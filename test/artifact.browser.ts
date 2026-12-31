@@ -1020,7 +1020,16 @@ test('已上线工作迁址：仅凭成功回执不能接续；发布备份证�
   const updated = await snapshotRevision(copy, id, id, selected.tree)
   assert.deepEqual(updated.files, ['extra.txt'])
   db.prepare('INSERT INTO revisions VALUES (?,?)').run(id, JSON.stringify(updated))
+  const { feedbackRecords } = await import('../src/feedback.ts')
+  const feedback = feedbackRecords(db)
+  db.exec('BEGIN IMMEDIATE')
+  const opinion = feedback.start(id, task)
+  assert.equal(opinion.originalTree, selected.tree)
+  assert.notEqual(updated.tree, opinion.originalTree)
+  opinion.changedTree = updated.tree
+  feedback.finish(id, opinion)
   db.prepare("UPDATE runs SET status='succeeded',error=NULL,revision=? WHERE id=?").run(updated.tree, id)
+  db.exec('COMMIT')
   renameSync(file, file + '.offline')
   const next = await request('/tasks/6/runs', { ...body, requestId: 'next', sourceRunId: id,
     review: { ...body.review, revision: updated.tree } })

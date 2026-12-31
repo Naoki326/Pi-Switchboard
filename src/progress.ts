@@ -1,7 +1,7 @@
 import type { RunSummary, Task } from './model.ts'
 import type { Dependency } from './dependencies.ts'
 import { awaitingTeam } from './task-state.ts'
-import { deliveries } from './delivery-facts.ts'
+import { deliveries, isStage } from './delivery-facts.ts'
 import { remainingItems } from './feedback-items.ts'
 
 export const activeRuns = (task: Task) =>
@@ -88,7 +88,8 @@ export function progressOf(task: Task) {
   if (last?.rejectedAt) return state('需跟进', '交付已退回，尚未安排补充')
   if (last && deliveries(task).includes(last)) {
     const remaining = remainingItems(last).length
-    return state('待复核', `${last.executor} 提交了第 ${task.runs.length} 次成果，待核对` + (remaining ? `，仍有 ${remaining} 项待补` : ''))
+    const detail = isStage(last) ? `阶段成果，${remaining ? `仍有 ${remaining} 项待补` : '仍有缺口'}` : '成果，待核对'
+    return state('待复核', `${last.executor} 提交了第 ${task.runs.length} 次${detail}`)
   }
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
   if (last && last.status !== 'succeeded') {

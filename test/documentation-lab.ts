@@ -21,6 +21,17 @@ export function documentationReply(brief: string, results: string[], invoke: (na
   }
   const path = '验收.md'
   if (!results.length) return invoke('read', { path })
+  if (brief.startsWith('工作目标：文档演练：同轮补齐')) {
+    const steps = [
+      ['write', { path, content: item.text }],
+      ['record_documentation', { ...decision, documents: [{ path, excerpt: item.text }],
+        pending: { gap: '词表待补', nextStep: '整理词条' } }],
+      ['write', { path: 'GLOSSARY.md', content: '交付：一次提交供核对的成果。' }],
+      ['record_documentation', { ...decision, documents: [{ path: 'GLOSSARY.md', excerpt: '交付：一次提交供核对的成果。' }] }],
+    ] as const
+    const step = steps[results.length - 1]
+    return step ? invoke(step[0], step[1]) : stop('交回规则和词表。')
+  }
   if (brief.startsWith('工作目标：文档演练：不可读')) {
     if (results.length === 1) return invoke('record_documentation', { ...decision,
       documents: ['docs/rules.md', 'GLOSSARY.md'].map(path => ({ path, excerpt: item.text })) })

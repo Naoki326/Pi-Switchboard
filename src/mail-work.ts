@@ -82,26 +82,20 @@ export const releaseLabels: Record<Release['status'], string> = {
 
 // A deliberately small, read-only projection. Never send cwd, report text,
 // board notes, file contents, internal errors or private messages to the model.
-export function workFact(db: DatabaseSync, id: number, { goal, owner, phase: currentPhase }: { goal: string; owner: string; phase?: string },
+export function workFact(db: DatabaseSync, id: number, { goal, owner, phase }: { goal: string; owner: string; phase: string },
   { latestDeliveryRunId, runningService }: { latestDeliveryRunId: string | null; runningService?: ServiceVersion }) {
-  const task = db.prepare(`SELECT p.name AS project,t.acceptedAt,t.canceledAt,t.archivedAt,t.cycle,
-    (SELECT status FROM runs WHERE taskId=t.id AND cycle=t.cycle AND parentRunId IS NULL ORDER BY rowid DESC LIMIT 1) AS latest,
-    EXISTS(SELECT 1 FROM runs WHERE taskId=t.id AND status='running') AS active,
-    EXISTS(SELECT 1 FROM pending_rounds WHERE taskId=t.id) AS pending,
-    EXISTS(SELECT 1 FROM pending_questions WHERE taskId=t.id) AS waiting
+  const task = db.prepare(`SELECT p.name AS project,t.archivedAt,t.cycle,
+    EXISTS(SELECT 1 FROM runs WHERE taskId=t.id AND cycle=t.cycle AND parentRunId IS NULL) AS started
     FROM tasks t LEFT JOIN projects p ON p.id=t.projectId WHERE t.id=?`).get(id)
   if (!task) return `工作台找不到工作 #${id}。`
-  const delivery = db.prepare('SELECT revision,rejectedAt,deliveryCommit FROM deliveries WHERE taskId=? AND id=?').get(id, latestDeliveryRunId)
+  const delivery = db.prepare('SELECT revision,deliveryCommit FROM deliveries WHERE taskId=? AND id=?').get(id, latestDeliveryRunId)
   const releases = `SELECT a.runId,a.revision,a.status,a.git,a.rollbackId FROM releases a JOIN runs r ON r.id=a.runId WHERE r.taskId=?`
   const last = db.prepare(releases + ' ORDER BY a.rowid DESC LIMIT 1').get(id)
   const success = db.prepare(releases + " AND a.status='succeeded' ORDER BY a.rowid DESC LIMIT 1").get(id)
   const version = (value: unknown) => String(value).slice(0, 12)
-  const phase = task.canceledAt ? '已取消' : task.acceptedAt ? '已验收' : task.waiting ? '待答复' : task.active || task.pending || (task.cycle && !task.latest) ? '进行中'
-    : task.latest === 'failed' ? '最近执行失败' : task.latest === 'stopped' ? '已停止' : task.latest === 'interrupted' ? '已中断'
-    : delivery?.rejectedAt ? '已退回' : delivery ? '已交付' : '暂无交付'
   const project = task.project && /[\\/]/.test(String(task.project)) ? '登记项目' : task.project
-  const lines = [`工作 #${id} · ${goal}`, `${project ?? '独立工作'} · 负责人：${owner} · ${currentPhase ?? phase}${task.archivedAt ? ' · 已归档' : ''}`]
-  if (task.cycle && !task.latest) lines.push('新周期尚未执行，历史验收不计入本周期。')
+  const lines = [`工作 #${id} · ${goal}`, `${project ?? '独立工作'} · 负责人：${owner} · ${phase}${task.archivedAt ? ' · 已归档' : ''}`]
+  if (task.cycle && !task.started) lines.push('新周期尚未执行，历史验收不计入本周期。')
   if (delivery?.revision) lines.push('最新交付版本：' + version(delivery.revision))
   if (delivery?.deliveryCommit) lines.push('私有交付提交：' + version(delivery.deliveryCommit))
   if (runningService) lines.push(`当前运行：工作 #${runningService.taskId} 切换的完整服务版本 ${version(runningService.version)}。`)

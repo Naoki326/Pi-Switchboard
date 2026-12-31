@@ -82,6 +82,20 @@ test('整体联调和临时副本都通过，但后续修订覆盖了已选子�
   await assert.rejects(readFile(join(root, file)), { code: 'ENOENT' })
 })
 
+test('同轮补齐待落实项，最终树核对同决定先后交回的两份文档，黑板保留阶段记录', async t => {
+  const { request, task, projectId, deliver } = await project(t)
+  const { id } = await request('/tasks', { projectId, goal: '文档演练：同轮补齐', criteria: '旧规则' })
+  await request(`/tasks/${id}/requirements`, { key: '1:1', decision: 0, text: rule })
+  const run = await deliver(id)
+  assert.ok((await task(id)).board.some(e => e.text.includes('词表待补')))
+  assert.equal(run.documentGaps, 0)
+  assert.match(run.output, /最终交付已核实/)
+  assert.doesNotMatch(run.output, /词表待补|阶段成果/)
+  assert.ok(run.output.includes(`修订 ${path}：${rule}`))
+  assert.match(run.output, /修订 GLOSSARY.md：交付：一次提交供核对的成果/)
+  assert.ok(run.output.includes(run.revision!))
+})
+
 test('不可读的项目规则即使夹有指定摘录也不能作为自动读取或交付证据；缺失文件另列缺口', async t => {
   const { request, projectId, deliver, root, dir, task } = await project(t)
   const file = 'docs/rules.md'

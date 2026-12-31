@@ -714,9 +714,13 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
       `#${id} 已交接给${transfer.name}`, after)
     const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
     for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id), after)
-    const earlier = db.prepare(`SELECT id FROM runs WHERE taskId=? AND status='running' AND parentRunId IS NULL
-      AND (transferId<>? OR (feedback IS NOT NULL AND ownerChangeId IS NOT ?))`)
-    for (const run of earlier.all(id, transfer.id, transfer.id)) after.push(() => active.get(String(run.id))?.abort())
+    // A separately assigned member keeps working. Only their old owner's check expires.
+    const earlier = db.prepare(`SELECT CASE WHEN transferId<>? OR agentId=json_extract(feedback,'$.ownerAgentId')
+        THEN id ELSE json_extract(feedback,'$.checkRunId') END AS stopId
+      FROM runs WHERE taskId=? AND status='running' AND parentRunId IS NULL AND ownerChangeId IS NOT ?`)
+    for (const run of earlier.all(transfer.id, id, transfer.id)) {
+      if (run.stopId) after.push(() => active.get(String(run.stopId))?.abort())
+    }
   }
   return team
 }
@@ -1315,7 +1319,10 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
   const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
   const changed = origin.ownerChangeId !== (change?.id ?? null)
   // A fresh assignment names this transfer, not just the member (including A → B → A).
-  const handover = changed && opinion && change?.agentId && change.id === ownerChangeId ? change : undefined
+  // A member outside the owner's collaboration scope can hand back a draft, not
+  // start the owner. Only an explicit continuation naming that owner can do so.
+  const needsOwner = opinion?.pending && !opinion.checkRunId && origin.agentId !== opinion.ownerAgentId
+  const handover = (changed || needsOwner) && opinion && change?.agentId && change.id === ownerChangeId ? change : undefined
   if (origin.cycle !== task.cycle || (changed && !handover) || origin.cwd !== task.path) {
     invalid('验收周期、责任或项目已变化，请重新安排', 409)
   }
@@ -1381,7 +1388,7 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
     invalid('请填写答复，并选择是否继续')
   }
   const answer = text.trim()
-  const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, b.requirementChoices, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
+  const entry = db.prepare(`SELECT b.id, b.taskId, b.text, b.answer, b.requirementChoices, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
     b.runId, r.intent, r.cycle, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN tasks t ON t.id=b.taskId JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.environmentResolvedAt IS NULL AND b.id=?`).get(id)
@@ -1391,7 +1398,7 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
   if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
   if (resume && entry.cycle !== openTask(Number(entry.taskId)).cycle) invalid('历史问题不能再次启动，请安排本轮执行')
   if (!entry.answer) {
-    const choice = entry.requirementChoices && selectedRequirement(JSON.parse(String(entry.requirementChoices)), answer)
+    const choice = entry.requirementChoices && selectedRequirement(JSON.parse(String(entry.requirementChoices)), answer, String(entry.text))
     const decision = choice ? needs.change(Number(entry.taskId), choice, id).decision : null
     db.prepare('UPDATE board SET answer=?, answeredAt=?, requirementDecision=? WHERE id=?')
       .run(answer, new Date().toISOString(), decision, entry.id)

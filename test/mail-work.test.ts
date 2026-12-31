@@ -96,13 +96,12 @@ test('私聊核对原始交办：工单范围不替换工作，工具只读所�
 
 test('工作摘要区分交付与发布，后续失败不抹掉上次成功，私有错误不对外发送', t => {
   const db = new DatabaseSync(':memory:')
-  const summary = () => workFact(db, 7, { goal: '工作标题', owner: '负责人甲' }, { latestDeliveryRunId: 'r2' })
+  const summary = (phase = '已验收') => workFact(db, 7, { goal: '工作标题', owner: '负责人甲', phase }, { latestDeliveryRunId: 'r2' })
   t.after(() => db.close())
   db.exec(`CREATE TABLE tasks(id,goal,projectId,acceptedAt,archivedAt,cycle,canceledAt); INSERT INTO tasks VALUES(7,'工作标题',1,'now',null,0,null);
     CREATE TABLE projects(id,name); INSERT INTO projects VALUES(1,'项目名');
     CREATE TABLE agents(id,name); INSERT INTO agents VALUES(1,'负责人甲');
     CREATE TABLE team_changes(id,taskId,kind,agentId); INSERT INTO team_changes VALUES(1,7,'transfer',1);
-    CREATE TABLE pending_questions(taskId,kind,answer); CREATE TABLE pending_rounds(taskId);
     CREATE TABLE runs(id,taskId,status,revision,startedAt,rejectedAt,parentRunId,cycle); CREATE VIEW deliveries AS SELECT * FROM runs;
     INSERT INTO runs VALUES('r1',7,'succeeded','12345678',1,null,null,0),('r2',7,'succeeded','abcdef01',2,null,null,0);
     ALTER TABLE runs ADD COLUMN deliveryCommit TEXT;
@@ -116,14 +115,12 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
   assert.match(summary(), /abcdef01 已上线/)
   assert.doesNotMatch(summary(), /合并冲突|私有信息/)
   db.exec(`UPDATE tasks SET acceptedAt=NULL,cycle=1; UPDATE runs SET status='failed' WHERE id='r2'`)
-  assert.match(summary(), /进行中[\s\S]*abcdef01 已上线/)
+  assert.match(summary('进行中'), /进行中[\s\S]*新周期尚未执行[\s\S]*abcdef01 已上线/)
   db.exec(`INSERT INTO runs VALUES('r3',7,'failed',null,3,null,null,1,null)`)
-  assert.match(summary(), /最近执行失败/)
-  db.exec("UPDATE tasks SET canceledAt='now'")
-  assert.match(summary(), /已取消/)
-  db.exec('UPDATE tasks SET canceledAt=NULL')
-  db.exec(`INSERT INTO runs VALUES('review',7,'running',null,4,null,'r1',1,null)`)
-  assert.match(summary(), /进行中/)
+  assert.match(summary('需跟进'), /需跟进/)
+  assert.doesNotMatch(summary('需跟进'), /新周期尚未执行/)
+  assert.match(summary('已取消'), /已取消/)
+  assert.match(summary('进行中'), /进行中/)
 })
 
 test('环境修复工具限定在用户指定的工作', () => {

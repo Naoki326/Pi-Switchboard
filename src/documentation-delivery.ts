@@ -5,6 +5,28 @@ import { decisionHeading, describeDocuments, type Documentation } from './docume
 
 type Basis = { checks: OverallCheck[]; reviews: ChildReview[] }
 
+function sameDecision(item: Documentation, next: Documentation) {
+  return next.scope === item.scope && (item.boardId !== undefined
+    ? next.boardId === item.boardId : next.decision === item.decision)
+}
+
+// A pending note describes the remaining work at that step, not an extra
+// requirement. Keep every cited excerpt for verification against the final tree.
+function handback(records: Documentation[]) {
+  const items: Documentation[] = []
+  for (const record of records) {
+    const previous = items.find(item => sameDecision(item, record))
+    if (!previous) items.push({ ...record, documents: [...record.documents] })
+    else {
+      previous.pending = record.pending
+      for (const doc of record.documents) {
+        if (!previous.documents.some(d => d.path === doc.path && d.excerpt === doc.excerpt)) previous.documents.push(doc)
+      }
+    }
+  }
+  return items
+}
+
 export function deliveryDocumentation(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS delivery_documentation (
     runId TEXT PRIMARY KEY REFERENCES runs, items TEXT NOT NULL, gaps INTEGER NOT NULL
@@ -20,8 +42,7 @@ export function deliveryDocumentation(db: DatabaseSync) {
   function continued(taskId: number, selected: string, cwd: string, current: Documentation[]) {
     const prior = read(taskId, selected, cwd).filter(item => {
       if (item.boardId && replaced.get(item.boardId)) return false
-      return !current.some(next => next.scope === item.scope && (item.boardId !== undefined
-        ? next.boardId === item.boardId : next.decision === item.decision))
+      return !current.some(next => sameDecision(item, next))
     })
     return [...prior, ...current]
   }
@@ -29,7 +50,8 @@ export function deliveryDocumentation(db: DatabaseSync) {
     db.prepare('INSERT INTO delivery_documentation VALUES (?,?,?)').run(runId, JSON.stringify(items), gaps.length)
   }
 
-  async function verify(workspace: Workspace, revision: Revision, cwd: string, items: Documentation[], basis?: Basis) {
+  async function verify(workspace: Workspace, revision: Revision, cwd: string, records: Documentation[], basis?: Basis) {
+    const items = handback(records)
     const notes = [], gaps = []
     for (const item of items) {
       const result = await describeDocuments(workspace, revision, decisionHeading(item), item)

@@ -1,28 +1,16 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { calls, launch, waitRun } from './fixture.ts'
-import type { Task } from '../src/model.ts'
+import { calls, waitRun } from './fixture.ts'
+import { progress } from './delivery-fixture.ts'
+import { feedbackFixture } from './feedback-fixture.ts'
 import { deliveries } from '../web/work.ts'
 
 async function setup(t: TestContext, project = false) {
-  const app = await launch()
-  t.after(app.close)
-  const { request } = app
-  const agent = (name: string) => request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })
-  const lead = await agent('林深')
-  const projectId = project ? (await request('/projects', { path: app.project })).id : null
-  const { id } = await request('/tasks', { goal: '核对导出说明', projectId })
-  const root = `/tasks/${id}`
-  const task = async (): Promise<Task> => (await request('/desk')).tasks[0]
-  const team = await request(root + '/team', { revision: 0, ownerAgentId: lead.id, participantIds: [] })
-  const run = async (requestId: string, input = {}) => {
-    const { id } = await request(root + '/runs', { requestId, agentId: lead.id, ...input })
-    return waitRun(app, id, r => r.status === 'succeeded')
-  }
-  const original = await run('source')
-  const submit = (question: string, agentId = lead.id, collaborate = true) => run(question, { question, agentId, collaborate, sourceRunId: original.id,
-    review: { ownerChangeId: team.teamChanges[0].id, projectId, revision: original.revision } })
-  return { app, root, task, run, agent, original, submit }
+  const fixture = await feedbackFixture(t, project, '核对导出说明', '核对范围')
+  const { run, lead, original, review } = fixture
+  const submit = (question: string, agentId = lead.id, collaborate = true) =>
+    run(question, { question, agentId, collaborate, sourceRunId: original.id, review })
+  return { ...fixture, submit }
 }
 
 test('正式意见只安排一次；解释、普通补充和无关新版均不是这条意见的交付', async t => {
@@ -100,6 +88,30 @@ test('指定成员修订报告，负责人必须核对对应成果，核对不�
   assert.equal(check.executor, '林深')
   const input = calls(app.dir).at(-1)!.input
   for (const expected of [original.id, revised.id, revised.question!, revised.output]) assert.ok(input.includes(expected))
+})
+
+test('对话卡正式补充只启动指定成员，明确请现任核对后交回，不重复派给成员', async t => {
+  const { app, agent, lead, original, review, task } = await setup(t)
+  const member = await agent('青禾')
+  await progress(app.request, original.taskId, original.id)
+  const [mail] = await app.request('/mail')
+  const path = `/mail/${mail.id}/work/${original.taskId}`
+  const { stamp } = await app.request(path)
+  const command = { action: 'supplement', agentId: member.id, presetId: null, runId: original.id,
+    revision: original.revision, text: '修订说明并补上条件' }
+  const { runs: [id] } = await app.request(path, { stamp, agentId: mail.agentId, command })
+  const result = await waitRun(app, id, r => r.status === 'succeeded')
+  assert.equal(result.feedback?.response, undefined)
+  assert.deepEqual(result.consultants, [])
+  assert.equal((await task()).reviews.length, 0)
+  const next = await app.request(`/runs/${id}/retry`, { requestId: 'check', ownerChangeId: review.ownerChangeId })
+  const checked = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.equal(checked.agentId, lead.id)
+  assert.equal(checked.feedback?.id, id)
+  assert.equal(checked.feedback?.response?.kind, 'report')
+  assert.deepEqual(checked.consultants, [])
+  assert.match(calls(app.dir).at(-1)!.input, /仅导出状态为已付款的两笔订单/)
+  assert.equal((await task()).acceptedAt, null)
 })
 
 test('单独执行的修订不越过原协作范围启动负责人模型，也不冒充已核对', async t => {
