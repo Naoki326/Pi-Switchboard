@@ -25,10 +25,11 @@ export function PaneControls({ session, dispatch, task, versions }: Controls & {
         {versions.filter(v => v.id !== main.runId).map(option)}
       </select>
     </div>}
-    {side ? <>
-      <button aria-label="互换主副窗" title="互换主副窗" onClick={() => dispatch({ type: 'swap' })}><ArrowLeftRight/></button>
-      <button aria-label="关闭副窗" title="关闭副窗" onClick={() => compare('')}><X/></button>
-    </> : <button disabled={!valid} onClick={() => compare(main.runId)}><PanelRightOpen/>副窗</button>}
+    {side && <button aria-label="互换主副窗" title="互换主副窗" onClick={() => dispatch({ type: 'swap' })}><ArrowLeftRight/></button>}
+    <button disabled={!side && !valid} aria-label={side ? '关闭副窗' : '副窗'} title={side ? '关闭副窗' : undefined}
+      onClick={() => compare(side ? '' : main.runId)}>
+      {side ? <X/> : <><PanelRightOpen/>副窗</>}
+    </button>
   </>
 }
 
