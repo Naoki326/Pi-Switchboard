@@ -21,6 +21,7 @@ test('B6 验收确认到持久化回执', async t => {
     await seed(app)
     const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
     t.after(() => db.close())
+    db.exec('PRAGMA busy_timeout=5000')
     sides.push({ db, app })
   }
   for (const width of [1440, 390]) {
@@ -46,7 +47,7 @@ test('B6 验收确认到持久化回执', async t => {
         const ms = []
         for (let i = 0; i < 20; i++) {
           // Reset only the temporary service's synthetic task between independent first submissions.
-          db.exec('BEGIN; DELETE FROM acceptance_checks; DELETE FROM acceptances; UPDATE tasks SET acceptedAt=NULL,acceptedRunId=NULL WHERE id=1; COMMIT')
+          db.exec('BEGIN IMMEDIATE; DELETE FROM acceptance_checks; DELETE FROM acceptances; UPDATE tasks SET acceptedAt=NULL,acceptedRunId=NULL WHERE id=1; COMMIT')
           const url = app.url + `/?sample=${i}#desk/1/report`
           await page.goto(url, { waitUntil: 'domcontentloaded' })
           await page.waitForFunction(() => !!document.querySelector('.art-entry .art-accept'))
