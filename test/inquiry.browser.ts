@@ -279,7 +279,7 @@ for (const width of [1360, 320]) test(`同一话题：切到同人同树的另�
   assert.deepEqual(await page.locator('nav b').allTextContents(), pending)
 })
 
-for (const width of [1360, 320]) test(`已验收的独立、子任务及整体报告：只收解释，不重开；普通私聊不带材料 · ${width}px`, async t => {
+for (const width of [1360, 320]) test(`已验收的独立、子任务及整体报告：只收解释，不重开；私聊带所读版本，不自动发送全稿 · ${width}px`, async t => {
   const { app, page, open, ask, press, records } = await setup(t, width)
   const { request } = app
   const { agentId } = await prepare(app)
@@ -314,12 +314,19 @@ for (const width of [1360, 320]) test(`已验收的独立、子任务及整体�
     assert.equal(await page.locator('nav b').count(), 0)
   }
   assert.deepEqual(await records(), before)
-  await press(page.getByTitle(/独立对话，不携带工作内容/))
+  await press(page.getByTitle(`北辰 · 私聊，带上工作 #${single.id} 与所读交付`))
   await page.getByLabel('对话内容').fill('周末好！')
   await press(page.getByRole('button', { name: '发送', exact: true }))
   await page.locator('.mail-answer').filter({ hasText: '周末好！' }).waitFor()
+  const [chat] = await request('/mail')
+  assert.equal(chat.taskId, null)
+  assert.equal(chat.runId, null)
+  assert.equal(chat.context.taskId, single.id)
+  assert.equal(chat.context.runId, reports.at(-1)!.id)
   const plain = calls(app.dir).at(-1)!
-  assert.doesNotMatch(JSON.stringify(plain.messages), /日志 [AB]|核对启动条件|所读交付|份的依据|上一封的判断/)
+  assert.ok(plain.input.includes(`工作 #${single.id} · 有缓存断网实验`))
+  assert.ok(plain.input.includes(reports.at(-1)!.id))
+  assert.doesNotMatch(JSON.stringify(plain.messages), /日志 [AB]|核对启动条件|份的依据|上一封的判断/)
 })
 
 test('原话题保留回信；引用失效或交付人不可用时明确说明，不切换到最新交付', async t => {

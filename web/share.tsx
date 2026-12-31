@@ -1,25 +1,45 @@
-import { createContext, useContext, useRef, useState } from 'react'
-import { ArrowRight, Quote } from 'lucide-react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { ArrowRight, ChevronDown, Quote } from 'lucide-react'
 import type { Mail } from '../src/mail.ts'
 import type { Desk } from '../src/model.ts'
 import { api, Modal } from './forms.tsx'
+import './cards.css'
 
-export const OpenSharedWork = createContext<(id: number, created: boolean) => void>(() => {})
+export const OpenSharedWork = createContext<(id: number, created: boolean, postId?: number) => void>(() => {})
 
 export function Share({
   desk,
   mail,
   refresh,
   close,
+  initialExcerpt = '',
+  preferredTaskId,
+  onShared,
 }: {
   desk: Desk
   mail: Mail
   refresh: () => Promise<void>
   close: () => void
+  initialExcerpt?: string
+  preferredTaskId?: number
+  onShared: (result: { taskId: number; postId: number }) => void
 }) {
   const open = useContext(OpenSharedWork)
-  const [target, choose] = useState(mail.taskId ? String(mail.taskId) : desk.tasks.length ? '' : 'new')
-  const [text, write] = useState('')
+  const [target, choose] = useState(() => {
+    const id = [mail.taskId, mail.context?.taskId, preferredTaskId].find(id => desk.tasks.some(t => t.id === id))
+    return id ? String(id) : desk.tasks.length ? '' : 'new'
+  })
+  const task = desk.tasks.find(t => t.id === Number(target))
+  const paragraphs = [...new Set((mail.answer ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean))]
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 480px)').matches)
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 480px)')
+    const update = () => setNarrow(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+  const [text, write] = useState(initialExcerpt)
+  const lines = text.split('\n')
   const [goal, setGoal] = useState('')
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
@@ -30,31 +50,47 @@ export function Share({
     request.current = ''
   }
   async function share() {
+    if (busy || !text.trim() || (!creating && !task)) return
     wait(true)
     fail('')
     try {
-      request.current ||= crypto.randomUUID()
-      let id: number
-      if (creating) {
-        id = (
-          await api('/tasks', {
-            goal: goal.trim() || text.trim(),
-            context: goal.trim() ? text.trim() : '',
-            projectId: null,
-          })
-        ).id
+      if (task) {
+        request.current ||= crypto.randomUUID()
+        const { id } = await api(`/tasks/${task.id}/board`, { kind: 'note', text: text.trim(), requestId: request.current })
+        await refresh()
+        close()
+        onShared({ taskId: task.id, postId: id })
       } else {
-        await api(`/tasks/${target}/board`, { kind: 'note', text: text.trim(), requestId: request.current })
-        id = Number(target)
+        const { id } = await api('/tasks', {
+          goal: goal.trim() || text.trim(),
+          context: goal.trim() ? text.trim() : '',
+          projectId: null,
+        })
+        await refresh()
+        close()
+        open(id, true)
       }
-      await refresh()
-      close()
-      open(id, creating)
     } catch (e) {
       fail(String(e))
       wait(false)
     }
   }
+  const original = (
+    <label>
+      <span><Quote /> {mail.toName} 的回复 · 选中文字摘录</span>
+      <textarea
+        readOnly
+        rows={3}
+        aria-label="回信原文"
+        value={mail.answer ?? ''}
+        onSelect={(e) => {
+          const box = e.currentTarget
+          if (!busy && box.selectionEnd > box.selectionStart)
+            change(box.value.slice(box.selectionStart, box.selectionEnd))
+        }}
+      />
+    </label>
+  )
   return (
     <Modal title="带到工作" close={busy ? () => {} : close}>
       <form
@@ -64,28 +100,30 @@ export function Share({
           void share()
         }}
       >
-        <label>
-          <span>
-            <Quote /> {mail.toName} 的回复 · 选中文字摘录
-          </span>
-          <textarea
-            readOnly
-            rows={5}
-            aria-label="回信原文"
-            value={mail.answer ?? ''}
-            onSelect={(e) => {
-              const box = e.currentTarget
-              if (!busy && box.selectionEnd > box.selectionStart)
-                change(box.value.slice(box.selectionStart, box.selectionEnd))
-            }}
-          />
-        </label>
-        <label>
-          带到哪里
+        <strong>摘录可共享结论到工作</strong>
+        <small>点选段落或划选原文。请排除私人背景，只公开下方核对过的文字。</small>
+        <div className="excerpt-chips" role="group" aria-label="点选段落">
+          {paragraphs.map((paragraph, index) => {
+            const selected = lines.includes(paragraph)
+            return <button key={index} type="button" disabled={busy} aria-pressed={selected}
+              onClick={() => change(selected ? lines.filter(line => line !== paragraph).join('\n')
+                : text ? `${text}\n${paragraph}` : paragraph)}>
+              <span>第 {index + 1} 段 · {paragraph}</span>
+            </button>
+          })}
+        </div>
+        {narrow && paragraphs.length > 0 ? (
+          <details className="excerpt-original">
+            <summary>展开原文自由划选</summary>
+            {original}
+          </details>
+        ) : original}
+        <label className="share-target">
+          目标工作
           <select
             aria-label="目标工作"
             disabled={busy}
-            value={target}
+            value={creating || task ? target : ''}
             required
             onChange={(e) => {
               choose(e.target.value)
@@ -103,9 +141,15 @@ export function Share({
               </option>
             ))}
           </select>
+          {task && (
+            <span className="share-selected" aria-hidden="true">
+              <span className="cut">工作 #{task.id} · {task.goal}{task.archivedAt && '（已归档）'}</span>
+              <ChevronDown />
+            </span>
+          )}
         </label>
         <label>
-          {creating ? '带入新工作的内容' : '要公开的留言'}
+          {creating ? '带入新工作的内容' : '要公开的内容 · 实时预览'}
           <textarea
             aria-label="要公开的内容"
             rows={3}
@@ -140,7 +184,7 @@ export function Share({
           <button type="button" disabled={busy} onClick={close}>
             取消
           </button>
-          <button className="primary" disabled={busy || !target || !text.trim()}>
+          <button className="primary" disabled={busy || (!creating && !task) || !text.trim()}>
             {creating ? '创建并查看' : '写入黑板'}
             <ArrowRight />
           </button>

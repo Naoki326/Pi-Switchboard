@@ -65,6 +65,7 @@ test('外观跟随系统、手动覆盖与刷新首绘一致，切换不丢草�
   await page.getByLabel('工作目标').fill('调查订单加载过程')
   await snap('editor-night')
   await page.keyboard.press('Escape')
+  await page.getByRole('navigation').getByRole('link',{name:/我的一天/}).click()
   await page.setViewportSize({width:320,height:568})
   await snap('home-night-phone')
   await page.getByRole('button',{name:/待委派/}).click()
@@ -765,7 +766,7 @@ test('先聊再做：只将选中的结论转成工作，保留私聊原文与�
     const box = el.getBoundingClientRect()
     const style = getComputedStyle(el)
     const ctx = document.createElement('canvas').getContext('2d')!
-    ctx.font = style.font
+    ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
     const x = box.left + el.clientLeft + parseFloat(style.paddingLeft)
     return { start:x+ctx.measureText(el.value.slice(0,-word.length)).width,
       end:x+ctx.measureText(el.value).width, y:box.top+parseFloat(style.paddingTop)+parseFloat(style.lineHeight)/2 }
@@ -790,7 +791,8 @@ test('先聊再做：只将选中的结论转成工作，保留私聊原文与�
   await side.getByLabel('对话内容').fill('另一个独立话题')
   await click('发送')
   await side.locator('.mail-answer').filter({hasText:'另一个独立话题'}).waitFor()
-  assert.doesNotMatch(calls(app.dir).at(-1)?.input,/私下的顾虑|写入冲突/)
+  assert.match(calls(app.dir).at(-1)!.input,/工作 #1 · 核对会话写入冲突/)
+  assert.doesNotMatch(calls(app.dir).at(-1)!.input,/私下的顾虑/)
   await side.getByLabel('切换最近话题').selectOption('1')
   await side.locator('.mail-answer').filter({hasText:'私下的顾虑'}).waitFor()
   assert.equal(await side.locator('.mail-answer').count(),1)
@@ -803,7 +805,6 @@ test('先聊再做：只将选中的结论转成工作，保留私聊原文与�
   await page.emulateMedia({colorScheme:'dark'})
   await page.screenshot({path:'.scratch/screens/chat-night.png'})
   await page.setViewportSize({width:390,height:844})
-  await click('对话')
   await side.locator('.mail-answer').filter({hasText:'怎样复现？'}).waitFor()
   await page.screenshot({path:'.scratch/screens/chat-phone.png'})
   const follow = calls(app.dir).at(-1)?.input
@@ -819,7 +820,7 @@ test('会话搜索按内容定位，长消息独立滚动，手机追问时底�
   const {id:other} = await app.request('/agents',{name:'林深',role:'复核',provider:'lab',model:'scout'})
   const send = (agentId:number, question:string) =>
     app.request('/mail',{agentId,question,requestId:crypto.randomUUID()})
-  const letter = await send(agentId,'核对订单范围：'+'请按原顺序逐条核实。'.repeat(32))
+  const letter = await send(agentId,'核对订单范围：'+'请按原顺序逐条核实。'.repeat(110))
   await send(other,'查一下库存逻辑')
   const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
   t.after(()=>browser.close())
@@ -852,16 +853,18 @@ test('会话搜索按内容定位，长消息独立滚动，手机追问时底�
   assert.ok(await scrollTop()>position)
   assert.equal(calls(app.dir).length,1)
   await page.setViewportSize({width:320,height:568})
-  await page.getByRole('button',{name:'对话',exact:true}).click()
+  await side.getByRole('button',{name:'返回同事与话题'}).waitFor()
   const editor = side.getByLabel('对话内容')
   await editor.waitFor()
   const box = await editor.boundingBox()
   assert.ok(box && box.y>0 && box.y+box.height<=568)
   await side.locator('.mail-question').scrollIntoViewIfNeeded()
   await latest.waitFor()
-  const topBar = await side.locator('header').first().boundingBox()
+  const reading = await side.locator('.mail-reading').boundingBox()
   const jump = await latest.boundingBox()
-  assert.ok(jump && topBar && jump.y >= topBar.y && jump.y+ jump.height <= topBar.y+topBar.height)
+  assert.ok(jump && reading && jump.y >= reading.y && jump.y + jump.height <= reading.y + reading.height)
+  const detail = await side.locator('.mail-detail').boundingBox()
+  assert.ok(detail && detail.y + detail.height <= jump.y)
   await latest.click()
   await latest.waitFor({state:'hidden'})
   assert.deepEqual(await editor.boundingBox(),box)
@@ -1012,7 +1015,8 @@ test('手机一边讨论一边私聊：迟到回执不夺走另一位同事的�
   assert.equal(list.length,1)
   assert.deepEqual(list[0].board,[])
   assert.equal(calls(app.dir).length,1)
-  assert.doesNotMatch(calls(app.dir)[0].input,/验收范围|林深的草稿|还没有决定/)
+  assert.match(calls(app.dir)[0].input,/工作 #1 · 讨论验收范围/)
+  assert.doesNotMatch(calls(app.dir)[0].input,/林深的草稿|还没有决定/)
 })
 
 

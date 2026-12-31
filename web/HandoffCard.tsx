@@ -6,6 +6,7 @@ import type { Desk } from '../src/model.ts'
 import { api } from './forms.tsx'
 import { PresetPicker } from './selection.tsx'
 import { summarize, taskLink } from './work.ts'
+import './cards.css'
 
 function Editor({ desk, value, change }: { desk: Desk; value: Brief; change: (brief: Brief) => void }) {
   const owner = desk.agents.find(a => a.id === value.ownerAgentId)
@@ -16,6 +17,7 @@ function Editor({ desk, value, change }: { desk: Desk; value: Brief; change: (br
     <label>验收要求<textarea rows={3} maxLength={1600} value={value.criteria} onChange={e => update({ criteria: e.target.value })}/></label>
     <label>项目<select value={value.projectId ?? ''} onChange={e => update({ projectId: Number(e.target.value) || null })}>
       <option value="">独立工作</option>
+      {value.projectId && !desk.projects.some(p => p.id === value.projectId) && <option disabled value={value.projectId}>项目已移除，请重选</option>}
       {desk.projects.map(p => <option key={p.id} value={p.id}>{p.name} · 项目 #{p.id}</option>)}
     </select></label>
     <label>交办方式<select value={value.mode} onChange={e => update({ mode: e.target.value === 'start' ? 'start' : 'record' })}>
@@ -47,12 +49,13 @@ export function HandoffCard({ desk, card, mailId, agentId, active, sync }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const root = useRef<HTMLDivElement>(null)
-  const editing = !!edit
+  const editing = active && !!edit && card.status === 'pending'
   useLayoutEffect(() => {
     if (editing) root.current?.scrollIntoView({ block: 'start' })
   }, [editing])
   const brief = card.brief
   async function decide(action: Decision | 'edit') {
+    if (!active || busy || card.status !== 'pending') return
     setBusy(true)
     setError('')
     try {
@@ -69,34 +72,44 @@ export function HandoffCard({ desk, card, mailId, agentId, active, sync }: {
     const owner = task?.ownerAgentId && desk.agents.some(a => a.name === task.owner && a.id !== task.ownerAgentId)
       ? `${task.owner}（成员 #${task.ownerAgentId}）` : task?.owner
     return <a aria-live="polite" className="mail-work handoff-result" href={task ? taskLink(task) : `#desk/${card.taskId}`}>
-      <strong>工作 #{card.taskId} · {task?.goal ?? brief.goal} <ArrowUpRight /></strong>
-      <small>{card.status === 'record' ? '仅建档' : '已转交'} · {task ? `${owner} 负责 · ${state?.phase}` : '同步中…'}</small>
+      <div className="hc-head">工作交办回执 · 工作 #{card.taskId}<b>{card.status === 'record' ? '仅建档 · 未启动' : '已转交 · 已安排启动'}</b></div>
+      <strong>{task?.goal ?? brief.goal}</strong>
+      <small>{task ? `${owner} 负责 · ${state?.phase}` : '同步中…'}</small>
       {state && <span>{task?.runs[0]?.status === 'failed' && '执行失败 · '}{state.description}</span>}
+      <small>仅创建 1 件工作，未附原私聊。</small>
+      <span className="hc-link">查看新工作 #{card.taskId} <ArrowUpRight /></span>
     </a>
   }
-  if (card.status !== 'pending') return <small>{card.status === 'cancel' ? '已取消交办' : '已有新消息，旧卡失效'} · 未建档</small>
+  if (card.status !== 'pending') return <div className="hc-closed" aria-label="待确认交办">
+    <strong>{card.status === 'cancel' ? '已取消交办' : '已有新消息，旧卡失效'} · 未建档</strong>
+    <div>{brief.goal}</div>
+  </div>
   function modify() {
     const active = (id: number) => desk.agents.some(a => a.id === id)
     setEdit({ ...brief, participantIds: brief.participantIds.filter(active), consultantIds: brief.consultantIds.filter(active) })
   }
   const start = brief.mode === 'start'
-  return <div ref={root} data-editing={editing} className="handoff-card" aria-label="待确认交办">
-    <small>待确认 · 只共享以下内容，不公开私聊</small>
-    {edit ? <Editor desk={desk} value={edit} change={setEdit}/> : <>
-      <strong>{brief.goal}</strong>
-      {brief.context && <span>背景 · {brief.context}</span>}
-      <span>验收 · {brief.criteria}</span>
-      <span>{card.project}{brief.projectId && ` #${brief.projectId} · 独立副本`} · {start ? `${card.owner} 负责` : '我负责'}</span>
-      {start && <>
-        <span>{card.preset} · {card.provider} / {card.model}</span>
-        <span>持续参与：{card.participants.join('、') || '无'} · 可咨询与分工：{card.consultants.join('、') || '无'}</span>
-        <small>自主推进{desk.lab ? '（模拟免费）' : '可能多次计费'} · 可回复「确认交办」</small>
-      </>}
-      <small>仅建档：我负责，不启动。{!start && '可回复「仅建档」'}</small>
+  return <div ref={root} data-editing={editing} className="handoff-card" aria-label="待确认交办" aria-busy={busy}>
+    <div className="hc-head">
+      {editing ? '修改交办提议' : '后续目标提议 · 工作交办'}
+      <b>{busy ? '提交中' : editing ? '编辑中' : active ? '待核对确认' : '只读'}</b>
+    </div>
+    {editing ? <fieldset className="hc-grid" disabled={busy}>
+      <Editor desk={desk} value={edit} change={setEdit}/>
+    </fieldset> : <>
+      <dl className="hc-grid">
+        <div><dt>目标</dt><dd><strong>{brief.goal}</strong></dd>
+          {brief.context && <><dt>背景</dt><dd>{brief.context}</dd></>}</div>
+        <div><dt>项目 / 协作范围</dt><dd>{card.project}{brief.projectId && ` #${brief.projectId} · 独立副本`}</dd>
+          {start && <dd>持续参与：{card.participants.join('、') || '无'} · 可咨询与分工：{card.consultants.join('、') || '无'}</dd>}</div>
+        <div><dt>{start ? '建议负责人与预设' : '负责人'}</dt><dd>{start ? `${card.owner} · ${card.preset} · ${card.provider} / ${card.model}` : '我负责，不启动'}</dd></div>
+        <div><dt>验收标准</dt><dd>{brief.criteria}</dd></div>
+      </dl>
+      {active && <small>{start ? `自主推进${desk.lab ? '（模拟免费）' : '可能多次计费'} · 可回复「确认交办」` : '可回复「仅建档」'}</small>}
     </>}
     {error && <div role="alert">{error}</div>}
     {active && <div className="handoff-actions">
-      {edit ? <>
+      {editing ? <>
         <button disabled={busy} className="primary" onClick={() => decide('edit')}>保存修改</button>
         <button disabled={busy} onClick={() => { setEdit(undefined); setError('') }}>放弃修改</button>
       </> : <>
@@ -106,5 +119,6 @@ export function HandoffCard({ desk, card, mailId, agentId, active, sync }: {
         <button disabled={busy} onClick={() => decide('cancel')}>取消</button>
       </>}
     </div>}
+    <small>只共享以上内容，不公开私聊。{!editing && '只建 1 件工作。'}{start && !editing && '仅建档由我负责，不启动。'}</small>
   </div>
 }
