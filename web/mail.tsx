@@ -718,6 +718,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
       if (inquiry) {
         const { id } = await api(`/tasks/${inquiry.taskId}/inquiry`, {
           requestId, runId: inquiry.runId, replyTo: prior?.id, question: draft.text,
+          anchor: retry ? inquiry.anchor : undefined,
         })
         write({ text: '' })
         reload()
