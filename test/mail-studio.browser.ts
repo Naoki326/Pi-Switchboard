@@ -34,6 +34,26 @@ async function setup(t: TestContext, width: number) {
   return { app, page, phone, press, button, editor, send, tasks }
 }
 
+test('手机私聊滚到末尾后，空输入框有焦点时也能一次点开工作卡', async t => {
+  const { app, page, editor, send } = await setup(t, 390)
+  const { agentId, projectId } = await prepare(app)
+  await app.request('/tasks', { goal: '核对版本', projectId })
+  await page.goto(`${app.url}/#mail/new/${agentId}`)
+  await send('#1 已经上线了吗')
+  await send('现在呢？')
+
+  await editor.tap()
+  assert.equal(await editor.inputValue(), '')
+  assert.ok(await editor.evaluate(el => el === document.activeElement))
+  const thread = page.locator('.mail-detail')
+  await thread.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await page.getByRole('button', { name: '回到最新消息' }).waitFor({ state: 'hidden' })
+  assert.ok(await thread.evaluate(el => el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1))
+  await page.locator('a.mail-work').tap()
+  await page.waitForURL('**/#desk/1')
+  await page.getByLabel('黑板内容').waitFor()
+})
+
 async function selectText(paragraph: Locator, text: string) {
   await paragraph.scrollIntoViewIfNeeded()
   const selected = await paragraph.evaluate((el, text) => {
