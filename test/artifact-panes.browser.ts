@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdirSync } from 'node:fs'
 import { chromium } from 'playwright-core'
 import { baseline } from './artifact-baseline.ts'
 import { primaryAnchor, startSession, transition } from '../web/reader/session.ts'
@@ -26,6 +27,7 @@ test('同版导图和摘要定位不抢正文，跨版保留两窗与列表来�
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
   const [, old, latest] = app.rows
+  mkdirSync('.scratch/panes', { recursive: true })
   for (const width of [1440, 390, 320]) await t.test(`${width}px`, async t => {
     const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 844 }, hasTouch: width < 500 })
     t.after(() => page.close())
@@ -52,6 +54,7 @@ test('同版导图和摘要定位不抢正文，跨版保留两窗与列表来�
     }
     await button('副窗')
     await side.getByRole('region', { name: '成果思维导图' }).waitFor()
+    await page.screenshot({ path: '.scratch/panes/' + width + '-linked.png' })
     await side.getByText('摘要', { exact: true }).click()
     await side.locator('.reader-excerpt').first().click()
     await main.locator('.art-body [data-located]').first().waitFor()
@@ -83,6 +86,7 @@ test('同版导图和摘要定位不抢正文，跨版保留两窗与列表来�
         await pane.locator('[data-located]').filter({ hasText: text }).first().waitFor()
       }
     }
+    await page.screenshot({ path: '.scratch/panes/' + width + '-compare.png' })
     await main.evaluate(el => el.scrollTop = 190)
     await side.evaluate(el => el.scrollTop = 110)
     await button('互换主副窗')

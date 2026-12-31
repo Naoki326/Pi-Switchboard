@@ -41,6 +41,6 @@ export function Panes({ session, dispatch, children }: Controls & { children: Re
         {mode === 'main' ? `主窗 · ${views[main.view]}` : mode === 'side' ? `副窗 · ${views[side.view]}` : '上下'}
       </button>)}
     </div>}
-    <div className={'art-pages' + (side ? ' art-compare' : '')} data-layout={layout}>{children}</div>
+    <div className={'art-pages' + (side ? ' art-compare' : '')} data-layout={layout} data-main={main.slot}>{children}</div>
   </div>
 }

@@ -158,7 +158,9 @@ dialog.art-reader.art-full[open] { width: 100%; height: 100dvh; border-radius: 0
 .art-jump select { width: 100%; }
 .art-loading { padding: 28px; color: var(--muted); }
 .art-compare { grid-template-columns: repeat(2, minmax(0,1fr)); }
-.art-compare .art-page + .art-page { border-left: 1px solid var(--line); }
+.art-compare[data-main="1"] > :last-child { order: -1; }
+.art-compare .art-page[aria-label="对照"] { border-left: 1px solid var(--line); }
+.art-compare .art-page { overflow-anchor: none; }
 .art-compare .art-page { display: block; padding: 16px 30px 32px; scroll-padding-top: 76px; }
 .art-compare .art-index { display: none; }
 .art-compare .art-jump { display: block; }
@@ -206,8 +208,12 @@ dialog.art-reader.art-full[open] { width: 100%; height: 100dvh; border-radius: 0
   .pane-tabs button[aria-pressed=true] { color: var(--blue); background: var(--tint); }
   .art-compare { grid-template-columns: minmax(0,1fr); }
   .art-compare:not([data-layout=stack]) > * { grid-area: 1 / 1; }
-  .art-compare[data-layout=main] > :last-child, .art-compare[data-layout=side] > :first-child { visibility: hidden; }
-  .art-compare .art-page + .art-page { border: none; border-top: 2px solid var(--control); }
+  .art-compare[data-main="0"][data-layout=main] > :last-child,
+  .art-compare[data-main="0"][data-layout=side] > :first-child,
+  .art-compare[data-main="1"][data-layout=main] > :first-child,
+  .art-compare[data-main="1"][data-layout=side] > :last-child { visibility: hidden; }
+  .art-compare .art-page[aria-label="对照"] { border: none; }
+  .art-compare[data-layout=stack] .art-page[aria-label="对照"] { box-shadow: inset 0 2px var(--control); }
   .art-actions { gap: 5px; padding: 8px 10px max(8px,env(safe-area-inset-bottom)); }
   .art-entry > .line { gap: 6px; }
   .art-entry > .line > button { padding-inline: 8px; gap: 5px; }
