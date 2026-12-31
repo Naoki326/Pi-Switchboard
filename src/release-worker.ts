@@ -7,7 +7,7 @@ import { MergeConflict, prepareMerge } from './release-merge.ts'
 import { openWorkspace } from './development.ts'
 import { prepareBaseline, prepareIntegration } from './release-git.ts'
 import { checkStage } from './release-check.ts'
-import { checkGateway, type Gateway } from './release-gateway.ts'
+import { checkGateway, readGateway, type Gateway } from './release-gateway.ts'
 import { restoreSoftware, runtime, saveSoftware, sourceVersion, verifySoftware } from './service-version.ts'
 import { releaseStore, type Outcome, type ReleaseJob } from './releases.ts'
 
@@ -194,6 +194,13 @@ async function rollback(job: ReleaseJob) {
 }
 
 async function publish(job: ReleaseJob) {
+  // A running server may predate externalStatus. Pin the host's probe
+  // expectation in this worker, without silently changing the target.
+  const gateway = readGateway(dir)
+  if (gateway?.entry !== job.gateway?.entry || gateway?.externalHost !== job.gateway?.externalHost) {
+    throw Error('统一入口在发布启动时发生变化，请重新核对')
+  }
+  job.gateway = gateway
   if (job.rollback) return rollback(job)
   const work = resolve('.scratch/releases', job.id)
   const stage = join(work,'source')
@@ -263,7 +270,7 @@ async function publish(job: ReleaseJob) {
     })
     launched = true
     await start(job, { status:'succeeded', software: { version, previousId: job.previousId }, git: integration?.result, message: '已上线。构建、隔离浏览器、正式服务和数据核对通过。' +
-      (job.gateway ? '本机统一入口和登录保护核对通过，未代登录。' : '') +
+      (job.gateway ? '统一入口已按宿主配置核对通过。' : '') +
       (integration ? ' 正式集成 ' + integration.result.commit.slice(0,12) + '，等待推送。' : '') }, project, snapshot, integration?.install)
   } catch (err) {
     console.error(err)
