@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 import type { Activity, Task } from '../src/model.ts'
+import { runLabel } from '../web/work.ts'
 
 const rule = '验收绑定用户选定的交付。'
 const path = '验收.md'
@@ -42,6 +43,15 @@ test('整体联调和临时副本都通过，但后续修订覆盖了已选子�
   await adopt(draft.id)
   const good = await combine()
   assert.equal(good.verification.code, 0)
+  const parallel = await request(api + '/children', { goal: '文档演练：覆盖' })
+  const competing = await deliver(parallel.id)
+  await adopt(competing.id)
+  const conflict = await combine()
+  assert.match(conflict.problem, /冲突/)
+  assert.ok(conflict.problem.includes(file))
+  assert.equal(conflict.tree, undefined)
+  await adopt(competing.id, 'replace')
+
   const startFrom = { taskId: child.id, runId: draft.id, tree: draft.revision }
   const edit = await request(api + '/children', { goal: '文档演练：覆盖', startFrom })
   const overwrite = await deliver(edit.id)
@@ -54,6 +64,9 @@ test('整体联调和临时副本都通过，但后续修订覆盖了已选子�
   assert.match(stage.overall!.gaps.join('；'), /docs\/rules.md.*摘录不符.*下一步.*负责人/)
   assert.ok(stage.output.includes(`子任务 #${child.id} 已交回 ${draft.revision}`), stage.output)
   assert.ok(stage.output.includes(bad.tree))
+  const check = stage.overall!.checks.flatMap(c => c.documents ?? []).find(d => d.excerpt === rule)
+  assert.ok(check)
+  assert.equal(check.verifiedTree, undefined)
   assert.match(stage.output, /阶段成果/)
   assert.ok((await task(id)).board.some(e => e.runId === stage.id && e.text.includes(file) && e.text.includes('下一步')))
   const fixed = await deliver(id, undefined, good.id)
@@ -62,6 +75,7 @@ test('整体联调和临时副本都通过，但后续修订覆盖了已选子�
   assert.ok(fixed.output.includes('最终交付已核实'))
   assert.ok(fixed.output.includes(rule))
   assert.ok(fixed.output.includes(good.tree))
+  assert.equal(fixed.overall!.checks.flatMap(c => c.documents ?? []).find(d => d.excerpt === rule)?.verifiedTree, good.tree)
   assert.match((await request(`/runs/${fixed.id}/report`)).changes.patch, /\+验收绑定用户选定的交付/)
   await request(api + '/accept', { runId: fixed.id, revision: fixed.revision })
   assert.equal((await task(id)).acceptedRunId, fixed.id)
@@ -69,7 +83,7 @@ test('整体联调和临时副本都通过，但后续修订覆盖了已选子�
 })
 
 test('不可读的项目规则即使夹有指定摘录也不能作为自动读取或交付证据；缺失文件另列缺口', async t => {
-  const { request, projectId, deliver, root, dir } = await project(t)
+  const { request, projectId, deliver, root, dir, task } = await project(t)
   const file = 'docs/rules.md'
   await mkdir(join(root, 'docs'))
   await writeFile(join(root, file), Buffer.concat([Buffer.from([0xff]), Buffer.from(rule + '损坏正文')]))
@@ -82,6 +96,7 @@ test('不可读的项目规则即使夹有指定摘录也不能作为自动读�
   assert.match(run.output, /待落实.*docs\/rules.md.*不可读.*下一步.*负责人/)
   assert.match(run.output, /待落实.*GLOSSARY.md.*文件缺失/)
   assert.doesNotMatch(run.output, /沿用|最终交付已核实/)
+  assert.equal(runLabel(await task(id), run), '阶段成果')
 })
 
 test('无子任务：整理时正确但交回前被覆盖，在交付和黑板给出决定、实际树、缺口及负责人下一步', async t => {

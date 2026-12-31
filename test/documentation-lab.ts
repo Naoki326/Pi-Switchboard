@@ -28,7 +28,11 @@ export function documentationReply(brief: string, results: string[], invoke: (na
   }
   if (brief.startsWith('工作目标：文档演练：交回前覆盖')) {
     if (results.length === 1) return invoke('write', { path, content: item.text })
-    if (brief.includes('摘录不符')) return stop('补回原决定。')
+    if (brief.includes('摘录不符')) {
+      if (results.length === 2) return invoke('record_documentation', { decision: '验收用语一致', scope: '报告',
+        documents: [{ path, excerpt: '用户选定' }] })
+      return stop('补回原决定。')
+    }
     if (results.length === 2) return invoke('record_documentation', { ...decision, documents: [{ path, excerpt: item.text }] })
     if (results.length === 3) return invoke('write', { path, content: '自动验收' })
     return stop('文件已写入。')

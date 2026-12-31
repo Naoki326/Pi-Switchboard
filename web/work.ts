@@ -26,7 +26,7 @@ export function runLabel(task: Task, run: RunSummary) {
   if (run.status !== 'succeeded') return statuses[run.status]
   if (run.nextStep) return awaitingTeam(task, run) ? '等待反馈' : '已安排协作'
   if (run.parentRunId) return '已回报'
-  if (run.overall?.gaps.length) return '阶段成果'
+  if (run.overall?.gaps.length || run.documentGaps) return '阶段成果'
   if (run.feedback && !run.feedback.response && !questionFor(task, run)) return run.feedback.gap ? '意见受阻' : '尚未交付'
   return questionFor(task, run) ? '提出问题' : '已交付'
 }

@@ -7,7 +7,7 @@ export const documentationGuide = `作为项目负责人，在确认决定和准
 临时讨论、分工留在本工作。仅本次适用的决定按现行要求执行；同一决定也可影响项目规则。现行要求立即生效，不等文档集成。
 先读副本中的现有依据，足够就沿用，不为留痕新建文档。按项目约定自行或委派修订：可复用概念进词表，稳定业务规则进领域文档，功能范围和验收条件进规格。只有存在真实备选、反转成本高且缺少背景容易误判的架构取舍才写 ADR，说明理由和代价。
 区分提议和已接受的决定，黑板标签本身不能使项目规则生效。冲突时指出原文、差异和影响，不按时间覆盖；明确替代后保留旧记录，标明新旧关系。
-只留必要背景和可共享出处，不复制私聊或整块黑板。交付前用 record_documentation 逐项记录跨工作决定的适用范围与实际依据。副本记录不代表最终交付已核实或项目已采用。
+只留必要背景和可共享出处，不复制私聊或整块黑板。交付前用 record_documentation 逐项记录跨工作决定的适用范围与实际依据。副本记录不代表最终交付已核实或项目已采用。接续时按相同决定和范围更新记录，列全仍适用的文档原文。子任务交回后按所选交付核对，不以临时副本或联调成功代替最终交回树，也不推断后续工作已使用。
 接手时核对黑板待落实项。委派前用 pending 留下未完成内容和下一步，交回后自行核对实际文件。委派失败、文档不可读或冲突未解决时更新缺口和下一步，不宣称已落实。`
 
 const text = Type.String({ pattern: '\\S' })
@@ -59,7 +59,7 @@ export async function describeDocuments(workspace: Workspace, revision: Revision
     }
   }
   if (pending) {
-    const line = `- 待落实：${pending.gap} 下一步：${pending.nextStep}`
+    const line = `- 待落实：${pending.gap} 下一步（负责人）：${pending.nextStep}`
     lines.push(line)
     gaps.push(line)
   }

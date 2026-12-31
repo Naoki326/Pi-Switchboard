@@ -233,13 +233,13 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
           const result = access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot()
           save(result)
           if (work.feedback && result.tree !== startingTree) work.feedback.changedTree = result.tree
-          if (status === 'succeeded' && !team?.questions.size && !team?.plan && (overall || team?.documentation)) {
-            const records = team?.documentation && !team.documentation.length && selected
-              ? documents.read(team.taskId, selected, cwd!) : team?.documentation ?? []
+          const returning = status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
+          if (returning) {
+            const current = team?.documentation ?? []
+            const records = selected && team ? documents.continued(team.taskId, selected, cwd!, current) : current
             documentation = await documents.verify(output, result, cwd!, records, overall?.deliveryBasis(result.tree))
           }
-          const delivery = access === 'develop' && result.files.length && status === 'succeeded' &&
-            !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment
+          const delivery = returning && access === 'develop' && result.files.length
           if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
             db.prepare("UPDATE runs SET lastActivity='正在独立验证冲突处理结果' WHERE id=?").run(id)
             const { verifyRepair } = await import('./release-check.ts')
@@ -283,7 +283,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
         overall?.finish(documentation?.gaps)
         if (work.feedback) feedback.finish(id, work.feedback, adoptions.basis(id))
         if (documentation) {
-          documents.save(id, documentation.items)
+          documents.save(id, documentation)
           db.prepare('UPDATE runs SET output=? || output WHERE id=?').run(documentation.note + '\n\n', id)
           if (documentation.gaps.length) post(db, id, 'note', documentation.note)
         }
@@ -530,6 +530,7 @@ function listTasks(summary: boolean, only?: number) {
     : '*'
   // Resolve the recorded directory independently of the task's movable project and release status.
   const history = db.prepare(`SELECT ${fields}, (SELECT id FROM projects WHERE path=runs.cwd) AS sourceProjectId,
+    (SELECT gaps FROM delivery_documentation WHERE runId=runs.id) AS documentGaps,
     (SELECT group_concat(label, '、') FROM run_actions WHERE runId=runs.id AND state IS NULL) AS pendingActions
     FROM runs WHERE taskId = ? ORDER BY rowid DESC`)
   const envelopes = db.prepare(`SELECT id, runId, fromName, agentId, toName, status, createdAt

@@ -280,6 +280,7 @@ export interface FeedbackAttempt {
 export interface RunSummary {
   feedback?: FeedbackAttempt
   overall?: OverallDelivery
+  documentGaps?: number | null
   deliveryCommit?: string
   gitTarget?: GitTarget
   cycle: number
