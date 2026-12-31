@@ -411,6 +411,7 @@ export function Board({
                   onRead={open => {
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
                   }}
+                  onInquiry={delivery ? id => openChat({ kind: 'thread', id }) : undefined}
                   onReview={delivery && !task.acceptedAt && !task.canceledAt ? target => {
                     if (!runId) pin(run.id)
                     evaluateRun(target)
@@ -420,7 +421,7 @@ export function Board({
               )}
               {delivery && run.overall && <>
                 <DeliveryBasis task={task} desk={desk} basis={run.overall} />
-                {!run.agentDeleted && <Inquiry key={run.id} run={run} open={id => openChat({ kind: 'thread', id })} />}
+                <Inquiry key={run.id} run={run} open={id => openChat({ kind: 'thread', id })} />
               </>}
               {delivery && connections}
               {delivery && <Reviews task={task} run={run} />}

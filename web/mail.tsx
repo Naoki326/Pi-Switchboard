@@ -125,6 +125,10 @@ function MailState({ desk, mail }: { desk: Desk; mail: Mail }) {
   </small>
 }
 
+function taskTopic(mail: Mail) {
+  return `${mail.fromId === null ? '成果追问' : '任务咨询'} #${mail.taskId}`
+}
+
 function Topics({ desk, topics, select, query = '' }: Pick<Props, 'select' | 'desk'> & { topics: [Mail, Mail][]; query?: string }) {
   return topics.map(([first, last]) => (
     <button type="button" className="mail-topic" key={last.id} onClick={() => select({ kind: 'thread', id: last.id })}>
@@ -141,7 +145,7 @@ function Topics({ desk, topics, select, query = '' }: Pick<Props, 'select' | 'de
           <span className="mail-cut mail-subject"><Match text={subject(first)} query={query} /></span>
         )}
         <span className="mail-line">
-          {last.taskId !== null && <small className="mail-tag">任务咨询 #{last.taskId}</small>}
+          {last.taskId !== null && <small className="mail-tag">{taskTopic(last)}</small>}
           {(last.answer || last.taskId === null) && (
             <span className="mail-cut mail-preview">
               {!last.answer && '我：'}<Match text={last.answer ?? subject(last)} query={query} />
@@ -489,17 +493,17 @@ function Thread({
         <div className="mail-origin">
           {task ? (
             <a href={taskLink(task, task.reviews.find(r => r.id === current.runId)?.parentRunId ?? current.runId ?? undefined)}>
-              任务咨询 #{task.id} · {task.goal} <ArrowUpRight />
+              {taskTopic(current)} · {task.goal} <ArrowUpRight />
             </a>
           ) : (
-            <strong>任务咨询 #{current.taskId}</strong>
+            <strong>{taskTopic(current)}</strong>
           )}
-          <p>由原执行发起，沿用该次调查的文件范围。回复只回到原咨询，不自动写入黑板。</p>
+          <p>{current.fromId === null ? '只解释所读交付，不安排修改。' : '由原执行发起，沿用该次调查的文件范围。'}回复只回到原咨询，不自动写入黑板。</p>
         </div>
       )}
       {path.map((m, i) => (
         <section key={m.id} className="mail-turn">
-          <div className="mail-message" data-mine={m.taskId === null}>
+          <div className="mail-message" data-mine={m.fromId === null}>
             <Avatar id={m.fromId ?? 0} size={32} />
             <div className="mail-body">
               <div className="mail-meta">
@@ -522,6 +526,7 @@ function Thread({
               {(m === current ? refs : m.work?.receipts?.map(r => r.taskId) ?? []).map(id => {
                 const work = desk.tasks.find(t => t.id === id)
                 return work && <MailWork key={id} task={work} mail={m} desk={desk} sync={() => { reload(); void refresh() }}
+                  onInquiry={id => { reload(); select({ kind: 'thread', id }) }}
                   active={!!reply && m === current && !index.children.has(m.id)} focus={focus && refs.length > 1 ? () => focus(id) : undefined}/>
               })}
               {m.error && <div role="alert">{m.error}</div>}
@@ -666,7 +671,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                 {taskMail ? `${current.fromName} → ${current.toName}` : (agent?.name ?? current?.toName)}
               </h3>
               {taskMail ? (
-                <small>任务咨询 #{current.taskId} · 只读</small>
+                <small>{taskTopic(current)} · 只读</small>
               ) : topic && topics.some(([, last]) => last.id !== current?.id) ? (
                 <label className="mail-picker">
                   <span className="mail-cut">话题 · {subject(topic)}</span><ChevronDown />
