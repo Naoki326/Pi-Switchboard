@@ -8,6 +8,7 @@ import { useReport } from './history.tsx'
 import { Report } from './Artifact.tsx'
 import { api, Assignment, initialAssignment, Modal } from './forms.tsx'
 import { activeRuns, advanceFrom, attempt, deliveries, mayResume, runLabel, summarize, taskLink, transferFor, waiting } from './work.ts'
+import { RunChecks } from './RequirementChecks.tsx'
 
 const ongoing = (task: Task) => [...activeRuns(task), ...task.reviews.filter(r => r.status === 'running')]
 function decisionTargets(task: Task) {
@@ -210,6 +211,7 @@ function Fields({ mode, mail, task, agents, lab, busy, error, confirm, close }: 
           {report.error && <div role="alert">{report.error}</div>}
         </>}
         {running && <small>停止主执行会一并停止关联协作，不影响其他独立委派。</small>}
+        {run && (mode === 'accept' || mode === 'review') && <RunChecks task={task} run={run} />}
         {mode === 'accept' && <small>仅验收选定成果，不归档、不上线。</small>}
         {mode === 'reject' && <small>此版本将标记退回，不自动启动补充。</small>}
       </>}

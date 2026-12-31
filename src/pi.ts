@@ -179,7 +179,8 @@ export async function investigate({ received, db, dir, id, prompt, work, agent, 
           end.run(text, 0, now(), null, note.lastInsertRowid)
         }
         if (reason === 'toolUse' || reason === 'stop') {
-          received()
+          // A reply to a replaced prompt does not acknowledge the scheduled brief.
+          if (acknowledged) received()
           received = () => {}
           db.prepare('UPDATE runs SET output=? WHERE id=?').run(reason === 'stop' ? text : '', id)
         }

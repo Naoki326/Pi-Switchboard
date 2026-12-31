@@ -75,6 +75,7 @@ export interface CodeStart {
 }
 
 export interface Acceptance {
+  checks?: import('./requirement-checks.ts').RequirementCheck[]
   id: number
   taskId: number
   cycle: number
@@ -267,6 +268,7 @@ export interface Release {
 }
 
 export interface RunSummary {
+  requirementReceipts?: import('./requirements.ts').RequirementReceipt[]
   overall?: OverallDelivery
   deliveryCommit?: string
   gitTarget?: GitTarget

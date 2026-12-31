@@ -22,8 +22,14 @@ export function acceptanceHistory(db: DatabaseSync) {
       PRAGMA user_version = 11;
       COMMIT;`)
   }
-  const history = db.prepare('SELECT * FROM acceptances WHERE taskId=? ORDER BY cycle')
-  return (taskId: number) => history.all(taskId) as unknown as Acceptance[]
+  // Do not reconstruct legacy acceptances from today's decisions or proofs.
+  db.exec(`CREATE TABLE IF NOT EXISTS acceptance_checks (
+    acceptanceId INTEGER PRIMARY KEY REFERENCES acceptances, snapshot TEXT NOT NULL
+  ) STRICT`)
+  const history = db.prepare(`SELECT a.*,c.snapshot FROM acceptances a LEFT JOIN acceptance_checks c ON c.acceptanceId=a.id
+    WHERE a.taskId=? ORDER BY a.cycle`)
+  return (taskId: number) => history.all(taskId).map(({ snapshot, ...record }) => ({ ...record,
+    checks: snapshot ? JSON.parse(String(snapshot)) : undefined })) as unknown as Acceptance[]
 }
 
 type Start = (taskId: number, transferId: number, source: string, question: string, requestId: string, entryId: number) => {

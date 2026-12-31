@@ -80,6 +80,12 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (brief.startsWith('工作目标：核对导出样本')) {
+    if (!prompt.includes('公开复核请求：')) return stop('第 17 行导出为 CSV，保留列名。')
+    if (result) return stop(text(result.content))
+    return invoke('verify_requirement', { taskId: 1, runId: prompt.match(/所选成果：(\S+)/)![1], key: '1:1',
+      quote: '第 17 行导出为 CSV', reason: '比对样本行与导出格式' })
+  }
   const pending = brief.match(/^背景：待决演练=(.+)$/m)
   if (pending) {
     if (prompt.includes('本次继续依据：')) return stop('已按答复继续')
