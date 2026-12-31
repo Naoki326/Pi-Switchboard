@@ -82,6 +82,29 @@ test('空白没有正文；同树不同执行的笔记不共享定位，也不�
   assert.equal(read('<script>no()</script>').sections[0].blocks[0].kind, 'text')
 })
 
+if (process.env.ARTIFACT_BROWSER) test('Chromium 从报告 API 取得原文，Web Crypto 与服务端生成相同定位', async t => {
+  const { buildSync } = await import('esbuild')
+  const { chromium } = await import('playwright-core')
+  const app = await baseline()
+  t.after(app.close)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.goto(app.url + '/#desk')
+  const bundle = buildSync({ entryPoints: ['src/artifacts/legacy.ts'], bundle: true, globalName: 'legacy', write: false })
+  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  for (const { id, output } of app.rows) {
+    const result = await page.evaluate(async id => {
+      const { output } = await (await fetch(`/api/runs/${id}/report`)).json()
+      const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(output))
+      const digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
+      const { legacyArtifact } = (window as unknown as { legacy: typeof import('../src/artifacts/legacy.ts') }).legacy
+      return legacyArtifact(id, output, '旧稿', digest)
+    }, id)
+    assert.equal(sha(JSON.stringify(parseArtifact(result))), sha(JSON.stringify(read(output, id))))
+  }
+})
+
 if (process.env.ARTIFACT_SAMPLES) test('四份交付按原行和字段回查，隔离库执行和验收记录不变', async t => {
   const app = await baseline()
   t.after(app.close)
