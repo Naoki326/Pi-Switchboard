@@ -75,6 +75,7 @@ for (const width of [1440, 390, 320]) test(`历史双稿选末段，分支追问
   const [b, a, root] = await app.request('/mail')
   assert.equal(b.replyTo, root.id)
   assert.equal(a.replyTo, root.id)
+  assert.ok(root.anchor)
   assert.equal(root.anchor.sectionId, sectionId)
   assert.equal(root.anchor.runId, first.id)
   assert.deepEqual(b.anchor, root.anchor)
@@ -91,50 +92,57 @@ for (const width of [1440, 390, 320]) test(`历史双稿选末段，分支追问
   if (process.env.ARTIFACT_SAMPLES) await page.screenshot({ path: `.scratch/returned-${width}.png` })
 })
 
-test('追问打开后搜索才命中另一段，仍发送打开时的选段', async t => {
-  const { app, page, reader, open, press } = await setup(t, 1440)
+async function seedManuscript(t: TestContext, app: Awaited<ReturnType<typeof launch>>) {
   await seed(app)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
   const manifest = JSON.stringify({ formatVersion: 1, title: '双段', assets: [], sections: [
-    { id: 'first', title: '首段', blocks: [{ id: 'a', kind: 'text', text: '原先选段' }] },
-    { id: 'last', title: '末段', blocks: [{ id: 'b', kind: 'text', text: '迟到结果' }] },
+    { id: 'first', title: '首段', blocks: [{ id: 'intro', kind: 'text', text: '开头原文' }] },
+    { id: 'last', title: '末段', blocks: [{ id: 'rule', kind: 'text', text: '所读新稿原文' }] },
   ] })
   db.prepare(`INSERT INTO artifacts SELECT id,taskId,cycle,executor,NULL,revision,?,? FROM runs WHERE id='report'`)
     .run(manifest, contentDigest(manifest))
+}
+
+for (const width of [1440, 390, 320]) test(`追问打开后搜索才命中另一段，仍发送打开时的选段 · ${width}px`, async t => {
+  const { app, page, reader, open, press } = await setup(t, width)
+  await seedManuscript(t, app)
   const pending = Promise.withResolvers<void>()
   await page.route('**/artifact/sections/last?*', async route => {
     await pending.promise
     await route.continue()
   })
   await open('1/report')
-  await press(reader.locator('[data-block=a] button'))
-  await reader.getByLabel('搜索正文').fill('迟到结果')
+  await press(reader.locator('[data-block=intro] button'))
+  await reader.getByLabel('搜索正文').fill('所读新稿原文')
   await press(reader.getByRole('button', { name: '查找下一节' }))
   await reader.getByText('正在搜索…').waitFor()
   await press(reader.getByRole('button', { name: '追问这份成果' }))
   const form = page.getByRole('dialog', { name: '向方乔追问' })
   await form.getByLabel('追问内容').fill('请解释首段')
   pending.resolve()
-  await page.locator('[data-block=b][data-located]').waitFor()
+  await page.locator('[data-block=rule][data-located]').waitFor()
   await press(form.getByRole('button', { name: '发送追问' }))
   await page.locator('.mail-answer').waitFor()
   const [letter] = await app.request('/mail')
-  assert.deepEqual(letter.anchor, { runId: 'report', sectionId: 'first', blockId: 'a' })
-  assert.match(calls(app.dir)[0].input, /原先选段/)
+  assert.deepEqual(letter.anchor, { runId: 'report', sectionId: 'first', blockId: 'intro' })
+  assert.match(calls(app.dir)[0].input, /开头原文/)
 })
 
-for (const action of ['追问这份成果', '提出意见']) test(`阶段交付搜索仍可定位，${action}不附片段`, async t => {
-  const { app, page, reader, open, press } = await setup(t, 390)
+for (const width of [1440, 390, 320]) for (const action of ['追问这份成果', '提出意见']) test(`阶段交付搜索仍可定位，${action}不附片段 · ${width}px`, async t => {
+  const { app, page, reader, open, press } = await setup(t, width)
   await seed(app)
   await assignOwner(app)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
-  db.exec(`INSERT INTO delivery_documentation VALUES('report','[]',1)`)
+  db.exec(`INSERT INTO delivery_documentation VALUES('report','[]',1);
+    UPDATE runs SET output='{"末段":"正文末段保留"}' WHERE id='report'`)
   await open('1/report')
   await reader.getByLabel('搜索正文').fill('正文末段保留')
   await press(reader.getByRole('button', { name: '查找下一节' }))
-  await reader.locator('.art-body [data-located]').waitFor()
+  await reader.locator('.art-body [data-located]').filter({ hasText: '正文末段保留' }).waitFor()
+  assert.equal(await reader.getByRole('button', { name: '选中此段' }).count(), 0)
+  assert.doesNotMatch(await reader.locator('.art-actions').innerText(), /已选片段/)
   await press(reader.getByRole('button', { name: action }))
   const inquiry = action === '追问这份成果'
   const form = page.getByRole('dialog', { name: inquiry ? '向方乔追问' : action })
@@ -146,20 +154,32 @@ for (const action of ['追问这份成果', '提出意见']) test(`阶段交付�
   assert.equal((inquiry ? body : body.review).anchor, undefined)
   assert.ok(response.ok())
   assert.equal(inquiry ? body.runId : body.sourceRunId, 'report')
+  const { id } = await response.json()
+  if (inquiry) {
+    await page.locator('.mail-answer').waitFor()
+    const [letter] = await app.request('/mail')
+    assert.equal(letter.id, id)
+    assert.equal(letter.anchor, undefined)
+  } else {
+    const row = db.prepare('SELECT feedback FROM runs WHERE id=?').get(id)
+    assert.equal(JSON.parse(String(row?.feedback)).anchor, undefined)
+  }
 })
 
-test('封存新稿选段不引用执行说明，返回相同区块', async t => {
-  const { app, page, reader, open, ask, press } = await setup(t, 1440)
-  await seed(app)
-  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
-  t.after(() => db.close())
-  const manifest = JSON.stringify({ formatVersion: 1, title: '稿件', assets: [], sections: [
-    { id: 'last', title: '末段', blocks: [{ id: 'rule', kind: 'text', text: '所读新稿原文' }] },
-  ] })
-  db.prepare(`INSERT INTO artifacts SELECT id,taskId,cycle,executor,NULL,revision,?,? FROM runs WHERE id='report'`)
-    .run(manifest, contentDigest(manifest))
+for (const width of [1440, 390, 320]) test(`封存新稿同版副窗只联动定位，追问仍引用主窗原文并返回相同区块 · ${width}px`, async t => {
+  const { app, page, reader, open, ask, press } = await setup(t, width)
+  await seedManuscript(t, app)
   await open('1/report')
-  await press(reader.getByRole('button', { name: '选中此段' }))
+  const main = reader.getByRole('region', { name: '正在阅读' })
+  const side = reader.getByRole('region', { name: '对照' })
+  const chosen = main.locator('[data-block=rule] button')
+  await press(chosen)
+  await press(reader.getByRole('button', { name: '副窗' }))
+  await press(side.getByRole('button', { name: '摘要', exact: true }))
+  await press(side.locator('.reader-excerpt').filter({ hasText: '首段' }))
+  await main.locator('[data-block=intro][data-located]').waitFor()
+  assert.equal(await chosen.getAttribute('aria-pressed'), 'true')
+  assert.equal(await main.locator('[data-block=intro] button').getAttribute('aria-pressed'), 'false')
   await ask('方乔', '解释新稿')
   assert.match(calls(app.dir)[0].input, /所读新稿原文/)
   assert.doesNotMatch(calls(app.dir)[0].input, /两种导出格式/)
