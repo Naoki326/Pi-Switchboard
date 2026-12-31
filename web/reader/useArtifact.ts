@@ -1,0 +1,94 @@
+import { useEffect, useMemo, useState } from 'react'
+import type { ArtifactDraft, Asset, Section } from '../../src/artifacts/contract.ts'
+import { legacyArtifact } from '../../src/artifacts/legacy.ts'
+
+type Entry = Omit<Section, 'blocks' | 'order'> & { line?: number }
+type Hints = Pick<ArtifactDraft, 'map' | 'summary' | 'projections' | 'basis'>
+type IndexPage = {
+  runId: string; taskId: number; kind: 'snapshot' | 'legacy'; digest: string; title: string
+  sections: Entry[]; assets: Asset[]; nextOffset?: number
+}
+export type Reading = {
+  runId: string; title: string; kind: 'snapshot' | 'legacy'; sections: Entry[]; assets: Asset[]
+  readSection: (id: string) => Promise<Section>
+  readHints: () => Promise<Hints>
+  assetUrl: (id: string) => string
+  exportUrl: string
+}
+
+async function get<T>(url: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw Error([404, 409, 412].includes(response.status) ? '所读作品已失效或损坏。' : '作品读取失败。')
+  return response.json()
+}
+
+async function snapshot(runId: string, taskId: number, signal: AbortSignal): Promise<Reading> {
+  const base = `./api/runs/${encodeURIComponent(runId)}/artifact`
+  let query = `?taskId=${taskId}`
+  const index = await get<IndexPage>(base + query, signal)
+  if (index.runId !== runId || index.taskId !== taskId || index.kind !== 'snapshot' || !index.digest) throw Error('所读交付与作品不匹配。')
+  query += `&digest=${encodeURIComponent(index.digest)}`
+  let cursor = index.nextOffset
+  while (cursor !== undefined) {
+    if (cursor !== index.sections.length + index.assets.length || cursor <= 0) throw Error('作品目录分页无效。')
+    const page = await get<IndexPage>(`${base}${query}&offset=${cursor}`, signal)
+    if (page.digest !== index.digest || page.runId !== runId || page.taskId !== taskId || page.kind !== index.kind ||
+        (!page.sections.length && !page.assets.length)) throw Error('作品目录已失效。')
+    index.sections.push(...page.sections)
+    index.assets.push(...page.assets)
+    cursor = page.nextOffset
+  }
+  const cache = new Map<string, Promise<Section>>()
+  return {
+    ...index, kind: 'snapshot', exportUrl: base + '/export' + query,
+    assetUrl: id => `${base}/assets/${encodeURIComponent(id)}${query}`,
+    readHints: () => get<Hints>(base + '/hints' + query, signal),
+    readSection(id) {
+      const pending = cache.get(id)
+      if (pending) return pending
+      const request = get<Section>(`${base}/sections/${encodeURIComponent(id)}${query}`, signal).then(section => {
+        if (section.id !== id || !section.blocks?.length) throw Error('区块已失效。')
+        return section
+      }).catch(error => { cache.delete(id); throw error })
+      cache.set(id, request)
+      return request
+    },
+  }
+}
+
+function legacy(runId: string, text: string): Reading | undefined {
+  const draft = legacyArtifact(runId, text, '原报告')
+  if (!draft) return
+  const blocks = new Map(draft.sections.map(section => [section.id, section]))
+  return {
+    runId, kind: 'legacy', title: draft.title, assets: [], exportUrl: '', assetUrl: () => '',
+    sections: draft.sections.map(({ id, title, parentId }) => ({
+      id, title, parentId, line: Number(/-L(\d+)-\d+$/.exec(id)?.[1]),
+    })),
+    readHints: async () => ({ map: draft.map }),
+    async readSection(id) {
+      const section = blocks.get(id)
+      if (!section) throw Error('原报告没有这个区块。')
+      return section
+    },
+  }
+}
+
+export function useArtifact(runId: string, taskId: number, text: string, sealed = false) {
+  const [attempt, retry] = useState(0)
+  const local = useMemo(() => sealed ? undefined : legacy(runId, text), [sealed, runId, text])
+  const key = `${taskId}:${runId}:${attempt}`
+  const [result, set] = useState<{ key: string; reading?: Reading; error?: string }>()
+  useEffect(() => {
+    if (!sealed) return
+    const controller = new AbortController()
+    snapshot(runId, taskId, controller.signal).then(reading => {
+      if (!controller.signal.aborted) set({ key, reading })
+    }, error => {
+      if (!controller.signal.aborted) set({ key, error: error.message })
+    })
+    return () => controller.abort()
+  }, [key, sealed, runId, taskId])
+  const current = sealed && result?.key === key ? result : undefined
+  return { reading: local ?? current?.reading, error: current?.error, reload: () => retry(n => n + 1) }
+}

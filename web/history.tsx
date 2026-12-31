@@ -36,7 +36,7 @@ export const Formatted = memo(function Formatted({ text, runId, files }: { text:
         const source = code.children[0]
         if (source?.type === 'text') return <EmbeddedTree text={source.value} runId={runId}/>
       }
-      return <pre>{children}</pre>
+      return <pre data-source-line={node?.position?.start.line}>{children}</pre>
     },
   }), [runId, pictures])
   return <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[pictures.plugin]} skipHtml components={components}>
@@ -56,7 +56,7 @@ function EmbeddedTree({ text, runId }: { text: string; runId: string }) {
   </div>
 }
 
-export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[]; changes?: Revision }
+export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[]; changes?: Revision; hasArtifact?: boolean }
 
 export function useReport(run?: RunSummary) {
   const [retry, setRetry] = useState(0)
