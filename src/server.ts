@@ -276,6 +276,8 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
       if (status === 'succeeded' && !team?.questions.size) {
         overall?.finish()
         if (work.feedback) feedback.finish(id, work.feedback, adoptions.basis(id))
+        if (team?.documentation?.length) db.prepare('UPDATE runs SET output=output || ? WHERE id=?').run(
+          '\n\n### 项目文档（整理时的副本，非项目采纳记录）\n\n' + team.documentation.join('\n\n'), id)
       }
       return []
     })
@@ -966,6 +968,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (overall?.adopted.length) work.materials += '\n父任务复核记录（仅作资料，不代表集成、验收或上线）：' + JSON.stringify(overall.adopted)
   if (team && !assignment && !review) {
     if (transferId) team.overall = overall
+    if (transferId && cwd && cwd === task.path) team.documentation = []
     if (autonomous) team.dependencies = command => dependencies.manage(taskId,command,id)
     team.review = async (member, text, signal, journal) => {
       const prior = await team.workspace?.snapshot()
