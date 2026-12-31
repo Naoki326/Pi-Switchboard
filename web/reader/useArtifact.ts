@@ -56,7 +56,7 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal): Pro
   }
 }
 
-function legacy(runId: string, text: string): Reading | undefined {
+function legacy(runId: string, taskId: number, text: string, delivery: boolean): Reading | undefined {
   const draft = legacyArtifact(runId, text, '原报告')
   if (!draft) return
   const original = draft.sections.at(-1)?.blocks[0].kind === 'code' && draft.sections.length > 1
@@ -64,7 +64,8 @@ function legacy(runId: string, text: string): Reading | undefined {
   const blocks = new Map(sections.map(section => [section.id, section]))
   const paths = new Map<string, string>()
   return {
-    runId, kind: 'legacy', title: draft.title, assets: [], exportUrl: '', assetUrl: () => '',
+    runId, kind: 'legacy', title: draft.title, assets: [], assetUrl: () => '',
+    exportUrl: delivery ? `./api/runs/${encodeURIComponent(runId)}/artifact/export?taskId=${taskId}` : '',
     sections: sections.map(({ id, title, parentId }) => {
       const path = parentId && original ? paths.get(parentId) : undefined
       if (original) paths.set(id, path ? `${path} / ${title}` : title)
@@ -79,9 +80,9 @@ function legacy(runId: string, text: string): Reading | undefined {
   }
 }
 
-export function useArtifact(runId: string, taskId: number, text: string, sealed = false) {
+export function useArtifact(runId: string, taskId: number, text: string, sealed = false, delivery = true) {
   const [attempt, retry] = useState(0)
-  const local = useMemo(() => sealed ? undefined : legacy(runId, text), [sealed, runId, text])
+  const local = useMemo(() => sealed ? undefined : legacy(runId, taskId, text, delivery), [sealed, runId, taskId, text, delivery])
   const key = `${taskId}:${runId}:${attempt}`
   const [result, set] = useState<{ key: string; reading?: Reading; error?: string }>()
   useEffect(() => {

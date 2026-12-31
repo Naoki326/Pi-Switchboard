@@ -11,6 +11,7 @@ import { Inquiry } from './Overall.tsx'
 import { MindMapView } from './MindMapView.tsx'
 import { embeddedMap, reportMap, type Topic } from './mindmap.ts'
 import { raster, ReportImage } from './ReportImages.tsx'
+import { isStage } from '../src/delivery-facts.ts'
 import { Body, type BodyHandle } from './reader/Body.tsx'
 import { useArtifact } from './reader/useArtifact.ts'
 import './artifact.css'
@@ -217,7 +218,8 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const [map, show] = useState<Topic>()
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
-  const { reading, error, reload } = useArtifact(run.id, run.taskId, text, data.hasArtifact)
+  const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
+  const { reading, error, reload } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
   const body = useRef<BodyHandle>(null)
   const structured = data.hasArtifact || artifact.kind === 'json'
   const subject = task?.goal ?? run.executor
