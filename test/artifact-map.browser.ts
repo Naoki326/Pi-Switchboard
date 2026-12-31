@@ -64,6 +64,19 @@ test('按窗定位正文、原生引用和导图工具', { timeout: 100000 }, as
       await jump()
       await map.locator('.mm-label[aria-pressed=true]').filter({ hasText: title }).waitFor()
       await snap('selected')
+      if (width === 390) {
+        await hit(button(map, '放大'))
+        const scale = map.locator('[title="恢复 100%"]')
+        const before = await scale.textContent()
+        assert.notEqual(before, '100%')
+        for (const [w, h] of [[844, 390], [390, 844]]) {
+          await page.setViewportSize({ width: w, height: h })
+          await page.evaluate(() => new Promise<void>(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+          assert.equal(await scale.textContent(), before)
+          await map.locator('.mm-label[aria-pressed=true]').filter({ hasText: title }).waitFor()
+        }
+      }
       assert.ok(await main.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth))
       await hit(button(main, '全屏导图'))
       const full = page.locator('dialog.mindmap')
