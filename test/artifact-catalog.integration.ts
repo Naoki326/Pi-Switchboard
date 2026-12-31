@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -104,6 +105,31 @@ test('固定索引撤下 first 时，second 摘要错误不能让旧模块或预
   await recordViews(db, app.dir, preview.id, { startingTree: preview.base })
   assert.deepEqual((await app.request(path(preview.id))).matches[0].ids, ['second'])
   assert.deepEqual((await visibleViews(db, app.dir, old.id)).map(v => v.id), ['first', 'second'])
+})
+
+test('无效索引不撤除，索引有效但包暂缺时只撤除，同代重试才整体换版', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { db, start } = await catalogFixture(app)
+  t.after(() => db.close())
+  const publish = (id: string) => recordViews(db, app.dir, id, 'project')
+  const old = start([first, second])
+  const read = async () => (await app.request(`/runs/${old.id}/artifact/views`)).views
+    .map((v: { id: string; version: string }) => `${v.id}@${v.version}`)
+  await publish(old.id)
+  await assert.rejects(publish(start([second, second]).id), /index.id/)
+  assert.deepEqual(await read(), ['first@1.0.0', 'second@1.0.0'])
+
+  const next = start([sample('third'), sample('second', '2.0.0')])
+  const oid = execFileSync('git', ['--git-dir=.', 'rev-parse', `${next.tree}:artifact-views/second/main.js`],
+    { cwd: next.cwd, encoding: 'utf8', timeout: 5000 }).trim()
+  const object = join(next.cwd, 'objects', oid.slice(0, 2), oid.slice(2))
+  renameSync(object, object + '.off')
+  await assert.rejects(publish(next.id))
+  assert.deepEqual(await read(), ['second@1.0.0'])
+  renameSync(object + '.off', object)
+  await publish(next.id)
+  assert.deepEqual(await read(), ['third@1.0.0', 'second@2.0.0'])
 })
 
 test('固定树暂时不可读时保留旧目录，同代可重试但不能越过撤除', { timeout: 30000 }, async t => {
