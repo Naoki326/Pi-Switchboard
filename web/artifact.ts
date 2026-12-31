@@ -232,9 +232,13 @@ function markdown(text: string): Artifact {
   return { kind: 'markdown', headings, excerpts, short }
 }
 
+export function artifactFence(source: string) {
+  return /^```(json|mindmap|artifact)\s*\n([\s\S]*?)\n```$/i.exec(source)
+}
+
 export function readArtifact(text: string): Artifact {
   const source = text.trim()
-  const fence = /^```(json|mindmap|artifact)\s*\n([\s\S]*?)\n```$/i.exec(source)
+  const fence = artifactFence(source)
   if (fence || /^[\[{]/.test(source)) {
     try {
       const value: unknown = JSON.parse(fence?.[2] ?? source)
