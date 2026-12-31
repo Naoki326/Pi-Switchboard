@@ -16,7 +16,9 @@ Apple M4、macOS 27.3、APFS 上已验证[同源克隆与隔离](evidence/macos-
 
 [独立调研 #39](https://github.com/Naoki326/Pi-Switchboard/issues/39) 将负责人、持续参与和执行者分开。[自主协作 #44](https://github.com/Naoki326/Pi-Switchboard/issues/44) 让负责人按一次授权组织多轮调查和定向咨询，等反馈后继续。用户可只记录决定、按答复继续、接回或验收。见[验证记录](evidence/autonomy/README.md)。
 
-[持续协作规格 #48](https://github.com/Naoki326/Pi-Switchboard/issues/48) 覆盖工作现状、成果追问、正式意见、决定生效和负责人跟进。跨工作验收要求新成员在不读取原工作黑板的情况下，依据项目版本中的文档遵循已采用的决定。见[项目知识沉淀规则](collaboration.md#工作决定怎样成为项目知识)。这是待实施规格。
+[任务分解与整体交付 #49](https://github.com/Naoki326/Pi-Switchboard/issues/49) 支持负责人拆分工作、采用指定的子任务交付并核对整体成果。[会话接续与恢复 #58](https://github.com/Naoki326/Pi-Switchboard/issues/58) 支持沿当前版本继续、从旧版分叉和故障恢复。在此基础上，[持续协作 #48](https://github.com/Naoki326/Pi-Switchboard/issues/48) 让用户能在不同入口核对同一项工作的进展，围绕所读版本连续追问，逐项查看正式意见的回应。用户在答复中明确改变要求时，工作台只更新涉及的部分。
+
+子任务交回的文档修订若在整体交付中遗漏，工作台会列出缺口。要判断[下一项工作是否沿用了决定](collaboration.md#怎样核对一个决定是否传到了下一项工作)，还要对照所用项目版本、文档读取记录和实际产出。隔离测试用回环模型验证了文档变化时报告列名随之变化，不代表真实模型每次都能正确理解规则。
 
 ## 独立工作与项目工作
 
