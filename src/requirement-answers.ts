@@ -11,6 +11,15 @@ export interface RequirementChoice {
   key: string; decision: number; before: string; answer: string; text: string
 }
 
+// Only an actual, unambiguous pair in the visible question gives 前者/后者 meaning.
+function visiblePair(question: string, labels: string[]) {
+  if (labels.length !== 2 || /[？?\n]/.test(question.trim().replace(/[？?]$/, ''))) return
+  const sides = question.split(/[」”】]?\s*(?:还是|或者?|、|\/)\s*[「“【]?/)
+  if (sides.length !== 2) return
+  const pairs = [labels, labels.toReversed()].filter(([a, b]) => sides[0].endsWith(a) && sides[1].startsWith(b))
+  if (pairs.length === 1) return pairs[0]
+}
+
 // Bind to the exact wording and version supplied to the asking Run, not a
 // fresh read when the tool finishes. Linked items belong to their source Task.
 export function choicesFor(taskId: number, items: Requirement[], question: string, input: Static<typeof requirementQuestion>): RequirementChoice[] {
@@ -19,22 +28,27 @@ export function choicesFor(taskId: number, items: Requirement[], question: strin
   if (!targets.length || targets.some(i => i.text.indexOf(quote) !== i.text.lastIndexOf(quote))) {
     throw Error('请核对本工作要求编号，quote 须能唯一定位要替换的原文片段')
   }
-  // For 前者/后者 the visible question, not the tool argument order, is authoritative.
-  const ordered = options.every(o => question.includes(o.answer.trim()))
-    ? options.toSorted((a, b) => question.indexOf(a.answer.trim()) - question.indexOf(b.answer.trim())) : options
+  const pair = visiblePair(question, options.map(o => o.answer.trim()))
+  const ordered = pair && pair[0] !== options[0].answer.trim() ? options.toReversed() : options
   return targets.flatMap(item => ordered.map(({ answer, replacement }) => ({ key: item.key, decision: item.decision, before: item.text,
     answer: answer.trim(), text: item.text.replace(quote, () => replacement) })))
 }
 
-export function selectedRequirement(choices: RequirementChoice[], answer: string) {
+export function selectedRequirement(choices: RequirementChoice[], answer: string, question: string) {
   // Only a complete selection counts. Mentioning an option in a suggestion,
   // receipt or one-off instruction is not a decision.
   const labels = [...new Set(choices.map(c => c.answer))]
   const plain = answer.replace(/[。！!]+$/, '').trim()
   const short = labels.includes(plain) ? plain : plain.replace(/^(?:我)?选(?:择)?\s*/, '')
   let label = short
-  if (labels.length === 2 && short === '前者') label = labels[0]
-  if (labels.length === 2 && short === '后者') label = labels[1]
+  if (!labels.includes(short) && (short === '前者' || short === '后者')) {
+    const pair = visiblePair(question, labels)
+    if (!pair) {
+      const impact = choices.map(c => `「${c.key}：${c.answer}」将采用「${c.text}」`).join('；')
+      throw Error(`无法确定选项顺序，请明确选择：${impact}。未更改要求或启动执行`)
+    }
+    label = pair[short === '前者' ? 0 : 1]
+  }
   const matches = choices.filter(c => c.answer === label || `${c.key}：${c.answer}` === short)
   if (matches.length > 1) {
     const impact = matches.map(c => `「${c.key}：${c.answer}」将采用「${c.text}」`).join('；')

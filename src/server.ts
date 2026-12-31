@@ -1388,7 +1388,7 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
     invalid('请填写答复，并选择是否继续')
   }
   const answer = text.trim()
-  const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, b.requirementChoices, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
+  const entry = db.prepare(`SELECT b.id, b.taskId, b.text, b.answer, b.requirementChoices, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
     b.runId, r.intent, r.cycle, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN tasks t ON t.id=b.taskId JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.environmentResolvedAt IS NULL AND b.id=?`).get(id)
@@ -1398,7 +1398,7 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
   if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
   if (resume && entry.cycle !== openTask(Number(entry.taskId)).cycle) invalid('历史问题不能再次启动，请安排本轮执行')
   if (!entry.answer) {
-    const choice = entry.requirementChoices && selectedRequirement(JSON.parse(String(entry.requirementChoices)), answer)
+    const choice = entry.requirementChoices && selectedRequirement(JSON.parse(String(entry.requirementChoices)), answer, String(entry.text))
     const decision = choice ? needs.change(Number(entry.taskId), choice, id).decision : null
     db.prepare('UPDATE board SET answer=?, answeredAt=?, requirementDecision=? WHERE id=?')
       .run(answer, new Date().toISOString(), decision, entry.id)
