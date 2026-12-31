@@ -28,3 +28,11 @@
 - 之后又合入 [历史清单](../AR-06/manifest.md)、[长段定位](../AR-08/line.md)、[可见格首帧](../AR-17/visible-frame.md)、[失败章节重试](../AR-18/retry.md)。`a24ef0e` 将此前的私有双稿意见演练固化为 `test/artifact-opinion.browser.ts`，四宽从实际末段发意见、核对重放及补齐，打开第 4 次回应交付，单独运行 4/4（`stack/.scratch/feedback-site.log`）。本次 extra 加入该用例及 artifact-line-text，views 加入 view-retry。
 - `a24ef0e`：`stack/.scratch/k.f5bA/results.tsv`。check、build 通过；e2e 18/18、artifacts 16/16、integration 56/56、reader 18/18、desk 49/50（1 项平台跳过）、collab 43/43、views 9/9、extra 26/26、contexts 15/15、journey 3/3。unit 433/456、22 项平台跳过，1 项失败：`sqlite-lock.test.ts` 的长读锁期间工作台查询未能在 750 ms 内完成，TimeoutError。原工作树单独执行三次 `node --test test/sqlite-lock.test.ts`，15/15，未改超时、并发或产品逻辑。没有据此把整套记作通过。日志 `stack/.scratch/{candidate-suite,repeat-sqlite}.log`。图库 87 张，逐张校验尺寸和摘要，离线禁脚本在 1440、390、320 各解码 87 张，无横溢，`stack/.scratch/gallery-a24.log`。这是图库检查，不替代真机或人眼复看。
 - 收尾独立复核 `317141d..3ad2cfb`：历史图片清单、长段定位、空草稿触摸、首帧与隔离修正未发现其他确证问题。唯一实质问题为第一节恢复后仍显示错误，已[复现及修复](../AR-18/retry.md)。`da3c3ea` 另加 catalog 组，独立 `node --test test/artifact-catalog.browser.ts`，unit 移至 build 后，原 `npm test` 及各测试内部时限不变。
+
+## 第五轮：识别重启试验的关闭时机
+
+`da3c3ea`，`stack/.scratch/k.leTj/`。check、build 通过；unit 433/456、22 跳过、1 失败。上轮 750 ms 的读锁断言原样通过。本轮 `autonomous-production.test.ts:114` 期望负责人执行两次，实际三次。原日志只确证多一次执行，不能还原确切时序。
+
+独立复核在两个隔离副本中只延迟模拟乙首次写文件。原测试在甲快照落盘就关服，乙可能没有可恢复的版本。重启后联调因缺乙的文件失败，负责人按原规则追加一次补查。`4ea8176` 和 `da3c3ea` 均复现 3 ≠ 2。`355ea67` 等甲和乙的工具回执都已对应快照且负责人等待再关服；保留中断、次数、原树、工具未重发及原有时限，并新增乙输出断言。原时序及延迟变体均通过，复现记录 `restart-check/.scratch/restart.8JxOwa/result.md`。
+
+`01a5c70` 与本轮产品源码一致，只更改该测试及[真实项目退版演练](rollback.md)。独立干净工作树 `stack/.scratch/k.TA51/tree` 重新检查类型和构建，增强旅程 1 项通过。
