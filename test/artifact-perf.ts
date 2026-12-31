@@ -12,9 +12,11 @@ const option = (key: string) => {
   const i = process.argv.indexOf('--' + key)
   return i < 0 ? undefined : process.argv[i + 1]
 }
-const rounds = option('smoke') ? 1 : 5
-const count = option('smoke') ? 2 : Number(option('samples') ?? 20)
-assert.ok(Number.isInteger(count) && count <= 100 && (option('smoke') || count >= 20))
+const smoke = process.argv.includes('--smoke')
+const traceEnabled = process.argv.includes('--trace')
+const rounds = smoke ? 1 : 5
+const count = smoke ? 2 : Number(option('samples') ?? 20)
+assert.ok(Number.isInteger(count) && count <= 100 && (smoke || count >= 20))
 const serial = process.argv.includes('--serial')
 const probe = option('case') ?? 'B0'
 assert.ok(['B0','B4'].includes(probe))
@@ -91,7 +93,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME, chan
 const sides: Awaited<ReturnType<typeof target>>[] = []
 let failures = 0
 try {
-  record({ probe, rounds, count, paired: true, serial, runtime: process.version, browser: browser.version(), cpu: cpus()[0].model, cores: cpus().length, load: loadavg() })
+  record({ probe, rounds, count, paired: true, serial, smoke, runtime: process.version, browser: browser.version(), cpu: cpus()[0].model, cores: cpus().length, load: loadavg() })
   sides.push(await target(option('baseline') ?? '.'))
   sides.push(await target('.'))
   assert.equal(sides[0].row.output, sides[1].row.output)
@@ -113,7 +115,7 @@ try {
         page.on('pageerror', e => { failures++; record({ error: e.name }) })
         const session = await page.context().newCDPSession(page)
         await session.send('Network.setCacheDisabled', { cacheDisabled: cold })
-        if (option('trace')) await session.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,v8', transferMode: 'ReportEvents' })
+        if (traceEnabled) await session.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,v8', transferMode: 'ReportEvents' })
         const samples: Awaited<ReturnType<typeof measure>>[] = []
         const prepare = async (i: number) => {
           if (!i) await page.goto(app.url + '/#desk')
@@ -162,7 +164,7 @@ try {
       } finally {
         for (const [side, { page, session, samples }] of pages.entries()) {
           record({ width, cold, round, side, samples, failures, load: loadavg() })
-          if (option('trace')) {
+          if (traceEnabled) {
             const trace = new Promise<void>(done => session.once('Tracing.tracingComplete', () => done()))
             session.on('Tracing.dataCollected', ({ value }) => {
               for (const { name, dur, ts, tid } of value) if (Number(dur) > 500) appendFileSync(path + '.trace', JSON.stringify({ name, dur, ts, tid }) + '\n')
