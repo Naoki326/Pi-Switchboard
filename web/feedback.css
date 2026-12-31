@@ -1,0 +1,6 @@
+.feedback { margin-block: 16px; padding: 14px; border-radius: 12px; background: var(--soft); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.feedback article { margin-top: 10px; }
+.feedback article + article { border-top: 1px solid var(--line); padding-top: 12px; }
+.feedback article strong { color: var(--blue); }
+.feedback article p { margin: 5px 0; white-space: pre-wrap; }
+.feedback article :is(a,button) { display: inline-flex; align-items: center; min-height: 44px; }

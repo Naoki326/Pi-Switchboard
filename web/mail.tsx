@@ -17,7 +17,7 @@ import { ApprovalRequest } from './ApprovalRequest.tsx'
 import { api } from './forms.tsx'
 import { Formatted } from './history.tsx'
 import { Share } from './share.tsx'
-import { mailStatus, taskLink, time } from './work.ts'
+import { deliveries, mailStatus, taskLink, time } from './work.ts'
 import './mail.css'
 
 export type Chat = { kind: 'people' } | { kind: 'person'; id: number } | { kind: 'thread'; id: number }
@@ -464,6 +464,7 @@ function Thread({
   desk,
   refresh,
   current,
+  origin,
   index,
   select,
   reload,
@@ -471,6 +472,7 @@ function Thread({
   focus,
 }: Pick<Props, 'desk' | 'refresh' | 'select'> & {
   current: Mail
+  origin?: { href: string; goal: string }
   reload: () => void
   index: ReturnType<typeof indexMail>
   reply?: (m: Mail) => void
@@ -484,16 +486,15 @@ function Thread({
     id = parent.replyTo
   }
   path.reverse()
-  const task = desk.tasks.find((t) => t.id === current.taskId)
   const refs = current.taskId === null && !current.handoff && current.status !== 'queued'
     ? current.work?.ids ?? [] : []
   return (
     <>
       {current.taskId !== null && (
         <div className="mail-origin">
-          {task ? (
-            <a href={taskLink(task, task.reviews.find(r => r.id === current.runId)?.parentRunId ?? current.runId ?? undefined)}>
-              {taskTopic(current)} · {task.goal} <ArrowUpRight />
+          {origin ? (
+            <a href={origin.href}>
+              {taskTopic(current)} · {origin.goal} <ArrowUpRight />
             </a>
           ) : (
             <strong>{taskTopic(current)}</strong>
@@ -535,7 +536,7 @@ function Thread({
               )}
               {m.answer && (
                 <div className="mail-tools">
-                  {m.taskId === null && reply && <button onClick={() => reply(m)}><Reply /> 追问</button>}
+                  {m.fromId === null && reply && <button onClick={() => reply(m)}><Reply /> 追问</button>}
                   <button onClick={() => share(m)}><Quote /> 带到工作</button>
                 </div>
               )}
@@ -585,6 +586,16 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
   const current =
     chat.kind === 'thread' ? (index.byId.get(chat.id) ?? (receipt?.id === chat.id ? receipt : undefined)) : undefined
   const agent = desk.agents.find((a) => a.id === (chat.kind === 'person' ? chat.id : current?.agentId))
+  const taskMail = current && current.taskId !== null
+  const inquiry = taskMail && current.fromId === null ? current : undefined
+  const task = taskMail && desk.tasks.find(t => t.id === current.taskId)
+  const delivery = inquiry && task ? deliveries(task).find(r => r.id === inquiry.runId) : undefined
+  const unavailable = !inquiry ? '' : !delivery ? '找不到所读交付，无法继续追问。'
+    : !agent || delivery.agentId !== inquiry.agentId ? '原交付人已不可用，无法继续追问。' : ''
+  const source = task && (!inquiry || delivery) ? {
+    goal: task.goal,
+    href: taskLink(task, delivery?.id ?? task.reviews.find(r => r.id === current.runId)?.parentRunId ?? current.runId ?? undefined),
+  } : undefined
   const draft = drafts[key] ?? { text: '', presetId: current?.presetId ?? undefined }
   const write = (value: Draft) => setDrafts((all) => ({ ...all, [key]: value }))
 
@@ -613,6 +624,15 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
     write({ ...draft, requestId, sending: true })
     let sent: Mail
     try {
+      if (inquiry) {
+        const { id } = await api(`/tasks/${inquiry.taskId}/inquiry`, {
+          requestId, runId: inquiry.runId, replyTo: inquiry.id, question: draft.text,
+        })
+        write({ text: '' })
+        reload()
+        if (origin === view.current) select({ kind: 'thread', id })
+        return
+      }
       sent = await sendMail({ requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: current?.id,
         handoffRevision: handoffCommand(draft.text) ? draft.handoffRevision : undefined,
         confirmTools: current ? undefined : draft.confirmTools }, draft.files)
@@ -635,7 +655,6 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
       <ArrowLeft />
     </button>
   )
-  const taskMail = current && current.taskId !== null
   const topic = current && (index.roots.get(current.replyTo ?? current.id) ?? current)
   async function chooseTools(confirmTools: boolean) {
     if (!topic) return write({ ...draft, confirmTools })
@@ -670,7 +689,9 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               <h3 className="mail-cut">
                 {taskMail ? `${current.fromName} → ${current.toName}` : (agent?.name ?? current?.toName)}
               </h3>
-              {taskMail ? (
+              {inquiry && source ? (
+                <small>{taskTopic(inquiry)} · <a href={source.href}>回到原交付</a></small>
+              ) : taskMail ? (
                 <small>{taskTopic(current)} · 只读</small>
               ) : topic && topics.some(([, last]) => last.id !== current?.id) ? (
                 <label className="mail-picker">
@@ -721,10 +742,11 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
                 desk={desk}
                 refresh={refresh}
                 current={current}
+                origin={source}
                 index={index}
                 reload={reload}
                 select={select}
-                reply={agent ? reply : undefined}
+                reply={agent && !unavailable ? reply : undefined}
                 focus={!draft.text && !draft.sending ? id => { write({ ...draft, text: `工作 #${id} 的进度` }); focusEditor() } : undefined}
               />
             )}
@@ -748,6 +770,17 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               <p className="mail-empty">{letters ? '找不到这封信。' : '正在读取对话…'}</p>
             )}
           </ReadingPane>
+          {unavailable ? <div role="alert">{unavailable}</div> : agent && inquiry?.answer && (
+            <form className="mail-composer" onSubmit={e => { e.preventDefault(); void send(agent.id) }}>
+              <div className="mail-editor">
+                <textarea aria-label="追问内容" placeholder="继续追问这份成果，不安排修改" rows={2} required
+                  value={draft.text} disabled={draft.sending} onChange={e => write({ text: e.target.value })} />
+              </div>
+              <Activation model={selected(agent)?.model ?? agent} prior lab={desk.lab} />
+              {draft.error && <div role="alert">{draft.error}</div>}
+              <button className="primary mail-send" disabled={draft.sending || !draft.text.trim()}><Send /> 发送追问</button>
+            </form>
+          )}
           {agent && (chat.kind === 'person' || (current?.answer && !taskMail)) && (
             <Composer
               key={`composer:${key}`}

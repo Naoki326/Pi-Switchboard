@@ -5,6 +5,7 @@ import type { RunSummary, Task } from '../src/model.ts'
 import { attempt, deliveries, runLabel, time } from './work.ts'
 import { CodeChanges, Download, Evidence, Formatted, Origin, useReport, type ReportData } from './history.tsx'
 import { clip, passage, readArtifact, resultStyle, type Artifact, type Excerpt, type TeamProposal } from './artifact.ts'
+import { Feedback } from './Feedback.tsx'
 import { ArtifactVisual } from './ArtifactVisual.tsx'
 import { Inquiry } from './Overall.tsx'
 import { MindMapView } from './MindMapView.tsx'
@@ -75,10 +76,15 @@ function useSource({ data, run }: Source) {
   const artifact = useMemo(() => readArtifact(text), [text])
   return { text, artifact }
 }
+function changeTitle(run: RunSummary) {
+  if (run.feedback?.response && run.feedback.response.kind !== 'revision') return '沿用原版 · 未改代码'
+  return run.access === 'inspect' ? '送审版本' : '代码变更'
+}
+
 function Records({ run, data, compact, onStart }: Source & { compact: boolean; onStart?: () => void }) {
   const live = run.status === 'running'
   return <>
-    {data.changes && <div data-target="changes"><CodeChanges runId={run.id} changes={data.changes} compact={compact} inspect={run.access === 'inspect'} onStart={onStart}/></div>}
+    {data.changes && <div data-target="changes"><CodeChanges runId={run.id} changes={data.changes} compact={compact} title={changeTitle(run)} onStart={onStart}/></div>}
     <div data-target="evidence">
       {!live && run.access === 'develop' && !data.events.some(e => e.tool === 'bash') && <p className="art-note">本次没有命令记录。</p>}
       {(data.events.length > 0 || data.evidence) && <Evidence data={data} live={live}/>}
@@ -103,7 +109,12 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
   }
   const { artifact, text } = useSource({ run, data })
   const live = run.status === 'running'
-  const title = asked ? '提问时的说明' : run.status !== 'succeeded' || run.nextStep ? '阶段说明' : run.assignment ? '调查回报' : run.parentRunId ? '复核意见' : run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
+  const title = asked ? '提问时的说明'
+    : run.status !== 'succeeded' || run.nextStep || (run.feedback && !run.feedback.response) ? '阶段说明'
+    : run.feedback?.response?.kind === 'unchanged' ? '维持原状报告 · 未改代码'
+    : run.feedback?.response?.kind === 'report' ? '修订报告'
+    : run.assignment ? '调查回报' : run.parentRunId ? '复核意见'
+    : run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
   return <section className="delivery art-site">
     <div className="art-entry" data-review={!!onAccept}>
       <h3>{artifact.kind === 'team' ? `团队分工 · ${artifact.proposal.members.length} 人` : title}</h3>
@@ -124,6 +135,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
       <button onClick={e => open('raw', e.currentTarget)}>查看原文</button>
       <Download text={text} name={run.id + '.txt'}>下载原文</Download>
     </div>}
+    {task && <Feedback task={task} source={run}/>}
     <Records run={run} data={data} compact onStart={onStart}/>
     {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} onInquiry={onInquiry} close={() => { setStart(undefined); onRead?.(false) }}/>}
   </section>
@@ -137,6 +149,7 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close }: S
   const [selected, select] = useState(run.id)
   const [against, compare] = useState('')
   const versions = task ? deliveries(task) : []
+  const read = (id: string) => { select(id); compare('') }
   const primary = task ? versions.find(v => v.id === selected) : run
   const other = primary && versions.find(v => v.id === against && v.id !== selected)
   const current = useReport(selected === run.id ? undefined : primary)
@@ -163,7 +176,7 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close }: S
     <div className="art-toolbar">
       <strong>{task ? `#${task.id} · 成果阅览` : title}</strong>
       {(versions.length > 1 || !primary) && <div className="art-versions">
-        <select value={selected} aria-label="正在阅读的版本" onChange={e => { select(e.target.value); compare('') }}>
+        <select value={selected} aria-label="正在阅读的版本" onChange={e => read(e.target.value)}>
           {!primary && <option value={selected} disabled>所读交付已失效</option>}{options(versions)}
         </select>
         <select value={other?.id ?? ''} aria-label="对照版本" disabled={!primary} onChange={e => compare(e.target.value)}>
@@ -175,9 +188,9 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close }: S
     </div>
     <div className={'art-pages' + (other ? ' art-compare' : '')}>
       {!primary ? <p role="alert">找不到所读交付，无法继续阅读或追问。</p>
-        : mainData ? <ReadingPage key={primary.id} task={task} run={primary} data={mainData} start={primary.id === run.id ? start : 'top'} compare={!!other}/>
+        : mainData ? <ReadingPage key={primary.id} task={task} read={read} close={close} run={primary} data={mainData} start={primary.id === run.id ? start : 'top'} compare={!!other}/>
         : <Loading {...current}/>}
-      {other && (otherData ? <ReadingPage key={other.id} task={task} run={other} data={otherData} start="top" compare secondary/>
+      {other && (otherData ? <ReadingPage key={other.id} task={task} read={read} close={close} run={other} data={otherData} start="top" compare secondary/>
         : <Loading {...previous}/>)}
     </div>
     {task && (onInquiry || onReview) && primary && mainData && <div className="art-actions">
@@ -192,8 +205,8 @@ function Loading({ error, reload }: ReturnType<typeof useReport>) {
   return <div className="art-loading">{error ? <p role="alert">报告加载失败。<button onClick={reload}>重新加载</button></p> : '正在读取成果…'}</div>
 }
 
-export function ReadingPage({ run, data, task, start, compare, secondary }: Source & {
-  task?: Task; start: Destination; compare: boolean; secondary?: boolean
+export function ReadingPage({ run, data, task, start, compare, secondary, read, close }: Source & {
+  task?: Task; start: Destination; compare: boolean; secondary?: boolean; read?: (id: string) => void; close?: () => void
 }) {
   const root = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -229,7 +242,8 @@ export function ReadingPage({ run, data, task, start, compare, secondary }: Sour
     artifact.proposal.members.forEach((p, i) => links.push({ title: p.name, key: 'person' + i }))
     links.push({ title: '协作方式', key: 'coordination' })
   }
-  if (data.changes) links.push({ title: run.access === 'inspect' ? '送审版本' : '代码变更', key: 'changes' })
+  if (task?.runs.some(r => r.feedback && r.sourceRunId === run.id)) links.push({ title: '意见跟进', key: 'feedback' })
+  if (data.changes) links.push({ title: changeTitle(run), key: 'changes' })
   links.push({ title: data.events.length || data.evidence ? '核对依据' : '执行环境', key: 'evidence' })
   if (collaborators.length) links.push({ title: '分工与复核', key: 'team' })
   if (long) {
@@ -262,6 +276,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary }: Sour
         <button onClick={() => navigate('raw')}>查看原文</button>
         <Download text={text} name={run.id + '.txt'}>下载原文</Download>
       </div>}
+      {task && <Feedback task={task} source={run} read={read} close={close}/>}
       <Records run={run} data={data} compact={false}/>
       {task && collaborators.length > 0 && <section data-target="team" className="art-team">
         <h3>分工与复核</h3>

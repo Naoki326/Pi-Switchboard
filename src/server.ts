@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
 import { openWorkspace, type Workspace } from './development.ts'
 import { candidateRevision, codeDelivery, forkHistory, initialRevision, revisionFor } from './versions.ts'
+import { feedbackRecords, type FeedbackCheck, type FeedbackWork } from './feedback.ts'
 import type { Agent, CodeStart, Revision, Run, Task } from './model.ts'
 import { mountProfiles, performer, withPresets } from './profiles.ts'
 import type { Performer } from './choices.ts'
@@ -212,6 +213,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
         throw error
       }
     }
+    const startingTree = prior?.tree ?? workspace?.base
     try {
       status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control,
         received: () => needs.received(id, items),
@@ -230,6 +232,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
           const output = handback ?? workspace
           const result = access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot()
           save(result)
+          if (work.feedback && result.tree !== startingTree) work.feedback.changedTree = result.tree
           if (status === 'succeeded' && !team?.questions.size && !team?.plan && (overall || team?.documentation)) {
             const records = team?.documentation && !team.documentation.length && selected
               ? documents.read(team.taskId, selected, cwd!) : team?.documentation ?? []
@@ -250,6 +253,9 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
           }
         } finally { await Promise.all([workspace.close(), handback?.close()]) }
       }
+    }
+    if (status === 'succeeded' && !signal.aborted && work.feedback && !team?.questions.size) {
+      await checkFeedback(id, work.feedback, agent.id, team?.consultants, cwd, signal)
     }
   } catch (e) {
     status = 'failed'
@@ -274,12 +280,13 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
         .run(status, new Date().toISOString(), error, status === 'succeeded' ? deliveryCommit ?? null : null, id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
       if (status === 'succeeded' && !team?.questions.size) {
+        overall?.finish(documentation?.gaps)
+        if (work.feedback) feedback.finish(id, work.feedback, adoptions.basis(id))
         if (documentation) {
           documents.save(id, documentation.items)
           db.prepare('UPDATE runs SET output=? || output WHERE id=?').run(documentation.note + '\n\n', id)
           if (documentation.gaps.length) post(db, id, 'note', documentation.note)
         }
-        overall?.finish(documentation?.gaps)
       }
       return []
     })
@@ -419,6 +426,7 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='recovery'")
 } else if (db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='deliveryState'").get()) {
   db.exec('ALTER TABLE runs RENAME COLUMN deliveryState TO promptDeliveryState')
 }
+const feedback = feedbackRecords(db)
 reconcileMessages(db, dir)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
@@ -518,7 +526,7 @@ function listTasks(summary: boolean, only?: number) {
     LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
-    ? 'id, taskId, cycle, choice, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, recovery, promptDeliveryState, retryOf, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, cycle, choice, feedback, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, recovery, promptDeliveryState, retryOf, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   // Resolve the recorded directory independently of the task's movable project and release status.
   const history = db.prepare(`SELECT ${fields}, (SELECT id FROM projects WHERE path=runs.cwd) AS sourceProjectId,
@@ -536,7 +544,7 @@ function listTasks(summary: boolean, only?: number) {
       if (pendingActions && run.status !== 'running') {
         run.recovery = `${run.recovery ?? ''}${pendingActions} 结果待核对。请检查实际状态，继续时先查回执。`
       }
-      return { ...run, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
+      return { ...run, feedback: run.feedback ? JSON.parse(String(run.feedback)) : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
     })
@@ -989,6 +997,39 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   return { id, items, prompt, work, agent, cwd, team, overall, access, prior, priorRunId, review, assignment: assignment?.question }
 }
 
+// Review the pinned member result, not the latest delivery. Inspection edits never enter the response.
+async function checkFeedback(id: string, work: FeedbackWork, executor: number, consultants: Agent[] | undefined, cwd: string | null, signal: AbortSignal) {
+  const { attempt } = work
+  const candidate = feedback.candidate(work)
+  if (!candidate || !attempt.ownerAgentId || attempt.ownerAgentId === executor) return
+  if (!consultants?.some(member => member.id === attempt.ownerAgentId)) {
+    attempt.gap = '本次执行未包含负责人，交回材料待负责人核对'
+    return
+  }
+  const run = db.prepare('SELECT taskId,sourceRunId,question,ownerChangeId,output FROM runs WHERE id=?').get(id)!
+  const taskId = Number(run.taskId)
+  const current = () => teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
+  const transfer = current()
+  if (!transfer || transfer.id !== run.ownerChangeId) {
+    attempt.gap = '负责人已变更，待接手人核对'
+    return
+  }
+  const question = `请用 verify_feedback 核对原交付 ${run.sourceRunId} 的正式意见：${run.question}\n成员交回 ${id}，核对不代表验收。`
+  const job = schedule({ task: openTask(taskId), requestId: crypto.randomUUID(), scope: cwd,
+    agent: performer(db, teams.member(attempt.ownerAgentId), transfer.presetId), consultants: [], collaborate: true,
+    prior: revisionFor(db, id, taskId), source: null, question: null, review: { parentRunId: id, question } })
+  const check: FeedbackCheck = {}
+  job.work.feedbackCheck = check
+  job.work.delivery = `原交付：${work.original}\n针对意见交回：${work.changedTree ? run.output : work.report!.output}\n依据：${candidate.evidence}`
+  attempt.checkRunId = job.id
+  feedback.record(id, attempt)
+  const status = await execute(job, signal)
+  if (current()?.id !== transfer.id) attempt.gap = '负责人已变更，待接手人核对'
+  else if (status !== 'succeeded' || !check.result) attempt.gap = '负责人尚未给出核对依据'
+  else if (!check.result.matches) attempt.gap = check.result.evidence
+  else attempt.checked = check.result.evidence
+}
+
 async function reviseChild(taskId: number, source: string, question: string, signal: AbortSignal, journal: ActionJournal, agentId?: number) {
   const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
   const recipient = agentId ?? change?.agentId
@@ -1202,6 +1243,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
       teams.read(taskId).ownerAgentId === agent.id ? review.ownerChangeId : null),
     autonomous: body.transferId != null && body.autonomous !== false,
     source: question ? body.sourceRunId ?? null : null, instruction, candidateId: body.candidateId })
+  if (review) job.work.feedback = feedback.start(job.id, teams.read(taskId))
   job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })
   return { id: job.id, created: true }
