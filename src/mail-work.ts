@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Mail } from './mail.ts'
-import type { Release } from './model.ts'
+import type { Release, ServiceVersion } from './model.ts'
 
 // Only user questions on this reply chain can select work. A model's answer
 // (or a neighbouring conversation) must never expand the next lookup.
@@ -82,7 +82,8 @@ export const releaseLabels: Record<Release['status'], string> = {
 
 // A deliberately small, read-only projection. Never send cwd, report text,
 // board notes, file contents, internal errors or private messages to the model.
-export function workFact(db: DatabaseSync, id: number, { goal, owner }: { goal: string; owner: string }) {
+export function workFact(db: DatabaseSync, id: number, { goal, owner }: { goal: string; owner: string },
+  { latestDeliveryRunId, runningService }: { latestDeliveryRunId: string | null; runningService?: ServiceVersion }) {
   const task = db.prepare(`SELECT p.name AS project,t.acceptedAt,t.canceledAt,t.archivedAt,t.cycle,
     (SELECT status FROM runs WHERE taskId=t.id AND cycle=t.cycle AND parentRunId IS NULL ORDER BY rowid DESC LIMIT 1) AS latest,
     EXISTS(SELECT 1 FROM runs WHERE taskId=t.id AND status='running') AS active,
@@ -90,8 +91,8 @@ export function workFact(db: DatabaseSync, id: number, { goal, owner }: { goal: 
     EXISTS(SELECT 1 FROM pending_questions WHERE taskId=t.id) AS waiting
     FROM tasks t LEFT JOIN projects p ON p.id=t.projectId WHERE t.id=?`).get(id)
   if (!task) return `工作台找不到工作 #${id}。`
-  const delivery = db.prepare(`SELECT revision,rejectedAt,deliveryCommit FROM deliveries WHERE taskId=? ORDER BY startedAt DESC LIMIT 1`).get(id)
-  const releases = `SELECT a.revision,a.status,a.git FROM releases a JOIN runs r ON r.id=a.runId WHERE r.taskId=?`
+  const delivery = db.prepare('SELECT revision,rejectedAt,deliveryCommit FROM deliveries WHERE taskId=? AND id=?').get(id, latestDeliveryRunId)
+  const releases = `SELECT a.runId,a.revision,a.status,a.git,a.rollbackId FROM releases a JOIN runs r ON r.id=a.runId WHERE r.taskId=?`
   const last = db.prepare(releases + ' ORDER BY a.rowid DESC LIMIT 1').get(id)
   const success = db.prepare(releases + " AND a.status='succeeded' ORDER BY a.rowid DESC LIMIT 1").get(id)
   const version = (value: unknown) => String(value).slice(0, 12)
@@ -100,19 +101,23 @@ export function workFact(db: DatabaseSync, id: number, { goal, owner }: { goal: 
     : delivery?.rejectedAt ? '已退回' : delivery ? '已交付' : '暂无交付'
   const project = task.project && /[\\/]/.test(String(task.project)) ? '登记项目' : task.project
   const lines = [`工作 #${id} · ${goal}`, `${project ?? '独立工作'} · 负责人：${owner} · ${phase}${task.archivedAt ? ' · 已归档' : ''}`]
+  if (task.cycle && !task.latest) lines.push('新周期尚未执行，历史验收不计入本周期。')
   if (delivery?.revision) lines.push('最新交付版本：' + version(delivery.revision))
   if (delivery?.deliveryCommit) lines.push('私有交付提交：' + version(delivery.deliveryCommit))
-  if (!last) lines.push('工作台没有上线记录。')
+  if (runningService) lines.push(`当前运行：工作 #${runningService.taskId} 切换的完整服务版本 ${version(runningService.version)}。`)
+  else if (last) lines.push('运行版本待核实，版本关系待核实。')
+  if (!last) lines.push('本工作没有上线记录。')
   else {
-    lines.push(`最近一次发布：${version(last.revision)} ${releaseLabels[last.status as Release['status']]}。`)
+    const outcome = last.rollbackId && last.status === 'succeeded' ? '已回退服务，不修改 Git 分支或推送' : releaseLabels[last.status as Release['status']]
+    lines.push(`最近一次发布记录：${version(last.revision)} ${outcome}（交付 ${last.runId}）。`)
     if (success?.git) {
       const git = JSON.parse(String(success.git))
-      lines.push('正式集成 ' + version(git.commit) + ' · ' + (git.pushed ? '已推送' : '尚未确认推送') +
+      lines.push(`交付 ${success.runId} · 正式集成 ` + version(git.commit) + ' · ' + (git.pushed ? '已推送' : '尚未确认推送') +
         (git.state === 'failed' ? ' · Git 后续操作失败' : ''))
     }
     if (success && last.status !== 'succeeded') lines.push(`上次成功上线：${version(success.revision)}。`)
-    if (delivery?.revision && delivery.revision !== last.revision && delivery.revision !== success?.revision) {
-      const published = db.prepare(releases + " AND a.status='succeeded' AND a.revision=?").get(id, delivery.revision)
+    if (delivery?.revision && latestDeliveryRunId !== success?.runId) {
+      const published = db.prepare(releases + " AND a.status='succeeded' AND a.runId=?").get(id, latestDeliveryRunId)
       lines.push(published ? '最新交付有成功上线记录。' : '最新交付还没有成功上线记录。')
     }
   }

@@ -70,6 +70,10 @@
 
 假设团队先交付甲，再交付乙，用户选定甲验收。重新打开后，负责人默认从甲继续，而不是从较晚提交的乙开始。新周期即使交回与甲相同的代码，也要按新交付的正文和依据重新判断。原验收仍然指向甲。
 
+工作现场的「交付对照」按执行编号链接所读、最新交回、父任务当前采用和验收选定的成果。并行执行按交回时间比较，不按启动先后或代码树合并。原对话的 `task_get` 可传 `runId` 指定所读交付；`adoptions` 是当前采用，`runs[].overall` 保留该次整体交付的候选和复核依据。重开后 `acceptedRunId` 为空，`lastAcceptedRunId` 仍能定位上次验收。
+
+上线记录按交付分别列出。用 `runningService` 和每条记录的 `relation` 核对实际运行软件，不能用最近一次上线成功、正式集成提交或推送结果代替。证据不足时显示待核实。构建后运行 `node --test test/delivery-facts.test.ts test/delivery-facts.browser.ts test/delivery-service.integration.ts`，对照[进度查询](../test/delivery-facts.test.ts)、[桌面和手机](../test/delivery-facts.browser.ts)与[隔离服务切换](../test/delivery-service.integration.ts)。切换测试加载并核验完整快照，模拟发布工作进程的请求和 Git 回执，不推送。
+
 为什么按选定交付验收，见 [ADR-0004](adr/0004-accept-specific-delivery.md)。目前答疑也可能被列为交付，见[公会大厅的实例与改进方向](work-continuity.md#哪些结果算交付)。
 
 ## 实现依据

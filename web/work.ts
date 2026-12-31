@@ -1,7 +1,8 @@
 import type { RunSummary, Task } from '../src/model.ts'
 import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
-export { awaitingTeam }
+import { deliveries } from '../src/delivery-facts.ts'
+export { awaitingTeam, deliveries }
 
 export const historyPreviewSize = 5
 export const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
@@ -9,8 +10,6 @@ export const taskLink = (task: Task, runId?: string) => `#desk/${task.id}` + (ru
 export const attempt = (task: Task, id: string) => `第 ${task.runs.length - task.runs.findIndex((r) => r.id === id)} 次`
 export const questionFor = (task: Task, run: RunSummary) =>
   task.board.find((e) => e.kind === 'question' && e.runId === run.id)
-export const deliveries = (task: Task) =>
-  task.runs.filter((r) => r.status === 'succeeded' && r.agentId && !r.nextStep && !questionFor(task, r))
 export const reopened = (task: Task) => !task.canceledAt && !task.acceptedAt && task.cycle > 0 && task.runs[0]?.cycle !== task.cycle
 export function advanceFrom(task: Task) {
   const previous = task.acceptances?.at(-1)?.runId

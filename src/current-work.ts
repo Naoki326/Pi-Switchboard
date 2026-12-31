@@ -1,9 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { requirements } from './requirements.ts'
 import type { taskTeam } from './team.ts'
+import type { Task } from './model.ts'
+import { deliveries, deliveryFacts, runFacts, runningServiceFor } from './delivery-facts.ts'
 
 // Resolve the same facts for the desk and for each lookup, never from a previous reply.
-export function currentWork(db: DatabaseSync, needs: ReturnType<typeof requirements>, teams: ReturnType<typeof taskTeam>) {
+export function currentWork(db: DatabaseSync, needs: ReturnType<typeof requirements>, teams: ReturnType<typeof taskTeam>,
+  taskSummary: (id: number) => Task | undefined) {
   function read(id: number) {
     return { ...needs.current(id), ...teams.read(id) }
   }
@@ -33,5 +36,13 @@ export function currentWork(db: DatabaseSync, needs: ReturnType<typeof requireme
     return { id, goal, criteria, owner, ownerAgentId, context: row.context,
       original: { goal: row.goal, criteria: row.criteria }, changes }
   }
-  return { read, search, brief }
+  function detail(id: number, readingRunId?: string) {
+    const task = taskSummary(id)
+    if (!task) throw Error('找不到工作 #' + id)
+    if (readingRunId && !deliveries(task).some(r => r.id === readingRunId)) throw Error('找不到本工作的指定交付')
+    const parent = task.parentTaskId ? taskSummary(task.parentTaskId) : undefined
+    const facts = deliveryFacts(task, parent?.projectId === task.projectId ? parent.overall : task.overall)
+    return { task, versions: { readingRunId, ...facts, runningService: runningServiceFor(task), runs: runFacts(task) } }
+  }
+  return { read, search, brief, detail }
 }

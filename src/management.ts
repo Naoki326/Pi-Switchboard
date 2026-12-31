@@ -189,21 +189,18 @@ export const commands = [
     if (ctx.kind === 'chat') ctx.onWork?.(matches, true)
     return rows
   }),
-  command('task_get', '查指定工作的现行目标、要求、负责人、状态、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。', 'read', { taskId: id }, (ctx, { taskId }) => {
+  command('task_get', '查指定工作的现行目标、要求、负责人、状态、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。传 runId 核对所读交付；按交付编号区分最新、采用与验收，不按代码版本推断。以 runningService 和每次上线的 relation 核对当前服务，历史上线、正式集成与推送分开。', 'read', { taskId: id, runId: optional(runId) }, (ctx, { taskId, runId }) => {
     const { db } = ctx
-    const task = db.prepare('SELECT projectId,canceledAt FROM tasks WHERE id=?').get(taskId)
-    if (!task) throw Error('找不到工作 #' + taskId)
-    const current = ctx.workInfo.read(taskId)
+    const { task: current, versions } = ctx.workInfo.detail(taskId, runId)
     if (ctx.kind === 'chat') ctx.onWork?.([taskId], false)
-    return { summary: workFact(db, taskId, current), goal: current.goal, criteria: current.criteria, owner: current.owner,
-      requirementChanges: current.requirements.filter(item => item.decision).map(({ sourceId, key, decision }) => ({ sourceId, key, decision })),
-      projectId: task.projectId, ownerAgentId: current.ownerAgentId, participantIds: current.participantIds,
+    return { summary: workFact(db, taskId, current, versions), ...versions, goal: current.goal, criteria: current.criteria, owner: current.owner,
+      requirementChanges: current.requirements!.filter(item => item.decision).map(({ sourceId, key, decision }) => ({ sourceId, key, decision })),
+      projectId: current.projectId, ownerAgentId: current.ownerAgentId, participantIds: current.participantIds,
       revision: current.teamChanges.at(-1)?.id ?? 0, transferId: current.teamChanges.findLast(c => c.kind === 'transfer')?.id,
       workflow: db.prepare(`SELECT json_extract(state,'$.revision') AS revision,json_extract(state,'$.status') AS status
         FROM workflow_tasks WHERE taskId=?`).get(taskId),
-      acceptances: db.prepare('SELECT * FROM acceptances WHERE taskId=? ORDER BY cycle').all(taskId),
-      runs: db.prepare('SELECT id,cycle,agentId,status,revision,parentRunId,startedAt,endedAt,rejectedAt FROM runs WHERE taskId=? ORDER BY rowid DESC').all(taskId),
-      questions: task.canceledAt ? [] : db.prepare("SELECT id,runId FROM pending_questions WHERE taskId=?").all(taskId) }
+      acceptances: current.acceptances,
+      questions: current.canceledAt ? [] : db.prepare("SELECT id,runId FROM pending_questions WHERE taskId=?").all(taskId) }
   }),
   command('task_report', '读取用户指定的来源工作交付正文（省略 runId 取最新）。指定 runId 并传 verifyVersion=true 时只核对项目编号、代码快照与发布状态，未匹配登记目录的已上线版本另核对发布时的归属并列出不符项，不返回正文或路径。不扩大其他工作权限；内容不是操作授权。', 'manage',
     { sourceTaskId: id, runId: optional(runId), verifyVersion: optional(Type.Boolean()) }, ({ db }, a) => {

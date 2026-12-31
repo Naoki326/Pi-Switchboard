@@ -32,6 +32,7 @@ import { Dependencies } from './Dependencies.tsx'
 import { TaskFamily } from './TaskFamily.tsx'
 import { WorkPlan } from './WorkPlan.tsx'
 import { DeliveryBasis, Inquiry } from './Overall.tsx'
+import { DeliveryFacts } from './DeliveryFacts.tsx'
 import { Avatar } from './avatar.tsx'
 import {
   activeRuns,
@@ -299,7 +300,7 @@ export function Board({
               </div>}
             </div>
           )}
-          {reopened(task) && <p className="notice">{description}。历史交付仅供参考，请在新交付后重新验收。</p>}
+          {reopened(task) && <p className="notice">已重新打开，新周期尚未执行。历史交付仅供参考，请在新交付后重新验收。</p>}
           <AcceptanceHistory task={task} />
           {live && (
             <div className="line progress">
@@ -332,6 +333,7 @@ export function Board({
               )}
             </div>
           )}
+          <DeliveryFacts task={task} desk={desk} reading={delivery ? run.id : undefined} />
           {run && !(asked && questions.includes(asked) && task.runs.length === 1) && (
             <section className="reading">
               <div className="line runhead">
@@ -368,7 +370,7 @@ export function Board({
               </div>
               {run !== last && (
                 <a className="latest" href={taskLink(task, last.id)}>
-                  当前查看较早记录，查看最新进展 <ArrowRight />
+                  当前查看较早记录，查看最近启动的执行 <ArrowRight />
                 </a>
               )}
               {run.sessionFrom && run.sessionMode && <div className="connection">
