@@ -7,19 +7,23 @@ import type { mountMail } from './mail.ts'
 import { performer } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { briefSchema, actionSchema, type PlanTools } from './work-plan.ts'
-import { proofSchema } from './requirements.ts'
+import { proofSchema, type Requirement } from './requirements.ts'
+import { choicesFor, requirementQuestion, type RequirementChoice } from './requirement-answers.ts'
 import { adoptionTools, type OverallSession } from './adoption-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 import { boardResult } from './run-context.ts'
+import { documentationGuide, documentationTool } from './documentation.ts'
 
 export interface Collaboration {
   overall?: OverallSession
+  documentation?: string[]
   taskId: number
   work?: PlanTools
   consultants: Agent[]
   consult: ReturnType<typeof mountMail>['consult']
   board: (taskId: number) => BoardEntry[]
-  questions: Set<string>
+  items: Requirement[]
+  questions: Map<string, RequirementChoice[]>
   workspace?: Workspace
   mode: 'owner' | 'member' | 'direct'
   dependencies?: (command: unknown) => unknown
@@ -51,6 +55,7 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
       : team.mode === 'member' ? '你承担一项公开分工。可在黑板交流，结论和依据将署名公开。不要转派或代替负责人交付。'
       : '本次是具体委派，不改变负责人。',
     team.overall ? '已有或本轮新建子任务时，先 read_children 核对交付与证据，再用 review_child 明确选择。采用不等于集成、验收或上线。用 conclude_overall 核对整体；有缺口只能交阶段成果并列出缺口。综合报告须注明来源、分歧、判断依据、适用范围和未解项，不能靠票数决定。' : '',
+    team.documentation ? documentationGuide : '',
     '可用 consult 私下咨询同事，只发送必要问题，回信只给你。' + (cwd ? '同事在独立副本验证，不会改动你的版本。' : '同事没有项目文件。'),
     team.review ? '可用 request_review 公开复核，复核意见返回后自行判断并继续。' : '',
     team.mode === 'owner' && cwd ? 'dispatch_team 的 developerId 可指定一位公开分工成员，其成功提交的代码版本交回给你继续修改。其他人各自在分工时的版本上验证，修改不回传。最终自行验证交付。' : '',
@@ -71,6 +76,12 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
       },
     }),
   ]
+  const documentation = team.documentation
+  if (documentation && team.workspace) tools.push(documentationTool(team.workspace, () => board(taskId), note => {
+    signal.throwIfAborted()
+    journal.dispatch('record_documentation', fingerprint(['record_documentation', note]), () => post(db, runId, 'note', '项目文档 · 当前副本\n' + note))
+    documentation.push(note)
+  }))
   const work = team.work
   if (work) tools.push(defineTool({
     name: 'read_plan', label: '核对拆分', description: '查本工作现行要求、可提升的调查、拆分、实际分派与子任务交付。', parameters: Type.Object({}),
@@ -100,12 +111,16 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
     },
   }))
   if (team.mode !== 'member') tools.push(defineTool({
-    name: 'ask_human', label: '请求决定', description: '请求用户答复，接下来应直接结束本轮。正常结束后发布问题。',
-    parameters: Type.Object({ question: nonempty }),
-    async execute(_, { question }) {
+    name: 'ask_human', label: '请求决定',
+    description: '请求用户答复，然后结束本轮。若在本工作现行要求上作取舍，必须附 requirement。不得用于建议、临时分工或操作回执。' +
+      'quote 只摘录要改变的原文片段，options 按问题顺序列出互不相同的短答 answer 与相应替换片段 replacement（维持原要求填原片段）。' +
+      'key 为对应编号，已有材料无法区分对象时省略编号并说明不同影响。本工作目标、各条非空验收要求的编号依次为：' +
+      team.items.filter(i => i.sourceId === taskId && i.text).map(i => i.key).join('、'),
+    parameters: Type.Object({ question: nonempty, requirement: Type.Optional(requirementQuestion) }),
+    async execute(_, { question, requirement }) {
       signal.throwIfAborted()
       if (team.plan) throw Error('本轮已安排分工，请在收齐反馈后再提问')
-      questions.add(question.trim())
+      questions.set(question.trim(), requirement ? choicesFor(taskId, team.items, question, requirement) : [])
       return result('请结束本轮，系统将等待人工答复。')
     },
   }))

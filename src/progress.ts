@@ -5,7 +5,7 @@ import { awaitingTeam } from './task-state.ts'
 export const questionFor = (task: Task, run: RunSummary) =>
   task.board.find(e => e.kind === 'question' && e.runId === run.id)
 export const deliveries = (task: Task) =>
-  task.runs.filter(r => r.status === 'succeeded' && r.agentId && !r.nextStep && !questionFor(task, r))
+  task.runs.filter(r => r.status === 'succeeded' && r.agentId && !r.nextStep && !questionFor(task, r) && (!r.feedback || r.feedback.response))
 export const activeRuns = (task: Task) =>
   task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
 
@@ -90,6 +90,7 @@ export function progressOf(task: Task) {
     const status = { failed: '执行失败', interrupted: '已中断', stopped: '已停止', running: '执行中' }[last.status]
     return state('需跟进', `${last.executor} ${status}，下一步尚未安排`)
   }
+  if (last?.feedback && !last.feedback.response) return state('待推进', `${task.owner} 跟进意见 · ${last.feedback.gap ?? '尚未交回回应成果'}`)
   if (task.ownerAgentId) return state('待推进', `${task.owner} 负责，下一步尚未安排`)
   return state(task.projectId === null ? '已记录' : '待委派', '下一步尚未安排')
 }

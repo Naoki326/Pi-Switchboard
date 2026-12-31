@@ -1,0 +1,127 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright-core'
+import type { Task } from '../src/model.ts'
+import { launch, waitRun } from './fixture.ts'
+
+for (const width of [1360, 390]) test(`从原成果追踪一次正式意见到核对和人工验收 · ${width}px`, async t => {
+  let hold: Promise<void> | undefined
+  const app = await launch(undefined, { beforeReply: async () => { await hold } })
+  t.after(app.close)
+  const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width, height: 840 }, hasTouch: width < 600 })
+  page.setDefaultTimeout(7000)
+  const agent = (name: string) => app.request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })
+  const lead = await agent('林深'), member = await agent('青禾')
+  const { id } = await app.request('/tasks', { goal: '核对导出说明' })
+  const task = async (): Promise<Task> => (await app.request('/desk')).tasks[0]
+  await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: lead.id, participantIds: [] })
+  const first = await app.request(`/tasks/${id}/runs`, { agentId: lead.id, requestId: 'source' })
+  await waitRun(app, first.id, r => r.status === 'succeeded')
+  const source = app.url + `/#desk/${id}/${first.id}`
+  const reader = page.getByRole('dialog', { name: '成果阅览器' })
+  const form = page.getByRole('dialog', { name: '提出意见' })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const progress = reader.getByRole('region', { name: '意见跟进' })
+  async function open() {
+    await page.goto(source)
+    await button('打开阅览器').click()
+    await reader.getByText('原说明：按当前筛选导出。', { exact: true }).first().waitFor()
+  }
+  async function submit(question: string, delegate = false) {
+    await reader.getByRole('button', { name: '提出意见' }).click()
+    assert.equal(await form.getByLabel('执行者', { exact: true }).inputValue(), String(lead.id))
+    await form.getByLabel('你的意见').fill(question)
+    if (delegate) await form.getByLabel('执行者', { exact: true }).selectOption(String(member.id))
+    const response = page.waitForResponse(`**/api/tasks/${id}/runs`)
+    await form.getByRole('button', { name: '确认启动补充' }).click()
+    const sent = await response
+    const result = await sent.json()
+    const replay = await app.request(`/tasks/${id}/runs`, sent.request().postDataJSON())
+    assert.equal(replay.id, result.id)
+    await form.getByRole('button', { name: '完成', exact: true }).click()
+    return result.id as string
+  }
+  async function checkToday(runId?: string) {
+    await button('关闭阅览器').click()
+    await page.goto(app.url + '/#home')
+    await page.reload()
+    await page.getByText('我的一天', { exact: true }).first().waitFor()
+    const requests = page.locator('.today-review')
+    assert.deepEqual(await requests.evaluateAll(rows => rows.map(row => row.getAttribute('href'))), runId ? [`#desk/${id}/${runId}`] : [])
+  }
+  await open()
+  await reader.getByRole('button', { name: '提出意见' }).click()
+  assert.equal(await form.getByText('仅记录意见').count(), 0)
+  await form.getByRole('button', { name: '取消' }).click()
+  assert.equal((await task()).runs.length, 1)
+  const gate = Promise.withResolvers<void>()
+  hold = gate.promise
+  const explanation = await submit('仅解释范围')
+  try { await progress.getByText('处理中', { exact: true }).waitFor() } finally { gate.resolve() }
+  await waitRun(app, explanation, r => r.status === 'succeeded')
+  await progress.getByText('待处理', { exact: true }).waitFor()
+  assert.match(await progress.innerText(), /尚未交回/)
+  assert.equal((await task()).runs.length, 2)
+  await checkToday()
+  await open()
+  const gap = await submit('修订说明，核对未通过', true)
+  await waitRun(app, gap, r => r.status === 'succeeded')
+  await progress.getByText('受阻', { exact: true }).waitFor()
+  assert.match(await progress.innerText(), /仍缺筛选条件/)
+  await checkToday()
+  await open()
+  const revision = await submit('修订说明并补上条件', true)
+  await waitRun(app, revision, r => r.status === 'succeeded')
+  await progress.getByText('已有回应交付', { exact: true }).waitFor()
+  assert.match(await progress.innerText(), /负责人林深.*青禾[\s\S]*已逐句核对状态条件/)
+  await progress.getByRole('button', { name: /打开回应交付/ }).click()
+  await reader.getByText(/仅导出状态为已付款的两笔订单/).first().waitFor()
+  assert.equal(await reader.getByLabel('正在阅读的版本').inputValue(), revision)
+  await checkToday(revision)
+  await open()
+  const report = await submit('评估是否保留筛选')
+  await waitRun(app, report, r => r.status === 'succeeded')
+  await progress.getByText(/清空筛选会带出其他订单/).waitFor()
+  assert.match(await progress.innerText(), /维持原状.*未改代码/)
+  assert.equal(await reader.evaluate(el => el.scrollWidth <= el.clientWidth), true)
+  assert.equal((await task()).acceptedAt, null)
+  await checkToday(report)
+  await page.goto(source)
+  await page.getByRole('link', { name: /打开回应交付/ }).filter({ hasText: '第 4 次' }).click()
+  await button('验收任务').click()
+  await button('确认验收').click()
+  await button('重新打开').waitFor()
+  assert.equal((await task()).acceptedRunId, revision)
+  await open()
+  await progress.getByText(/本周期已验收|已验收此版/).first().waitFor()
+  assert.equal(await reader.getByRole('button', { name: '提出意见' }).count(), 0)
+  await checkToday()
+})
+
+test('维持原状报告保留原版本供核查，但不把继承的补丁显示成本次代码修改', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(7000)
+  const { id: projectId } = await app.request('/projects', { path: app.project })
+  const { id: agentId } = await app.request('/agents', { name: '林深', role: '核对范围', provider: 'lab', model: 'scout' })
+  const { id } = await app.request('/tasks', { goal: '核对导出说明', projectId })
+  const root = `/tasks/${id}`
+  const team = await app.request(root + '/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const start = await app.request(root + '/runs', { agentId, requestId: 'source' })
+  const source = await waitRun(app, start.id, r => r.status === 'succeeded')
+  const reply = await app.request(root + '/runs', { agentId, requestId: 'stay', sourceRunId: source.id,
+    question: '评估是否保留筛选', review: { ownerChangeId: team.teamChanges[0].id, projectId, revision: source.revision } })
+  const report = await waitRun(app, reply.id, r => r.status === 'succeeded')
+  assert.ok(source.revision && source.revision === report.revision)
+  await page.goto(`${app.url}/#desk/${id}/${reply.id}`)
+  const site = page.locator('.art-site')
+  assert.match(await site.innerText(), /维持原状报告/)
+  assert.match(await site.locator('.delivery-code h3').innerText(), /沿用原版/)
+  await site.getByRole('button', { name: '打开阅览器' }).click()
+  assert.equal(await page.getByRole('dialog').getByRole('button', { name: '代码变更' }).count(), 0)
+})
