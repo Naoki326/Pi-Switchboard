@@ -59,6 +59,7 @@ async function openPage(state, width) {
     document.addEventListener('click', event => {
       if (!event.target.closest('form.opinion footer button.primary')) return
       const start = performance.now()
+      window.receiptStart = start
       const observer = new MutationObserver(() => {
         if (!document.querySelector('.opinion-receipt [role=status]')) return
         window.elapsed = performance.now() - start
@@ -74,6 +75,7 @@ async function measure(state, cold) {
   if (cold) await state.cdp.send('Network.clearBrowserCache')
   const selected = side === 'B' ? anchor : undefined
   await page.evaluate(value => {
+    performance.clearResourceTimings()
     window.elapsed = null
     window.openForm(window.desk, value)
   }, selected)
@@ -88,7 +90,18 @@ async function measure(state, cold) {
   const status = page.locator('.opinion-receipt [role=status]')
   await status.waitFor({ state: 'visible', timeout: 3000 })
   assert.match(await status.innerText(), /已启动一次补充执行/)
-  const ms = await page.evaluate(() => window.elapsed)
+  const { ms, phases } = await page.evaluate(() => {
+    const start = window.receiptStart
+    const ms = window.elapsed
+    const url = location.origin + '/api/tasks/1/runs'
+    const entry = performance.getEntriesByName(url, 'resource').at(-1)
+    return { ms, phases: entry && {
+      dispatch: entry.requestStart - start,
+      firstByte: entry.responseStart - entry.requestStart,
+      transfer: entry.responseEnd - entry.responseStart,
+      receipt: start + ms - entry.responseEnd,
+    } }
+  })
   assert.ok(Number.isFinite(ms) && ms > 0 && ms <= 3000)
   assert.ok(request.requestId && receipt.id)
   assert.ok(!state.requests.has(request.requestId), 'first submission reused a request ID')
@@ -120,7 +133,7 @@ async function measure(state, cold) {
   assert.equal(rows[0].status, 'succeeded')
   state.submitted++
   assert.deepEqual({ ...state.counts.get() }, { runs: state.submitted + 1, mail: 0, accepted: 0, deliveries: 1 })
-  return +ms.toFixed(3)
+  return { ms: +ms.toFixed(3), phases }
 }
 
 try {
@@ -131,12 +144,17 @@ try {
   for (const width of [1440, 390]) {
     for (const state of sides) await openPage(state, width)
     for (const cold of [true, false]) for (let round = 1; round <= 5; round++) {
-      for (const state of round % 2 ? sides : [...sides].reverse()) {
-        const times = []
-        try {
-          for (let i = 0; i < 20; i++) times.push(await measure(state, cold))
-        } finally {
-          const row = { width, cold, round, side: state.side, times, failures: Number(times.length !== 20),
+      const samples = new Map(sides.map(state => [state, []]))
+      try {
+        for (let i = 0; i < 20; i++) {
+          const order = (round + i) % 2 ? sides : [...sides].reverse()
+          for (const state of order) samples.get(state).push(await measure(state, cold))
+        }
+      } finally {
+        for (const [state, entries] of samples) {
+          const times = entries.map(entry => entry.ms)
+          const phases = entries.map(entry => entry.phases)
+          const row = { width, cold, round, side: state.side, times, phases, failures: Number(times.length !== 20),
             p95: times.toSorted((a, b) => a - b)[18], ...state.counts.get(), load: loadavg() }
           results.push(row)
           log(row)
