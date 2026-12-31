@@ -95,8 +95,19 @@ test('移出项目后私聊旧卡失效，重新核对也不能用旧目录复�
   const path = `/tasks/${taskId}`
   await assert.rejects(request(path + '/runs', { requestId: 'wrong-null', agentId, projectId: null }), /所属项目/)
   const { id: contact } = await request('/agents', { name: '青禾', role: '复核', provider: 'lab', model: 'scout' })
-  const letter = await request('/mail', { requestId: 'review', agentId: contact, question: `复核工作 #${taskId}`, localOnly: true })
+  await assert.rejects(request('/mail', { requestId: 'legacy', agentId: contact, question: `复核工作 #${taskId}`, localOnly: true }), /旧版本地查询已停用/)
+  assert.deepEqual(calls(app.dir), [])
+  const letter = await request('/mail', { requestId: 'review', agentId: contact,
+    question: `工作 #${taskId} 核对现行工作 task_get ${taskId} ${latest.runId}` })
   await request(`/mail/${letter.id}/wake`, {})
+  await t.waitFor(async () => {
+    const [reply] = await request('/mail')
+    assert.equal(reply.id, letter.id)
+    assert.equal(reply.status, 'succeeded', reply.error)
+    assert.deepEqual(reply.work.ids, [taskId])
+  }, { timeout: 10000 })
+  const lookup = calls(app.dir)
+  assert.equal(lookup.length, 1)
   const card = `/mail/${letter.id}/work/${taskId}`
   const confirm = (stamp: string, action: string) => request(card, { stamp, agentId: contact,
     command: { action, agentId: contact, presetId: null, runId: latest.runId, revision: latest.tree, text: '核对版本' } })
@@ -104,10 +115,11 @@ test('移出项目后私聊旧卡失效，重新核对也不能用旧目录复�
   await request(path + '/project', { fromProjectId: projectId, projectId: null })
   await assert.rejects(confirm(before.stamp, 'review'), /已变化/)
   const fresh = await request(card)
+  assert.notEqual(fresh.stamp, before.stamp)
   assert.equal(fresh.task.projectId, null)
   await assert.rejects(confirm(fresh.stamp, 'supplement'), /原代码树/)
   await assert.rejects(confirm(fresh.stamp, 'review'), /当前项目/)
   assert.deepEqual(await request(card), fresh)
   assert.equal((await request('/mail'))[0].work.receipts, undefined)
-  assert.deepEqual(calls(app.dir), [])
+  assert.deepEqual(calls(app.dir), lookup)
 })
