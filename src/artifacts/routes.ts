@@ -3,6 +3,7 @@ import type { Express, Request, Response } from 'express'
 import { isStage } from '../delivery-facts.ts'
 import { imageType } from '../report-image.ts'
 import { isSqliteBusy } from '../sqlite-lock.ts'
+import { exportArtifact } from './export.ts'
 import { readAsset } from './assets.ts'
 import type { Asset, Section } from './contract.ts'
 import { legacyArtifact } from './legacy.ts'
@@ -74,6 +75,22 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
     if (page === undefined) return res.sendStatus(400)
     if (!page) return res.status(413).json({ error: '单条目录信息超过 128 KiB，请查看原件' })
     res.json(page)
+  })
+  get('/export', async (art, _req, res) => {
+    const original = art.kind === 'legacy'
+      ? String(db.prepare('SELECT output FROM deliveries WHERE id=? AND taskId=?').get(art.runId, art.taskId)!.output)
+      : ''
+    const refs = new Map(db.prepare('SELECT assetId,digest FROM artifact_assets WHERE runId=?')
+      .all(art.runId).map(row => [row.assetId, row.digest]))
+    if (art.draft.assets.some(asset => refs.get(asset.id) !== asset.digest))
+      return res.status(409).json({ error: '作品的资源清单不完整，无法导出' })
+    try {
+      const html = await exportArtifact(dir, art, original)
+      res.set({ 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'attachment; filename="artifact-' + art.digest.slice(0, 12) + '.html"' }).send(html)
+    } catch {
+      res.status(409).json({ error: '资源无法核实，未生成不完整的导出件' })
+    }
   })
   get('/sections/:sectionId', ({ draft }, req, res) => {
     const section = draft.sections.find(s => s.id === req.params.sectionId)

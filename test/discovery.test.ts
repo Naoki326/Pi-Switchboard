@@ -58,7 +58,7 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   }
   assert.match(await run('检查脚本工具'), /undefined.*undefined.*undefined.*扩展执行成功/s)
   await save({ action: 'edit', name: ext.name, enabled: false })
-  assert.equal(await run('检查工具名单'), 'ask_human,codemode,load_skill,mcp_call,mcp_list,post_board,read_board')
+  assert.equal(await run('检查工具名单'), 'artifact_help,ask_human,codemode,load_skill,mcp_call,mcp_list,post_board,prepare_artifact,read_board')
   await save({ section: 'tools', name: 'codemode', enabled: false })
   await save({ section: 'settings', settings: { ...view.settings, instructions: '不改变其他配置' } })
   assert.equal(await run('检查脚本工具'), '没有脚本工具')
@@ -180,6 +180,8 @@ test('本地目录扩展按入口检查工具重名，加载报错指出插件�
   let view = await request(path)
   for (const [code, reason] of [
     [tool('write'), /local-tools.*write.*重名/],
+    [tool('prepare_artifact'), /local-tools.*prepare_artifact.*重名/],
+    [tool('artifact_help'), /local-tools.*artifact_help.*重名/],
     [tool('hello'), /local-tools.*hello.*重名/],
     ['import "./private-value.ts"; export default () => {}', /local-tools.*依赖/],
     ['throw Error("token=private-value"); export default () => {}', /local-tools.*初始化/],
@@ -234,5 +236,5 @@ test('停用项目工具不回落到 Pi 宿主实现，其他工具保持可用'
   }
   const task = await request('/tasks', { goal: '检查工具名单', projectId })
   const run = await request(`/tasks/${task.id}/runs`, { agentId, requestId: 'tools' })
-  assert.equal((await waitRun(app, run.id, r => r.status === 'succeeded')).output, 'ask_human,codemode,edit,grep,ls,mcp_call,mcp_list,post_board,read_board')
+  assert.equal((await waitRun(app, run.id, r => r.status === 'succeeded')).output, 'artifact_help,ask_human,codemode,edit,grep,ls,mcp_call,mcp_list,post_board,prepare_artifact,read_board')
 })
