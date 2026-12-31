@@ -3,7 +3,9 @@ import { isUtf8 } from 'node:buffer'
 import type { ArtifactDraft } from './contract.ts'
 
 export type Pin = { id: string; version: string; digest: string; default?: boolean }
+export type LegacyJson = { array: string; required: Record<string, 'string' | 'number' | 'boolean' | 'array'> }
 export type View = Pin & {
+  legacyJson?: LegacyJson
   name: string; apiMajor: number; entry: string; requiredFeatures: string[]
   accepts: { schema: string; min: number; max: number }[]
 }
@@ -39,12 +41,20 @@ export function parseViewIndex(bytes: Buffer): Pin[] {
 
 export function parseViewManifest(pin: Pin, bytes: Buffer): View {
   const m = json(bytes)
-  check(fields(m, 'id name version apiMajor accepts entry digest requiredFeatures') && m.id === pin.id && m.version === pin.version && m.digest === pin.digest, 'manifest / index')
+  check(fields(m, 'id name version apiMajor accepts entry digest requiredFeatures legacyJson') && m.id === pin.id && m.version === pin.version && m.digest === pin.digest, 'manifest / index')
   check(text(m.name) && Number.isSafeInteger(m.apiMajor) && m.apiMajor > 0, 'name / apiMajor')
   check(text(m.entry) && /^[\w-]+\.m?js$/.test(m.entry), 'entry')
   check(Array.isArray(m.requiredFeatures) && m.requiredFeatures.every(text), 'requiredFeatures')
   check(Array.isArray(m.accepts) && m.accepts.length && m.accepts.length <= 32, 'accepts')
   for (const a of m.accepts) check(fields(a, 'schema min max') && text(a.schema) && Number.isSafeInteger(a.min) && Number.isSafeInteger(a.max) && a.min >= 1 && a.max >= a.min, 'accepts.schema / min / max')
+  if (m.legacyJson !== undefined) {
+    const rule = m.legacyJson
+    check(fields(rule, 'array required') && text(rule.array) && rule.required &&
+      typeof rule.required === 'object' && !Array.isArray(rule.required), 'legacyJson')
+    const keys = Object.keys(rule.required)
+    check(keys.length > 0 && keys.length <= 32 && !keys.includes(rule.array) &&
+      keys.every(key => text(key) && ['string', 'number', 'boolean', 'array'].includes(rule.required[key])), 'legacyJson.required')
+  }
   return { ...m, ...pin }
 }
 

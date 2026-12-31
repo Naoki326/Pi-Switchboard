@@ -15,6 +15,7 @@ type IndexPage = {
 }
 export type Reading = {
   runId: string; title: string; kind: 'snapshot' | 'legacy'; sections: Entry[]; assets: Asset[]
+  catalogUrl?: string
   viewsUrl?: (id?: string) => string
   catalog?: Catalog | 'deferred'
   digest?: string
@@ -101,7 +102,7 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal, repo
   }
 }
 
-function legacy(runId: string, taskId: number, text: string, delivery: boolean): Reading | undefined {
+function legacy(runId: string, taskId: number, text: string, delivery: boolean, digest?: string): Reading | undefined {
   const draft = legacyArtifact(runId, text, '原报告')
   if (!draft) return
   const original = draft.sections.at(-1)?.blocks[0].kind === 'code' && draft.sections.length > 1
@@ -109,10 +110,16 @@ function legacy(runId: string, taskId: number, text: string, delivery: boolean):
   const blocks = new Map(sections.map(section => [section.id, section]))
   const paths = new Map<string, string>()
   const [first] = sections
+  const base = './api/runs/' + encodeURIComponent(runId) + '/artifact'
+  const query = '?taskId=' + taskId + '&digest=' + encodeURIComponent(digest ?? '')
   let tree: Topic | undefined
   return {
     runId, kind: 'legacy', title: draft.title, assets: [], assetUrl: () => '',
     exportUrl: delivery ? `./api/runs/${encodeURIComponent(runId)}/artifact/export?taskId=${taskId}` : '',
+    ...(delivery && digest ? {
+      digest, catalogUrl: base + '/catalog' + query,
+      viewsUrl: (id?: string) => base + '/views' + (id ? '/' + encodeURIComponent(id) : '') + query,
+    } : {}),
     fields: original,
     standaloneMap: sections.length === 1 && first.blocks[0].kind === 'diagram' ? () => {
       if (tree) return tree
@@ -134,9 +141,9 @@ function legacy(runId: string, taskId: number, text: string, delivery: boolean):
   }
 }
 
-export function useArtifact(runId: string, taskId: number, text: string, sealed = false, delivery = true) {
+export function useArtifact(runId: string, taskId: number, text: string, sealed = false, delivery = true, digest?: string) {
   const [attempt, retry] = useState(0)
-  const local = useMemo(() => sealed ? undefined : legacy(runId, taskId, text, delivery), [sealed, runId, taskId, text, delivery])
+  const local = useMemo(() => sealed ? undefined : legacy(runId, taskId, text, delivery, digest), [sealed, runId, taskId, text, delivery, digest])
   const key = `${taskId}:${runId}:${attempt}`
   const [result, set] = useState<{ key: string; reading?: Reading; error?: string; status?: SectionStatus }>()
   useEffect(() => {

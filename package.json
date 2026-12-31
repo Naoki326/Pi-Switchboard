@@ -21,6 +21,7 @@
     "e2e:release": "npm run build && node --test test/release.browser.ts test/repair.integration.ts test/service-version.integration.ts",
     "e2e:automation": "node --test test/automation.browser.ts",
     "e2e:artifact": "node --test test/artifact.browser.ts",
+    "e2e:artifact:local": "node --test --test-concurrency=1 test/artifact-live.browser.ts test/artifact-director-legacy.browser.ts",
     "e2e:artifact:journey": "node --test --test-concurrency=1 test/artifact-journey.browser.ts test/artifact-independent.browser.ts test/artifact-retention.integration.ts"
   },
   "dependencies": {

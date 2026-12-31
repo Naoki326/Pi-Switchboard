@@ -241,10 +241,11 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
-  const { reading, error, reload, readable, failure, retrySection } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
+  const { reading, error, reload, readable, failure, retrySection } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery, data.reportDigest)
   const canAccept = task && onAccept && close && delivery && run.cycle === task.cycle && !run.rejectedAt
   const failedSection = failure && reading?.sections.find(s => s.id === failure.id)
   const project = useProject(reading, pane, dispatch)
+  const suggested = !secondary && task && project.notice?.suggestion && deliveries(task).find(v => v.id === project.notice?.suggestion)
   const body = useRef<BodyHandle>(null)
   const structured = data.hasArtifact || artifact.kind === 'json'
   const label = secondary ? '对照' : '正在阅读'
@@ -335,6 +336,10 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
         {project.tab}
         {view === 'map' && reading && <button onClick={() => enlarge(true)}><Maximize/>全屏导图</button>}
       </div>
+      {project.notice && <aside className="reader-view-notice">
+        {project.notice.issues?.map((issue, i) => <p key={i}>{issue}</p>)}
+        {suggested && task && <button onClick={() => read?.(suggested.id)}>切换到可用交付 · {attempt(task, suggested.id)}</button>}
+      </aside>}
       {project.content}
       {reading && view === 'summary' && <WorkSummary reading={reading} onLocate={locate}/>}
       {reading && view === 'map' && <ReaderMap reading={reading} target={current} onLocate={locate}/>}

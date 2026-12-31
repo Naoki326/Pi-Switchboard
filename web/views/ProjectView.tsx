@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { Anchor, Target } from '../../src/artifacts/contract.ts'
 import type { Reading } from '../reader/useArtifact.ts'
+import type { ViewContext } from './protocol.ts'
 import type { Choice } from './ProjectTabs.tsx'
 import { openView } from './bridge.ts'
 import { validateTree, type ViewNode } from './nodes.ts'
@@ -56,14 +57,26 @@ export function ProjectView({ reading, choice, target, openingTarget, anchors, c
       const [res, hints] = await Promise.all([
         fetch(reading.viewsUrl!(view.id) + '&viewDigest=' + view.digest, { signal }), reading.readHints(),
       ])
-      const spec = hints.projections?.[projection]
-      if (!res.ok || !spec) return error('missing')
+      if (!res.ok) return error('missing')
       const pkg = await res.json()
       if (pkg.digest !== view.digest || pkg.id !== view.id || pkg.version !== view.version) return error('missing')
-      const context = await contextFor(reading, spec, signal)
+      const spec = hints.projections?.[projection]
+      let context: ViewContext
+      if (reading.kind === 'legacy' && pkg.legacy) {
+        const anchors: Target[] = pkg.legacy.anchors
+        const sections = await Promise.all(anchors.map(async ({ sectionId, blockId }) => {
+          const s = await reading.readSection(sectionId)
+          const b = s.blocks.find(block => block.id === blockId)
+          if (!b || !('text' in b)) throw Error('coverage')
+          return { id: s.id, title: s.title, blocks: [{ id: b.id, text: b.text }] }
+        }))
+        context = { legacy: true, title: reading.title, version: reading.runId,
+          projection: pkg.legacy.projection, anchors, sections, assetIds: [] }
+      } else if (spec) context = await contextFor(reading, spec, signal)
+      else return error('missing')
       if (signal.aborted) return
-      setAnchors(spec.anchors)
-      instance = openView({ source: pkg.module, context, targets: spec.anchors, onError: error,
+      setAnchors(context.anchors!)
+      instance = openView({ source: pkg.module, context, targets: context.anchors!, onError: error,
         onResult(result) {
           if (signal.aborted) return
           try { setTree(validateTree(result.tree, images)) } catch { return error('tree') }

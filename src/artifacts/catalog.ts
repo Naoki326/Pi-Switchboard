@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
 import type { DatabaseSync } from 'node:sqlite'
 import { historyPath, revisionFor } from '../versions.ts'
+import { localModule, localViews, type Local } from './local-views.ts'
+import { legacyInput } from './legacy-view.ts'
 import type { Snapshot } from './store.ts'
 import { matchViews, moduleDigest, packageLimit, parseViewIndex, parseViewManifest, validateViewPackage, ViewPackageError, type View } from './view-package.ts'
 
@@ -92,6 +94,8 @@ export function installCatalog(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS view_catalog(
     project INTEGER, path TEXT, generation INTEGER, root TEXT, tree TEXT, views TEXT,
     PRIMARY KEY(project,path)) STRICT;
+    CREATE TABLE IF NOT EXISTS view_local_sources(
+      project INTEGER, path TEXT, id TEXT, version TEXT, hash TEXT, PRIMARY KEY(project,path,id)) STRICT;
     CREATE TABLE IF NOT EXISTS view_versions(
       project INTEGER, path TEXT, id TEXT, version TEXT, hash TEXT, PRIMARY KEY(project,path,id,version)) STRICT;
     CREATE TABLE IF NOT EXISTS view_previews(
@@ -200,21 +204,59 @@ export async function recordViews(db: DatabaseSync, dir: string, runId: string, 
   }
 }
 
-export function deliveryViews(db: DatabaseSync, art: Snapshot) {
+type Fixed = Entry & Tree & { source: 'project' | 'preview' }
+type Available = Fixed | Local
+
+export async function deliveryViews(db: DatabaseSync, dir: string, art: Snapshot & { kind: 'legacy' | 'snapshot' }, requested?: string) {
   const origin = scope(db, art.runId)
-  const entries = new Map<string, Entry & Tree & { source: 'project' | 'preview' }>()
-  if (origin && origin.project === art.projectId && art.draft.projections?.length) {
-    const rows = db.prepare(`SELECT root,tree,views,'project' source FROM view_catalog WHERE project=? AND path=?
-      UNION ALL SELECT root,tree,views,'preview' FROM view_previews WHERE project=? AND path=? AND runId=? AND tree=?`)
-      .all(origin.project, origin.path, origin.project, origin.path, art.runId, art.revision)
-    for (const row of rows) for (const view of JSON.parse(String(row.views)) as Entry[]) {
-      entries.set(view.id, { ...view, root: String(row.root), tree: String(row.tree), source: row.source as 'project' | 'preview' })
+  const entries = new Map<string, Available>()
+  const issues: string[] = []
+  if (origin && art.projectId !== null && origin.project === art.projectId) {
+    const current = await localViews(db, dir, art.projectId, String(origin.path), requested)
+    const owner = scope(db, art.runId)
+    if (owner?.project === origin.project && owner.path === origin.path) {
+      issues.push(...current.issues)
+      const rows = db.prepare(`SELECT root,tree,views,'project' source FROM view_catalog WHERE project=? AND path=?
+        UNION ALL SELECT root,tree,views,'preview' FROM view_previews WHERE project=? AND path=? AND runId=? AND tree=?`)
+        .all(origin.project, origin.path, origin.project, origin.path, art.runId, art.revision)
+      const withdrawn = new Set(current.seen?.keys())
+      for (const row of rows) for (const view of JSON.parse(String(row.views)) as Entry[]) {
+        if (row.source === 'project') withdrawn.add(view.id)
+        if (current.listed && withdrawn.has(view.id) && !current.listed.has(view.id)) continue
+        entries.set(view.id, { ...view, root: String(row.root), tree: String(row.tree), source: row.source as Fixed['source'] })
+      }
+      for (const view of current.views ?? []) {
+        if (entries.get(view.id)?.source !== 'preview') entries.set(view.id, view)
+      }
+      if (issues.length) for (const view of entries.values()) {
+        if (view.source === 'project') issues.push(view.name + '：沿用已核验版本 ' + view.version + '。')
+      }
     }
   }
-  return matchViews([...entries.values()], art.draft.projections)
+  const available = [...entries.values()]
+  const legacy = art.kind === 'legacy'
+  const result = matchViews(available, art.draft.projections)
+  const alternatives: Available[] = []
+  for (const view of available) {
+    if (result.views.includes(view)) continue
+    let reason = legacy ? '该视图不支持旧报告' : '作品没有匹配的数据格式'
+    if (view.apiMajor !== 1 || view.requiredFeatures.length) reason = '工作台不支持此版本所需的接口'
+    else if (legacy && view.legacyJson) {
+      if (legacyInput(art.draft, view.legacyJson)) {
+        result.views.push(view)
+        result.matches.push({ projection: 0, selected: view.id, ids: [view.id] })
+        continue
+      }
+      alternatives.push(view)
+      reason = '原稿缺少有效的「' + view.legacyJson.array + '」列表或配套字段'
+    }
+    issues.push(view.name + '：本版不适用，' + reason + '。')
+  }
+  return { ...result, issues, alternatives }
 }
 
-export async function viewModule(dir: string, view: Entry & Tree) {
+export async function viewModule(dir: string, view: Available) {
+  if (view.source === 'local') return localModule(view)
   const read = await fixedFiles(dir, view)
   const path = `artifact-views/${view.id}/${view.entry}`
   const bytes = (await read([path])).get(path)

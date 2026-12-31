@@ -7,6 +7,7 @@ import { isSqliteBusy } from '../sqlite-lock.ts'
 import { exportArtifact } from './export.ts'
 import { readAsset } from './assets.ts'
 import type { Asset, Section } from './contract.ts'
+import { legacyInput } from './legacy-view.ts'
 import { legacyArtifact } from './legacy.ts'
 import { deliveryViews, viewModule } from './catalog.ts'
 import { contentDigest, snapshot, type Snapshot } from './store.ts'
@@ -74,50 +75,77 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
       await send(art, req, res)
     })
   }
-  function firstPage(art: Artifact, page: object) {
-    if (!art.draft.projections?.length) return page
+  async function directory(art: Artifact, suggest = false) {
+    const { views, matches, issues, alternatives } = await deliveryViews(db, dir, art)
+    let suggestion: string | undefined
+    if (suggest && !views.length && alternatives.length) {
+      const recent = db.prepare(`SELECT d.id FROM deliveries d JOIN projects p ON p.path=d.cwd
+        WHERE p.id=? AND d.taskId=? AND d.id<>? AND d.agentId IS NOT NULL AND length(d.output)<=524288
+        ORDER BY d.startedAt DESC LIMIT 24`).all(art.projectId, art.taskId, art.runId)
+      for (const { id } of recent) {
+        let other
+        try { other = artifactFor(db, String(id)) } catch { continue }
+        if (other?.kind !== 'legacy') continue
+        const { draft } = other
+        if (alternatives.some(v => v.legacyJson && legacyInput(draft, v.legacyJson))) {
+          suggestion = other.runId
+          break
+        }
+      }
+    }
+    return { runId: art.runId, digest: art.digest, matches, issues, suggestion,
+      views: views.map(({ id, name, digest, version }) => ({ id, name, digest, version })) }
+  }
+  get('/catalog', async (art, _req, res) => {
+    res.set('Cache-Control', 'no-store').json(await directory(art, true))
+  })
+  async function firstPage(art: Artifact, page: object) {
+    if (!art.projectId) return page
     try {
-      const { views, matches } = deliveryViews(db, art)
-      if (!views.length) return page
-      const catalog = { runId: art.runId, digest: art.digest, matches,
-        views: views.map(({ id, name, digest, version }) => ({ id, name, digest, version })) }
+      const catalog = await directory(art)
+      if (!catalog.views.length && !catalog.issues.length) return page
       if (Buffer.byteLength(JSON.stringify({ ...page, catalog })) <= 128 * 1024) return { ...page, catalog }
       return { ...page, catalog: 'deferred' }
     } catch { return page }
   }
-  get('', (art, req, res) => {
+  get('', async (art, req, res) => {
     const offset = req.query.offset ?? '0'
     if (typeof offset !== 'string' || !/^\d+$/.test(offset)) return res.sendStatus(400)
     const page = indexPage(art, Number(offset))
     if (page === undefined) return res.sendStatus(400)
     if (offset !== '0' || 'entryOffset' in page) return res.json(page)
-    const first = firstPage(art, page)
+    const first = await firstPage(art, page)
     if (first !== page && Buffer.byteLength(JSON.stringify(first)) > 128 * 1024)
       return res.json({ runId: art.runId, taskId: art.taskId, digest: art.digest, entryOffset: 0 })
     res.json(first)
   })
-  get('/entries/:offset', (art, req, res) => {
+  get('/entries/:offset', async (art, req, res) => {
     const offset = req.params.offset
     if (typeof offset !== 'string' || !/^\d+$/.test(offset)) return res.sendStatus(400)
     const item = indexPage(art, Number(offset), true)
     if (!item) return res.sendStatus(404)
-    res.json(offset === '0' ? firstPage(art, item) : item)
+    res.json(offset === '0' ? await firstPage(art, item) : item)
   })
-  get('/views', (art, _req, res) => {
-    const { views, matches } = deliveryViews(db, art)
-    res.set('Cache-Control', 'no-store').json({ runId: art.runId, digest: art.digest, matches,
-      views: views.map(({ root, ...view }) => view) })
+  get('/views', async (art, _req, res) => {
+    const { views, matches, issues } = await deliveryViews(db, dir, art)
+    res.set('Cache-Control', 'no-store').json({ runId: art.runId, digest: art.digest, matches, issues,
+      views: views.map(entry => {
+        if (entry.source === 'local') return entry
+        const { root, ...view } = entry
+        return view
+      }) })
   })
   get('/views/:viewId', async (art, req, res) => {
-    const find = () => deliveryViews(db, art).views.find(v => v.id === req.params.viewId)
-    const view = find()
+    const find = async (requested?: string) => (await deliveryViews(db, dir, art, requested)).views.find(v => v.id === req.params.viewId)
+    const view = await find(String(req.params.viewId))
     if (!view) return res.sendStatus(404)
     if (req.query.viewDigest !== undefined && req.query.viewDigest !== view.digest) return res.sendStatus(412)
     const module = await viewModule(dir, view).catch(() => null)
     if (!module) return res.sendStatus(409)
-    if (find()?.manifestDigest !== view.manifestDigest) return res.sendStatus(412)
+    if ((await find())?.manifestDigest !== view.manifestDigest) return res.sendStatus(412)
     res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" })
-      .json({ id: view.id, version: view.version, digest: view.digest, module })
+      .json({ id: view.id, version: view.version, digest: view.digest, module,
+        legacy: art.kind === 'legacy' && view.legacyJson ? legacyInput(art.draft, view.legacyJson) : undefined })
   })
   get('/export', async (art, _req, res) => {
     const original = art.kind === 'legacy'

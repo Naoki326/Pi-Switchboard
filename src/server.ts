@@ -43,7 +43,7 @@ import { reconcileMessages } from './run-session.ts'
 import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
-import { hasArtifact, installArtifacts, type Snapshot } from './artifacts/store.ts'
+import { contentDigest, hasArtifact, installArtifacts, type Snapshot } from './artifacts/store.ts'
 import { finalizeArtifact, retryArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
 import { artifactFor, mountArtifacts } from './artifacts/routes.ts'
@@ -1766,6 +1766,8 @@ app.get('/api/runs/:id/report', (req, res) => {
   res.json({
     changes: run.revision ? revisionFor(db, req.params.id, Number(run.taskId)) : undefined, output: run.output, evidence: run.evidence, available: typeof run.file === 'string' && existsSync(run.file),
     hasArtifact: hasArtifact(db, req.params.id),
+    reportDigest: typeof run.output === 'string' && db.prepare(`SELECT 1 FROM runs r JOIN tasks t ON r.taskId=t.id
+      JOIN projects p ON t.projectId=p.id AND p.path=r.cwd WHERE r.id=?`).get(req.params.id) ? contentDigest(run.output) : undefined,
     events: db.prepare('SELECT * FROM activity WHERE runId=? ORDER BY id').all(req.params.id),
   })
 })

@@ -2,6 +2,12 @@
 
 普通短文直接交回。需要把作品和执行说明分开时，先调 `artifact_help({})`，按返回的 `draft` 示例写出完整正文。只有需要专门的阅读或定位方式时才做视图。移除整个 `artifact-views` 目录后，读者也要能从正文和固定附件读到全部内容。
 
+## 工作台如何发现视图
+
+阅读时只检查交付所属项目的 `artifact-views/index.json` 和索引声明的清单、入口。模块须通过散列和静态检查，不能使用链接。只在读者打开视图后，才在隔离环境中执行。添加或升级后重新打开阅览器即可；撤下时从索引移除该项。已打开的兼容实例可点「重新加载视图」。本机发现不发布正式项目版本；Agent 执行和检查工具仍只使用各自固定的副本。
+
+旧 JSON 交付可以由包在清单顶层声明可选的 `legacyJson`，例如 `{"array":"play","required":{"n":"number","edits":"array"}}`。只在完整 JSON 对象不超过 512 KiB、没有重复字段、指定列表含 1–256 个非空字符串且要求的顶层字段全部符合类型（string、number、boolean、array）时适用。旧稿模式下 `context.legacy === true`，`projection` 是该版原有 JSON，`anchors` 和 `sections` 与列表元素顺序一致。切换条目时返回原锚点，不能从项目当前文件补造旧底稿或图片。新作品继续按 `accepts` 和投影匹配。
+
 ## 查本次副本
 
 1. 查看工具名单和帮助列出的固定版本视图。用 `read` 查本项目的 `docs/agents/artifact-views.md` 和 `artifact-views/index.json`，文件不存在就用宿主提供的模板。不要从本机其他目录或更新的项目版本补读。

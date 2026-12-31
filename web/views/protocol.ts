@@ -1,6 +1,7 @@
 import type { Target } from '../../src/artifacts/contract.ts'
 
 export type ViewContext = {
+  legacy?: true
   title: string
   version: string
   sections: { id: string; title: string; blocks: { id: string; text: string }[] }[]
@@ -16,9 +17,9 @@ export type ViewEvent =
 export type ViewResult = { tree: unknown; selection?: Target }
 export type ViewError = 'unsupported' | 'protocol' | 'compute' | 'timeout' | 'limit' | 'selection'
 
-export function contextData({ title, version, sections, projection, assetIds, anchors }: ViewContext) {
+export function contextData({ legacy, title, version, sections, projection, assetIds, anchors }: ViewContext) {
   return {
-    title, version, projection, assetIds, ...(anchors && { anchors }),
+    title, version, projection, assetIds, ...(legacy && { legacy: true }), ...(anchors && { anchors }),
     sections: sections.map(({ id, title, blocks }) => ({ id, title, blocks: blocks.map(({ id, text }) => ({ id, text })) })),
   }
 }

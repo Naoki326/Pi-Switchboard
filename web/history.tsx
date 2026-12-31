@@ -56,7 +56,7 @@ function EmbeddedTree({ text, runId }: { text: string; runId: string }) {
   </div>
 }
 
-export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[]; changes?: Revision; hasArtifact?: boolean }
+export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[]; changes?: Revision; hasArtifact?: boolean; reportDigest?: string }
 
 export function useReport(run?: RunSummary) {
   const [retry, setRetry] = useState(0)
