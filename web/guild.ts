@@ -14,11 +14,15 @@ export type Activity = {
   href: string
   station?: Station
   recipientId?: number | null
+  taskId?: number
+  execution?: 'run' | 'assignment' | 'review' | 'consultation'
 }
 export type GuildMember = {
   agent: Agent
   name: string
+  responsibilities: Task[]
   activities: Activity[]
+  envelopes: Envelope[]
   workCount: number
   state: Exclude<Activity['kind'], 'related'> | 'idle'
   station: Station | 'rest'
@@ -39,6 +43,10 @@ function post(run: RunSummary): Station | undefined {
   if (run.assignment && run.access === 'develop') return 'workshop'
 }
 
+function execution(run: RunSummary): Activity['execution'] {
+  return run.assignment ? 'assignment' : run.parentRunId ? 'review' : 'run'
+}
+
 function job(task: Task, run: RunSummary, names: Map<number, string>): Activity {
   const pending = [
     ...task.reviews.filter(r => r.parentRunId === run.id && r.status === 'running')
@@ -46,7 +54,7 @@ function job(task: Task, run: RunSummary, names: Map<number, string>): Activity 
     ...task.consultations.filter(m => m.runId === run.id && (m.status === 'running' || m.status === 'queued'))
       .map(m => (names.get(m.agentId) ?? m.toName) + ' 的回信'),
   ]
-  const link = { title: task.goal, href: taskLink(task, run.parentRunId ?? run.id), station: post(run) }
+  const link = { title: task.goal, href: taskLink(task, run.parentRunId ?? run.id), station: post(run), execution: execution(run) }
   if (queued(run)) return { ...link, kind: 'waiting', label: '排队中', detail: [slotProgress(run), supervisionProgress(run)].filter(Boolean).join(' · ') }
   if (awaitingChildren(task, run)) return { ...link, kind: 'waiting', label: '等待子任务', detail: supervisionProgress(run), next: `下一步：${run.nextStep}` }
   if (pending.length || awaitingTeam(task, run)) {
@@ -58,13 +66,16 @@ function job(task: Task, run: RunSummary, names: Map<number, string>): Activity 
 }
 
 const rank = { decision: 0, working: 1, waiting: 2, reported: 3, related: 4 }
-export type Envelope = Pick<Mail, 'id' | 'agentId' | 'taskId' | 'status'>
+export type Envelope = Pick<Mail, 'id' | 'agentId' | 'taskId' | 'status' | 'createdAt' | 'replyTo'>
 
 export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] = []) {
   const counts = new Map<string, number>()
   for (const a of desk.agents) counts.set(a.name, (counts.get(a.name) ?? 0) + 1)
   const names = new Map(desk.agents.map(a => [a.id, counts.get(a.name)! > 1 ? `${a.name} #${a.id}` : a.name]))
-  const byId = new Map(desk.agents.map(a => [a.id, { activities: [] as Activity[], work: new Set<string>() }]))
+  const byId = new Map(desk.agents.map(a => [a.id, {
+    activities: [] as Activity[], work: new Set<string>(),
+    responsibilities: [] as Task[], envelopes: [] as Envelope[],
+  }]))
   const decisions: Activity[] = []
   for (const task of desk.tasks) {
     // Archiving changes the shelf, not the lifecycle of a run or an open question.
@@ -77,7 +88,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       if (id === null) return
       const member = byId.get(id)
       if (!member) return
-      member.activities.push({ ...item, owner })
+      member.activities.push({ ...item, owner, taskId: task.id })
       if (item.kind !== 'related') member.work.add(taskLink(task))
       involved.add(id)
     }
@@ -98,12 +109,12 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       const id = entry.agentId ?? run?.agentId ?? null
       if (!entry.answer) {
         const author = id === null ? entry.author : names.get(id) ?? entry.author
-        decisions.push({ ...item, owner, label: `${author} 提问` })
+        decisions.push({ ...item, owner, taskId: task.id, label: `${author} 提问` })
       }
       add(id, item)
     }
     if (task.workflowStatus === 'approval') {
-      decisions.push({ kind: 'decision', title, owner, label: '工作流待确认', href: '#capabilities/workflows/' + task.id })
+      decisions.push({ kind: 'decision', title, owner, taskId: task.id, label: '工作流待确认', href: '#capabilities/workflows/' + task.id })
     }
     // A running continuation uses the previous reports. Once it dispatches again,
     // only the new round is pending, even though resumedFrom still points back.
@@ -114,7 +125,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
     for (const review of task.reviews) {
       if (review.status === 'running' || !review.parentRunId || !rounds.has(review.parentRunId)) continue
       add(review.agentId, {
-        kind: review.status === 'succeeded' ? 'reported' : 'related', title,
+        kind: review.status === 'succeeded' ? 'reported' : 'related', title, execution: review.status === 'succeeded' ? execution(review) : undefined,
         href: taskLink(task, review.parentRunId), label: (review.assignment ? '分工 · ' : '复核 · ') + runLabel(task, review),
         station: post(review), recipientId: task.runs.find(r => r.id === review.parentRunId)?.agentId,
       })
@@ -123,7 +134,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       if (m.status !== 'running' && !(m.status === 'succeeded' && rounds.has(m.runId))) continue
       const parent = task.reviews.find(r => r.id === m.runId)?.parentRunId ?? m.runId
       add(m.agentId, {
-        kind: m.status === 'running' ? 'working' : 'reported', title, href: taskLink(task, parent),
+        kind: m.status === 'running' ? 'working' : 'reported', title, href: taskLink(task, parent), execution: 'consultation',
         label: m.status === 'running' ? '正在回信' : '已回信',
         recipientId: [...task.runs, ...task.reviews].find(r => r.id === m.runId)?.agentId,
       })
@@ -131,29 +142,49 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
     if (task.archivedAt) continue
     const last = task.runs.find(r => r.cycle === task.cycle)
     if (last?.agentId && !active.includes(last) && !questions.some(q => q.runId === last.id)) {
-      add(last.agentId, { kind: recovering(last) ? 'waiting' : 'related', title, href: taskLink(task, last.id),
-        label: recovering(last) ? '等待接续' : runLabel(task, last), detail: supervisionProgress(last) })
+      const retry = recovering(last)
+      add(last.agentId, { kind: retry ? 'waiting' : 'related', title, href: taskLink(task, last.id), execution: retry ? execution(last) : undefined,
+        label: retry ? '等待接续' : runLabel(task, last), detail: supervisionProgress(last) })
     }
     for (const id of new Set([task.ownerAgentId, ...task.participantIds, !last ? task.agentId : null])) {
-      if (id === null || involved.has(id)) continue
-      const label = id === task.ownerAgentId ? '负责推进' : task.participantIds.includes(id) ? '持续参与' : '计划委派'
+      if (id === null) continue
+      const owns = id === task.ownerAgentId
+      const participates = task.participantIds.includes(id)
+      if (owns || participates) byId.get(id)?.responsibilities.push(task)
+      if (involved.has(id)) continue
+      const label = owns ? '负责推进' : participates ? '持续参与' : '计划委派'
       add(id, { kind: 'related', title, href: taskLink(task), label, detail: progressOf(task).description })
     }
   }
-  for (const m of letters) {
-    if (m.taskId !== null || m.status !== 'running') continue
-    const member = byId.get(m.agentId)
-    const href = '#mail/' + m.id
-    member?.work.add(href)
-    member?.activities.push({ kind: 'working', title: '独立对话', label: '正在回信', href })
+  // Like the inbox, group by the original letter, but count every running branch.
+  const direct = letters.filter(m => m.taskId === null && (!('fromId' in m) || m.fromId === null))
+    .toSorted((a, b) => b.id - a.id)
+  const roots = new Map<number, number>()
+  for (const { id, replyTo } of direct.toReversed()) {
+    roots.set(id, replyTo === null ? id : roots.get(replyTo) ?? replyTo)
+  }
+  const shown = new Set<number>()
+  for (const { id, agentId, taskId, status, createdAt, replyTo } of direct) {
+    const member = byId.get(agentId)
+    if (!member) continue
+    const root = roots.get(id)!
+    if (!shown.has(root)) {
+      shown.add(root)
+      member.envelopes.push({ id, agentId, taskId, status, createdAt, replyTo })
+    }
+    if (status !== 'running') continue
+    const href = '#mail/' + id
+    member.work.add(href)
+    member.activities.push({ kind: 'working', title: '独立对话', label: '正在回信', href })
   }
   const members = desk.agents.map((agent): GuildMember => {
-    const { activities, work } = byId.get(agent.id)!
+    const { activities, work, responsibilities, envelopes } = byId.get(agent.id)!
     activities.sort((a, b) => rank[a.kind] - rank[b.kind])
     // One pose, but never mask a separate question or wait behind that pose.
     const live = activities.find(a => a.kind === 'working') ?? activities.find(a => a.kind === 'waiting') ?? activities[0]
     const state = !live || live.kind === 'related' ? 'idle' : live.kind
-    return { agent, name: names.get(agent.id)!, activities, workCount: work.size, state,
+    return { agent, name: names.get(agent.id)!, responsibilities, envelopes,
+      activities, workCount: work.size, state,
       station: state === 'idle' ? 'rest' : live.station ?? vocation(agent.role) }
   })
   return { members, decisions }

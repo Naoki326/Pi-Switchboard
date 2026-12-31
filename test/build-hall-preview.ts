@@ -1,7 +1,7 @@
 import { build } from 'esbuild'
 import { mkdirSync, writeFileSync } from 'node:fs'
 
-const path = 'deliverables/hall'
+const path = process.argv[2] ?? 'deliverables/hall'
 const { outputFiles } = await build({
   entryPoints: ['test/hall-preview.tsx'], bundle: true, minify: true, write: false,
   jsx: 'automatic', loader: { '.webp': 'dataurl' }, outdir: path,

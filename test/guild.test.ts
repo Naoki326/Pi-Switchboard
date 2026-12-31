@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
 import type { Desk } from '../src/model.ts'
-import { guild } from '../web/guild.ts'
+import { guild, type Envelope } from '../web/guild.ts'
 import { calls, launch, waitRun } from './fixture.ts'
 
 test('公会大厅：同人多项、部分回报、改名、仅答复和停止都沿用真实工作区记录', async t => {
@@ -45,7 +45,26 @@ test('公会大厅：同人多项、部分回报、改名、仅答复和停止�
   assert.equal(members[1].activities[0].href, `#desk/2/${parent}`)
   assert.equal(members[2].activities[0].href, `#desk/2/${parent}`)
   assert.equal(decisions[0].detail, question.text)
+  assert.equal(decisions[0].taskId, 1)
+  assert.deepEqual(members[0].activities.map(a => [a.taskId, !!a.execution]), [[1, false], [2, true]])
+  assert.deepEqual(members[1].responsibilities, [])
+  assert.equal(members[1].activities[0].execution, 'assignment')
+  assert.equal(members[1].activities[0].recipientId, leader.id)
   assert.equal(members[3].activities[0].label, '持续参与')
+
+  const queued = structuredClone(desk)
+  const review = queued.tasks[0].reviews.find(r => r.agentId === last.id)!
+  review.slot = { queued: true, position: 2, busy: 1, limit: 1, lastProgressAt: review.startedAt }
+  const pending = guild(queued).members[2]
+  assert.equal(pending.state, 'waiting')
+  assert.equal(pending.activities[0].execution, 'assignment')
+  assert.equal(pending.activities[0].label, '排队中')
+  review.status = 'failed'
+  const failed = guild(queued).members[2]
+  assert.equal(failed.state, 'idle')
+  assert.equal(failed.workCount, 0)
+  assert.equal(failed.activities[0].label, '分工 · 执行失败')
+  assert.equal(failed.activities[0].kind, 'related')
 
   // A synchronous review blocks a still-running parent. Its reviewer may also await a letter.
   const nested = structuredClone(desk)
@@ -99,6 +118,14 @@ test('公会大厅：同人多项、部分回报、改名、仅答复和停止�
   const concurrent = guild(afterDelivery).members[0]
   assert.equal(concurrent.workCount, 1)
   assert.deepEqual(concurrent.activities.map(a => a.kind), ['decision', 'working'])
+  assert.deepEqual(concurrent.responsibilities.map(t => t.id), [1])
+  assert.deepEqual(concurrent.activities.filter(a => a.execution).map(a => a.href), [`#desk/1/${delivery.id}`])
+  await request('/tasks/1/accept', { runId: delivery.id })
+  const accepted = guild(await snapshot()).members[0]
+  assert.equal(accepted.state, 'idle')
+  assert.equal(accepted.workCount, 0)
+  assert.deepEqual(accepted.responsibilities, [])
+  assert.ok(!accepted.activities.some(a => a.taskId === 1))
 })
 
 test('公会大厅：负责人汇总时保留上轮回报，新一轮只显示本轮回信', async t => {
@@ -127,6 +154,10 @@ test('公会大厅：负责人汇总时保留上轮回报，新一轮只显示�
   assert.equal(members[0].activities[0].detail, '在等 乙 的回信')
   assert.equal(members[1].workCount, 1)
   assert.deepEqual(members[1].activities.map(a => a.label), ['正在回信'])
+  assert.deepEqual(members[1].responsibilities.map(t => t.id), [task.id])
+  assert.equal(members[1].activities[0].execution, 'consultation')
+  assert.equal(members[1].activities[0].taskId, task.id)
+  assert.deepEqual(members[1].envelopes, [])
   assert.ok(!JSON.stringify(members).includes((await request('/mail'))[0].question))
 
   // Rewind to the short interval between collecting reports and dispatching again.
@@ -153,9 +184,74 @@ test('公会大厅：只读信封、管理和计划委派不唤醒，工作流�
   desk.tasks[0].workflowStatus = 'approval'
   const view = guild(desk, mail)
   assert.equal(view.decisions[0].href, '#capabilities/workflows/1')
+  assert.equal(view.decisions[0].taskId, 1)
+  assert.deepEqual(view.members[0].responsibilities, [])
+  assert.deepEqual(view.members[1].envelopes, [])
+  assert.ok(view.members[0].activities.every(a => !a.execution))
   assert.deepEqual(view.members.map(m => m.station), ['workshop', 'rest'])
   assert.ok(!JSON.stringify(view).includes(question))
   await request(`/agents/${id}/delete`, {})
   assert.deepEqual(guild(await request('/desk'), mail).members.map(m => m.agent.id), [second.id])
   assert.deepEqual(calls(app.dir), [])
+})
+
+test('公会大厅：同一人负责并参与甲、持续参与乙、仅执行丙，同时有独立咨询', async t => {
+  const reply = Promise.withResolvers<void>()
+  let hold = false
+  const app = await launch(undefined, { beforeReply: async () => { if (hold) await reply.promise } })
+  t.after(() => { reply.resolve(); return app.close() })
+  const { request } = app
+  const profile = { name: '同名', role: '调研', provider: 'lab', model: 'scout' }
+  const a = await request('/agents', profile)
+  const b = await request('/agents', profile)
+  async function task(goal: string, ownerAgentId: number, participantIds: number[]) {
+    const { id } = await request('/tasks', { goal })
+    await request(`/tasks/${id}/team`, { revision: 0, ownerAgentId, participantIds })
+    return id
+  }
+  const owned = await task('甲', a.id, [a.id])
+  const shared = await task('乙', b.id, [a.id])
+  const delegated = await task('丙', b.id, [])
+  const delivery = await request(`/tasks/${owned}/runs`, { requestId: 'deliver', agentId: a.id })
+  await waitRun(app, delivery.id, r => r.status === 'succeeded')
+  hold = true
+  const current = await request(`/tasks/${delegated}/runs`, { requestId: 'investigate', agentId: a.id })
+  const desk: Desk = await request('/desk')
+  reply.resolve()
+  await waitRun(app, current.id, r => r.status === 'succeeded')
+  const [member] = guild(desk, [{
+    id: 4, agentId: a.id, taskId: null, status: 'running', createdAt: current.startedAt, replyTo: null,
+  }]).members
+  assert.deepEqual(member.responsibilities.map(t => [t.id, t.ownerAgentId, t.participantIds]), [
+    [shared, b.id, [a.id]], [owned, a.id, [a.id]],
+  ])
+  assert.deepEqual(member.activities.filter(a => a.execution).map(a => [a.taskId, a.href]), [[delegated, `#desk/${delegated}/${current.id}`]])
+  assert.equal(member.activities.find(a => a.taskId === owned)?.label, '已交付')
+  assert.equal(member.activities.find(a => a.taskId === shared)?.label, '持续参与')
+  assert.equal(member.envelopes[0].id, 4)
+  assert.equal(member.workCount, 2)
+})
+
+test('公会大厅：独立咨询每个话题只显示最新信封，并发分支分别计数，不传正文', () => {
+  const agent = { id: 1, name: '甲', role: '调研', provider: 'lab', model: 'scout' }
+  function letter(id: number, replyTo: number | null, status: Envelope['status']) {
+    return { id, replyTo, status, createdAt: `2026-01-01T00:00:0${id}.000Z`, agentId: agent.id, taskId: null,
+      fromId: null, question: '私人提问', answer: '私人回答', error: '私人错误' }
+  }
+  const letters = [
+    letter(1, null, 'succeeded'), letter(4, 2, 'running'), letter(2, 1, 'succeeded'),
+    letter(3, null, 'failed'), letter(5, 1, 'running'), letter(6, null, 'queued'),
+    { ...letter(7, null, 'running'), taskId: 9 }, { ...letter(8, null, 'running'), fromId: 2 },
+  ]
+  const [member] = guild({ agents: [agent], tasks: [] }, letters).members
+  assert.deepEqual(member.envelopes, [
+    { id: 6, agentId: 1, taskId: null, status: 'queued', createdAt: '2026-01-01T00:00:06.000Z', replyTo: null },
+    { id: 5, agentId: 1, taskId: null, status: 'running', createdAt: '2026-01-01T00:00:05.000Z', replyTo: 1 },
+    { id: 3, agentId: 1, taskId: null, status: 'failed', createdAt: '2026-01-01T00:00:03.000Z', replyTo: null },
+  ])
+  assert.equal(member.state, 'working')
+  assert.equal(member.workCount, 2)
+  assert.deepEqual(member.activities.map(a => a.href), ['#mail/5', '#mail/4'])
+  assert.ok(member.activities.every(a => a.taskId === undefined && !a.execution))
+  assert.ok(!JSON.stringify(member).includes('私人'))
 })

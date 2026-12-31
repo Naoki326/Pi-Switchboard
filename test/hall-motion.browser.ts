@@ -1,12 +1,18 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import { chromium, type Page } from 'playwright-core'
 import type { Desk } from '../src/model.ts'
-import { launch } from './fixture.ts'
+import { calls, launch } from './fixture.ts'
 import { snapshot } from './hall-sample.ts'
 
-const dir = 'deliverables/hall'
+const dir = mkdtempSync(join(tmpdir(), 'switchboard-hall-'))
+after(() => rmSync(dir, { recursive: true, force: true }))
+execFileSync(process.execPath, ['test/build-hall-preview.ts', dir], { timeout: 15000 })
 const url = pathToFileURL(dir + '/index.html').href
 const agent = (page: Page, name: string) => page.locator('.spot').filter({ hasText: name })
 async function point(page: Page, name: string) {
@@ -114,6 +120,7 @@ for (const [device, width, height] of [['desktop', 1360, 860], ['phone', 390, 84
     await step(100)
     assert.notEqual((await point(page, '白榆')).direction, before.direction)
     await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.locator('.spot[data-moving=true]').first().waitFor({state:'detached'})
     await step(100)
     await press('分工')
     await step(200)
@@ -131,7 +138,7 @@ test('工作台大厅 · 首屏不挡姓名牌，列表刷新不重建移动中�
   const page = await browser.newPage({ hasTouch: true, viewport: { width: 320, height: 568 } })
   page.setDefaultTimeout(6000)
   await page.goto(app.url + '/#agents')
-  await page.getByText('还没有成员入驻').waitFor({ state: 'attached' })
+  await page.getByText('公会大厅静候入驻').waitFor({ state: 'attached' })
   assert.equal(await page.locator('.guild-character').count(), 0)
   const desk = await app.request('/desk')
   const sample = snapshot(0)
@@ -156,11 +163,14 @@ test('工作台大厅 · 首屏不挡姓名牌，列表刷新不重建移动中�
   await poll()
   await agent(page, '新名').waitFor()
   assert.equal(await original.evaluate(el => el.isConnected && el.textContent?.includes('新名')), true)
-  assert.equal(await agent(page, '新名').getAttribute('data-moving'), 'true')
+  assert.equal(await agent(page, '新名').getAttribute('data-travelling'), 'true')
+  assert.equal(await agent(page, '新名').getAttribute('data-paused'), 'true')
   await page.mouse.move(1, 1)
   await page.mouse.up()
-  await page.getByRole('dialog', { name: '新名' }).waitFor()
-  await page.getByRole('button', { name: '关闭' }).click()
+  const selected = page.getByRole('region', { name: '新名', exact: true })
+  await selected.waitFor()
+  await selected.getByRole('button', { name: '关闭', exact: true }).click()
+  await selected.waitFor({ state: 'hidden' })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.locator('.spot[data-moving=true]').first().waitFor({ state: 'detached' })
   for (const [width, height] of [[320, 568], [360, 640], [390, 844], [600, 800], [1024, 768]]) {
@@ -171,10 +181,74 @@ test('工作台大厅 · 首屏不挡姓名牌，列表刷新不重建移动中�
     if (width === 320) {
       assert.ok(await agent(page, '新名').locator('b').evaluate(el => el.scrollWidth <= el.clientWidth))
       await agent(page, '新名').locator('.guild-name').tap()
-      await page.getByRole('dialog', { name: '新名' }).waitFor()
-      await page.getByRole('button', { name: '关闭' }).tap()
+      await selected.waitFor()
+      await selected.getByRole('button', { name: '关闭', exact: true }).tap()
+      await selected.waitFor({ state: 'hidden' })
     }
   }
+})
+
+test('名录检索、分工返回、咨询草稿与管理往返保留成员，不唤醒模型', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const sample = snapshot(1)
+  const data = { ...await app.request('/desk'), ...sample }
+  data.agents.push(...Array.from({ length: 15 }, (_, i) =>
+    ({ ...sample.agents[0], name: '驻场' + i, id: i + 10 })))
+  for (const width of [320, 1440]) {
+    const phone = width === 320
+    const page = await browser.newPage({ hasTouch: phone, isMobile: phone, colorScheme: phone ? 'dark' : 'light',
+      viewport: { width, height: phone ? 568 : 900 } })
+    page.setDefaultTimeout(5000)
+    await page.route('**/api/desk', route => route.fulfill({ json: data }))
+    await page.goto(app.url + '/#agents')
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const search = page.getByRole('searchbox', { name: '搜索成员' })
+    const detail = page.getByRole('region', { name: '白榆', exact: true })
+    await button('查看 驻场14 详情').waitFor()
+    if (phone) {
+      await button('切换竖版全景').tap()
+      await page.waitForFunction(() => {
+        const box = document.querySelector('.pixel-hall')!.getBoundingClientRect()
+        return box.height > box.width
+      })
+      await button('切换横版全景').tap()
+    }
+    await page.getByRole('button', { name: /执行.*已回报/ }).click()
+    await page.keyboard.press('/')
+    await search.pressSequentially('白榆')
+    assert.equal(await page.locator('.roster-pick').count(), 1)
+    if (phone) await button('查看 白榆 详情').tap()
+    else await search.press('Enter')
+    await detail.waitFor()
+    const round = detail.getByRole('link', { name: /分工执行中.*制作灯塔模型/ })
+    await round.click()
+    await page.waitForURL('**/#desk/7/example-1')
+    await page.getByRole('link', { name: /返回团队.*白榆/ }).click()
+    await detail.waitFor()
+    await page.waitForFunction(() => document.activeElement?.matches('.member-detail a'))
+    await detail.getByRole('button', { name: '单独聊聊' }).click()
+    const editor = page.getByPlaceholder('和白榆聊点什么？')
+    await editor.fill('未发送的独立草稿')
+    await editor.press('Escape')
+    await editor.waitFor({ state: 'hidden' })
+    await detail.getByRole('button', { name: '单独聊聊' }).click()
+    assert.equal(await editor.inputValue(), '未发送的独立草稿')
+    await button('收起对话').click()
+    await detail.getByText('过往记录').click()
+    await detail.getByRole('link', { name: /成员管理/ }).click()
+    await page.getByRole('link', { name: /返回团队大厅/ }).click()
+    await detail.locator('details[open]').waitFor()
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+    await page.keyboard.press('Escape')
+    await detail.waitFor({ state: 'hidden' })
+    assert.equal(await search.inputValue(), '白榆')
+    assert.equal(await page.locator('.roster-filters [aria-pressed=true]').getAttribute('data-filter'), 'working')
+    await page.close()
+  }
+  assert.deepEqual(calls(app.dir), [])
 })
 
 // These crossings used to pass simple start/end assertions: another nameplate
@@ -227,9 +301,9 @@ test('工作台大厅 · 实际回环分工，交叉时仍可点击负责人，�
       const leader = await point(page, '星河')
       assert.equal(leader.moving, 'true')
       await page.mouse.click(leader.x, leader.y)
-      const dialog = page.getByRole('dialog', { name: '星河' })
+      const dialog = page.getByRole('region', { name: '星河', exact: true })
       await dialog.waitFor()
-      assert.equal(await dialog.getByRole('link').first().getAttribute('href'), `#desk/${task.id}/${parent.id}`)
+      await dialog.locator(`a[href="#desk/${task.id}/${parent.id}"]`).first().waitFor()
       await dialog.getByRole('button', { name: '关闭' }).click({ force: true })
     }
   }
