@@ -14,6 +14,7 @@ import { post, type Collaboration } from './coordination.ts'
 import { canCancelTask, cancellationTarget } from './task-state.ts'
 import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
+import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
 import { supervision } from './supervision.ts'
 import { workPlans } from './work-plan.ts'
@@ -393,6 +394,7 @@ app.use((req, res, next) => {
 app.use(express.json())
 const board = mountBoard(app, db)
 const teams = taskTeam(db)
+const crews = crewStore(db)
 if (db.prepare('PRAGMA user_version').get()?.user_version === 5) {
   db.exec(`BEGIN;
     ALTER TABLE runs ADD COLUMN transferId INTEGER REFERENCES team_changes;
@@ -573,7 +575,17 @@ app.post('/api/projects', (req, res) => {
   const path = projectRoot(String(req.body?.path ?? '').trim())
   const project = db.prepare(`INSERT INTO projects(name,path) VALUES (?,?)
     ON CONFLICT(path) DO UPDATE SET path=excluded.path RETURNING *`).get(basename(path) || path, path)
-  res.status(201).json(project)
+  res.status(201).json({ ...project, defaultCrewId: crews.defaultFor(Number(project!.id)) ?? undefined })
+})
+app.post(['/api/crews', '/api/crews/:id'], (req, res) => {
+  const id = req.params.id === undefined ? undefined : Number(req.params.id)
+  const crew = transaction(() => crews.save(req.body, id))
+  res.status(id === undefined ? 201 : 200).json(crew)
+})
+app.post('/api/projects/:id/default-crew', (req, res) => {
+  const projectId = Number(req.params.id)
+  transaction(() => crews.setDefault(projectId, req.body?.crewId))
+  res.json({ defaultCrewId: crews.defaultFor(projectId) })
 })
 mountProjectGit(app, db)
 mountCapabilities(app, dir, mail.closeExtensions)
@@ -648,7 +660,7 @@ function listTasks(summary: boolean, only?: number) {
     }
     const current = workInfo.read(Number(task.id))
     const advanceProject = !task.projectId && current.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
-    return { ...task, codexFast: !!taskFast, ...extensionState(db, 'task:' + (task.parentTaskId ?? task.id)), startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
+    return { ...task, crew: crews.read(Number(task.id)), codexFast: !!taskFast, ...extensionState(db, 'task:' + (task.parentTaskId ?? task.id)), startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
       startDetached: startRoot && startPath !== projectPath ? true : undefined, ...current, advanceProject,
       plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
       questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
@@ -677,7 +689,10 @@ app.get('/api/desk', (_, res) => {
     lab: process.env.SWITCHBOARD_LAB === '1',
     practice: practice ? 'available' : undefined,
     tasks: listTasks(true),
-    projects: db.prepare('SELECT * FROM projects ORDER BY id DESC').all(),
+    crews: crews.list(),
+    projects: db.prepare('SELECT * FROM projects ORDER BY id DESC').all().map(project => ({
+      ...project, defaultCrewId: crews.defaultFor(Number(project.id)) ?? undefined,
+    })),
     agents: db.prepare('SELECT * FROM active_agents ORDER BY id').all().map(row => withPresets(db, row as unknown as Agent)),
   })
 })
@@ -716,6 +731,7 @@ app.post('/api/tasks/:id/children', async (req, res) => {
       if (history && startCandidateId) db.prepare('UPDATE tasks SET startTaskId=?,startCandidateId=?,startTree=?,startRoot=? WHERE id=?')
         .run(parentTaskId, startCandidateId, source!.tree, history.root, id)
       db.prepare('UPDATE tasks SET parentTaskId=? WHERE id=?').run(parentTaskId, id)
+      crews.inherit(parentTaskId, id)
       teams.update(id, { revision: 0, ownerAgentId, participantIds: [] })
       return id
     })
@@ -735,7 +751,7 @@ app.post(['/api/tasks', '/api/tasks/advance'], async (req, res) => {
   if (advance ? typeof requestId !== 'string' || !requestId.trim() || !Number.isSafeInteger(input.agentId) : requestId !== undefined) {
     invalid('请核对请求标识和负责人')
   }
-  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent', 'codexFast']
+  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent', 'codexFast', 'crewId', 'crewRevision']
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error('请核对工作信息，不能指定路径或自定义快照')
   if (input.independent !== undefined) {
     if (input.independent !== true || input.projectId !== null || input.startFrom !== undefined) throw Error('请核对独立工作范围')
@@ -760,6 +776,7 @@ app.post(['/api/tasks', '/api/tasks/advance'], async (req, res) => {
     const result = commit(after => {
       const id = input.independent || (advance && input.projectId == null) ? confirmedTask(input) :
         createTask(input, '我', history && start ? { ...start, root: history.root } : undefined)
+      if ('crewId' in input || 'crewRevision' in input) crews.capture(id, input.crewId, input.crewRevision, input.agentId)
       if (!advance) return { id }
       const { agentId, presetId } = input
       const team = teams.update(id, { revision: 0, ownerAgentId: agentId, participantIds: [], presetId })
@@ -811,7 +828,7 @@ const flows = mountWorkflows(app, db, transaction, createTask, (item, step, inpu
     const id = retryRun(retryOf, crypto.randomUUID(), after, agent, true)
     return { id, start: () => after.forEach(effect => effect()) }
   }
-  const consultants = db.prepare('SELECT id FROM active_agents WHERE id<>? ORDER BY id').all(agentId).map(row => member(Number(row.id)))
+  const consultants = colleagues(taskId, agentId).map(member)
   const job = schedule({ task: openTask(taskId), agent, consultants, collaborate: true,
     scope, question: null, requestId: crypto.randomUUID(), source: previous })
   if (previous) {
@@ -853,7 +870,7 @@ const dependencies = mountDependencies(app, db, {
   },
 })
 const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: requestStop, transfer: changeTeam,
-  create: createTask, withdrawFor: dependencies.withdrawFor,
+  create: createTask, inheritCrew: crews.inherit, withdrawFor: dependencies.withdrawFor,
   start(taskId, input, after, leader, program) {
     if (program) {
       const task = openTask(taskId)
@@ -1173,10 +1190,14 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     const name = teams.member(id).name
     return consultants.some(member => member.id === id) ? `${name}（成员 #${id}）` : name
   })
+  const crew = crews.read(taskId)
+  const duties = crew?.members.filter(m => m.duty && (m.agentId === agent.id || consultants.some(a => a.id === m.agentId)))
   const work: WorkContext = {
     brief, requirements: '现行要求（优先于摘要，空表示已取消）：' + JSON.stringify(items.map(({ key, decision, text }) => ({ key, decision, text }))),
     materials: review || assignment ? '' : dependencies.context(taskId),
-    team: `负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。`,
+    team: `负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。` + (crew
+      ? `\n交办团队：${crew.name}。你是成员 #${agent.id}。组内分工：${JSON.stringify(duties)}。协作习惯（以本工作现行要求为准）：${crew.habit || '由负责人安排'}`
+      : ''),
     handovers: handovers.length ? '交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note }))) : '',
     board: () => board(taskId), selected: source, requestEntry: replyTo, priorRequest: '',
   }
@@ -1519,6 +1540,16 @@ function cancelRound(id: string, after: Effect[]) {
   return true
 }
 
+function colleagues(taskId: number, agentId: number, checkBy?: number | null) {
+  const crew = crews.read(taskId)
+  if (crew) {
+    const ids = new Set(crew.members.map(m => m.agentId))
+    if (checkBy) ids.add(checkBy)
+    return [...ids].filter(id => id !== agentId && teams.active(id))
+  }
+  return db.prepare('SELECT id FROM active_agents WHERE id<>? ORDER BY id').all(agentId).map(row => Number(row.id))
+}
+
 type StartInput = {
   requestId: string; agentId: number; presetId?: string | null; consultantIds?: number[]; collaborate?: boolean
   question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number | null; cwd?: string; candidateId?: string
@@ -1560,8 +1591,8 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   const review = body.review
   let prior: Revision | undefined
   let relocateFrom: string | undefined
+  const change = review && teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
   if (review !== undefined) {
-    const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
     if (!review || !question || body.transferId != null || review.ownerChangeId !== (change?.id ?? null) ||
         review.projectId !== task.projectId) invalid('请重新核对负责人、项目和补充要求', 409)
     const source = db.prepare(`SELECT revision,access,cwd FROM deliveries WHERE id=? AND taskId=? AND agentId IS NOT NULL`)
@@ -1585,9 +1616,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   const transfer = body.transferId != null ? teams.read(taskId).teamChanges.find(c => c.id === body.transferId) : undefined
   const presetId = 'presetId' in body ? body.presetId : (transfer ? transfer.presetId : task.agentId === agentId ? task.presetId as string | null : null)
   const agent = performer(db, teams.member(agentId ?? null), presetId)
-  const ids = consultantIds ?? (collaborate
-    ? db.prepare('SELECT id FROM active_agents WHERE id<>? ORDER BY id').all(agent.id).map(row => Number(row.id))
-    : [])
+  const ids = consultantIds ?? (collaborate ? colleagues(taskId, agent.id, change?.agentId) : [])
   if (typeof collaborate !== 'boolean' || !Array.isArray(ids) ||
       !ids.every(Number.isSafeInteger) || (!collaborate && ids.length)) {
     invalid('请核对协作成员')

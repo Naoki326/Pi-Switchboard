@@ -32,6 +32,7 @@ interface Host {
   dir: string
   requirements: ReturnType<typeof requirements>
   teams: ReturnType<typeof taskTeam>
+  inheritCrew(parentTaskId: number, childTaskId: number): void
   stop(id: string, after: Effect[]): boolean
   withdrawFor(id: number, reason: string, after: Effect[], delegation: Plan): void
   transfer(id: number, input: Parameters<Host['teams']['update']>[1], after: Effect[]): ReturnType<Host['teams']['read']>
@@ -236,6 +237,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
             /(?:https?|file):\/\//i.test(materials) && '材料缺口：隔离环境未核实链接可读性，仅凭链接不能作为证据，缺少正文时需补充摘录。'].filter(Boolean).join('\n')
           const taskId = host.create({ goal, criteria, projectId, context }, String(db.prepare('SELECT executor FROM runs WHERE id=?').get(run)!.executor), start)
           if (!brief.related) db.prepare('UPDATE tasks SET parentTaskId=? WHERE id=?').run(source.parentTaskId ?? sourceId, taskId)
+          host.inheritCrew(sourceId, taskId)
           if (promotion) host.stop(promotion.runId, after)
           if (projectId === null) db.prepare('INSERT INTO independent_choices VALUES (?)').run(taskId)
           requirements.share(sourceId, taskId, brief.requirementKeys)

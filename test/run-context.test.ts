@@ -33,7 +33,7 @@ function fixture(t: TestContext) {
   needs.share(1, 2, ['1:1'])
   needs.received('child', needs.read(2))
   const unused = (): never => { throw Error('unexpected write') }
-  const work = workPlans(db, { dir: '', teams, requirements: needs, commit: write => write([]), create: unused,
+  const work = workPlans(db, { dir: '', teams, requirements: needs, commit: write => write([]), create: unused, inheritCrew: unused,
     stop: unused, transfer: unused, withdrawFor: unused, start: unused }).owner(1, 'owner', 1, 1, [1])
   db.exec(`INSERT INTO work_plans(sourceId,taskId,planKey,brief,projectId,sourceTransfer,runId)
     VALUES (1,2,'one','{}',1,1,'child'),(1,3,'related','{}',1,1,'other')`)

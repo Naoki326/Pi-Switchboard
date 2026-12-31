@@ -1,6 +1,16 @@
 import type { PresetInfo } from './choices.ts'
 
+export interface Crew {
+  id: number
+  revision: number
+  name: string
+  leadId: number
+  members: { agentId: number; duty: string }[]
+  habit: string
+}
+
 export interface Project {
+  defaultCrewId?: number | null
   id: number
   name: string
   path: string
@@ -31,6 +41,7 @@ export interface Approval {
 }
 
 export interface Desk {
+  crews?: Crew[]
   approvals?: Approval[]
   codexFastProviders?: string[]
   extensionHost?: boolean
@@ -151,6 +162,7 @@ export interface Candidate {
 }
 
 export interface Task {
+  crew?: Crew
   candidates?: Candidate[]
   requirements?: import('./requirements.ts').Requirement[]
   plans?: import('./work-plan.ts').PlanSummary[]
