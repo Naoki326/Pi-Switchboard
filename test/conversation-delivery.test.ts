@@ -8,8 +8,8 @@ import { taskTeam } from '../src/team.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
 import { progress } from './delivery-fixture.ts'
 
-async function conversation(t: TestContext) {
-  const app = await launch()
+async function conversation(t: TestContext, beforeReply?: () => Promise<void>) {
+  const app = await launch(undefined, { beforeReply })
   t.after(app.close)
   await prepare(app)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
@@ -23,6 +23,30 @@ async function conversation(t: TestContext) {
     workInfo: { read: unused, brief: unused, search: unused, detail: unused } }, async () => {}))
   return { app, client }
 }
+
+test('并行逆序交回时 task_report 默认与 task_get 同一份，指定另一份仍可读取', async t => {
+  const hold = Promise.withResolvers<void>()
+  let first = true
+  const { app, client } = await conversation(t, async () => {
+    if (first) { first = false; await hold.promise }
+  })
+  const { request } = app
+  await request('/tasks', { goal: '核对导出样本' })
+  const start = (requestId: string) => request('/tasks/1/runs', { requestId, agentId: 1 })
+  const a = await start('a')
+  await waitRun(app, a.id, () => !first)
+  const b = await start('b')
+  try { await waitRun(app, b.id, r => r.status === 'succeeded') } finally { hold.resolve() }
+  await waitRun(app, a.id, r => r.status === 'succeeded')
+  const report = async (runId?: string) => {
+    const { content: [block] } = await client.callTool('task_report', { sourceTaskId: 1, ...(runId && { runId }) })
+    assert.equal(block.type, 'text')
+    return JSON.parse(block.text)
+  }
+  assert.equal((await progress(request, 1)).latestDeliveryRunId, a.id)
+  assert.equal((await report()).id, a.id)
+  assert.equal((await report(b.id)).id, b.id)
+})
 
 test('对话验收必须携带所读要求版本，并发改动后重查原交付才可验收', async t => {
   const { app, client } = await conversation(t)
