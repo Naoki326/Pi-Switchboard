@@ -387,7 +387,7 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
     COMMIT;`)
 }
 const needs = requirements(db)
-const workInfo = currentWork(db, needs, teams)
+const workInfo = currentWork(db, needs, teams, taskSummary)
 app.post('/api/tasks/:id/requirements', (req, res) => {
   const id = Number(req.params.id)
   openTask(id)

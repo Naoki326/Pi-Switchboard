@@ -82,7 +82,7 @@ export const releaseLabels: Record<Release['status'], string> = {
 
 // A deliberately small, read-only projection. Never send cwd, report text,
 // board notes, file contents, internal errors or private messages to the model.
-export function workFact(db: DatabaseSync, id: number, { goal, owner }: { goal: string; owner: string }) {
+export function workFact(db: DatabaseSync, id: number, { goal, owner, phase: currentPhase }: { goal: string; owner: string; phase?: string }) {
   const task = db.prepare(`SELECT p.name AS project,t.acceptedAt,t.canceledAt,t.archivedAt,t.cycle,
     (SELECT status FROM runs WHERE taskId=t.id AND cycle=t.cycle AND parentRunId IS NULL ORDER BY rowid DESC LIMIT 1) AS latest,
     EXISTS(SELECT 1 FROM runs WHERE taskId=t.id AND status='running') AS active,
@@ -99,7 +99,7 @@ export function workFact(db: DatabaseSync, id: number, { goal, owner }: { goal: 
     : task.latest === 'failed' ? '最近执行失败' : task.latest === 'stopped' ? '已停止' : task.latest === 'interrupted' ? '已中断'
     : delivery?.rejectedAt ? '已退回' : delivery ? '已交付' : '暂无交付'
   const project = task.project && /[\\/]/.test(String(task.project)) ? '登记项目' : task.project
-  const lines = [`工作 #${id} · ${goal}`, `${project ?? '独立工作'} · 负责人：${owner} · ${phase}${task.archivedAt ? ' · 已归档' : ''}`]
+  const lines = [`工作 #${id} · ${goal}`, `${project ?? '独立工作'} · 负责人：${owner} · ${currentPhase ?? phase}${task.archivedAt ? ' · 已归档' : ''}`]
   if (delivery?.revision) lines.push('最新交付版本：' + version(delivery.revision))
   if (delivery?.deliveryCommit) lines.push('私有交付提交：' + version(delivery.deliveryCommit))
   if (!last) lines.push('工作台没有上线记录。')

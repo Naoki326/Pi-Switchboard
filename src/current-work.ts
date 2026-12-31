@@ -1,9 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { Task } from './model.ts'
+import { deliveries, progressOf } from './progress.ts'
 import type { requirements } from './requirements.ts'
 import type { taskTeam } from './team.ts'
 
 // Resolve the same facts for the desk and for each lookup, never from a previous reply.
-export function currentWork(db: DatabaseSync, needs: ReturnType<typeof requirements>, teams: ReturnType<typeof taskTeam>) {
+export function currentWork(db: DatabaseSync, needs: ReturnType<typeof requirements>, teams: ReturnType<typeof taskTeam>, taskSummary: (id: number) => Task | undefined) {
   function read(id: number) {
     return { ...needs.current(id), ...teams.read(id) }
   }
@@ -33,5 +35,10 @@ export function currentWork(db: DatabaseSync, needs: ReturnType<typeof requireme
     return { id, goal, criteria, owner, ownerAgentId, context: row.context,
       original: { goal: row.goal, criteria: row.criteria }, changes }
   }
-  return { read, search, brief }
+  function progress(id: number) {
+    const task = taskSummary(id)!
+    const { phase, description } = progressOf(task)
+    return { phase, next: description, deliveryIds: deliveries(task).map(r => r.id) }
+  }
+  return { read, search, brief, progress }
 }
