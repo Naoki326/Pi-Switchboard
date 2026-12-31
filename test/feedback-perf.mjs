@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, writeFileSync } from 'node:fs'
 import { cpus, loadavg } from 'node:os'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,14 +10,16 @@ import { chromium } from 'playwright-core'
 
 const question = '仅解释范围'
 const anchor = { runId: 'source', sectionId: 'legacy-source-L1-0' }
-const log = row => appendFileSync('.scratch/feedback.jsonl', JSON.stringify(row) + '\n')
+const output = '.scratch/feedback.jsonl'
+writeFileSync(output, '', { flag: 'wx' })
+const log = row => appendFileSync(output, JSON.stringify(row) + '\n')
 const sides = []
 const browser = await chromium.launch({ executablePath: process.env.CHROME, timeout: 15000 })
 
 async function setup(side, root) {
   const { launch } = await import(pathToFileURL(resolve(root, 'test/fixture.ts')))
   const app = await launch()
-  const state = { side, app, submitted: 0 }
+  const state = { side, app, submitted: 0, requests: new Set() }
   sides.push(state)
   const db = state.db = new DatabaseSync(resolve(app.dir, 'board.sqlite'), { timeout: 5000 })
   const agent = await app.request('/agents', { name: '审核', role: '核对范围', provider: 'lab', model: 'scout' })
@@ -89,6 +91,8 @@ async function measure(state, cold) {
   const ms = await page.evaluate(() => window.elapsed)
   assert.ok(Number.isFinite(ms) && ms > 0 && ms <= 3000)
   assert.ok(request.requestId && receipt.id)
+  assert.ok(!state.requests.has(request.requestId), 'first submission reused a request ID')
+  state.requests.add(request.requestId)
   assert.equal(request.question, question)
   assert.equal(request.sourceRunId, 'source')
   assert.deepEqual(request.review.anchor, selected)
@@ -104,7 +108,7 @@ async function measure(state, cold) {
   assert.deepEqual(feedback.anchor, selected)
   const replay = await fetch(app.url + '/api/tasks/1/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request), signal: AbortSignal.timeout(5000) })
-  assert.ok(replay.ok())
+  assert.ok(replay.ok, `replay HTTP ${replay.status}`)
   assert.equal((await replay.json()).id, receipt.id)
   const deadline = performance.now() + 15000
   while (run.get(request.requestId).status === 'running') {
@@ -114,7 +118,8 @@ async function measure(state, cold) {
   const rows = run.all(request.requestId)
   assert.equal(rows.length, 1)
   assert.equal(rows[0].status, 'succeeded')
-  assert.deepEqual({ ...state.counts.get() }, { runs: ++state.submitted + 1, mail: 0, accepted: 0, deliveries: 1 })
+  state.submitted++
+  assert.deepEqual({ ...state.counts.get() }, { runs: state.submitted + 1, mail: 0, accepted: 0, deliveries: 1 })
   return +ms.toFixed(3)
 }
 
@@ -122,6 +127,7 @@ try {
   log({ node: process.version, chrome: browser.version(), cores: cpus().length, cpu: cpus()[0].model, load: loadavg() })
   await setup('A', resolve('.scratch/base'))
   await setup('B', process.cwd())
+  const results = []
   for (const width of [1440, 390]) {
     for (const state of sides) await openPage(state, width)
     for (const cold of [true, false]) for (let round = 1; round <= 5; round++) {
@@ -130,12 +136,25 @@ try {
         try {
           for (let i = 0; i < 20; i++) times.push(await measure(state, cold))
         } finally {
-          log({ width, cold, round, side: state.side, times, failures: Number(times.length !== 20),
-            p95: times.toSorted((a, b) => a - b)[18], ...state.counts.get(), load: loadavg() })
+          const row = { width, cold, round, side: state.side, times, failures: Number(times.length !== 20),
+            p95: times.toSorted((a, b) => a - b)[18], ...state.counts.get(), load: loadavg() }
+          results.push(row)
+          log(row)
         }
       }
     }
     for (const state of sides) await state.page.close()
+  }
+  for (const state of sides) assert.equal(state.submitted, 400)
+  for (const width of [1440, 390]) for (const cold of [true, false]) {
+    const [base, candidate] = sides.map(({ side }) => {
+      const values = results.filter(r => r.width === width && r.cold === cold && r.side === side).map(r => r.p95)
+      assert.equal(values.length, 5)
+      return values.sort((a, b) => a - b)[2]
+    })
+    console.log({ width, cold, base, candidate })
+    assert.ok(candidate <= 400, 'feedback receipt exceeded 400 ms')
+    assert.ok(candidate <= Math.max(base * 1.15, base + 30), 'feedback receipt regression')
   }
 } finally {
   await Promise.all([browser.close(), ...sides.map(async ({ db, app }) => { db?.close(); await app.close() })])
