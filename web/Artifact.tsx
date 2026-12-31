@@ -6,6 +6,7 @@ import { attempt, deliveries, runLabel, time } from './work.ts'
 import { CodeChanges, Download, Evidence, Formatted, Origin, useReport, type ReportData } from './history.tsx'
 import { clip, passage, readArtifact, resultStyle, type Artifact, type Excerpt, type TeamProposal } from './artifact.ts'
 import { ArtifactVisual } from './ArtifactVisual.tsx'
+import { Inquiry } from './Overall.tsx'
 import { MindMapView } from './MindMapView.tsx'
 import { embeddedMap, reportMap, type Topic } from './mindmap.ts'
 import { raster, ReportImage } from './ReportImages.tsx'
@@ -15,6 +16,7 @@ type Source = { run: RunSummary; data: ReportData }
 type Context = {
   task?: Task
   onRead?: (open: boolean) => void
+  onInquiry?: (id: number) => void
   onReview?: (run: RunSummary) => void
 }
 type Destination = 'top' | 'changes' | 'evidence' | 'body' | 'raw' | number
@@ -89,7 +91,7 @@ function OpinionButton({ onClick }: { onClick: () => void }) {
   return <button className="primary" onClick={onClick}><MessageSquarePlus/>提出意见</button>
 }
 
-export function Report({ run, data, asked, task, onReview, onRead, onAccept, onStart }: Source & Context & {
+export function Report({ run, data, asked, task, onReview, onInquiry, onRead, onAccept, onStart }: Source & Context & {
   asked: boolean; onAccept?: () => void; onStart?: () => void
 }) {
   const [start, setStart] = useState<Destination>()
@@ -123,11 +125,11 @@ export function Report({ run, data, asked, task, onReview, onRead, onAccept, onS
       <Download text={text} name={run.id + '.txt'}>下载原文</Download>
     </div>}
     <Records run={run} data={data} compact onStart={onStart}/>
-    {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} close={() => { setStart(undefined); onRead?.(false) }}/>}
+    {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} onInquiry={onInquiry} close={() => { setStart(undefined); onRead?.(false) }}/>}
   </section>
 }
 
-function Reader({ run, data, title, start, task, onReview, close }: Source & Context & {
+function Reader({ run, data, title, start, task, onReview, onInquiry, close }: Source & Context & {
   title: string; start: Destination; close: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -135,11 +137,11 @@ function Reader({ run, data, title, start, task, onReview, close }: Source & Con
   const [selected, select] = useState(run.id)
   const [against, compare] = useState('')
   const versions = task ? deliveries(task) : []
-  const primary = versions.find(v => v.id === selected) ?? run
-  const other = versions.find(v => v.id === against && v.id !== primary.id)
-  const current = useReport(primary.id === run.id ? undefined : primary)
+  const primary = task ? versions.find(v => v.id === selected) : run
+  const other = primary && versions.find(v => v.id === against && v.id !== selected)
+  const current = useReport(selected === run.id ? undefined : primary)
   const previous = useReport(other?.id === run.id ? undefined : other)
-  const mainData = primary.id === run.id ? data : current.data
+  const mainData = selected === run.id ? data : current.data
   const otherData = other?.id === run.id ? data : previous.data
   const options = (list: RunSummary[]) => list.map(v => <option key={v.id} value={v.id}>
     {attempt(task!, v.id)} · {v.executor}{v.revision && ` · ${v.revision.slice(0, 8)}`}{v.rejectedAt ? ' · 已退回' : ''}
@@ -160,24 +162,28 @@ function Reader({ run, data, title, start, task, onReview, close }: Source & Con
     onCancel={e => { if (e.target === e.currentTarget) { e.preventDefault(); close() } }}>
     <div className="art-toolbar">
       <strong>{task ? `#${task.id} · 成果阅览` : title}</strong>
-      {versions.length > 1 && <div className="art-versions">
-        <select value={primary.id} aria-label="正在阅读的版本" onChange={e => { select(e.target.value); compare('') }}>{options(versions)}</select>
-        <select value={other?.id ?? ''} aria-label="对照版本" onChange={e => compare(e.target.value)}>
-          <option value="">对照版本…</option>{options(versions.filter(v => v.id !== primary.id))}
+      {(versions.length > 1 || !primary) && <div className="art-versions">
+        <select value={selected} aria-label="正在阅读的版本" onChange={e => { select(e.target.value); compare('') }}>
+          {!primary && <option value={selected} disabled>所读交付已失效</option>}{options(versions)}
+        </select>
+        <select value={other?.id ?? ''} aria-label="对照版本" disabled={!primary} onChange={e => compare(e.target.value)}>
+          <option value="">对照版本…</option>{options(versions.filter(v => v.id !== selected))}
         </select>
       </div>}
       <button className="quiet" aria-label={full ? '退出全屏' : '全屏阅读'} title={full ? '退出全屏' : '全屏阅读'} onClick={() => expand(!full)}>{full ? <Minimize/> : <Maximize/>}</button>
       <button className="quiet" aria-label="关闭阅览器" onClick={close}><X/></button>
     </div>
     <div className={'art-pages' + (other ? ' art-compare' : '')}>
-      {mainData ? <ReadingPage key={primary.id} task={task} run={primary} data={mainData} start={primary.id === run.id ? start : 'top'} compare={!!other}/>
+      {!primary ? <p role="alert">找不到所读交付，无法继续阅读或追问。</p>
+        : mainData ? <ReadingPage key={primary.id} task={task} run={primary} data={mainData} start={primary.id === run.id ? start : 'top'} compare={!!other}/>
         : <Loading {...current}/>}
       {other && (otherData ? <ReadingPage key={other.id} task={task} run={other} data={otherData} start="top" compare secondary/>
         : <Loading {...previous}/>)}
     </div>
-    {task && onReview && mainData && primary.id === selected && versions.includes(primary) && <div className="art-actions">
+    {task && (onInquiry || onReview) && primary && mainData && <div className="art-actions">
       <small>正在阅读 · {attempt(task, primary.id)} · {primary.executor}</small>
-      <OpinionButton onClick={() => onReview(primary)}/>
+      {onInquiry && <Inquiry key={primary.id} run={primary} open={id => { close(); onInquiry(id) }}/>}
+      {onReview && <OpinionButton onClick={() => onReview(primary)}/>}
     </div>}
   </dialog>, document.body)
 }
