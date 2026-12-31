@@ -84,6 +84,11 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
   if (history.includes('分开交回稿件与说明') && available.has('prepare_artifact')) {
+    if (prompt.includes('接续执行')) {
+      if (history.includes('撤销旧稿') && !calls.length && history.split('接续执行').length === 2)
+        return invoke('prepare_artifact', { draft: { formatVersion: 9 } })
+      return stop('只补最后说明。')
+    }
     const version = prompt.includes('换作清晨') ? '清晨' : '黄昏'
     if (!calls.length) return invoke('artifact_help', {})
     if (calls.length === 1) return invoke('prepare_artifact', { draft: { formatVersion: 9 } })

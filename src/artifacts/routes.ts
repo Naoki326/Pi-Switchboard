@@ -61,7 +61,7 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
       let art: Artifact | undefined
       try { art = artifactFor(db, req.params.id) } catch (error) {
         if (isSqliteBusy(error)) throw error
-        return res.status(409).json({ error: '作品清单损坏或与交付不匹配' })
+        return res.status(409).json({ error: '作品清单缺失、损坏或与交付不匹配，无法读取作品' })
       }
       if (!art || (req.query.taskId !== undefined && req.query.taskId !== String(art.taskId))) return res.sendStatus(404)
       if (req.query.digest !== undefined && req.query.digest !== art.digest) return res.sendStatus(412)

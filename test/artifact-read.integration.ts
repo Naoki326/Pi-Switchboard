@@ -18,6 +18,23 @@ function seal(db: DatabaseSync, id: string, draft: object) {
   return digest
 }
 
+test('重启只读旧快照和旧报告，不给历史交付补写封存标记', async t => {
+  const first = await launch()
+  try { await seed(first) } finally { await first.close() }
+  const db = new DatabaseSync(join(first.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const digest = seal(db, codeId, { formatVersion: 1, title: '旧稿', assets: [], sections: [
+    { id: 'part', title: '开头', blocks: [{ id: 'p', kind: 'text', text: '原文' }] },
+  ] })
+  const app = await launch(first.dir)
+  t.after(app.close)
+  assert.equal((await app.request(`/runs/${codeId}/report`)).hasArtifact, true)
+  assert.equal((await app.request(`/runs/${codeId}/artifact`)).digest, digest)
+  assert.equal((await app.request('/runs/report/report')).hasArtifact, false)
+  assert.equal((await app.request('/runs/report/artifact')).kind, 'legacy')
+  assert.equal(db.prepare('SELECT count(*) n FROM artifact_deliveries').get()!.n, 0)
+})
+
 test('项目改注册后仍读原封存，不按当前项目、报告或其他交付替换', async t => {
   const app = await launch()
   t.after(app.close)

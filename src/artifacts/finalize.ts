@@ -25,6 +25,16 @@ export async function prepareArtifact(db: DatabaseSync, dir: string, runId: stri
   return { digest, warnings: warnings.map(w => w.message) }
 }
 
+export function retryArtifact(db: DatabaseSync, runId: string) {
+  // A failed replacement leaves a null draft. Carry that state too, never an older success.
+  db.prepare(`INSERT INTO artifact_drafts(runId,attempt,manifest,digest)
+    SELECT r.id,?,d.manifest,d.digest FROM runs r JOIN runs prior ON prior.id=r.retryOf
+    JOIN artifact_drafts d ON d.runId=prior.id
+    WHERE r.id=? AND prior.status IN ('interrupted','failed') AND r.agentId=prior.agentId
+      AND r.ownerChangeId IS prior.ownerChangeId AND r.taskId=prior.taskId
+      AND r.cycle=prior.cycle AND r.cwd IS prior.cwd`).run(crypto.randomUUID(), runId)
+}
+
 export async function verifyDraft(db: DatabaseSync, dir: string, runId: string) {
   const row = db.prepare(`SELECT d.attempt,d.digest,d.manifest,r.taskId FROM artifact_drafts d
     JOIN runs r ON r.id=d.runId WHERE d.runId=?`).get(runId)
@@ -57,6 +67,7 @@ export function finalizeArtifact(db: DatabaseSync, runId: string, verified: Awai
     FROM deliveries d JOIN artifact_drafts s ON s.runId=d.id LEFT JOIN projects p ON p.path=d.cwd
     WHERE d.id=? AND s.attempt=? AND s.digest=?`).run(runId,verified.attempt,verified.digest)
   if (!saved.changes) throw Error('作品草稿已改变，不能交付未经核对的版本')
+  db.prepare('INSERT INTO artifact_deliveries(runId) VALUES (?)').run(runId)
   const insert = db.prepare('INSERT INTO artifact_assets VALUES (?,?,?)')
   for (const asset of verified.draft.assets) insert.run(runId,asset.id,asset.digest)
   db.prepare('DELETE FROM artifact_drafts WHERE runId=?').run(runId)
