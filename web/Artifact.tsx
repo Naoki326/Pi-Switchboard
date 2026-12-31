@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { BookOpen, Maximize, MessageSquarePlus, Minimize, Network, X } from 'lucide-react'
+import { createPortal, flushSync } from 'react-dom'
+import { BookOpen, Maximize, MessageSquarePlus, Minimize, Network, NotebookText, X } from 'lucide-react'
 import type { RunSummary, Task } from '../src/model.ts'
 import { attempt, deliveries, runLabel, time } from './work.ts'
 import { CodeChanges, Download, Evidence, Formatted, Origin, useReport, type ReportData } from './history.tsx'
@@ -14,6 +14,7 @@ import { raster, ReportImage } from './ReportImages.tsx'
 import { isStage } from '../src/delivery-facts.ts'
 import { Body, type BodyHandle } from './reader/Body.tsx'
 import { useArtifact } from './reader/useArtifact.ts'
+import { Summary as WorkSummary } from './reader/Summary.tsx'
 import './artifact.css'
 
 type Source = { run: RunSummary; data: ReportData }
@@ -221,11 +222,13 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
   const { reading, error, reload } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
   const body = useRef<BodyHandle>(null)
+  const [brief, setBrief] = useState(false)
   const structured = data.hasArtifact || artifact.kind === 'json'
   const subject = task?.goal ?? run.executor
   const label = secondary ? '对照' : '正在阅读'
   const collaborators = task?.reviews.filter(r => r.parentRunId === run.id || (run.resumedFrom && r.parentRunId === run.resumedFrom)) ?? []
   const navigate = (target: Destination | string) => {
+    if (brief) flushSync(() => setBrief(false))
     if (typeof target === 'string' && target.startsWith('section:')) {
       body.current?.locate({ runId: run.id, sectionId: target.slice(8) })
       return
@@ -286,12 +289,22 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       </div>
       {reading?.kind === 'snapshot' ? <h2>{reading.title}</h2> : task && !compare && <h2 title={task.goal}>{clip(task.goal, 72)}</h2>}
       {run.revision && <small>代码版本 {run.revision}</small>}
+      <div className="reader-views" role="group" aria-label="阅读视图">
+        <button aria-pressed={!brief} onClick={() => setBrief(false)}><BookOpen/>正文</button>
+        <button aria-pressed={brief} onClick={() => setBrief(true)}><NotebookText/>摘要</button>
+      </div>
+      {brief && (reading ? <WorkSummary reading={reading} onLocate={target => {
+        setBrief(false)
+        body.current?.locate({ ...target, runId: reading.runId })
+      }}/> : <p>{error || (data.hasArtifact ? '正在读取作品…' : '本版没有可定位的正文，请查看核对资料。')}</p>)}
+      <div hidden={brief}>
       {reading ? <Body ref={body} reading={reading} json={reading.kind === 'legacy' && artifact.kind === 'json'}>
         {long ? <div ref={content} className="report"><Formatted text={text} runId={run.id} files={data.changes?.files}/></div>
           : <div className="art-summary" ref={content}>{artifact.kind === 'plain' ? <pre className="art-plain">{text}</pre>
             : <Summary artifact={artifact} text={text} run={run} compact={false} go={navigate} files={data.changes?.files}/>}</div>}
       </Body> : data.hasArtifact ? <div data-target="body">{error ? <p role="alert">{error}<button onClick={reload}>重试读取作品</button></p> : '正在读取作品…'}</div>
         : <p data-target="body">本次没有返回文字说明。</p>}
+      </div>
       <h3 data-target="records" className="art-records">核对资料</h3>
       {(long || data.hasArtifact) && <div className="art-summary" data-target="summary" ref={long ? undefined : content}>
         <small>原报告提要</small>
