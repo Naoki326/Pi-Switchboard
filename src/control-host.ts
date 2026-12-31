@@ -7,7 +7,7 @@ import type { ControlHost } from './management.ts'
 
 // Use the existing command handlers, including revision checks and the writer
 // handoff. No configurable base URL, HTTP proxy, cookies or redirects.
-export function controlHost(db: ControlHost['db'], dir: string, teams: ControlHost['teams'], transaction: ControlHost['transaction'], tasks: Pick<ControlHost, 'create' | 'repair'>, port: () => number): ControlHost {
+export function controlHost(db: ControlHost['db'], dir: string, teams: ControlHost['teams'], transaction: ControlHost['transaction'], tasks: Pick<ControlHost, 'create' | 'repair' | 'workInfo'>, port: () => number): ControlHost {
   return {
     db, teams, transaction, ...tasks, abilities: () => capabilitySummary(dir),
     post(path, payload, signal) {

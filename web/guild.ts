@@ -6,6 +6,7 @@ export type Station = 'map' | 'design' | 'workshop' | 'inspect'
 export type Activity = {
   kind: 'working' | 'waiting' | 'decision' | 'reported' | 'related'
   title: string
+  owner?: string
   label: string
   detail?: string
   href: string
@@ -64,7 +65,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
   for (const task of desk.tasks) {
     // Archiving changes the shelf, not the lifecycle of a run or an open question.
     if (task.acceptedAt || task.canceledAt) continue
-    const title = task.goal
+    const { goal: title, owner } = task
     const active = [...task.runs, ...task.reviews].filter(r => r.status === 'running' || awaitingTeam(task, r))
     const questions = waiting(task)
     const involved = new Set<number>()
@@ -72,7 +73,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       if (id === null) return
       const member = byId.get(id)
       if (!member) return
-      member.activities.push(item)
+      member.activities.push({ ...item, owner })
       if (item.kind !== 'related') member.work.add(taskLink(task))
       involved.add(id)
     }
@@ -87,12 +88,12 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       const id = entry.agentId ?? run?.agentId ?? null
       if (!entry.answer) {
         const author = id === null ? entry.author : names.get(id) ?? entry.author
-        decisions.push({ ...item, label: `${author} 提问` })
+        decisions.push({ ...item, owner, label: `${author} 提问` })
       }
       add(id, item)
     }
     if (task.workflowStatus === 'approval') {
-      decisions.push({ kind: 'decision', title, label: '工作流待确认', href: '#capabilities/workflows/' + task.id })
+      decisions.push({ kind: 'decision', title, owner, label: '工作流待确认', href: '#capabilities/workflows/' + task.id })
     }
     // A running continuation uses the previous reports. Once it dispatches again,
     // only the new round is pending, even though resumedFrom still points back.

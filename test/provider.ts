@@ -447,6 +447,15 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop(text(result.content))
   }
 
+  // Echo the actual work material received by a direct conversation, not a canned status.
+  const lookup = prompt.match(/本次问题：核对现行工作 (task_get|task_search|read_work_brief) (.+)$/)
+  if (lookup) {
+    if (result) return stop(text(result.content))
+    const [, tool, target] = lookup
+    if (tool === 'read_work_brief') return invoke(tool, { taskId: Number(target) })
+    const args = tool === 'task_search' ? { keyword: target } : { taskId: Number(target) }
+    return invoke('mcp_call', { server: 'pi-switchboard', tool, args })
+  }
   if (prompt.includes('那你查一下啊')) {
     if (!available.has('read_work_brief')) return stop('未收到工作材料读取工具')
     if (!result) return invoke('read_work_brief', { taskId: 1 })
