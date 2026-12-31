@@ -102,10 +102,12 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
   }))
   if (team.dependencies) tools.push(defineTool({
     name: 'task_dependencies', label: '协调工作接续',
-    description: 'list 查看同组工作、交付、问题和接续异常。arrange 指定本工作或子任务 target、步骤 step、行动 action 和 inputs；全部满足后接续一次。agentId 可指定执行者，默认目标负责人。source 指同组其他工作；kind 为 version（以代码交付为起点）、delivery（交付）或 acceptance（用户验收）。可选 runId 锁定执行，否则等下次交回（验收取当期）；sourceStep 只认具名接续步骤。只引用原问题用 reference + target + questionId。withdraw + planId 撤下，核实失败后 retry + planId 重试。不要重复安排。',
+    description: 'list 查看同组工作、交付、问题和接续异常。arrange 指定本工作或子任务 target、步骤 step、行动 action 和 inputs；全部满足后接续一次。agentId 可指定执行者，默认目标负责人。source 指同组其他工作；kind 为 version（以代码交付为起点）、delivery（交付）或 acceptance（用户验收）。可选 runId 锁定执行，否则等下次交回（验收取当期）；sourceStep 只认具名接续步骤。等修复上线并核查原阻塞用 verification，指定修复交付 runId 和原条件 condition。上线仅表示可以核查。list 取得对应输入的 releaseId 后，根据实际现场核查用 verify 记录 planId、inputIndex（从 0 起）、releaseId、passed、依据 evidence，仍受阻还需 next 说明下一步。不可凭修复报告、上线或执行成功判定通过。只引用原问题用 reference + target + questionId。withdraw + planId 撤下，核实失败后 retry + planId 重试。不要重复安排。',
     parameters: Type.Object({ op: Type.String(), planId: Type.Optional(Type.Integer()), target: Type.Optional(Type.Integer()), agentId: Type.Optional(Type.Integer()),
       step: Type.Optional(nonempty), action: Type.Optional(nonempty), questionId: Type.Optional(Type.Integer()),
-      inputs: Type.Optional(Type.Array(Type.Object({ source: Type.Integer(), kind: Type.String(),
+      inputIndex: Type.Optional(Type.Integer({ minimum: 0 })), releaseId: Type.Optional(nonempty), passed: Type.Optional(Type.Boolean()),
+      evidence: Type.Optional(nonempty), next: Type.Optional(nonempty),
+      inputs: Type.Optional(Type.Array(Type.Object({ source: Type.Integer(), kind: Type.String(), condition: Type.Optional(nonempty),
         sourceStep: Type.Optional(nonempty), runId: Type.Optional(nonempty) }))) }),
     async execute(_, command) {
       signal.throwIfAborted()
