@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
@@ -76,6 +76,33 @@ test('按交付预览、并发换代、回退、重启、迁移和撤除均不�
   assert.deepEqual((await read(preview.id)).views, [])
   assert.equal((await fetch(app.url + '/api' + path() + '/first')).status, 404)
   assert.equal((await app.request(`/runs/${old.id}/artifact`)).digest, digest)
+})
+
+test('固定树暂时不可读时保留旧目录，同代可重试但不能越过撤除', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { db, start } = await catalogFixture(app)
+  t.after(() => db.close())
+  const publish = (id: string) => recordViews(db, app.dir, id, 'project')
+  const old = start([first])
+  const read = async () => (await app.request(`/runs/${old.id}/artifact/views`)).views.map((v: { id: string }) => v.id)
+  await publish(old.id)
+  const next = start([second, first])
+  const ref = join(next.cwd, 'refs/snapshots/base')
+  renameSync(ref, ref + '.off')
+  await assert.rejects(publish(next.id))
+  assert.deepEqual(await read(), ['first'])
+  renameSync(ref + '.off', ref)
+  await publish(next.id)
+  assert.deepEqual(await read(), ['second', 'first'])
+
+  const same = start([second, first])
+  writeFileSync(join(same.cwd, 'refs/snapshots/base'), old.tree + '\n')
+  await assert.rejects(publish(same.id), /固定版本/)
+  await publish(start([]).id)
+  writeFileSync(join(same.cwd, 'refs/snapshots/base'), same.tree + '\n')
+  await publish(same.id)
+  assert.deepEqual(await read(), [])
 })
 
 test('真实当前项目起点刷新，指定旧交付接续不发布', { timeout: 60000 }, async t => {
