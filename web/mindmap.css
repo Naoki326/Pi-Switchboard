@@ -1,5 +1,12 @@
 .delivery .mm-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
 .mm-entry h3 { margin: 0 auto 0 0; }
+.art-views { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0; }
+.art-views button { padding: 7px 9px; font-size: 14px; border-color: transparent; }
+.art-views button[aria-pressed=true] { background: var(--tint); color: var(--blue); }
+.art-views button:nth-child(3) { margin-left: auto; }
+.art-views + .mm-inline { margin-bottom: 18px; }
+.art-views + .mm-inline .mm-info { line-height: 1.4; font-size: 14px; }
+.art-views + .mm-inline .mm-info h2 { font-size: 16px; }
 .mm-entry button { color: var(--blue); background: var(--tint); border-color: transparent; }
 .mm-entry button, .mindmap button { font-size: 14px; }
 .mm-inline {

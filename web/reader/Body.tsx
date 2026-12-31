@@ -61,7 +61,8 @@ function Part({ reading, index, target }: { reading: Reading; index: number; tar
   </article>
 }
 
-export function Body({ reading, ref, children, json = false }: {
+export function Body({ reading, ref, children, json = false, hidden, onTarget }: {
+  hidden?: boolean; onTarget?: (target: Anchor) => void
   reading: Reading; ref: Ref<BodyHandle>; children?: ReactNode; json?: boolean
 }) {
   const root = useRef<HTMLDivElement>(null)
@@ -80,7 +81,7 @@ export function Body({ reading, ref, children, json = false }: {
     search.current++
     const valid = anchor.runId === reading.runId && entries.some(item => item.id === anchor.sectionId)
     warn(!valid)
-    if (valid) select({ ...anchor })
+    if (valid) { select({ ...anchor }); onTarget?.(anchor) }
     else root.current?.scrollIntoView({ block: 'start' })
   }
   useImperativeHandle(ref, () => ({ locate }))
@@ -121,7 +122,7 @@ export function Body({ reading, ref, children, json = false }: {
     }
     message(incomplete ? '部分区块读取失败，请重试。' : '未找到匹配内容。')
   }
-  return <div className="art-body" data-target="body" ref={root}>
+  return <div className="art-body" data-target="body" ref={root} hidden={hidden}>
     <form className="art-search" role="search" onSubmit={e => { e.preventDefault(); void find() }}>
       <input type="search" aria-label="搜索正文" placeholder="搜索正文" value={query} onChange={e => {
         search.current++; next.current = 0; message(''); change(e.target.value)

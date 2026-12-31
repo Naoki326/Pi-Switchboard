@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { BookOpen, Maximize, MessageSquarePlus, Minimize, Network, X } from 'lucide-react'
 import type { RunSummary, Task } from '../src/model.ts'
 import { attempt, deliveries, runLabel, time } from './work.ts'
@@ -9,7 +9,9 @@ import { Feedback } from './Feedback.tsx'
 import { ArtifactVisual } from './ArtifactVisual.tsx'
 import { Inquiry } from './Overall.tsx'
 import { MindMapView } from './MindMapView.tsx'
-import { embeddedMap, reportMap, type Topic } from './mindmap.ts'
+import { embeddedMap } from './mindmap.ts'
+import type { Target } from '../src/artifacts/contract.ts'
+import { ReaderMap } from './reader/Map.tsx'
 import { raster, ReportImage } from './ReportImages.tsx'
 import { Body, type BodyHandle } from './reader/Body.tsx'
 import { useArtifact } from './reader/useArtifact.ts'
@@ -214,20 +216,33 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const root = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const raw = useRef<HTMLDetailsElement>(null)
-  const [map, show] = useState<Topic>()
+  const [view, show] = useState<'body' | 'map'>('body')
+  const [fullMap, enlarge] = useState(false)
+  const [current, select] = useState<Target>()
+  const tabs = useRef<HTMLDivElement>(null)
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
   const { reading, error, reload } = useArtifact(run.id, run.taskId, text, data.hasArtifact)
   const body = useRef<BodyHandle>(null)
   const structured = data.hasArtifact || artifact.kind === 'json'
-  const subject = task?.goal ?? run.executor
   const label = secondary ? '对照' : '正在阅读'
   const collaborators = task?.reviews.filter(r => r.parentRunId === run.id || (run.resumedFrom && r.parentRunId === run.resumedFrom)) ?? []
+  function locate(target: Target) {
+    flushSync(() => { enlarge(false); show('body'); select(target) })
+    tabs.current?.querySelector('button')?.focus({ preventScroll: true })
+    body.current?.locate({ ...target, runId: run.id })
+  }
   const navigate = (target: Destination | string) => {
-    if (typeof target === 'string' && target.startsWith('section:')) {
-      body.current?.locate({ runId: run.id, sectionId: target.slice(8) })
+    const entry = typeof target === 'number' && !data.hasArtifact ? reading?.sections.find(s => s.line === target)
+      : typeof target === 'string' && target.startsWith('section:') ? reading?.sections.find(s => s.id === target.slice(8)) : undefined
+    if (entry) {
+      const anchor = { sectionId: entry.id }
+      select(anchor)
+      if (view === 'map') tabs.current?.scrollIntoView({ block: 'start' })
+      else body.current?.locate({ ...anchor, runId: run.id })
       return
     }
+    if (view === 'map' && (target === 'body' || target === 'top' || typeof target === 'number')) flushSync(() => show('body'))
     if (target === 'raw' && raw.current) raw.current.open = true
     const selector = typeof target === 'number' ? `[data-source-line="${target}"]` : `[data-target="${target}"]`
     const scope = typeof target === 'number' && data.hasArtifact ? content.current : root.current
@@ -243,14 +258,6 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
     const frame = requestAnimationFrame(() => navigate(start))
     return () => cancelAnimationFrame(frame)
   }, [start, reading])
-  function openMap() {
-    const region = content.current
-    if (!region && reading) {
-      show({ name: subject, children: reading.sections.map(s => ({ name: s.title, children: [] })) })
-      return
-    }
-    if (region) show(embeddedMap(text, subject) ?? reportMap(region.querySelector<HTMLElement>(':scope > .report') ?? region, text, subject))
-  }
   const links: { title: string; key: string | number; nested?: boolean }[] = [{ title: '完整正文', key: 'body' }]
   if (structured && reading) {
     const sections = reading.kind === 'legacy' && reading.sections.length > 1 ? reading.sections.slice(0, -1) : reading.sections
@@ -285,7 +292,13 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       </div>
       {reading?.kind === 'snapshot' ? <h2>{reading.title}</h2> : task && !compare && <h2 title={task.goal}>{clip(task.goal, 72)}</h2>}
       {run.revision && <small>代码版本 {run.revision}</small>}
-      {reading ? <Body ref={body} reading={reading} json={reading.kind === 'legacy' && artifact.kind === 'json'}>
+      {reading && <div className="art-views" ref={tabs}>
+        <button aria-pressed={view === 'body'} onClick={() => show('body')}><BookOpen/>正文</button>
+        <button aria-pressed={view === 'map'} onClick={() => show('map')}><Network/>导图</button>
+        {view === 'map' && <button onClick={() => enlarge(true)}><Maximize/>全屏导图</button>}
+      </div>}
+      {reading && view === 'map' && <ReaderMap reading={reading} target={current} onLocate={locate}/>}
+      {reading ? <Body ref={body} hidden={view === 'map'} onTarget={select} reading={reading} json={reading.kind === 'legacy' && artifact.kind === 'json'}>
         {long ? <div ref={content} className="report"><Formatted text={text} runId={run.id} files={data.changes?.files}/></div>
           : <div className="art-summary" ref={content}>{artifact.kind === 'plain' ? <pre className="art-plain">{text}</pre>
             : <Summary artifact={artifact} text={text} run={run} compact={false} go={navigate} files={data.changes?.files}/>}</div>}
@@ -298,7 +311,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       </div>}
       {data.hasArtifact && long && <div ref={content} className="report"><Formatted text={text} runId={run.id} files={data.changes?.files}/></div>}
       {text && <div className="art-links">
-        <button onClick={openMap}><Network/>思维导图</button>
+        {reading && <button onClick={() => enlarge(true)}><Network/>思维导图</button>}
         <button onClick={() => navigate('raw')}>查看原文</button>
         <Download text={text} name={run.id + '.txt'}>下载原文</Download>
       </div>}
@@ -312,7 +325,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
         </section>)}
       </section>}
       {text && <details ref={raw} className="art-raw" data-target="raw"><summary>查看原文</summary><pre>{text}</pre></details>}
-      {map && <MindMapView root={map} runId={run.id} close={() => show(undefined)}/>}
+      {reading && fullMap && <ReaderMap reading={reading} target={view === 'map' ? current : undefined} onLocate={locate} close={() => enlarge(false)}/>}
     </div>
   </div>
 }

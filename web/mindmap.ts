@@ -1,4 +1,6 @@
-// 成果即数据源。原生树沿用 visual-review 的字段，普通报告复用已渲染的 Markdown 结构。
+import type { ArtifactDraft, Block, Target } from '../src/artifacts/contract.ts'
+import type { Reading } from './reader/useArtifact.ts'
+import { parser, prose } from './artifact.ts'
 export interface Topic {
   name: string
   children: Topic[]
@@ -10,14 +12,15 @@ export interface Topic {
   change?: string
   ref?: string[]
   depth?: number
+  target?: Target
 }
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-type Input = Omit<Topic, 'children' | 'value' | 'depth'> & {
-  children?: Input[]; value?: string | number | boolean; depth?: number
+type Input = Omit<Topic, 'children' | 'value' | 'ref' | 'target'> & {
+  children?: Input[]; value?: string | number | boolean; ref?: string | string[]
 }
 
 function native(value: unknown): value is Input {
@@ -26,7 +29,7 @@ function native(value: unknown): value is Input {
     ['id', 'note', 'code', 'source', 'change'].every(k => value[k] === undefined || typeof value[k] === 'string') &&
     (value.value === undefined || ['string', 'number', 'boolean'].includes(typeof value.value)) &&
     (value.depth === undefined || Number.isInteger(value.depth)) &&
-    (value.ref === undefined || (Array.isArray(value.ref) && value.ref.every(id => typeof id === 'string')))
+    (value.ref === undefined || typeof value.ref === 'string' || (Array.isArray(value.ref) && value.ref.every(id => typeof id === 'string')))
 }
 
 function structured(value: unknown, name: string): Topic {
@@ -44,7 +47,7 @@ export function jsonMap(text: string, title: string): Topic | undefined {
     const data: unknown = JSON.parse(text)
     if (native(data) && Array.isArray(data.children)) {
       const adapt = (n: Input): Topic => ({ name: n.name, code: n.code, note: n.note, id: n.id, source: n.source,
-        ref: n.ref, change: n.change, depth: n.depth, value: n.value === undefined ? undefined : String(n.value),
+        ref: typeof n.ref === 'string' ? [n.ref] : n.ref, change: n.change, depth: n.depth, value: n.value === undefined ? undefined : String(n.value),
         children: (n.children ?? []).map(adapt) })
       return adapt(data)
     }
@@ -57,56 +60,99 @@ function section(text: string): Topic {
   return { name, note: name === text ? undefined : text, children: [] }
 }
 
-function list(el: Element): Topic[] {
-  return Array.from(el.children, item => {
-    const parts: string[] = [], children: Topic[] = []
-    for (const node of item.childNodes) {
-      if (node instanceof Element && node.matches('ul,ol')) children.push(...list(node))
-      else parts.push(node.textContent ?? '')
-    }
-    return { ...section(parts.join('').trim() || '子项'), children }
-  })
-}
-
 export function embeddedMap(text: string, title: string) {
   const source = text.trim()
   const block = /^\x60{3}(?:mindmap|json)\s*\n([\s\S]*?)\n\x60{3}$/.exec(source)
   if (block || /^[\[{]/.test(source)) return jsonMap(block?.[1] ?? source, title)
 }
 
-export function reportMap(el: HTMLElement, text: string, title: string): Topic {
-  const root: Topic = { name: title, children: [] }
-  const stack = [{ level: 0, node: root }]
-  for (const part of el.children) {
-    const content = part.textContent?.trim()
-    if (!content) continue
-    if (part.matches('h1,h2,h3,h4,h5,h6')) {
-      const level = Number(part.tagName[1])
-      while (stack.at(-1)!.level >= level) stack.pop()
-      const node = { name: content, children: [] }
+function material(parent: Topic, sectionId: string, block: Block, legacy: boolean) {
+  const base = { sectionId, blockId: block.id }
+  if (!('text' in block)) {
+    parent.children.push({ name: block.name, target: base, children: [] })
+    return
+  }
+  if (block.kind === 'diagram') {
+    const tree = embeddedMap(block.text, parent.name)
+    if (tree && legacy) Object.assign(parent, tree, { target: base })
+    else parent.children.push({ ...tree, name: tree?.name ?? '图示', children: tree?.children ?? [], target: base })
+    return
+  }
+  if (block.kind !== 'markdown' && block.kind !== 'table') {
+    parent.children.push({ ...section(block.kind === 'code' ? '代码片段' : block.text), target: base })
+    return
+  }
+  const stack = [{ level: 0, node: parent }]
+  for (const part of parser.parse(block.text).children) {
+    const at = (line = 1): Target => ({ ...base, range: { kind: 'text' as const, startLine: line, endLine: line } })
+    const target = at(part.position?.start.line)
+    if (part.type === 'heading') {
+      if (legacy && part.position?.start.line === 1) continue
+      while (stack.at(-1)!.level >= part.depth) stack.pop()
+      const node = { name: prose(part), target, children: [] }
       stack.at(-1)!.node.children.push(node)
-      stack.push({ level, node })
+      stack.push({ level: part.depth, node })
       continue
     }
-    const parent = stack.at(-1)!.node
-    if (part.matches('.mm-embedded')) {
-      const child = embeddedMap(part.querySelector('details code')!.textContent, '思维导图')
-      if (child) parent.children.push(child)
-    } else if (part.matches('ul,ol')) parent.children.push(...list(part))
-    else if (part instanceof HTMLTableElement) {
-      const labels = Array.from(part.rows[0].cells, cell => cell.textContent)
-      for (const row of Array.from(part.rows).slice(1)) {
-        const cells = Array.from(row.cells, cell => cell.textContent)
-        parent.children.push({ name: cells[0] || '表格行', children: [],
-          note: cells.map((value, i) => `${labels[i]}：${value}`).join('\n') })
+    const node = stack.at(-1)!.node
+    if (part.type === 'list') {
+      for (const item of part.children) node.children.push({ ...section(prose(item)), target: at(item.position?.start.line) })
+    } else if (part.type === 'table') {
+      const labels = part.children[0].children.map(prose)
+      for (const row of part.children.slice(1)) {
+        const cells = row.children.map(prose)
+        node.children.push({ name: cells[0] || '表格行', children: [], target: at(row.position?.start.line),
+          note: cells.map((value, i) => `${labels[i] ?? i + 1}：${value}`).join('\n') })
       }
-    } else if (part.matches('pre')) parent.children.push({ name: '代码片段', note: content, children: [] })
-    else if (parent !== root) parent.note = [parent.note, content].filter(Boolean).join('\n\n')
-    else parent.children.push(section(content))
+    } else if (part.type === 'code') {
+      const tree = part.lang === 'mindmap' && embeddedMap(part.value, '思维导图')
+      node.children.push({ ...(tree || { name: '代码片段', note: part.value, children: [] }), target })
+    } else if (prose(part)) node.children.push({ ...section(prose(part)), target })
   }
-  if (root.children.length === 1 && root.children[0].children.length) return root.children[0]
-  if (!root.children.length) root.note = text
-  return root
+}
+
+export async function readingMap(reading: Reading): Promise<Topic> {
+  const legacy = reading.kind === 'legacy'
+  const entries = reading.sections
+  const nodes = new Map(entries.map(s => [s.id, { name: s.title, target: { sectionId: s.id }, children: [] } as Topic]))
+  if (!legacy) {
+    const hints = await reading.readHints().catch(() => undefined)
+    if (hints?.map) {
+      function adapt(n: NonNullable<ArtifactDraft['map']>): Topic {
+        return { ...n, ref: n.ref ? [n.ref] : undefined, children: n.children.map(adapt),
+          target: n.target && nodes.has(n.target.sectionId) ? n.target : undefined }
+      }
+      return adapt(hints.map)
+    }
+  }
+  const root: Topic = { name: reading.title, children: [] }
+  const json = legacy && entries.length > 1 && entries.at(-1)?.title === '原件' && entries.at(-1)?.line === 1
+  for (const entry of json ? entries.slice(0, -1) : entries) {
+    const node = nodes.get(entry.id)!
+    const parent = entry.parentId ? nodes.get(entry.parentId) : root
+    if (parent) parent.children.push(node)
+    if (!legacy && entries.length > 32) continue
+    const part = await reading.readSection(entry.id).catch(() => undefined)
+    if (!part) { node.note = '区块读取失败，请在正文重试。'; continue }
+    for (const block of part.blocks) {
+      if (json && 'text' in block) node.value = block.text
+      else material(node, entry.id, block, legacy)
+    }
+  }
+  if (!entries.length) root.note = '本版没有可读区块。'
+  const only = root.children[0]
+  return legacy && root.children.length === 1 && (only.children.length || only.target?.blockId) ? only : root
+}
+
+export function branchAt(all: Branch[], target: Target) {
+  const matches = all.filter(n => n.topic.target?.sectionId === target.sectionId)
+  const blocks = matches.filter(n => n.topic.target?.blockId === target.blockId)
+  const range = target.range
+  return blocks.find(n => {
+    const r = n.topic.target?.range
+    return r && range && r.kind === range.kind && (r.kind === 'asset' ? range.kind === 'asset' && r.assetId === range.assetId
+      : range.kind !== 'asset' && r.startLine === range.startLine)
+  }) ?? blocks[0] ?? matches[0]
 }
 
 export type Point = { x: number; y: number }

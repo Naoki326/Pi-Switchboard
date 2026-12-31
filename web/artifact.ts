@@ -79,8 +79,8 @@ export type Artifact =
   | { kind: 'json' | 'map' | 'plain' }
   | { kind: 'markdown'; headings: Heading[]; excerpts: Excerpt[]; short: boolean }
 
-const parser = unified().use(remarkParse).use(remarkGfm)
-function prose(node: Nodes): string {
+export const parser = unified().use(remarkParse).use(remarkGfm)
+export function prose(node: Nodes): string {
   if (node.type === 'text' || node.type === 'inlineCode') return node.value
   if (node.type === 'break') return '\n'
   if (node.type === 'delete') return `~~${node.children.map(prose).join('')}~~`

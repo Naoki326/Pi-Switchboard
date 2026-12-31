@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowUpRight, Copy, Focus, Minus, Network, Plus, RotateCcw, X } from 'lucide-react'
-import { branches, layout, type Box, type Branch, type Point, type Topic } from './mindmap.ts'
+import type { Target } from '../src/artifacts/contract.ts'
+import { branchAt, branches, layout, type Box, type Branch, type Point, type Topic } from './mindmap.ts'
 import './mindmap.css'
 
 const palette = ['#4278e6', '#109c81', '#8d60cd', '#d57c24', '#cf5682', '#2486a6']
@@ -29,7 +30,9 @@ function ancestors(node: Branch) {
   return parents
 }
 
-export function MindMapView({ root, runId, close }: { root: Topic; runId: string; close?: () => void }) {
+export function MindMapView({ root, runId, close, target, onLocate }: {
+  root: Topic; runId: string; close?: () => void; target?: Target; onLocate?: (target: Target) => void
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const canvas = useRef<HTMLDivElement>(null)
   const { center, all, byId } = useMemo(() => branches(root), [root])
@@ -79,11 +82,14 @@ export function MindMapView({ root, runId, close }: { root: Topic; runId: string
     return () => { observer.disconnect(); el.removeEventListener('wheel', wheel); modal?.close() }
   }, [])
   useLayoutEffect(() => {
-    if (size.x && size.y) {
-      if (view === origin) reset()
-      else look(fit(boxes, size))
-    }
-  }, [size])
+    if (!size.x || !size.y) return
+    const node = target && branchAt(all, target)
+    if (node) {
+      trail.current = []
+      focusNode(node)
+    } else if (view === origin) reset()
+    else look(fit(boxes, size))
+  }, [size, target, all])
 
   function toggle(node: Branch) {
     const next = new Set(open)
@@ -102,10 +108,13 @@ export function MindMapView({ root, runId, close }: { root: Topic; runId: string
   }
   function follow(node: Branch) {
     trail.current.push({ node: current!, view, open })
+    focusNode(node)
+  }
+  function focusNode(node: Branch) {
     const next = new Set([...open, ...ancestors(node)])
     const box = layout(center, next, offsets, narrow).find(b => b.node === node)!
     expand(next)
-    look({ x: middle.x - box.x, y: (narrow ? size.y / 4 : middle.y) - box.y, scale: 1 })
+    look({ x: (narrow ? middle.x : size.x * .28) - box.x, y: (narrow ? size.y / 5 : middle.y) - box.y, scale: 1 })
     copy('')
     select(node)
   }
@@ -190,6 +199,7 @@ export function MindMapView({ root, runId, close }: { root: Topic; runId: string
         {trail.current.length > 0 && <button onClick={back}><ArrowLeft/>返回引用处</button>}
         <small>{ancestors(current).map(n => n.topic.name).join(' › ') || '中心主题'}</small>
         <h2>{topic.change && `${topic.change} · `}{topic.name}</h2>
+        {onLocate && topic.target && <button onClick={() => onLocate(topic.target!)}>前往正文<ArrowUpRight/></button>}
         {topic.code && <code>{topic.code}</code>}{topic.value && <strong>{topic.value}</strong>}
         {topic.note && <p>{topic.note}</p>}
         {topic.ref?.map((id, i) => {
