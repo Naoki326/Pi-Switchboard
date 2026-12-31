@@ -155,11 +155,15 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
         await button('可操作').waitFor()
         const workers = page.workers()
         assert.equal(workers.length, 1)
-        const closed = workers[0].waitForEvent('close', { timeout: 1000 })
-        const start = performance.now()
-        await button('正文').click()
-        await Promise.all([closed, page.waitForFunction(() => !document.querySelector('iframe'))])
-        const elapsed = performance.now() - start
+        const closed = workers[0].waitForEvent('close', { timeout: 1500 }).then(() => Date.now())
+        const start = await button('正文').evaluate(el => {
+          if (!(el instanceof HTMLButtonElement)) throw Error('正文入口失效')
+          const time = Date.now()
+          el.click()
+          return time
+        })
+        const [exit, removed] = await Promise.all([closed, page.waitForFunction(() => !document.querySelector('iframe') && Date.now())])
+        const elapsed = Math.max(exit, Number(await removed.jsonValue())) - start
         assert.ok(elapsed <= 250, '关窗至 Worker 及 iframe 清退耗时 ' + elapsed)
       }
       assert.deepEqual(await counts(), baseline)
