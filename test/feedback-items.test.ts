@@ -1,5 +1,7 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { calls } from './fixture.ts'
 import { feedbackFixture } from './feedback-fixture.ts'
 import { deliveries, runLabel, summarize } from '../web/work.ts'
@@ -26,16 +28,30 @@ test('独立作品换人补齐时同时提供原稿和阶段正文，只封存�
   const team = await app.request(root + '/team', { ownerAgentId: next.id, revision: review.ownerChangeId, participantIds: [] })
   const final = await run('second', { agentId: next.id, sourceRunId: stage.id, question: '补齐剩余项',
     review: { ...review, ownerChangeId: team.teamChanges.at(-1).id, remaining: true } })
-  const { input } = calls(app.dir).findLast(c => c.input.includes('补齐剩余项'))!
-  assert.ok(!input.includes('前任私聊标记'))
+  const { input, messages } = calls(app.dir).findLast(c => c.input.includes('补齐剩余项'))!
+  assert.ok(!JSON.stringify(messages).includes('前任私聊标记'))
   assert.ok(input.includes('"text":"黄昏，雨停了。"'), '缺少原稿正文')
   assert.ok(input.includes('"text":"清晨，雨停了。"'), '缺少阶段稿正文')
   assert.deepEqual(final.feedback?.anchor, anchor)
-  assert.deepEqual(final.feedback?.response?.items?.map(i => [i.status, i.runId]), [['verified', stage.id], ['verified', final.id]])
+  assert.deepEqual(final.feedback?.response?.items, [
+    stage.feedback.response.items?.[0],
+    { issue: '加上鸟鸣', status: 'verified', runId: final.id, evidence: '已核对本项' },
+  ])
   const opening = (id: string) => app.request(`/runs/${id}/artifact/sections/opening`)
   assert.equal((await opening(original.id)).blocks[0].text, '黄昏，雨停了。')
   assert.equal((await opening(final.id)).blocks[0].text, '清晨，雨停了。传来鸟鸣。')
   assert.equal((await task()).acceptedAt, null)
+})
+
+test('阶段稿损坏时不派发补齐，也不用说明替代正文', async t => {
+  const { app, original, review, run, task } = await feedbackFixture(t, false, '分开交回稿件与说明', '编辑')
+  const stage = await run('first', { sourceRunId: original.id, question: '换作清晨\n加上鸟鸣', review })
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  db.prepare(`UPDATE artifact_drafts SET manifest=replace(manifest,'清晨','正午') WHERE runId=?`).run(stage.id)
+  await assert.rejects(run('second', { sourceRunId: stage.id, question: '补齐剩余项', review: { ...review, remaining: true } }), /阶段稿/)
+  assert.equal((await task()).runs.length, 2)
+  assert.equal(calls(app.dir).length, 2)
 })
 
 test('同一版代码逐项交回核查证据和下一步，负责人看到分项结果；未验证和受阻仍是缺口', async t => {
