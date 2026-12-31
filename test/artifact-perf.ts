@@ -40,7 +40,7 @@ async function target(root: string) {
     const served = await fetch(app.url + '/app.js', { signal: AbortSignal.timeout(5000) })
     assert.equal(sha(Buffer.from(await served.arrayBuffer())), sha(js))
     record({ root, revision, product, build: sha(js), gzip: gzipSync(js).length, real: app.real, source: sha(row.output) })
-    return { app, row, revision, product }
+    return { app, row, revision, product, base }
   } finally { process.chdir(cwd) }
 }
 
@@ -99,12 +99,14 @@ try {
   for (const width of (option('width') ? [Number(option('width'))] : [1440,390,320,1360])) for (const cold of [true,false]) {
     const results: number[][] = [[],[]]
     for (let round = 0; round < rounds; round++) {
-      const pages = await Promise.all(sides.map(async ({ app, row }) => {
+      const pages = await Promise.all(sides.map(async ({ app, row, base }, side) => {
         const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : width === 320 ? 568 : 844 }, isMobile: width < 500, hasTouch: width < 500, reducedMotion: 'reduce' })
         page.setDefaultTimeout(5000)
         const network: string[] = []
+        const scripts = new Set<string>()
         page.on('response', res => {
           if (res.status() >= 400) failures++
+          if (res.request().resourceType() === 'script') scripts.add(new URL(res.url()).pathname)
           network.push(res.status() + ' ' + new URL(res.url()).pathname)
         })
         page.on('pageerror', e => { failures++; record({ error: e.name }) })
@@ -122,6 +124,17 @@ try {
           const first = row.output.split('\n').find(line => line && !line.startsWith('#'))!.replaceAll('*','').slice(0,12)
           const result = await measure(page, first)
           assert.ok(network.includes('200 /api/runs/' + row.id + '/report'), network.join(','))
+          if (!samples.length && round === 0) {
+            const entries = [...scripts].sort().map(path => {
+              assert.match(path, /^\/[a-zA-Z0-9_-]+\.js$/)
+              const bytes = readFileSync(resolve(base, 'dist', path.slice(1)))
+              return { path, gzip: gzipSync(bytes).length, sha: sha(bytes) }
+            })
+            assert.ok(entries.some(e => e.path === '/app.js') && !entries.some(e => /view-worker|ProjectView/.test(e.path)))
+            const gzip = entries.reduce((sum, e) => sum + e.gzip, 0)
+            record({ scripts: entries, side, gzip, viewport: width, cacheDisabled: cold })
+            if (gzip > 257366 * 1.10) failures++
+          }
           const measured = { ...result, network: network.splice(0) }
           samples.push(measured)
         }

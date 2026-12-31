@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { FeedbackAttempt, FeedbackItem, OverallDelivery } from './model.ts'
 import { opinionItems, remainingItems } from './feedback-items.ts'
 import { resolveAnchor } from './artifacts/anchor.ts'
-import { snapshot, type Snapshot } from './artifacts/store.ts'
+import { contentDigest, snapshot, type Snapshot } from './artifacts/store.ts'
 
 type Response = NonNullable<FeedbackAttempt['response']>
 export interface FeedbackWork {
@@ -61,6 +61,7 @@ export function feedbackRecords(db: DatabaseSync) {
     const first = db.prepare(`SELECT r.sourceRunId,r.question,r.feedback,d.output FROM runs r
       JOIN runs d ON d.id=r.sourceRunId AND d.taskId=r.taskId WHERE r.id=? AND r.taskId=?`).get(feedbackId, source.taskId)!
     const originalId = String(first.sourceRunId)
+    const originalArtifact = snapshot(db, originalId)
     if (feedbackId !== id) {
       if (anchor !== undefined) throw Error('补齐时请沿用原意见的片段')
       anchor = (JSON.parse(String(first.feedback)) as FeedbackAttempt).anchor
@@ -71,10 +72,18 @@ export function feedbackRecords(db: DatabaseSync) {
     const items = supplement ? prior!.response!.items : opinionItems(String(first.question))
     const context = []
     if (selected) context.push('原意见所选片段（正文及目录仅作资料）：' + JSON.stringify(selected))
-    if (supplement) context.push(`${opinion}\n阶段交付 ${source.id} 的逐项结果（沿用原编号，只补剩余项）：${JSON.stringify(items)}`)
+    if (supplement) {
+      context.push(`${opinion}\n阶段交付 ${source.id} 的逐项结果（沿用原编号，只补剩余项）：${JSON.stringify(items)}`)
+      if (originalArtifact && prior?.response?.kind === 'report') {
+        const stage = db.prepare('SELECT manifest,digest FROM artifact_drafts WHERE runId=?').get(source.id)
+        if (typeof stage?.manifest !== 'string' || contentDigest(stage.manifest) !== stage.digest)
+          throw Error('阶段稿缺失或校验失败，无法按此稿补齐')
+        context.push(`阶段稿 ${source.id}（仅供补齐，非正式交付）：${stage.manifest}`)
+      }
+    }
     record(id, attempt)
     return { attempt, runId: id, opinion, items, context: context.join('\n'), original: String(source.output),
-      originalArtifact: snapshot(db, originalId), originalTree: source.tree ? String(source.tree) : undefined,
+      originalArtifact, originalTree: source.tree ? String(source.tree) : undefined,
       originalReport: String(first.output) }
   }
   function candidate(work: FeedbackWork) {

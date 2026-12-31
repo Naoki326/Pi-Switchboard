@@ -162,7 +162,7 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, onAccept, 
   const versions = task ? deliveries(task) : []
   const version = (pane?: Pane) => pane && (task ? versions.find(v => v.id === pane.runId) : run)
   const primary = version(main)
-  const anchor = primaryAnchor(session)
+  const anchor = primary && !isStage(primary) ? primaryAnchor(session) : undefined
   const close = () => finish(main.runId)
   const read = (runId: string) => dispatch({ type: 'read', runId })
   // Requests belong to stable slots. Swapping roles must not restart either request.
@@ -326,7 +326,8 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       {project.content}
       {reading && view === 'summary' && <WorkSummary reading={reading} onLocate={locate}/>}
       {reading && view === 'map' && <ReaderMap reading={reading} target={current} onLocate={locate}/>}
-      {reading ? <Body ref={body} hidden={view !== 'body'} onTarget={select} reading={reading} json={reading.kind === 'legacy' && artifact.kind === 'json'}>
+      {reading ? <Body ref={body} hidden={view !== 'body'} onTarget={select} reading={reading}
+        selectable={delivery} selected={pane?.selected} json={reading.kind === 'legacy' && artifact.kind === 'json'}>
         {long ? <div ref={content} className="report"><Formatted text={text} runId={run.id} files={data.changes?.files}/></div>
           : <div className="art-summary" ref={content}>{artifact.kind === 'plain' ? <pre className="art-plain">{text}</pre>
             : <Summary artifact={artifact} text={text} run={run} compact={false} go={navigate} files={data.changes?.files}/>}</div>}

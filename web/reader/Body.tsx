@@ -29,7 +29,11 @@ function Material({ block, reading }: { block: Block; reading: Reading }) {
   return <p className="art-text">{block.text}</p>
 }
 
-function Part({ reading, index, target, locate }: { reading: Reading; index: number; target?: Anchor; locate: (anchor: Anchor) => void }) {
+type Selection = { selectable: boolean; selected?: Anchor }
+
+function Part({ reading, index, target, locate, selectable, selected }: Selection & {
+  reading: Reading; index: number; target?: Anchor; locate: (anchor: Anchor) => void
+}) {
   const entry = reading.sections[index]
   const [section, set] = useState<Section>()
   const [retry, reload] = useState(0)
@@ -58,13 +62,14 @@ function Part({ reading, index, target, locate }: { reading: Reading; index: num
     {entry.line && <small>{entry.path ?? '原报告'} · L{entry.line}</small>}
     {section ? section.blocks.map(block => <div key={block.id} data-block={block.id}>
       <Material block={block} reading={reading}/>
-      <button aria-pressed={target?.blockId === block.id} onClick={() => locate({ runId: reading.runId, sectionId: entry.id, blockId: block.id })}>选中此段</button>
+      {selectable && <button aria-pressed={selected?.sectionId === entry.id && selected.blockId === block.id}
+        onClick={() => locate({ runId: reading.runId, sectionId: entry.id, blockId: block.id })}>选中此段</button>}
     </div>)
       : failed ? <div role="alert">区块读取失败。<button onClick={() => { fail(false); reload(n => n + 1) }}>重试区块</button></div> : '正在读取区块…'}
   </article>
 }
 
-export function Body({ reading, ref, children, json = false, hidden, onTarget }: {
+export function Body({ reading, ref, children, json = false, hidden, onTarget, selectable, selected }: Selection & {
   hidden?: boolean; onTarget?: (target: Anchor) => void
   reading: Reading; ref: Ref<BodyHandle>; children?: ReactNode; json?: boolean
 }) {
@@ -134,7 +139,8 @@ export function Body({ reading, ref, children, json = false, hidden, onTarget }:
     </form>
     <small role="status">{missing ? '本版无对应片段，请从目录选择。' : status}</small>
     {paged ? <div className={json ? 'art-fields' : 'art-sections'}>
-      {entries.slice(offset, offset + size).map((item, i) => <Part key={item.id} locate={locate} reading={reading} index={offset + i} target={target?.sectionId === item.id ? target : undefined}/>)}
+      {entries.slice(offset, offset + size).map((item, i) => <Part key={item.id} locate={locate} reading={reading} index={offset + i}
+        selectable={selectable} selected={selected} target={target?.sectionId === item.id ? target : undefined}/>)}
       {entries.length > size && <div className="art-pager">
         <button disabled={!offset} onClick={() => locate({ runId: reading.runId, sectionId: entries[offset - size].id })}>上一页</button>
         {offset + 1}–{Math.min(entries.length, offset + size)} / {entries.length}

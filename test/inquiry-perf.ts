@@ -7,6 +7,8 @@ import { launch } from './fixture.ts'
 
 // Unpack the base under .scratch/base and build both before running this probe.
 const base = await import(new URL('../.scratch/base/test/fixture.ts', import.meta.url).href)
+const width = Number(process.env.INQUIRY_WIDTH ?? 1440)
+const viewport = { width, height: width === 320 ? 568 : width === 390 ? 844 : 960 }
 const browser = await chromium.launch({ executablePath: process.env.CHROME })
 const apps: Awaited<ReturnType<typeof launch>>[] = []
 try {
@@ -17,11 +19,12 @@ try {
   }
   for (const cold of [true, false]) for (let round = 0; round < 5; round++) for (const side of round % 2 ? [1, 0] : [0, 1]) {
     const app = apps[side]
-    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+    const page = await browser.newPage({ viewport, hasTouch: width <= 390 })
     page.setDefaultTimeout(5000)
     const client = await page.context().newCDPSession(page)
     await client.send('Network.setCacheDisabled', { cacheDisabled: cold })
     const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+    db.exec('PRAGMA busy_timeout=5000')
     const counts = () => db.prepare(`SELECT (SELECT count(*) FROM runs) runs,(SELECT count(*) FROM acceptances) accepted,
       (SELECT count(*) FROM deliveries) deliveries`).get()
     const before = counts()
@@ -72,7 +75,7 @@ try {
       times.push(ms)
       if (!cold) await click('收起对话')
     }
-    console.log(JSON.stringify({ cold, round, side, times, p95: times.toSorted((a,b) => a-b)[18], before }))
+    console.log(JSON.stringify({ viewport, cold, round, side, times, p95: times.toSorted((a,b) => a-b)[18], before }))
     db.close()
     await page.close()
   }

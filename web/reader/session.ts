@@ -2,12 +2,12 @@ import type { Anchor } from '../../src/artifacts/contract.ts'
 
 export const views = { body: '正文', summary: '摘要', map: '导图', project: '项目视图' }
 export type View = keyof typeof views
-export type Pane = { slot: 0 | 1; runId: string; view: View; target?: Anchor }
+export type Pane = { slot: 0 | 1; runId: string; view: View; target?: Anchor; selected?: Anchor }
 export type ReaderSession = {
   main: Pane
   side?: Pane
   layout: 'main' | 'side' | 'stack'
-  selection?: { source: Pane['slot']; sequence: number; anchor: Anchor }
+  selection?: { source: Pane['slot']; sequence: number }
 }
 export type Action =
   | { type: 'read'; runId: string }
@@ -22,8 +22,8 @@ export function startSession(runId: string): ReaderSession {
   return { main: { slot: 0, runId, view: 'body' }, layout: 'main' }
 }
 
-export function primaryAnchor({ main, selection }: ReaderSession) {
-  return selection?.anchor.runId === main.runId ? selection.anchor : undefined
+export function primaryAnchor({ main }: ReaderSession) {
+  return main.selected
 }
 
 export function transition(state: ReaderSession, action: Action): ReaderSession {
@@ -66,11 +66,12 @@ export function transition(state: ReaderSession, action: Action): ReaderSession 
       if (source?.runId !== anchor.runId) return state
       const recipient = [main, side].find(p => p?.runId === anchor.runId && p.view === 'body') ?? source
       const focus = (pane: Pane): Pane => pane.runId !== anchor.runId ? pane : {
-        ...pane, target: anchor, view: action.reveal && recipient === pane ? 'body' : pane.view,
+        ...pane, target: anchor, selected: pane === source ? anchor : pane.selected,
+        view: action.reveal && recipient === pane ? 'body' : pane.view,
       }
       return { main: focus(main), side: side && focus(side),
         layout: action.reveal && state.layout !== 'stack' ? recipient === main ? 'main' : 'side' : state.layout,
-        selection: { source: slot, sequence: (state.selection?.sequence ?? 0) + 1, anchor } }
+        selection: { source: slot, sequence: (state.selection?.sequence ?? 0) + 1 } }
     }
   }
 }
