@@ -3,15 +3,16 @@ import { CheckCircle2 } from 'lucide-react'
 import type { releaseOrigin } from '../src/release-origin.ts'
 import type { Desk, RunSummary, Task } from '../src/model.ts'
 import { selected } from '../src/choices.ts'
+import { remainingItems } from '../src/feedback-items.ts'
 import { api, Assignment, initialAssignment, Modal } from './forms.tsx'
 import { activeRuns, attempt, deliveries, taskLink, transferFor, waiting } from './work.ts'
 import './review-opinion.css'
 
 type Mode = 'modify' | 'reject'
 type Receipt = { message: string; id?: string }
-type Props = { task: Task; desk: Desk; run: RunSummary; refresh: () => Promise<void>; close: () => void }
+type Props = { task: Task; desk: Desk; run: RunSummary; remaining?: boolean; refresh: () => Promise<void>; close: () => void }
 
-export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
+export function ReviewOpinion({ task, desk, run, remaining, refresh, close }: Props) {
   const targetRef = useRef<HTMLDivElement>(null)
   // Some phone keyboards shrink only the visual viewport, not the layout viewport.
   useLayoutEffect(() => {
@@ -35,10 +36,10 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const focusText = typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches
   // The parent holds the exact edition selected on open. Never follow the latest run or owner on poll.
   const transfer = transferFor(task)
-  const [scope] = useState(() => ({ ownerChangeId: transfer?.id ?? null, projectId: task.projectId, revision: run.revision }))
+  const [scope] = useState(() => ({ ownerChangeId: transfer?.id ?? null, projectId: task.projectId, revision: run.revision, remaining }))
   const [assignment, assign] = useState(() => initialAssignment(task.ownerAgentId, transfer?.presetId))
   const [mode, choose] = useState<Mode>('modify')
-  const [text, write] = useState('')
+  const [text, write] = useState(remaining ? '补齐剩余项' : '')
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
   const [receipt, saved] = useState<Receipt>()
@@ -132,10 +133,11 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
       </div>
     </div> : <form className="opinion" onSubmit={e => { e.preventDefault(); void submit() }}>
       <fieldset disabled={busy || !!blocked}>
-        <label>你的意见<textarea data-initial-focus={focusText || undefined} required rows={3} value={text} onChange={e => write(e.target.value)}
-          placeholder="哪些地方需要调整？"/></label>
+        {remaining ? <p>从此版补齐剩余项：{remainingItems(run).map(i => i.issue).join('、')}。沿用原意见和已核实的结果。</p>
+          : <label>你的意见<textarea data-initial-focus={focusText || undefined} required rows={3} value={text} onChange={e => write(e.target.value)}
+            placeholder="哪些地方需要调整？多个问题请一行写一项。"/></label>}
         <div role="radiogroup" aria-label="处理方式">
-          {options.map(({ id, title, hint }) => <label key={id}>
+          {options.map(({ id, title, hint }) => remaining && id === 'reject' ? null : <label key={id}>
             <input type="radio" name="mode" value={id} checked={mode === id} disabled={id === 'reject' && !!cannotReject}
               onChange={() => { choose(id); fail('') }}/>
             <span><strong>{title}</strong><small>{hint}</small></span>

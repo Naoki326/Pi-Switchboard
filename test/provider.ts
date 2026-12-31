@@ -83,6 +83,28 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (brief.startsWith('工作目标：改善阅读体验')) {
+    if (available.has('verify_feedback')) {
+      if (result) return stop('已核对')
+      return invoke('verify_feedback', { matches: true, evidence: '已核对字号，另两项待补' })
+    }
+    if (!available.has('deliver_feedback')) return stop('阅读页初稿')
+    if (!result && prompt.includes('补充要求：补齐剩余项')) return invoke('deliver_feedback', {
+      kind: 'report', artifact: '阅读方案第二版：启用图片预览，保留展开', evidence: '复核手机和历史记录', items: [
+        { item: 2, status: 'verified', evidence: '手机双击成功' },
+        { item: 3, status: 'unchanged', evidence: '核对百条历史', impact: '折叠会隐藏待办', recommendation: '保留展开' },
+      ],
+    })
+    if (!result && available.has('write')) return invoke('write', { path: 'reader.css', content: 'body { font-size: 18px } .preview { display: block }' })
+    if (!result || lastTool === 'write') return invoke('deliver_feedback', {
+      kind: available.has('write') ? 'revision' : 'report', artifact: '阅读方案第一版', evidence: '核对阅读页', items: [
+        { item: 1, status: 'verified', evidence: '实测正文 18px' },
+        { item: 2, status: 'modified', evidence: '接入预览组件', next: '实机验证双击' },
+        { item: 3, status: 'blocked', evidence: '缺历史样本', next: '补齐长列表样本' },
+      ],
+    })
+    return stop('阶段交付：阅读页')
+  }
   if (brief.startsWith('工作目标：核对导出说明')) {
     if (available.has('verify_feedback')) {
       if (result) return stop('核对完毕')

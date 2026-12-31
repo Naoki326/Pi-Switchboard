@@ -18,7 +18,7 @@ type Context = {
   task?: Task
   onRead?: (open: boolean) => void
   onInquiry?: (id: number) => void
-  onReview?: (run: RunSummary) => void
+  onReview?: (run: RunSummary, remaining?: boolean) => void
 }
 type Destination = 'top' | 'changes' | 'evidence' | 'body' | 'raw' | number
 
@@ -135,7 +135,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
       <button onClick={e => open('raw', e.currentTarget)}>查看原文</button>
       <Download text={text} name={run.id + '.txt'}>下载原文</Download>
     </div>}
-    {task && <Feedback task={task} source={run}/>}
+    {task && <Feedback task={task} source={run} onReview={onReview}/>}
     <Records run={run} data={data} compact onStart={onStart}/>
     {start !== undefined && <Reader run={run} data={data} title={title} start={start} task={task} onReview={onReview} onInquiry={onInquiry} close={() => { setStart(undefined); onRead?.(false) }}/>}
   </section>
@@ -188,7 +188,7 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close }: S
     </div>
     <div className={'art-pages' + (other ? ' art-compare' : '')}>
       {!primary ? <p role="alert">找不到所读交付，无法继续阅读或追问。</p>
-        : mainData ? <ReadingPage key={primary.id} task={task} read={read} close={close} run={primary} data={mainData} start={primary.id === run.id ? start : 'top'} compare={!!other}/>
+        : mainData ? <ReadingPage key={primary.id} task={task} onReview={onReview} read={read} close={close} run={primary} data={mainData} start={primary.id === run.id ? start : 'top'} compare={!!other}/>
         : <Loading {...current}/>}
       {other && (otherData ? <ReadingPage key={other.id} task={task} read={read} close={close} run={other} data={otherData} start="top" compare secondary/>
         : <Loading {...previous}/>)}
@@ -205,8 +205,8 @@ function Loading({ error, reload }: ReturnType<typeof useReport>) {
   return <div className="art-loading">{error ? <p role="alert">报告加载失败。<button onClick={reload}>重新加载</button></p> : '正在读取成果…'}</div>
 }
 
-export function ReadingPage({ run, data, task, start, compare, secondary, read, close }: Source & {
-  task?: Task; start: Destination; compare: boolean; secondary?: boolean; read?: (id: string) => void; close?: () => void
+export function ReadingPage({ run, data, task, start, compare, secondary, read, close, onReview }: Source & Context & {
+  start: Destination; compare: boolean; secondary?: boolean; read?: (id: string) => void; close?: () => void
 }) {
   const root = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -242,7 +242,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
     artifact.proposal.members.forEach((p, i) => links.push({ title: p.name, key: 'person' + i }))
     links.push({ title: '协作方式', key: 'coordination' })
   }
-  if (task?.runs.some(r => r.feedback && r.sourceRunId === run.id)) links.push({ title: '意见跟进', key: 'feedback' })
+  if (run.feedback?.response?.items || task?.runs.some(r => r.feedback && r.sourceRunId === run.id)) links.push({ title: '意见跟进', key: 'feedback' })
   if (data.changes) links.push({ title: changeTitle(run), key: 'changes' })
   links.push({ title: data.events.length || data.evidence ? '核对依据' : '执行环境', key: 'evidence' })
   if (collaborators.length) links.push({ title: '分工与复核', key: 'team' })
@@ -276,7 +276,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
         <button onClick={() => navigate('raw')}>查看原文</button>
         <Download text={text} name={run.id + '.txt'}>下载原文</Download>
       </div>}
-      {task && <Feedback task={task} source={run} read={read} close={close}/>}
+      {task && <Feedback task={task} source={run} read={read} close={close} onReview={onReview}/>}
       <Records run={run} data={data} compact={false}/>
       {task && collaborators.length > 0 && <section data-target="team" className="art-team">
         <h3>分工与复核</h3>
