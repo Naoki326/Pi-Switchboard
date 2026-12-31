@@ -4,9 +4,15 @@ import { pathToFileURL } from 'node:url'
 import { loadavg } from 'node:os'
 import assert from 'node:assert/strict'
 import type { launch } from './fixture.ts'
-import type { baseline } from './artifact-baseline.ts'
+import { samples, type baseline } from './artifact-baseline.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { prepareArtifact } from '../src/artifacts/finalize.ts'
+import { snapshot } from '../src/artifacts/store.ts'
 
 const first = process.argv[2] ?? '.'
+const draft = { formatVersion: 1, title: '原稿', assets: [], sections: [
+  { id: 'draft', title: '原文', blocks: [{ id: 'prose', kind: 'markdown', text: samples()[0].output }] },
+] }
 const path = '.scratch/service-' + Date.now() + '.jsonl'
 mkdirSync('.scratch', { recursive: true })
 console.log(path)
@@ -14,7 +20,19 @@ for (const cold of [true,false]) for (let round = 0; round < 5; round++) {
   for (const [side, root] of [first, '.'].entries()) {
     const target = (file: string) => pathToFileURL(resolve(root, 'test', file)).href
     const fixture: typeof import('./fixture.ts') = await import(target('fixture.ts'))
-    const app: Awaited<ReturnType<typeof launch>> = await fixture.launch(undefined, {
+    const dir = fixture.temporaryRoot('artifact-perf-')
+    const authored = !!side && process.argv.includes('--draft')
+    const receipts: number[] = []
+    const app: Awaited<ReturnType<typeof launch>> = await fixture.launch(dir, {
+      beforeReply: !authored ? undefined : async () => {
+        const db = new DatabaseSync(join(dir,'board.sqlite'))
+        try {
+          const id = String(db.prepare("SELECT id FROM runs WHERE status='running'").get()!.id)
+          const start = performance.now()
+          await prepareArtifact(db,dir,id,undefined,draft)
+          receipts.push(performance.now() - start)
+        } finally { db.close() }
+      },
       preload: new URL('./artifact-transaction.ts', import.meta.url),
     })
     const timings = []
@@ -28,6 +46,10 @@ for (const cold of [true,false]) for (let round = 0; round < 5; round++) {
         assert.ok(run.output.includes(goal))
         const last = JSON.parse(readFileSync(join(app.dir,'timing.jsonl'), 'utf8').trim().split('\n').at(-1)!)
         assert.equal(last.id, result.id)
+        if (authored) {
+          const db = new DatabaseSync(join(dir,'board.sqlite'), { readOnly: true })
+          try { assert.deepEqual(snapshot(db, result.id)?.draft, draft) } finally { db.close() }
+        }
         timings.push([last.lock, last.held, last.total])
       }
     } finally { await app.close() }
@@ -49,6 +71,6 @@ for (const cold of [true,false]) for (let round = 0; round < 5; round++) {
         }
       }
     } finally { await source.close() }
-    appendFileSync(path, JSON.stringify({ coldConnection: cold, round, side, load: loadavg(), real: source.real, timings, requests }) + '\n')
+    appendFileSync(path, JSON.stringify({ coldConnection: cold, round, side, authored, receipts, load: loadavg(), real: source.real, timings, requests }) + '\n')
   }
 }

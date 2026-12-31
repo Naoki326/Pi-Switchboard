@@ -42,6 +42,8 @@ import { reconcileMessages } from './run-session.ts'
 import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
+import { installArtifacts } from './artifacts/store.ts'
+import { finalizeArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
 import { answerProject, attachDevelopment, developmentProject, environmentBlock, noRestart, remainingQuestion, repairPlan, type Repair } from './environment.ts'
 import { independentChoice, otherProject } from './workbench-project.ts'
@@ -190,6 +192,7 @@ async function execute(job: Job, parent?: AbortSignal) {
   let status: Run['status'] = 'failed'
   let error: unknown = null
   let deliveryCommit: string | undefined
+  let artifact: Awaited<ReturnType<typeof verifyDraft>>
   let documentation: Awaited<ReturnType<typeof documents.verify>>
   try {
     saveIntent(job)
@@ -301,6 +304,8 @@ async function execute(job: Job, parent?: AbortSignal) {
     if (status === 'succeeded' && !signal.aborted && work.feedback && !team?.questions.size) {
       await checkFeedback(id, work.feedback, agent.id, team?.consultants, cwd, signal)
     }
+    if (status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment)
+      artifact = await verifyDraft(db, dir, id)
   } catch (e) {
     status = 'failed'
     error = e
@@ -339,6 +344,7 @@ async function execute(job: Job, parent?: AbortSignal) {
           db.prepare('UPDATE runs SET output=? || output WHERE id=?').run(documentation.note + '\n\n', id)
           if (documentation.gaps.length) post(db, id, 'note', documentation.note)
         }
+        finalizeArtifact(db, id, artifact)
       }
       return []
     })
@@ -491,6 +497,7 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='recovery'")
   db.exec('ALTER TABLE runs RENAME COLUMN deliveryState TO promptDeliveryState')
 }
 const feedback = feedbackRecords(db)
+installArtifacts(db)
 reconcileMessages(db, dir)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }

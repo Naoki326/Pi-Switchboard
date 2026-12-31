@@ -7,7 +7,7 @@ export const questionFor = (task: Task, run: RunSummary) =>
 export const deliveries = (task: Task) => task.runs.filter(r => r.status === 'succeeded' && r.agentId && !r.nextStep &&
   !questionFor(task, r) && (!r.feedback || r.feedback.response))
 
-export const isStage = (run: RunSummary) =>
+export const isStage = (run: Pick<RunSummary, 'overall' | 'documentGaps' | 'feedback'>) =>
   !!(run.overall?.gaps.length || run.documentGaps || remainingItems(run).length)
 
 export function runningServiceFor(task: Task) {
