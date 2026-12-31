@@ -62,7 +62,8 @@ import './board.css'
 
 type Context = { desk: Desk; refresh: () => Promise<void> }
 type Work = Context & { task: Task }
-type Intent = { action: 'accept' | 'more' | 'retry' | 'release'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
+type Intent = { action: 'accept'; run: RunSummary; accepted?: () => void }
+  | { action: 'more' | 'retry' | 'release'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
 const drafts = new Map<string, string>()
 function useDraft(key: string) {
   const [value, set] = useState(() => drafts.get(key) ?? '')
@@ -227,8 +228,9 @@ export function Board({
     </small>}
   </span>
   const cancel = <CancelTask key={task.id} task={task} refresh={refresh} />
+  const accept = (run: RunSummary, accepted?: () => void) => show({ action: 'accept', run, accepted })
   const reviewActions = canReview && run.cycle === task.cycle && !run.rejectedAt && <>
-    <button className="art-accept" onClick={() => show({ action: 'accept', run })}><Check />验收任务</button>
+    <button className="art-accept" onClick={() => accept(run)}><Check />验收任务</button>
     {cancel}
   </>
   const prompts = questions.toSorted((a, b) => Number(b.runId === runId) - Number(a.runId === runId) || Number(!!a.answer) - Number(!!b.answer))
@@ -444,6 +446,7 @@ export function Board({
                 <Report key={run.id} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
                   onStart={startFrom ? () => edit({ kind: 'task', startFrom }) : undefined}
                   reviewActions={reviewActions}
+                  onAccept={canReview ? accept : undefined}
                   onRead={(open, primary) => {
                     if (delivery && primary) rememberReading?.(primary)
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
@@ -717,10 +720,12 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const repairOwner = !task.acceptedAt && !task.canceledAt && transfer?.agentId ? desk.agents.find(a => a.id === transfer.agentId) : undefined
   const repairTransferId = repairOwner && repairId === transfer?.id ? repairId : undefined
   const [latestRunId] = useState(task.runs[0]?.id)
+  const versions = requirementVersions(task.requirements ?? [])
+  const [openedVersions] = useState(versions)
   const accept = intent.action === 'accept'
   const more = intent.action === 'more'
   const unavailable = (more || accept) && (!!task.acceptedAt || !!activeRuns(task).length || waiting(task).some(q => !q.answer) ||
-    (accept && (latestRunId !== task.runs[0]?.id || !deliveries(task).some(r =>
+    (accept && (openedVersions !== versions || latestRunId !== task.runs[0]?.id || !deliveries(task).some(r =>
       r.id === run?.id && r.revision === run.revision && r.cycle === task.cycle && !r.rejectedAt))))
   const release = intent.action === 'release' || (more && isReleaseCommand(question)) ? intent.run : undefined
   const target = release && task.runs.find(r => r.id === release.id && r.revision === release.revision)
@@ -768,7 +773,8 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         void refresh()
       } else if (accept) {
         await api(`/tasks/${task.id}/accept`, { runId: run!.id, revision: run!.revision, latestRunId,
-          versions: requirementVersions(task.requirements ?? []) })
+          versions: openedVersions })
+        intent.accepted?.()
         await refresh()
       } else {
         request.current ||= crypto.randomUUID()
@@ -820,9 +826,10 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
               <h3>验收要求</h3><p>{task.criteria || '未填写'}</p>
               {task.context && <details><summary>工作背景</summary><p>{task.context}</p></details>}
             </div>
+            <DeliveryFacts task={task} desk={desk} reading={run?.id} summary />
             {run && <RunChecks task={task} run={task.runs.find(r => r.id === run.id) ?? run} />}
             {run?.overall && <DeliveryBasis task={task} desk={desk} basis={run.overall} />}
-            <p>验收这次成果？验收后仍可讨论、重新打开或继续推进。新交付需要重新验收。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
+            <p>验收所读的整份交付，不改变采用记录，也不会合并或上线。验收后仍可讨论、重新打开或继续推进。新交付需要重新验收。</p>
           </>
         ) : (
           <>
@@ -866,7 +873,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
           <button type="button" disabled={busy} onClick={close}>
             取消
           </button>
-          {unavailable && <small>工作状态已变化，请返回核对。</small>}
+          {unavailable && <small>{accept && openedVersions !== versions ? '现行要求已变化，请返回重新核对。' : '工作状态已变化，请返回核对。'}</small>}
           <button className="primary" disabled={busy || disabled}>
             {release ? busy ? '正在提交…' : rollback ? '确认回退服务' : '确认上线' : accept ? '确认验收' : more ? '提交补充' : advance ? '开始推进' : '委派工作'}
           </button>

@@ -42,10 +42,11 @@ import { reconcileMessages } from './run-session.ts'
 import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
-import { hasArtifact, installArtifacts } from './artifacts/store.ts'
+import { contentDigest, hasArtifact, installArtifacts } from './artifacts/store.ts'
 import { finalizeArtifact, retryArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
-import { mountArtifacts } from './artifacts/routes.ts'
+import { artifactFor, mountArtifacts } from './artifacts/routes.ts'
+import { readAsset } from './artifacts/assets.ts'
 import { installCatalog, recordViews } from './artifacts/catalog.ts'
 import { answerProject, attachDevelopment, developmentProject, environmentBlock, noRestart, remainingQuestion, repairPlan, type Repair } from './environment.ts'
 import { independentChoice, otherProject } from './workbench-project.ts'
@@ -1054,8 +1055,29 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
   })
   return accepted
 }
-app.post('/api/tasks/:id/accept', (req, res) => {
-  res.json(transaction(() => acceptDelivery(Number(req.params.id), req.body)))
+app.post('/api/tasks/:id/accept', async (req, res) => {
+  const id = Number(req.params.id), runId = req.body?.runId
+  // Verify immutable bytes outside the write transaction. Replays return the saved receipt.
+  if (typeof runId === 'string' && hasArtifact(db, runId) &&
+      db.prepare('SELECT 1 FROM tasks WHERE id=? AND acceptedAt IS NULL').get(id)) {
+    let art
+    try {
+      art = artifactFor(db, runId)
+      if (art?.kind !== 'snapshot' || art.taskId !== id) invalid('作品与交付不匹配', 409)
+      for (const asset of art.draft.assets) await readAsset(dir, id, asset)
+    } catch (error) {
+      if (isSqliteBusy(error)) throw error
+      invalid('封存作品缺失或损坏，请恢复后重新核对。', 409)
+    }
+    return res.json(transaction(() => {
+      const saved = db.prepare('SELECT digest,manifest FROM artifacts WHERE runId=? AND taskId=?').get(runId, id)
+      const refs = new Map(db.prepare('SELECT assetId,digest FROM artifact_assets WHERE runId=?').all(runId).map(r => [r.assetId, r.digest]))
+      if (saved?.digest !== art.digest || typeof saved.manifest !== 'string' || contentDigest(saved.manifest) !== art.digest ||
+          art.draft.assets.some(a => refs.get(a.id) !== a.digest)) invalid('封存作品已变化或缺少资源，请重新核对。', 409)
+      return acceptDelivery(id, req.body)
+    }))
+  }
+  res.json(transaction(() => acceptDelivery(id, req.body)))
 })
 mountAfterAcceptance(app, db, transaction, (taskId, transferId, source, question, requestId, entryId) => {
   const transfer = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
