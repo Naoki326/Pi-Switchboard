@@ -11,9 +11,11 @@ import { proofSchema } from './requirements.ts'
 import { adoptionTools, type OverallSession } from './adoption-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 import { boardResult } from './run-context.ts'
+import { documentationGuide, documentationTool } from './documentation.ts'
 
 export interface Collaboration {
   overall?: OverallSession
+  documentation?: string[]
   taskId: number
   work?: PlanTools
   consultants: Agent[]
@@ -51,6 +53,7 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
       : team.mode === 'member' ? '你承担一项公开分工。可在黑板交流，结论和依据将署名公开。不要转派或代替负责人交付。'
       : '本次是具体委派，不改变负责人。',
     team.overall ? '已有或本轮新建子任务时，先 read_children 核对交付与证据，再用 review_child 明确选择。采用不等于集成、验收或上线。用 conclude_overall 核对整体；有缺口只能交阶段成果并列出缺口。综合报告须注明来源、分歧、判断依据、适用范围和未解项，不能靠票数决定。' : '',
+    team.documentation ? documentationGuide : '',
     '可用 consult 私下咨询同事，只发送必要问题，回信只给你。' + (cwd ? '同事在独立副本验证，不会改动你的版本。' : '同事没有项目文件。'),
     team.review ? '可用 request_review 公开复核，复核意见返回后自行判断并继续。' : '',
     team.mode === 'owner' && cwd ? 'dispatch_team 的 developerId 可指定一位公开分工成员，其成功提交的代码版本交回给你继续修改。其他人各自在分工时的版本上验证，修改不回传。最终自行验证交付。' : '',
@@ -71,6 +74,12 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
       },
     }),
   ]
+  const documentation = team.documentation
+  if (documentation && team.workspace) tools.push(documentationTool(team.workspace, () => board(taskId), note => {
+    signal.throwIfAborted()
+    journal.dispatch('record_documentation', fingerprint(['record_documentation', note]), () => post(db, runId, 'note', '项目文档 · 当前副本\n' + note))
+    documentation.push(note)
+  }))
   const work = team.work
   if (work) tools.push(defineTool({
     name: 'read_plan', label: '核对拆分', description: '查本工作现行要求、可提升的调查、拆分、实际分派与子任务交付。', parameters: Type.Object({}),

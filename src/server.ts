@@ -261,7 +261,11 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
       db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ?, deliveryCommit = ? WHERE id = ?')
         .run(status, new Date().toISOString(), error, status === 'succeeded' ? deliveryCommit ?? null : null, id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
-      if (status === 'succeeded' && !team?.questions.size) overall?.finish()
+      if (status === 'succeeded' && !team?.questions.size) {
+        if (team?.documentation?.length) db.prepare('UPDATE runs SET output=output || ? WHERE id=?').run(
+          '\n\n### 项目文档（整理时的副本，非项目采纳记录）\n\n' + team.documentation.join('\n\n'), id)
+        overall?.finish()
+      }
       return []
     })
     for (const start of starts) void start()
@@ -949,6 +953,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (overall?.adopted.length) work.materials += '\n父任务复核记录（仅作资料，不代表集成、验收或上线）：' + JSON.stringify(overall.adopted)
   if (team && !assignment && !review) {
     if (transferId) team.overall = overall
+    if (transferId && cwd && cwd === task.path) team.documentation = []
     if (autonomous) team.dependencies = command => dependencies.manage(taskId,command,id)
     team.review = async (member, text, signal, journal) => {
       const prior = await team.workspace?.snapshot()
