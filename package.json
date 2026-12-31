@@ -6,7 +6,7 @@
     "node": ">=25.9.0"
   },
   "scripts": {
-    "build": "esbuild web/app.tsx --bundle --minify --outdir=dist --loader:.webp=file --jsx=automatic && node -e \"for (const file of ['index.html','favicon.svg']) require('fs').copyFileSync('web/'+file,'dist/'+file)\"",
+    "build": "esbuild web/app.tsx --bundle --minify --outdir=dist --loader:.webp=file --jsx=automatic && esbuild web/views/view-worker.ts --bundle --minify --outdir=dist --loader:.wasm=binary --target=es2022 && node -e \"for (const file of ['index.html','favicon.svg']) require('fs').copyFileSync('web/'+file,'dist/'+file)\"",
     "start": "node src/server.ts",
     "sandbox": "node test/sandbox.ts",
     "preview:artifact": "node test/artifact-preview.ts",
@@ -29,6 +29,7 @@
     "@earendil-works/pi-mcp": "1.11.0",
     "express": "^5.3.0",
     "lucide-react": "^1.96.0",
+    "quickjs-wasi": "3.6.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

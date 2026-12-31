@@ -16,6 +16,10 @@ declare global {
     replies: (ViewResult | string)[]
     counts: () => number[]
     tasks: number[]
+    failedAt: number
+    mountAt: number
+    closeDuring?: string
+    disposedAt: number
   }
 }
 
@@ -27,29 +31,65 @@ export function update(e){return {tree:e.key,selection:{sectionId:'here'}}}
 export function dispose(){}`
 const context = { title: 'Sample', version: '1', sections: [{ id: 'here', title: '', blocks: [{ id: 'text', text: shots[0] }] }], projection: {}, assetIds: [] }
 const perf = process.env.B7 === '1'
-const log = (record: object) => appendFileSync('.scratch/b7.jsonl', JSON.stringify(record) + '\n')
+const log = (record: object) => appendFileSync(perf ? '.scratch/b7.jsonl' : '.scratch/isolation.jsonl', JSON.stringify(record) + '\n')
 
-async function start(page: Page, source: string) {
+async function open(page: Page, source: string) {
   await page.evaluate(({ context, source }) => {
+    window.mountAt = window.failedAt = 0
     window.replies = []
     const replies = window.replies
     window.view = window.bridge.openView({ source, context, targets: [{ sectionId: 'here' }],
-      onResult: r => replies.push(r), onError: e => replies.push(e) })
+      onResult: r => replies.push(r), onError: e => { window.failedAt = Date.now(); replies.push(e) } })
   }, { context, source })
+}
+
+async function start(page: Page, source: string) {
+  await open(page, source)
   await page.waitForFunction(() => window.replies.length > 0)
   return page.evaluate(() => window.replies[0])
 }
 
+async function closeBusy(page: Page) {
+  for (const stage of ['mount', 'update', 'dispose']) {
+    const closed = page.waitForEvent('worker').then(w => w.waitForEvent('close')).then(() => Date.now())
+    const source = fixture.replace(new RegExp(`function ${stage}\\(.*?\\)\\{`), '$&while(true){}')
+    await page.evaluate(stage => { window.closeDuring = stage; window.disposedAt = 0 }, stage)
+    if (stage === 'mount') await open(page, source)
+    else {
+      assert.deepEqual(await start(page, source), { tree: shots[0] })
+      if (stage === 'update') assert.ok(await page.evaluate(() => window.view.update({ type: 'resize', width: 20, height: 20 })))
+      else await page.evaluate(() => window.view.dispose())
+    }
+    const exit = await closed - await page.evaluate(() => window.disposedAt)
+    await page.waitForFunction(() => !document.querySelector('iframe'))
+    assert.equal(page.workers().length, 0)
+    assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [0, 0])
+    assert.deepEqual(await page.evaluate(() => window.replies), stage === 'mount' ? [] : [{ tree: shots[0] }])
+    log({ stage, exit })
+    assert.ok(exit >= 0 && exit <= 250, `${stage} close took ${exit} ms`)
+  }
+}
+
 async function exercise(page: Page, url: string) {
   await page.goto(url)
+  assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').length), 0)
   await page.locator('article').evaluate((el, text) => { el.textContent = text }, shots[0])
+  await page.route('**/view-worker.js', route => route.fulfill({ status: 404 }), { times: 1 })
+  assert.equal(await start(page, fixture), 'unsupported')
+  await open(page, fixture)
+  await page.evaluate(() => window.view.dispose())
+  assert.deepEqual(await page.evaluate(() => window.replies), [])
+  assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [0, 0])
   const inspect = `export async function mount(){
     let blocked = false
     try { await import('${url}/resource.js') } catch { blocked = true }
-    return {tree:[origin,blocked,typeof document,typeof parent,typeof localStorage,typeof indexedDB,typeof caches,
-      typeof Worker,typeof SharedWorker,typeof fetch,typeof WebSocket,typeof postMessage,typeof importScripts,typeof URL.createObjectURL]}
+    return {tree:[blocked,typeof origin,typeof document,typeof parent,typeof localStorage,typeof indexedDB,typeof caches,
+      typeof Worker,typeof SharedWorker,typeof fetch,typeof WebSocket,typeof postMessage,typeof importScripts,typeof URL,
+      typeof MessagePort,typeof BroadcastChannel,typeof WebAssembly,typeof globalThis.self,typeof process,typeof require]}
   } export function update(){} export function dispose(){}`
-  assert.deepEqual(await start(page, inspect), { tree: ['null', true, ...Array(12).fill('undefined')] })
+  assert.deepEqual(await start(page, inspect), { tree: [true, ...Array(19).fill('undefined')] })
+  assert.equal(await page.frames()[1].evaluate(() => origin), 'null')
+  assert.equal(await page.workers()[0].evaluate(() => origin), 'null')
   assert.equal(await page.locator('iframe').getAttribute('sandbox'), 'allow-scripts')
   await page.evaluate(() => window.view.dispose())
   const other = await page.evaluateHandle(({ source, context }) => {
@@ -72,6 +112,8 @@ async function exercise(page: Page, url: string) {
   assert.deepEqual(await other.evaluate(({ replies, view }) => { view.dispose(); return replies }), [{ tree: shots[1] }])
   for (const [body, reason] of [
     ['throw Error()', 'compute'], ['return {tree:0,selection:{sectionId:"here"}}', 'selection'],
+    ['return {tree:new ArrayBuffer(32*1024*1024).byteLength}', 'compute'],
+    ['return {tree:0,toJSON(){while(true){}}}', 'timeout'],
     ['return {tree:"字".repeat(100000)}', 'limit'], ['return {tree:0,action:"write"}', 'protocol'],
   ]) assert.equal(await start(page, `export function mount(){${body}} export function update(){} export function dispose(){}`), reason)
   assert.equal(await start(page, 'x'.repeat(524289)), 'limit')
@@ -83,7 +125,21 @@ async function exercise(page: Page, url: string) {
     }
   })
   assert.equal(await page.evaluate(() => window.replies.at(-1)), 'limit')
-  await start(page, fixture.replace('function update(e){', 'async function update(e){await new Promise(r=>setTimeout(r,20));'))
+  assert.equal(await start(page, `import '${url}/resource.js';${fixture}`), 'compute')
+  assert.equal(await start(page, `while(true){};${fixture}`), 'timeout')
+  assert.equal(await start(page, `function f(){queueMicrotask(f)}f();${fixture}`), 'timeout')
+  const busyUpdate = `const x = await Promise.resolve(42); export function mount(){return {tree:x}}
+    export function update(){while(true){}} export function dispose(){}`
+  assert.deepEqual(await start(page, busyUpdate), { tree: 42 })
+  const updated = page.workers()[0].waitForEvent('close').then(() => Date.now())
+  const updateAt = Date.now()
+  assert.ok(await page.evaluate(() => window.view.update({ type: 'resize', width: 20, height: 20 })))
+  await page.waitForFunction(() => window.replies.length === 2)
+  assert.equal(await page.evaluate(() => window.replies[1]), 'timeout')
+  const updateExit = await updated - updateAt
+  log({ updateExit })
+  assert.ok(updateExit <= 250)
+  assert.deepEqual(await start(page, fixture.replace('function update(e){', 'async function update(e){await Promise.resolve();')), { tree: shots[0] })
   const previous = await page.evaluateHandle(() => {
     window.view.update({ type: 'focus', target: { sectionId: 'here' } })
     window.view.dispose()
@@ -92,22 +148,36 @@ async function exercise(page: Page, url: string) {
   })
   await page.locator('article').evaluate((el, text) => { el.textContent = text }, shots[1])
   await page.waitForFunction(() => !document.querySelector('iframe'))
+  await closeBusy(page)
+  const normalExit = []
   for (let i = 0; i < 20; i++) {
-    const closed = page.waitForEvent('worker').then(w => w.waitForEvent('close'))
+    const closed = page.waitForEvent('worker').then(w => w.waitForEvent('close')).then(() => performance.now())
     assert.deepEqual(await start(page, fixture), { tree: shots[0] })
+    const at = performance.now()
     await page.evaluate(() => window.view.dispose())
-    await closed
+    normalExit.push(await closed - at)
+    assert.ok(normalExit[i] <= 250)
     await page.waitForFunction(() => !document.querySelector('iframe'))
     assert.equal(page.workers().length, 0)
     assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [0, 0])
   }
+  log({ normalExit })
   const worker = page.waitForEvent('worker')
   const busy = start(page, 'export function mount(){while(true){}} export function update(){} export function dispose(){}')
   const busyWorker = await worker
-  const stopped = busyWorker.waitForEvent('close', { timeout: 9000 }).then(() => performance.now())
+  const stopped = busyWorker.waitForEvent('close', { timeout: 9000 }).then(() => Date.now())
+  const timing = busy.then(async reason => {
+    const timeoutAt = await page.evaluate(() => window.failedAt)
+    await page.waitForFunction(() => !document.querySelector('iframe'))
+    const frameCleanup = Date.now() - timeoutAt
+    return { reason, frameCleanup, cleanup: await stopped - timeoutAt }
+  })
   await page.locator('input').fill('host')
+  await page.waitForFunction(() => window.mountAt > 0)
   const input = []
+  const presses = []
   for (let i = 0; i < 100; i++) {
+    presses.push(Date.now())
     const start = performance.now()
     await page.keyboard.press('x')
     assert.equal(await page.locator('input').inputValue(), 'host' + 'x'.repeat(i + 1))
@@ -115,12 +185,14 @@ async function exercise(page: Page, url: string) {
   }
   await page.mouse.wheel(0, 150)
   await page.waitForFunction(() => scrollY > 0)
-  assert.equal(await busy, 'timeout')
-  const timeoutAt = performance.now()
-  await page.waitForFunction(() => !document.querySelector('iframe'))
-  const frameCleanup = performance.now() - timeoutAt
-  const cleanup = Math.max(0, await stopped - timeoutAt)
-  log({ cleanup, frameCleanup, input, workers: page.workers().length, frames: page.frames().length })
+  const { reason, frameCleanup, cleanup } = await timing
+  assert.equal(reason, 'timeout')
+  const { failedAt, mountAt } = await page.evaluate(() => ({ failedAt: window.failedAt, mountAt: window.mountAt }))
+  const during = presses.filter(t => t < failedAt).length
+  log({ cleanup, frameCleanup, input, during, mountMs: failedAt - mountAt, workers: page.workers().length, frames: page.frames().length })
+  assert.ok(during > 0)
+  assert.ok(input.slice(0, during).sort((a, b) => a - b)[Math.ceil(during * .95) - 1] <= 150)
+  assert.ok(failedAt - mountAt + cleanup <= 250)
   assert.equal(await previous.evaluate(list => list.length), 1)
   assert.equal(await page.locator('article').textContent(), shots[1])
   assert.equal(await page.locator('input').inputValue(), 'host' + 'x'.repeat(100))
@@ -171,20 +243,27 @@ async function measure(page: Page) {
     input.focus()
     if (document.activeElement !== input || body.textContent !== text) throw Error('host unavailable')
     const recovered = performance.now()
+    const recoveredAt = Date.now()
     while (document.querySelector('iframe')) {
       if (performance.now() - recovered > 250) throw Error('frame leak')
       await frame()
     }
     const [ports, listeners, messages] = window.counts().map((v, i) => v - before[i])
     if (ports || listeners || messages !== 3) throw Error('channel mismatch ' + [ports, listeners, messages])
-    return { open: ready - start, recovery: recovered - ready, messages, long: window.tasks.splice(0) }
+    return { open: ready - start, recovery: recovered - ready, recoveredAt, messages, long: window.tasks.splice(0) }
   }, { context, source: fixture.replace('function update(e){', 'function update(e){throw Error();') })
 }
 
 test('isolated computation, failure recovery and teardown', { timeout: 180000 }, async t => {
   const js = (await build({ entryPoints: ['web/views/bridge.ts'], write: false, minify: true, bundle: true, globalName: 'bridge' })).outputFiles[0].text
   const unexpected: string[] = []
+  const runtime = readFileSync('dist/view-worker.js')
   const server = createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/view-worker.js') {
+      res.setHeader('Content-Type', 'text/javascript')
+      res.setHeader('Cache-Control', 'max-age=60')
+      return res.end(runtime)
+    }
     if (req.method !== 'GET' || req.url !== '/') unexpected.push(req.method + ' ' + req.url)
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
     res.end('<!doctype html><meta name="viewport" content="width=device-width"><link rel="icon" href="data:,"><article></article><button>Open</button><input><div style="height:200vh"></div>')
@@ -199,8 +278,10 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
   mkdirSync('.scratch', { recursive: true })
   let cleanup: number | undefined
   log({ browser: browser.version(), cpu: cpus()[0].model, load: loadavg(), perf, real: !!process.env.ARTIFACT_SAMPLES,
-    source: rows.map(r => sha(r.output)), host: sha(readFileSync('dist/app.js')), bridge: sha(js) })
-  for (const width of perf ? [1440, 390, 320, 1360] : [1440]) {
+    source: rows.map(r => sha(r.output)), host: sha(readFileSync('dist/app.js')), bridge: sha(js), runtime: sha(runtime), cores: cpus().length })
+  const widths = [1440, 390, 320, 1360]
+  if (process.env.B7_WIDTH) assert.ok(widths.includes(Number(process.env.B7_WIDTH)))
+  for (const width of perf ? (process.env.B7_WIDTH ? [Number(process.env.B7_WIDTH)] : widths) : [1440]) {
     const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 844 }, hasTouch: width < 500, isMobile: width < 500 })
     page.setDefaultTimeout(5000)
     page.on('pageerror', e => unexpected.push(e.name))
@@ -212,7 +293,7 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
     let attempts = 0, blocked = 0
     page.on('request', req => {
       if (req.url() === url + '/resource.js') attempts++
-      else if (req.url().startsWith('http') && req.url() !== url + '/') unexpected.push('network')
+      else if (req.url().startsWith('http') && req.url() !== url + '/' && req.url() !== url + '/view-worker.js') unexpected.push('network')
     })
     page.on('requestfailed', req => { if (req.url() === url + '/resource.js') blocked++ })
     page.on('response', res => { if (res.url() === url + '/resource.js') unexpected.push('resource response') })
@@ -229,7 +310,16 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
       const ports = new Set<MessagePort>()
       let messages = 0
       const { postMessage, close } = MessagePort.prototype
-      MessagePort.prototype.postMessage = function (data) { messages++; postMessage.call(this, data, {}) }
+      MessagePort.prototype.postMessage = function (data) {
+        if (data.type === 'mount') window.mountAt = Date.now()
+        if (data.type === 'dispose') window.disposedAt = Date.now()
+        if (window.closeDuring && data.type === window.closeDuring) {
+          window.closeDuring = undefined
+          if (data.type !== 'dispose') setTimeout(() => window.view.dispose(), 20)
+        }
+        messages++
+        postMessage.call(this, data, {})
+      }
       MessagePort.prototype.close = function () {
         if (!this.onmessage && !this.onmessageerror) ports.delete(this)
         close.call(this)
@@ -247,9 +337,11 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
         const results = []
         for (let i = 0; i < 20; i++) {
           if (cold || !i) await page.goto(url)
-          const closed = page.waitForEvent('worker').then(worker => worker.waitForEvent('close'))
-          results.push(await measure(page))
-          await closed
+          const closed = page.waitForEvent('worker').then(worker => worker.waitForEvent('close')).then(() => Date.now())
+          const { recoveredAt, ...sample } = await measure(page)
+          const exitAfterRecovery = await closed - recoveredAt
+          results.push({ ...sample, exitAfterRecovery })
+          assert.ok(exitAfterRecovery <= 250)
           assert.equal(page.workers().length, 0)
         }
         log({ width, round, cold, results, unexpected: unexpected.length, created, revoked, workers: page.workers().length })
@@ -258,6 +350,7 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
     }
     log({ width, created, revoked, attempts, blocked, unexpected: unexpected.length })
     assert.equal(attempts, blocked)
+    assert.equal(attempts, 0)
     assert.ok(created > 0)
     assert.equal(created, revoked)
     await page.close()

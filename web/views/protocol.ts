@@ -57,7 +57,7 @@ export function reply(message: unknown, instance: string, seq: number, targets: 
   if (!message || typeof message !== 'object') throw Error('protocol')
   const { id, api, n, type, data } = message as Record<string, unknown>
   if (id !== instance || api !== 1 || n !== seq) throw Error('protocol')
-  if (type === 'error') throw Error(data === 'limit' ? 'limit' : data === 'unsupported' ? 'unsupported' : 'compute')
+  if (type === 'error') throw Error(data === 'limit' || data === 'unsupported' || data === 'timeout' ? data : 'compute')
   if (!seq && type === 'ready' && data === undefined) return 'ready'
   if (!seq || type !== 'result' || typeof data !== 'string') throw Error('protocol')
   const result = JSON.parse(bounded(data, 256 * 1024))
