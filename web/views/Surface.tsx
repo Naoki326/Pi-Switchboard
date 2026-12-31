@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { validateTree, type ViewNode } from './nodes.ts'
-import { useVisibleMedia } from './resources.ts'
+import { usePaneVisibility, useVisibleMedia } from './resources.ts'
 import './surface.css'
 
 type Props = {
@@ -10,14 +10,17 @@ type Props = {
   onEvent: (e: { type: 'select' | 'input'; key: string; value?: string | number | boolean }, native: Event) => void
 }
 
-function ImageView({ src, alt }: { src: string; alt: string }) {
+function ImageView({ src, alt, hidden }: { src: string; alt: string; hidden: boolean }) {
   const { ref, visible } = useVisibleMedia()
   const [failed, setFailed] = useState(false)
   const [zoom, setZoom] = useState(false)
   return <div className="vs-media" ref={ref}>
-    {failed ? <span role="status">图片不可用 · {alt}</span> : <button type="button" aria-label={alt} aria-pressed={zoom}
+    {failed ? <div className="vs-row">
+      <span role="status">图片不可用 · {alt}</span>
+      <button type="button" onClick={() => setFailed(false)}>重试加载图片</button>
+    </div> : <button type="button" aria-label={alt} aria-pressed={zoom}
       title={zoom ? '还原' : '放大'} onClick={() => setZoom(!zoom)}>
-      {visible && <img src={src} alt={alt} onError={() => setFailed(true)} />}
+      {visible && !hidden && <img src={src} alt={alt} onError={() => setFailed(true)} />}
     </button>}
   </div>
 }
@@ -57,6 +60,7 @@ function Code({ text, startLine = 1, line = startLine, onSelect }: {
 }
 
 export function Surface({ tree, assetIds, assetUrl, onEvent }: Props) {
+  const { ref, hidden } = usePaneVisibility()
   function render(node: ViewNode): ReactNode {
     const { key, kind } = node
     switch (kind) {
@@ -72,7 +76,7 @@ export function Surface({ tree, assetIds, assetUrl, onEvent }: Props) {
       </label>
       case 'image': {
         const src = assetUrl(node.assetId)
-        return <div key={key}><ImageView key={src} src={src} alt={node.alt} /></div>
+        return <div key={key}><ImageView key={src} src={src} alt={node.alt} hidden={hidden} /></div>
       }
       case 'code': return <Code key={key} text={node.text} startLine={node.startLine} line={node.line}
         onSelect={(value, native) => onEvent({ type: 'select', key, value }, native)} />
@@ -82,5 +86,5 @@ export function Surface({ tree, assetIds, assetUrl, onEvent }: Props) {
       </table></div>
     }
   }
-  return <div className="view-surface">{render(validateTree(tree, assetIds))}</div>
+  return <div className="view-surface" ref={ref}>{render(validateTree(tree, assetIds))}</div>
 }
