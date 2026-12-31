@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright-core'
 import { recordViews } from '../src/artifacts/catalog.ts'
 import { samples, sha } from './artifact-baseline.ts'
@@ -29,8 +30,8 @@ function pack(id: string, version = '1.0.0') {
   return pkg
 }
 
-test('真实目录、分页投影、主副窗定位、故障与撤除', { timeout: 180000 }, async t => {
-  const app = await launch()
+async function fixture(t: TestContext, boot = launch) {
+  const app = await boot()
   t.after(app.close)
   const { db, start } = await catalogFixture(app)
   t.after(() => db.close())
@@ -54,14 +55,32 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
     { sectionId: 'code', blockId: 'ts', range: { kind: 'code', startLine: 2, endLine: 2 } }], dataRef: { assetId: 'data' } }] })
   db.prepare('UPDATE artifacts SET manifest=?,digest=? WHERE runId=?').run(manifest, sha(manifest), id)
   db.prepare('INSERT INTO artifact_assets VALUES(?,?,?)').run(id, asset.id, asset.digest)
+  return { app, db, id, text, publish, manifest, dir, asset }
+}
+
+const perf = process.env.AR18_B7
+test('真实目录、分页投影、主副窗定位、故障与撤除', { timeout: perf ? 900000 : 180000 }, async t => {
+  const { app, db, id, text, publish, manifest, dir, asset } = await fixture(t)
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
   const hash = () => sha(readFileSync('dist/app.js'))
   const before = hash()
-  const perf = process.env.AR18_B7
+  const previous = perf && process.env.ARTIFACT_VIEW_BASE
+  let reference: { url: string; hash: string } | undefined
+  if (previous) {
+    const old = await import(pathToFileURL(join(previous, 'test/fixture.ts')).href)
+    const cwd = process.cwd()
+    try {
+      process.chdir(previous)
+      const base = await fixture(t, old.launch)
+      reference = { url: base.app.url + '/#desk/1/' + base.id, hash: hash() }
+    } finally { process.chdir(cwd) }
+    assert.notEqual(reference.hash, before)
+  }
+  const log = '.scratch/ar18-' + Date.now() + '.jsonl'
   if (perf) {
     mkdirSync('.scratch', { recursive: true })
-    writeFileSync('.scratch/ar18.jsonl', '')
+    console.log(log, browser.version())
   }
   for (const width of [1440, 390, 320]) {
     const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 844 }, hasTouch: width < 500 })
@@ -116,8 +135,19 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
     assert.equal(await main.locator('[data-block="body"] .art-text').textContent(), text)
     if (perf) {
       const { measure } = await import('./view-lifecycle-b7.ts')
-      await measure(page, width, before)
-      await page.close()
+      const sides = [{ page, hash: before, label: 'candidate' }]
+      if (reference) {
+        const other = await browser.newPage({ viewport: page.viewportSize(), hasTouch: width < 500 })
+        other.setDefaultTimeout(5000)
+        await other.goto(reference.url)
+        await other.locator('.art-site').getByText('打开阅览器').click()
+        await other.locator('.art-reader').getByRole('button', { name: 'first', exact: true }).waitFor()
+        assert.equal(await other.locator('[data-block="body"] .art-text').textContent(), text)
+        sides.push({ page: other, hash: reference.hash, label: 'base' })
+      }
+      await measure(sides, width, log)
+      assert.deepEqual(errors, [])
+      for (const side of sides) await side.page.close()
       continue
     }
     const actions = reader.locator('.art-actions')
