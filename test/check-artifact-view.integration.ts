@@ -78,6 +78,7 @@ test('partial compatibility reports every projection and fails even after a good
     assert.match(result.matches[1].issue, /accepts/)
     assert.deepEqual(result.matches[1].anchors, [target])
     assert.deepEqual(result.previews.map((p: { projection: number }) => p.projection), [0, 0, 0, 0])
+    assert.deepEqual(result.previews.map((p: { error?: string }) => p.error), [undefined, undefined, undefined, undefined])
   }
 })
 
