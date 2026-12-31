@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Archive,
   ArchiveRestore,
@@ -29,6 +29,7 @@ import { ReviewOpinion } from './ReviewOpinion.tsx'
 import { Report } from './Artifact.tsx'
 import { FeedbackContinuation } from './FeedbackContinuation.tsx'
 import { TaskInquiries, type Chat } from './mail.tsx'
+import { postLabel } from './MailContext.tsx'
 import type { Mail as Letter } from '../src/mail.ts'
 import { Responsibility } from './responsibility.tsx'
 import { Dependencies } from './Dependencies.tsx'
@@ -61,6 +62,7 @@ import './board.css'
 
 type Context = { desk: Desk; refresh: () => Promise<void> }
 type Work = Context & { task: Task }
+type PostTarget = { postId?: string }
 type Intent = { action: 'accept' | 'more' | 'retry' | 'release'; run: RunSummary } | { action: 'start' } | { action: 'advance'; transferId: number; agentId: number }
 const drafts = new Map<string, string>()
 function useDraft(key: string) {
@@ -83,8 +85,10 @@ export function Board({
   edit,
   letters,
   openChat,
+  postTarget,
 }: Work & {
   runId?: string
+  postTarget?: PostTarget
   edit: (v: Editor) => void
   letters: Letter[]
   openChat: (chat: Chat) => void
@@ -230,7 +234,7 @@ export function Board({
     <>
       <div className="paper panel">
         <section className="work-main">
-          <header className={focused ? 'brief focused' : 'brief'}>
+          <header className={focused ? 'brief focused' : 'brief'} data-context-section="overview" data-context-label="工作概览">
             <div className="line work-meta">
               <span className="cut" title={project?.path}>{project?.name || '独立工作'}</span>
               <span>#{task.id}</span>
@@ -266,7 +270,7 @@ export function Board({
             {!focused && <>
               {task.context && <p>{task.context}</p>}
               <div className="line owner">{task.creator} 提出于 {time(task.createdAt)}</div>
-              {!task.requirements?.length && task.criteria && <div className="criteria"><CheckCheck /><span>验收要求</span><div>{task.criteria}</div></div>}
+              {!task.requirements?.length && task.criteria && <div className="criteria" data-context-section="requirements" data-context-label="验收要求"><CheckCheck /><span>验收要求</span><div>{task.criteria}</div></div>}
             </>}
             <div className="line brief-links">
               {focused && <button onClick={() => showMaterials(true)}>
@@ -345,16 +349,16 @@ export function Board({
             {!task.parentTaskId && <TaskFamily {...props} />}
             <Dependencies key={task.id} {...props} />
           </div>
-          <section className="blackboard" aria-label="任务黑板" ref={blackboard}>
+          <section className="blackboard" aria-label="任务黑板" ref={blackboard} data-context-section="blackboard" data-context-label="共享黑板">
             <div className="line">
               <h2>共同讨论与决定</h2>
               <small>这件工作的共享黑板</small>
             </div>
             <Compose {...props} />
-            <Stream entries={posts} openChat={openChat} />
+            <Stream entries={posts} openChat={openChat} postTarget={postTarget} />
           </section>
         </section>
-        <section ref={results} className="work-results" aria-label="成果与协作">
+        <section ref={results} className="work-results" aria-label="成果与协作" data-task-id={task.id} data-reading-id={delivery ? run.id : undefined}>
           <h2 className="results-title">{delivery ? '交付与核验' : run ? '执行与协作' : '工作责任'}</h2>
           <DeliveryFacts task={task} desk={desk} reading={delivery ? run.id : undefined} />
           {run && !(asked && questions.includes(asked) && task.runs.length === 1) && (
@@ -363,7 +367,7 @@ export function Board({
                 {run.agentId && !run.agentDeleted ? (
                   <button
                     className="contact"
-                    title={`${run.executor} · 独立对话，不携带工作内容`}
+                    title={`${run.executor} · 私聊，带上工作 #${task.id}${delivery ? ' 与所读交付' : ''}`}
                     onClick={() => openChat({ kind: 'person', id: run.agentId! })}
                   >
                     <Avatar id={run.agentId} size={32} />
@@ -475,7 +479,7 @@ export function Board({
           {responsibility}
           {correspondence}
           <TaskInquiries task={task} letters={letters} openChat={openChat} />
-          {!task.requirements?.length && !delivery && focused && task.criteria && <section className="task-family work-criteria">
+          {!task.requirements?.length && !delivery && focused && task.criteria && <section className="task-family work-criteria" data-context-section="requirements" data-context-label="验收要求">
             <h2>验收要求</h2>
             <p>{task.criteria}</p>
           </section>}
@@ -929,13 +933,21 @@ export function Stream({
   entries,
   openChat,
   global = false,
+  postTarget,
 }: {
+  postTarget?: PostTarget
   openChat: (chat: Chat) => void
   entries: { task: Task; change: Change }[]
   global?: boolean
 }) {
   const [category, filter] = useState('')
   const [expanded, setExpanded] = useState(false)
+  // 每次点击回执（包括同一帖）才重置筛选，轮询和之后的手动筛选不受影响。
+  useLayoutEffect(() => {
+    if (!postTarget?.postId) return
+    filter('')
+    setExpanded(!entries.slice(0, historyPreviewSize).some(({ change }) => change.key === 'post' + postTarget.postId))
+  }, [postTarget])
   const items = category ? entries.filter(({ change }) => category === change.kind) : entries
 
   function renderPost({ task, change: c }: (typeof entries)[number]) {
@@ -949,7 +961,10 @@ export function Stream({
       </>
     )
     return (
-      <section key={task.id + c.key} className="post" data-kind={c.kind}>
+      <section key={task.id + c.key} className="post" data-kind={c.kind}
+        data-post-id={c.key.startsWith('post') ? c.key.slice(4) : c.key}
+        data-context-section="blackboard" data-context-label={c.key.startsWith('post')
+          ? postLabel(c.key.slice(4), c.who) : `共享黑板 · ${c.who} · ${c.action}`}>
         <i>
           <Icon />
         </i>

@@ -1,26 +1,32 @@
-.mail-send-row { display: flex; gap: 9px; min-width: 0 }
+.mail-send-row { display: flex; flex-wrap: wrap; gap: 9px; min-width: 0 }
 .mail-send-row .mail-send { flex: 1 }
 .mail-attach { min-height: 44px; padding-inline: 13px; color: var(--blue) }
 .mail-composer[data-dragging=true] .mail-editor { outline: 2px dashed var(--blue); background: var(--tint) }
 .mail-files { display: flex; gap: 6px; padding: 7px; overflow-x: auto; scrollbar-width: thin }
-.mail-file, .mail-photo-tools { min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--body) }
-.mail-file { padding: 5px 9px; min-height: 48px; font-size: 13px; background: var(--raised); border: 1px solid var(--line); border-radius: 11px }
+.mail-file, .mail-photo-tools, .mail-sent-file { min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--body) }
+.mail-file, .mail-sent-file { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; font-size: 12px }
 .mail-files .mail-file { flex: none; max-width: 88%; gap: 5px; padding: 3px 3px 3px 5px }
 .mail-file > svg, .mail-photo-tools a { color: var(--blue); flex: none }
-.mail-file > span, .mail-photo-tools > span { flex: 1; min-width: 0; text-align: left }
-.mail-file small { display: block; font-size: 11px; color: var(--muted) }
-.mail-file button, .mail-thumbnail, .mail-photo-tools a { flex: none; width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: none; background: transparent }
-.mail-thumbnail { overflow: hidden; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); border-radius: 8px }
-.mail-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover }
-.mail-sent-file { max-width: 100%; min-width: 0; margin-top: 6px; width: min(235px, 100%) }
-.mail-sent-file .mail-thumbnail { width: 100%; height: auto; background: var(--soft); border: 1px solid var(--line); margin-bottom: 4px }
-.mail-sent-file .mail-thumbnail img { height: auto; max-height: 195px; object-fit: contain }
-.mail-sent-file a:hover { border-color: var(--blue) }
-dialog:has(.mail-photo) { width: min(960px, 96vw) }
-.mail-photo-tools { font-size: 14px; margin-bottom: 8px }
-.mail-photo-tools button { flex: none; min-height: 40px }
-.mail-photo-frame { overflow: auto; max-height: 68dvh; border-radius: 10px; background: var(--soft) }
-.mail-photo-frame img { display: block; margin: auto; max-width: 100%; max-height: 68dvh }
+.mail-file > span, .mail-file-preview > span { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere }
+.mail-file small, .mail-file-preview small { display: block; font-size: 11px; color: var(--muted) }
+.mail-file > button, .mail-sent-file > a { flex: none; width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: none; background: transparent }
+.mail-thumbnail { overflow: hidden; border-radius: 4px }
+.mail-thumbnail img { display: block; width: 44px; height: 44px; object-fit: cover }
+.mail-sent-files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; min-width: 0; max-width: 100% }
+.mail-sent-file { max-width: 100%; gap: 0 }
+.mail-sent-file .mail-file-preview { flex: 1; min-height: 44px; padding: 5px 9px; border: none; border-radius: 4px; font: inherit; color: var(--ink) }
+.mail-file-preview img { flex: none; width: 28px; height: 22px; object-fit: cover; border-radius: 2px }
+.mail-sent-file:hover { border-color: var(--ink) }
+dialog:has(.mail-photo) { width: min(640px, 94vw); max-height: 90dvh; padding: 0; border: 1px solid var(--ink); border-radius: 6px }
+dialog:has(.mail-photo)::backdrop { background: rgb(0 0 0 / 72%) }
+dialog:has(.mail-photo) > header { padding: 8px 12px; margin: 0; border-bottom: 1px solid var(--line) }
+dialog:has(.mail-photo) button, .mail-photo-tools a { min-height: 44px; min-width: 44px; border-radius: 4px }
+.mail-photo-tools { flex-wrap: wrap; font-size: 14px; padding: 8px 12px }
+.mail-photo-tools strong { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere }
+.mail-photo-tools a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line) }
+.mail-photo-frame { overflow: auto; max-height: 62dvh; padding: 16px; background: var(--soft); overscroll-behavior: contain }
+.mail-photo-frame pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px }
+.mail-photo-frame img { display: block; margin: auto; max-width: 100%; max-height: calc(62dvh - 32px) }
 .mail-photo-frame[data-zoom=true] img { max-width: none; max-height: none }
 @media (max-height: 660px) {
   .mail-composer:has(.mail-files) { padding-block: 6px; gap: 5px }

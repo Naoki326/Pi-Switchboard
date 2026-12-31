@@ -1,0 +1,135 @@
+.mail-panel :is(.handoff-card, .handoff-result, .hc-closed), dialog:has(> .share) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface);
+  border: 1.5px solid light-dark(#2c2823, #c8c1b4);
+  border-radius: 6px;
+  padding: 12px;
+}
+.mail-panel :is(.handoff-card, .handoff-result, .hc-closed) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.mail-panel .hc-closed { border-style: dashed; opacity: .62; }
+.hc-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font: bold 14px/1.4 'Songti SC', STSong, 'Noto Serif CJK SC', Georgia, serif;
+}
+.hc-head b {
+  background: var(--tint);
+  color: var(--accent);
+  border-radius: 3px;
+  padding: 2px 7px;
+  font: 600 11px/1.4 system-ui, sans-serif;
+}
+.handoff-result .hc-head, .handoff-result .hc-head b, .share > strong { color: var(--green); }
+.handoff-result .hc-head b { background: var(--green-bg); }
+.handoff-result .hc-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 6px 11px;
+  background: var(--accent);
+  color: light-dark(white, #151412);
+  border-radius: 4px;
+}
+.hc-grid {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 8px;
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+.hc-grid > * {
+  min-width: 0;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+.hc-grid dt, .hc-grid > label, .hc-grid > div > b { font-size: 11px; color: var(--muted); }
+.hc-grid dd { margin: 0; white-space: pre-wrap; }
+.hc-grid dd + dt { margin-top: 4px; }
+.hc-grid :is(select, textarea) { padding: 4px 6px; font-size: 14px; color: var(--ink); border-radius: 3px; }
+.hc-grid input[type=checkbox] { flex: none; }
+.handoff-card > small { font-size: 11.5px; color: var(--muted); }
+.handoff-card .handoff-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.handoff-card .handoff-actions button, .share button { flex: 0 1 auto; min-height: 36px; border-radius: 4px; padding: 6px 11px; }
+.mail-panel:has(.handoff-card[data-editing=true]) .mail-composer { display: none; }
+
+dialog:has(> .share) { border-color: var(--green); }
+dialog:has(> .share) > header { margin-bottom: 6px; }
+form.share { gap: 8px; }
+.share :is(small, label) { color: var(--muted); font-size: 12px; }
+.share :is(textarea, select, input, .share-selected) {
+  color: var(--ink);
+  padding: 6px 7px;
+  background: var(--canvas);
+  border-radius: 4px;
+}
+.share-target { grid-template-columns: minmax(0, 1fr); }
+.share-target select, .share-selected { grid-area: 2 / 1; }
+.share-selected {
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border: 1px solid var(--control);
+  font-size: 14px;
+}
+.share-target select:disabled { opacity: 1; }
+.share-target select:disabled + .share-selected { color: var(--muted); }
+.excerpt-original summary { color: var(--green); font-size: 13px; line-height: 44px; }
+.share .notice { padding: 6px 8px; font-size: 12px; }
+.share footer { gap: 6px; padding-top: 8px; }
+.share button.primary, .share button.primary:hover:not(:disabled) { background: var(--green); border-color: var(--green); }
+.excerpt-chips { display: flex; flex-wrap: wrap; max-height: max(96px, 19dvh); overflow-y: auto; gap: 6px; }
+.excerpt-chips button { background: var(--canvas); text-align: left; padding: 4px 8px; font-size: 12px; }
+.excerpt-chips span { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.excerpt-chips button[aria-pressed=true] { background: var(--green-bg); border-color: var(--green); color: var(--green); font-weight: 600; }
+
+@media (max-width: 900px), (pointer: coarse) {
+  .mail-panel .handoff-actions button, .handoff-result .hc-link, .handoff-card .handoff-member,
+  dialog:has(> .share) button, .hc-grid select, .share :is(select, input) { min-height: 44px; min-width: 44px; }
+  .mail-panel .handoff-actions .primary { flex-basis: 100%; }
+  .handoff-result .hc-link { width: 100%; }
+  .hc-grid :is(textarea, select), .share :is(input, textarea, select), .share textarea[readonly] { font-size: 16px; }
+}
+@media (max-width: 480px) {
+  dialog:has(> .share) { padding: 8px; max-height: calc(100dvh - 16px); }
+  dialog:has(> .share) > header { margin-bottom: 0; }
+  form.share { gap: 4px; }
+  .share > strong { display: none; }
+  .share :is(small, label, .notice) { line-height: 1.4; }
+  .share label { gap: 3px; }
+  .share-selected { font-size: 16px; }
+  .share .excerpt-chips { max-height: clamp(44px, calc(100dvh - 460px), 144px); }
+  .share .excerpt-chips button { max-width: 100%; padding: 4px 8px; line-height: 1.35; }
+  .share textarea:not([readonly]) { height: clamp(60px, 11dvh, 96px); line-height: 1.4; }
+  .share .notice { padding: 4px 6px; }
+  .share footer { position: sticky; bottom: 0; background: var(--surface); padding-top: 4px; }
+}
+@media (max-height: 700px) {
+  .mail-panel .handoff-card, .handoff-card .handoff-actions, .hc-grid { gap: 4px; }
+  .mail-panel .handoff-card { padding: 7px; line-height: 1.35; }
+  .handoff-card .handoff-actions button { padding-inline: 6px; }
+  .hc-grid > * { padding: 3px 6px; }
+  .hc-grid :is(dt, dd) { display: inline; }
+  .hc-grid dt { margin-right: 5px; }
+  .hc-grid dd + :is(dt, dd)::before { content: ' '; white-space: pre; }
+}

@@ -7,30 +7,43 @@ import './overall.css'
 
 const labels = { full: '全部采用', part: '部分采用', supplement: '要求补充', replace: '另作安排' }
 
-export function Inquiry({ run, open }: { run: RunSummary; open: (id: number) => void }) {
-  const [requestId, show] = useState('')
+type InquiryProps = { run: RunSummary; open: (id: number) => void }
+
+export function Inquiry({ run, open }: InquiryProps) {
+  const [asking, show] = useState(false)
+  if (run.agentDeleted && !asking) return <span>原交付人已删除，无法追问。</span>
+  return <>
+    <button onClick={() => show(true)}>{run.overall ? '追问这份整体成果' : '追问这份成果'}</button>
+    {asking && <InquiryForm run={run} open={open} close={() => show(false)} />}
+  </>
+}
+
+export function InquiryForm({ run, open, close, excerpt }: InquiryProps & { close: () => void; excerpt?: string }) {
+  const [requestId] = useState(() => crypto.randomUUID())
   const [busy, saving] = useState(false)
   const [error, fail] = useState('')
-  async function ask(question: FormDataEntryValue | null) {
+  async function ask(form: HTMLFormElement) {
+    if (busy) return
+    const text = String(new FormData(form).get('question') ?? '')
+    const question = excerpt && text.trim() ? `“${excerpt}”\n\n${text}` : text
     saving(true)
     try {
       const { id } = await api(`/tasks/${run.taskId}/inquiry`, { runId: run.id, requestId, question })
-      show('')
+      if (!form.isConnected) return
+      close()
       open(id)
     } catch (e) { fail(String(e)) } finally { saving(false) }
   }
-  if (run.agentDeleted && !requestId) return <span>原交付人已删除，无法追问。</span>
-  return <>
-    <button onClick={() => { fail(''); show(crypto.randomUUID()) }}>{run.overall ? '追问这份整体成果' : '追问这份成果'}</button>
-    {requestId && <Modal title={`向${run.executor}追问`} close={() => show('')}>
-      <form className="sb-editor" onSubmit={e => { e.preventDefault(); void ask(new FormData(e.currentTarget).get('question')) }}>
-        <small>只讨论这份交付，不安排修改。</small>
-        <label>追问内容<textarea name="question" required data-initial-focus /></label>
-        {error && <div role="alert">{error}</div>}
-        <button disabled={busy}>发送追问</button>
-      </form>
-    </Modal>}
-  </>
+  return <Modal title={`向${run.executor}追问`} close={close}>
+    <form className="sb-editor" onSubmit={e => { e.preventDefault(); void ask(e.currentTarget) }}>
+      <small>只讨论这份交付，不安排修改。</small>
+      {excerpt && <div className="ctx-quote">{excerpt}</div>}
+      <label>追问内容<textarea name="question" required data-initial-focus /></label>
+      {error && <div role="alert">{error}</div>}
+      {run.agentDeleted && <span>原交付人已删除，无法追问。</span>}
+      <button disabled={busy || run.agentDeleted}>发送追问</button>
+    </form>
+  </Modal>
 }
 
 function ReviewEntry({ child, review: r }: { child: Task; review: ChildReview }) {
