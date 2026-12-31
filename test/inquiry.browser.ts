@@ -7,8 +7,8 @@ import { assignOwner, codeId, revision, seed } from './artifact-fixture.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 import type { Task } from '../src/model.ts'
 
-async function setup(t: TestContext, width: number) {
-  const app = await launch()
+async function setup(t: TestContext, width: number, dir?: string) {
+  const app = await launch(dir)
   t.after(app.close)
   const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
   t.after(() => browser.close())
@@ -79,6 +79,55 @@ for (const width of [1360, 320]) test(`项目交付：读甲对照同树乙，�
   await page.locator(`.mail-origin a[href="#desk/1/${codeId}"]`).waitFor()
 })
 
+for (const width of [1360, 320]) test(`同一话题：切到同人同树的另一版，新交付、验收和刷新后继续追问，回到原交付 · ${width}px`, async t => {
+  const { app, page, reader, open, ask, press, records } = await setup(t, width)
+  await seed(app)
+  await assignOwner(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try {
+    db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,status,access,revision,output,cwd)
+      SELECT 'same','same',taskId,executor,agentId,startedAt,status,access,revision,'同树版不需重试',cwd FROM runs WHERE id=?`).run(codeId)
+    db.prepare("INSERT INTO revisions SELECT 'same',data FROM revisions WHERE runId=?").run(codeId)
+  } finally { db.close() }
+  await open('1/' + codeId)
+  await ask('方乔', '甲的重试依据？')
+  const firstAnswer = await page.locator('.mail-answer').innerText()
+  assert.match(firstAnswer, /首次失败/)
+  await press(page.getByRole('button', { name: '收起对话' }))
+  await page.getByLabel('切换执行记录').selectOption('same')
+  await page.waitForURL('**/#desk/1/same')
+  const later = await app.request('/tasks/1/runs', { agentId: 1, requestId: 'later' })
+  const latest = await waitRun(app, later.id, run => run.status === 'succeeded')
+  await app.request('/tasks/1/accept', { runId: codeId, revision: revision.tree })
+  const before = await records()
+  await page.reload()
+  await page.getByRole('button', { name: '重新打开' }).waitFor()
+  assert.equal(await page.getByLabel('切换执行记录').inputValue(), 'same')
+  const pending = await page.locator('nav b').allTextContents()
+  if (width === 320) await press(page.getByRole('button', { name: '对话', exact: true }))
+  await press(page.getByRole('button', { name: /甲的重试依据/ }))
+  const follow = page.getByLabel('追问内容')
+  await follow.fill('刚才说的首次失败，之后呢？')
+  assert.equal(await page.getByLabel('本话题 MCP 工具').count(), 0)
+  await press(page.getByRole('button', { name: '发送追问' }))
+  await page.locator('.mail-answer').nth(1).filter({ hasText: '之后呢' }).waitFor()
+  assert.equal(await page.locator('.mail-answer').first().innerText(), firstAnswer)
+  const [second, first] = await app.request('/mail')
+  assert.equal(second.replyTo, first.id)
+  assert.equal(second.runId, codeId)
+  const { input } = calls(app.dir).at(-1)!
+  assert.ok(input.includes(first.answer) && input.includes('修复导出') && input.includes(revision.tree))
+  assert.doesNotMatch(input, /同树版不需重试/)
+  assert.ok(!input.includes(latest.output))
+  await press(page.getByRole('link', { name: /回到原交付/ }))
+  await page.waitForURL(`**/#desk/1/${codeId}`)
+  await press(page.getByRole('button', { name: '打开阅览器' }))
+  assert.equal(await reader.getByLabel('正在阅读的版本').inputValue(), codeId)
+  await reader.getByText(/首次失败/).first().waitFor()
+  assert.deepEqual(await records(), before)
+  assert.deepEqual(await page.locator('nav b').allTextContents(), pending)
+})
+
 for (const width of [1360, 320]) test(`已验收的独立、子任务及整体报告：只收解释，不重开；普通私聊不带材料 · ${width}px`, async t => {
   const { app, page, open, ask, press, records } = await setup(t, width)
   const { request } = app
@@ -103,6 +152,12 @@ for (const width of [1360, 320]) test(`已验收的独立、子任务及整体�
     assert.ok((await page.locator('.mail-answer').innerText()).includes(report.output))
     assert.match(await page.locator('.mail-origin').innerText(), /成果追问/)
     await page.locator(`.mail-origin a[href="#desk/${report.taskId}/${report.id}"]`).waitFor()
+    await page.getByLabel('追问内容').fill('上一封的判断适用哪些情况？')
+    await press(page.getByRole('button', { name: '发送追问' }))
+    await page.locator('.mail-answer').nth(1).filter({ hasText: '上一封的判断' }).waitFor()
+    const [reply, original] = await request('/mail')
+    assert.equal(reply.runId, report.id)
+    assert.ok(calls(app.dir).at(-1)!.input.includes(original.answer))
     await press(page.getByRole('button', { name: '收起对话' }))
     await page.getByRole('button', { name: '重新打开' }).waitFor()
     assert.equal(await page.locator('nav b').count(), 0)
@@ -113,7 +168,35 @@ for (const width of [1360, 320]) test(`已验收的独立、子任务及整体�
   await press(page.getByRole('button', { name: '发送', exact: true }))
   await page.locator('.mail-answer').filter({ hasText: '周末好！' }).waitFor()
   const plain = calls(app.dir).at(-1)!
-  assert.doesNotMatch(JSON.stringify(plain.messages), /日志 [AB]|核对启动条件|所读交付|份的依据/)
+  assert.doesNotMatch(JSON.stringify(plain.messages), /日志 [AB]|核对启动条件|所读交付|份的依据|上一封的判断/)
+})
+
+test('原话题保留回信；引用失效或交付人不可用时明确说明，不切换到最新交付', async t => {
+  const previous = await launch()
+  try {
+    await seed(previous)
+    await assignOwner(previous)
+    await previous.request('/tasks/1/inquiry', { requestId: 'original', runId: 'report', question: '比较的依据？' })
+    await t.waitFor(async () => assert.equal((await previous.request('/mail'))[0].status, 'succeeded'), { timeout: 10000 })
+  } finally { await previous.close() }
+  const db = new DatabaseSync(join(previous.dir, 'board.sqlite'))
+  try { db.exec("UPDATE runs SET status='failed' WHERE id='report'") } finally { db.close() }
+  const { app, page, open, ask } = await setup(t, 320, previous.dir)
+  const [original] = await app.request('/mail')
+  await page.goto(`${app.url}/#mail/${original.id}`)
+  await page.locator('.mail-answer').filter({ hasText: '比较的依据' }).waitFor()
+  await page.getByRole('alert').filter({ hasText: /找不到.*交付/ }).waitFor()
+  assert.equal(await page.getByLabel('追问内容').count(), 0)
+  assert.equal(await page.locator('.mail-origin a').count(), 0)
+  await assert.rejects(app.request('/tasks/1/inquiry', {
+    requestId: 'stale', runId: 'report', replyTo: original.id, question: '还有呢？',
+  }), /找不到.*交付/)
+  await open(`1/${codeId}`)
+  await ask('方乔', '本次修复如何验证？')
+  await app.request('/agents/1/delete', {})
+  await page.getByRole('alert').filter({ hasText: /原交付人.*不可用/ }).waitFor()
+  assert.equal(await page.getByLabel('追问内容').count(), 0)
+  assert.equal((await app.request('/mail')).length, 2)
 })
 
 test('从私聊查到的工作打开阅览器，追问另投交付人，不附原私聊', async t => {
