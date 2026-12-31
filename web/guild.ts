@@ -1,6 +1,7 @@
 import type { Mail } from '../src/mail.ts'
 import type { Agent, Desk, RunSummary, Task } from '../src/model.ts'
 import { awaitingTeam, runLabel, taskLink, waiting } from './work.ts'
+import { pendingSteps, stepProgress, progressOf } from '../src/progress.ts'
 
 export type Station = 'map' | 'design' | 'workshop' | 'inspect'
 export type Activity = {
@@ -9,6 +10,7 @@ export type Activity = {
   owner?: string
   label: string
   detail?: string
+  next?: string
   href: string
   station?: Station
   recipientId?: number | null
@@ -46,7 +48,7 @@ function job(task: Task, run: RunSummary, names: Map<number, string>): Activity 
   ]
   const link = { title: task.goal, href: taskLink(task, run.parentRunId ?? run.id), station: post(run) }
   if (pending.length || awaitingTeam(task, run)) {
-    return { ...link, kind: 'waiting', label: '等待反馈', detail: pending.length ? '在等 ' + pending.join('、') : '等待本轮接续' }
+    return { ...link, kind: 'waiting', label: '等待反馈', next: run.nextStep ? `收齐后由${run.executor}接续：${run.nextStep}` : undefined, detail: pending.length ? '在等 ' + pending.join('、') : '等待本轮接续' }
   }
   const label = run.assignment ? '分工执行中' : run.parentRunId ? '复核中' : '执行中'
   const detail = [run.assignment, run.lastActivity && '最近活动：' + run.lastActivity].filter(Boolean).join('\n')
@@ -78,11 +80,17 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       involved.add(id)
     }
     for (const run of active) add(run.agentId, job(task, run, names))
+    for (const plan of pendingSteps(task)) {
+      const step: Activity = { title, href: taskLink(task), kind: plan.error ? 'related' : 'waiting',
+        label: plan.error ? '需跟进' : '等待前置', detail: stepProgress(plan) }
+      add(plan.agentId, step)
+      if (task.ownerAgentId !== plan.agentId) add(task.ownerAgentId, { ...step, kind: 'related' })
+    }
     for (const entry of questions) {
       const run = task.runs.find(r => r.id === entry.runId)
       const item: Activity = {
         kind: entry.answer ? 'related' : 'decision', title, href: taskLink(task, run?.id),
-        label: entry.answer ? '已答复 · 可继续' : '等你决定', detail: entry.text,
+        label: entry.answer ? '已答复 · 可继续' : '等你决定', detail: entry.remainingQuestion ?? entry.text,
         station: run && post(run),
       }
       const id = entry.agentId ?? run?.agentId ?? null
@@ -126,7 +134,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
     for (const id of new Set([task.ownerAgentId, ...task.participantIds, !last ? task.agentId : null])) {
       if (id === null || involved.has(id)) continue
       const label = id === task.ownerAgentId ? '负责推进' : task.participantIds.includes(id) ? '持续参与' : '计划委派'
-      add(id, { kind: 'related', title, href: taskLink(task), label })
+      add(id, { kind: 'related', title, href: taskLink(task), label, detail: progressOf(task).description })
     }
   }
   for (const m of letters) {

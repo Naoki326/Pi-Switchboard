@@ -765,6 +765,17 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('模拟模型发起了编辑和构建，请以真实命令结果为准。')
   }
 
+  if (prompt.includes('接续演练：核查原阻塞') && available.has('task_dependencies')) {
+    const contract = JSON.stringify(tools.find(t => t.function.name === 'task_dependencies'))
+    if (!['verification','condition','verify','inputIndex','releaseId','passed','evidence','next'].every(field => contract.includes(field))) {
+      return stop('未获得现场核查工具说明')
+    }
+    if (!result) return invoke('task_dependencies', { op: 'list' })
+    if (calls.length > 1) return stop(text(result.content))
+    const plan = JSON.parse(text(result.content)).waits[0]
+    return invoke('task_dependencies', { op: 'verify', planId: plan.id, inputIndex: 0, releaseId: plan.inputs[0].releaseId,
+      passed: false, evidence: '原交付检出错误 E42', next: '核对归属记录' })
+  }
   const byGoal = prompt.match(/接续演练：等核验新样本再推进 #(\d+)/)
   if (byGoal) {
     if (!result) return invoke('task_dependencies', { op: 'list' })
