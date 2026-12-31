@@ -249,7 +249,7 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
       }
     }
     if (status === 'succeeded' && !signal.aborted && work.feedback && !team?.questions.size) {
-      await checkFeedback(id, work.feedback, agent.id, cwd, signal)
+      await checkFeedback(id, work.feedback, agent.id, team?.consultants, cwd, signal)
     }
   } catch (e) {
     status = 'failed'
@@ -988,10 +988,14 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
 }
 
 // Review the pinned member result, not the latest delivery. Inspection edits never enter the response.
-async function checkFeedback(id: string, work: FeedbackWork, executor: number, cwd: string | null, signal: AbortSignal) {
+async function checkFeedback(id: string, work: FeedbackWork, executor: number, consultants: Agent[] | undefined, cwd: string | null, signal: AbortSignal) {
   const { attempt } = work
   const candidate = feedback.candidate(work)
   if (!candidate || !attempt.ownerAgentId || attempt.ownerAgentId === executor) return
+  if (!consultants?.some(member => member.id === attempt.ownerAgentId)) {
+    attempt.gap = '本次执行未包含负责人，交回材料待负责人核对'
+    return
+  }
   const run = db.prepare('SELECT taskId,sourceRunId,question,ownerChangeId,output FROM runs WHERE id=?').get(id)!
   const taskId = Number(run.taskId)
   const current = () => teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')

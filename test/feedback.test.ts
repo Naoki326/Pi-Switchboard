@@ -20,7 +20,7 @@ async function setup(t: TestContext, project = false) {
     return waitRun(app, id, r => r.status === 'succeeded')
   }
   const original = await run('source')
-  const submit = (question: string, agentId = lead.id) => run(question, { question, agentId, sourceRunId: original.id,
+  const submit = (question: string, agentId = lead.id, collaborate = true) => run(question, { question, agentId, collaborate, sourceRunId: original.id,
     review: { ownerChangeId: team.teamChanges[0].id, projectId, revision: original.revision } })
   return { app, root, task, run, agent, original, submit }
 }
@@ -100,4 +100,13 @@ test('指定成员修订报告，负责人必须核对对应成果，核对不�
   assert.equal(check.executor, '林深')
   const input = calls(app.dir).at(-1)!.input
   for (const expected of [original.id, revised.id, revised.question!, revised.output]) assert.ok(input.includes(expected))
+})
+
+test('单独执行的修订不越过原协作范围启动负责人模型，也不冒充已核对', async t => {
+  const { submit, agent, task } = await setup(t)
+  const member = await agent('青禾')
+  const revised = await submit('修订说明并补上条件', member.id, false)
+  assert.equal((await task()).reviews.length, 0)
+  assert.equal(revised.feedback?.response, undefined)
+  assert.match(revised.feedback?.gap ?? '', /待负责人核对/)
 })
