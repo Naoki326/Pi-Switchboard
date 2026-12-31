@@ -18,7 +18,7 @@ assert.ok(Number.isInteger(count) && count <= 100 && (option('smoke') || count >
 const probe = option('case') ?? 'B0'
 assert.ok(['B0','B4'].includes(probe))
 assert.equal(option('dataset') ?? 'T', 'T')
-const directory = '.scratch/' + probe
+const directory = resolve('.scratch', probe)
 mkdirSync(directory, { recursive: true })
 const path = directory + '/' + Date.now() + '.jsonl'
 console.log(path)
