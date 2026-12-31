@@ -23,7 +23,9 @@ self.onmessage = async ({ ports: [port] }) => {
       return result.value
     }
 
+    const pages: string[] = []
     port.onmessage = async ({ data: { type, source, payload } }) => {
+      if (type === 'page') { pages.push(payload); return }
       deadline = performance.now() + 100
       try {
         if (type === 'mount') {
@@ -35,7 +37,8 @@ self.onmessage = async ({ ports: [port] }) => {
           }
         }
         using method = vm.newString(type)
-        using input = vm.newString(payload ?? '')
+        using input = vm.newString(pages.length ? pages.join('') + payload : payload ?? '')
+        pages.length = 0
         using pending = vm.callFunction(invoke, vm.undefined, view, method, input)
         using result = await settle(pending)
         if (type === 'dispose') return port.postMessage({ type: 'disposed' })

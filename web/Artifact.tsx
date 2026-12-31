@@ -19,6 +19,7 @@ import { isStage } from '../src/delivery-facts.ts'
 import { Body, type BodyHandle } from './reader/Body.tsx'
 import { useArtifact } from './reader/useArtifact.ts'
 import { Summary as WorkSummary } from './reader/Summary.tsx'
+import { useProject } from './views/ProjectTabs.tsx'
 import './artifact.css'
 
 type Source = { run: RunSummary; data: ReportData }
@@ -226,13 +227,14 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const { view = 'body', target: current, slot = 0 } = pane ?? {}
   const show = (view: View) => dispatch?.({ type: 'view', slot, view })
   const [fullMap, enlarge] = useState(false)
-  const positions = useRef({ body: 0, summary: 0, map: 0 })
+  const positions = useRef({ body: 0, summary: 0, map: 0, project: 0 })
   const applied = useRef<Anchor | undefined>(undefined)
   const tabs = useRef<HTMLDivElement>(null)
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
   const { reading, error, reload, readable } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
+  const project = useProject(reading, pane, dispatch)
   const body = useRef<BodyHandle>(null)
   const structured = data.hasArtifact || artifact.kind === 'json'
   const label = secondary ? '对照' : '正在阅读'
@@ -318,8 +320,10 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
         <button aria-pressed={view === 'body'} onClick={() => show('body')}><BookOpen/>正文</button>
         <button aria-pressed={view === 'summary'} onClick={() => show('summary')}><NotebookText/>摘要</button>
         <button aria-pressed={view === 'map'} onClick={() => show('map')}><Network/>导图</button>
+        {project.tab}
         {view === 'map' && reading && <button onClick={() => enlarge(true)}><Maximize/>全屏导图</button>}
       </div>
+      {project.content}
       {reading && view === 'summary' && <WorkSummary reading={reading} onLocate={locate}/>}
       {reading && view === 'map' && <ReaderMap reading={reading} target={current} onLocate={locate}/>}
       {reading ? <Body ref={body} hidden={view !== 'body'} onTarget={select} reading={reading} json={reading.kind === 'legacy' && artifact.kind === 'json'}>

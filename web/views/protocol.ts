@@ -4,6 +4,7 @@ export type ViewContext = {
   title: string
   version: string
   sections: { id: string; title: string; blocks: { id: string; text: string }[] }[]
+  anchors?: Target[]
   projection: unknown
   assetIds: string[]
 }
@@ -15,9 +16,9 @@ export type ViewEvent =
 export type ViewResult = { tree: unknown; selection?: Target }
 export type ViewError = 'unsupported' | 'protocol' | 'compute' | 'timeout' | 'limit' | 'selection'
 
-export function contextData({ title, version, sections, projection, assetIds }: ViewContext) {
+export function contextData({ title, version, sections, projection, assetIds, anchors }: ViewContext) {
   return {
-    title, version, projection, assetIds,
+    title, version, projection, assetIds, ...(anchors && { anchors }),
     sections: sections.map(({ id, title, blocks }) => ({ id, title, blocks: blocks.map(({ id, text }) => ({ id, text })) })),
   }
 }
