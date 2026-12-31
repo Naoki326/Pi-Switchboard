@@ -141,7 +141,7 @@ export function passage(text: string, length: number) {
 
 // The index is an extract, never a verdict. Only top-level prose, lists and table rows
 // contribute, not headings inside quoted examples, raw HTML, or fenced command output.
-function markdown(text: string): Artifact {
+function markdown(text: string, forSummary = false): Artifact {
   const { children } = parser.parse(text)
   const headings: Heading[] = []
   const groups = new Map<string, (Excerpt & { signal: string })[]>()
@@ -193,6 +193,7 @@ function markdown(text: string): Artifact {
       const tableLabel = columns.map(category).find(label => label === '验证')
       for (const row of rows) {
         const values = row.children.map(prose)
+        if (forSummary && values.length !== columns.length) continue
         // Mentions like “失败 0 项” must not occupy the slot for an actual failure cell.
         for (const value of values) {
           const word = value.trim().toLowerCase()
@@ -230,6 +231,13 @@ function markdown(text: string): Artifact {
   if (!excerpts.length && children.some(node => node.type === 'html')) return { kind: 'plain' }
   const short = text.length <= 650 && text.split('\n').length <= 18 && headings.length < 2 && groups.size < 2
   return { kind: 'markdown', headings, excerpts, short }
+}
+
+export function summaryExcerpt(text: string) {
+  const parsed = markdown(text, true)
+  if (parsed.kind !== 'markdown') return
+  return parsed.excerpts.find(item => item.label !== '原文标题' &&
+    !/^(?:拟稿|原拟|原稿|草稿|弃稿|旧稿|反例|错误示例|验收结果|命令|执行命令|npm |git |\$ )/.test(item.text))
 }
 
 export function readArtifact(text: string): Artifact {
