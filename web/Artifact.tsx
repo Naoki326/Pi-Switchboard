@@ -231,7 +231,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const structured = data.hasArtifact || artifact.kind === 'json'
   const label = secondary ? '对照' : '正在阅读'
   const collaborators = task?.reviews.filter(r => r.parentRunId === run.id || (run.resumedFrom && r.parentRunId === run.resumedFrom)) ?? []
-  useLayoutEffect(() => { root.current!.scrollTop = positions.current[view] }, [view])
+  useLayoutEffect(() => { root.current!.scrollTop = positions.current[view] }, [view, secondary])
   useLayoutEffect(() => {
     if (!reading || !current || view !== 'body' || applied.current === current) return
     applied.current = current

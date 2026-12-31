@@ -5,7 +5,7 @@
 }
 .art-entry { margin-bottom: 14px; justify-content: space-between; flex-wrap: wrap; }
 .art-entry > .line > button { font-size: 14px; min-height: 44px; }
-.art-entry .art-accept { color: var(--green); border-color: currentColor; font-weight: 600; }
+.art-entry .art-accept, .art-page .art-accept { color: var(--green); border-color: currentColor; font-weight: 600; }
 .art-entry .art-accept:hover:not(:disabled) { background: var(--green-bg); border-color: currentColor; }
 .art-entry > .line > button:first-child:not(.primary) { font-weight: 600; color: var(--blue); background: var(--tint); border-color: transparent; }
 .art-site .art-excerpts { font-size: 16px; }
@@ -159,7 +159,7 @@ dialog.art-reader.art-full[open] { width: 100%; height: 100dvh; border-radius: 0
 .art-loading { padding: 28px; color: var(--muted); }
 .art-compare { grid-template-columns: repeat(2, minmax(0,1fr)); }
 .art-compare .art-page + .art-page { border-left: 1px solid var(--line); }
-.art-compare .art-page { display: block; padding: 16px 30px 32px; scroll-padding-top: 76px; }
+.art-compare .art-page { overflow-anchor: none; display: block; padding: 16px 30px 32px; scroll-padding-top: 76px; }
 .art-compare .art-index { display: none; }
 .art-compare .art-jump { display: block; }
 .art-compare .art-column { font-size: 16px; }
