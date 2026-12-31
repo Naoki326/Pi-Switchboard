@@ -164,6 +164,33 @@ test('大目录按 UTF-8 字节分页，取消后能重试，不下发正文或�
   for (const offset of ['-1','1.2','1500']) assert.equal((await fetch(url + '?offset=' + offset)).status, 400)
 })
 
+test('合法长标题和附件说明不截断原件，目录超长项按本版单独读取', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const title = '书名'.repeat(24000)
+  const section = { id: 'part', title: '章'.repeat(46000), blocks: [{ id: 'p', kind: 'text', text: '原文' }] }
+  const asset = { id: 'x', mediaType: 'text/plain', byteLength: 0, digest: sha(''), caption: '注'.repeat(47000), relation: 'work' }
+  const digest = seal(db, 'report', { formatVersion: 1, title, sections: [section], assets: [asset] })
+  const url = app.url + '/api/runs/report/artifact'
+  for (const offset of [0,1]) {
+    const page = await fetch(url + '?offset=' + offset)
+    assert.equal(page.status, 200)
+    const text = await page.text()
+    assert.ok(Buffer.byteLength(text) <= 128 * 1024)
+    const item = JSON.parse(text)
+    assert.equal(item.entryOffset, offset)
+    assert.equal(item.nextOffset, offset ? undefined : 1)
+    const entry = await fetch(url + '/entries/' + offset + '?digest=' + digest)
+    const detail = await entry.json()
+    assert.equal(detail.title, title)
+    assert.deepEqual(offset ? detail.assets[0] : detail.sections[0], offset ? asset : { id: 'part', title: section.title })
+    assert.equal((await fetch(url + '/entries/' + offset + '?digest=other')).status, 412)
+  }
+})
+
 test('大厅固定材料重启后逐件下载，比对原件且旧图仍按交付清单读取', async t => {
   if (spawnSync('git', ['cat-file', '-e', hallCommit], { timeout: 5000 }).status !== 0) return t.skip('缺历史树')
   const files = hallFiles()

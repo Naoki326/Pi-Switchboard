@@ -25,13 +25,21 @@ async function get<T>(url: string, signal: AbortSignal): Promise<T> {
 async function snapshot(runId: string, taskId: number, signal: AbortSignal): Promise<Reading> {
   const base = `./api/runs/${encodeURIComponent(runId)}/artifact`
   let query = `?taskId=${taskId}`
-  const index = await get<IndexPage>(base + query, signal)
+  async function directory(offset: number): Promise<IndexPage> {
+    const page = await get<IndexPage | { entryOffset: number; digest: string; runId: string; taskId: number }>(
+      base + query + (offset ? '&offset=' + offset : ''), signal)
+    if (!('entryOffset' in page)) return page
+    if (page.entryOffset !== offset || page.taskId !== taskId || page.runId !== runId || !page.digest)
+      throw Error('目录条目与所读作品不匹配。')
+    return get<IndexPage>(base + '/entries/' + offset + '?taskId=' + taskId + '&digest=' + encodeURIComponent(page.digest), signal)
+  }
+  const index = await directory(0)
   if (index.runId !== runId || index.taskId !== taskId || index.kind !== 'snapshot' || !index.digest) throw Error('所读交付与作品不匹配。')
   query += `&digest=${encodeURIComponent(index.digest)}`
   let cursor = index.nextOffset
   while (cursor !== undefined) {
     if (cursor !== index.sections.length + index.assets.length || cursor <= 0) throw Error('作品目录分页无效。')
-    const page = await get<IndexPage>(`${base}${query}&offset=${cursor}`, signal)
+    const page = await directory(cursor)
     if (page.digest !== index.digest || page.runId !== runId || page.taskId !== taskId || page.kind !== index.kind ||
         (!page.sections.length && !page.assets.length)) throw Error('作品目录已失效。')
     index.sections.push(...page.sections)
