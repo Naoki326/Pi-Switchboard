@@ -658,6 +658,13 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   // Echo the actual work material received by a direct conversation, not a canned status.
+  const status = prompt.endsWith('\n\n本次问题：现在呢？')
+    ? prompt.match(/^原问题：#(\d+) 已经上线了吗\n/)
+    : prompt.match(/^本次问题：#(\d+) 已经上线了吗$/)
+  if (status) {
+    if (result) return stop(text(result.content))
+    return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_get', args: { taskId: Number(status[1]) } })
+  }
   const lookup = prompt.match(/本次问题：(?:工作 #\d+ )?核对现行工作 (task_get|task_search|read_work_brief) (.+)$/)
   if (lookup) {
     if (result) return stop(text(result.content))
@@ -999,7 +1006,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
           { agentId: a.id, private: true, question: '首次缓存是否会影响候选排序？请只回复依据。' },
         ], nextStep: '结合回信确定是否需要人决定离线边界' })
       }
-      if (prompt.includes('必须完全离线')) return stop(
+      if (brief.includes('必须完全离线')) return stop(
         '## 本地协作框架调研 · 模拟结论\n\n按完全离线的要求，先试 LangGraph。\n\n' +
         `${a.name}认为 AutoGen 的对话分工更直观。${b?.name ?? '我'}更看重 LangGraph 的暂停点和状态保存。断网也要能恢复，所以优先验证后者。\n\n` +
         '定向咨询补充了首次启动的风险。两者都要预置模型、配置本地推理端点并核对持久化依赖。\n\n' +
