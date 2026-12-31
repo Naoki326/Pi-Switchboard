@@ -1,3 +1,4 @@
+import './worker-dispose.ts'
 import { EvalFlags, QuickJS, type JSValueHandle } from 'quickjs-wasi'
 import wasm from 'quickjs-wasi/quickjs.wasm'
 
