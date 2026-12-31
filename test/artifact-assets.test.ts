@@ -88,6 +88,27 @@ test('PNG 按尺寸限制解压，不接受伪装、超像素或有效校验码�
   await collect(asset(pixel, 'image/png'))
 })
 
+test('索引色 PNG 要有调色板，不能重复、越界或晚于图像数据', async t => {
+  function chunk(type: string, data: Buffer) {
+    const buf = Buffer.concat([Buffer.alloc(4), Buffer.from(type), data, Buffer.alloc(4)])
+    buf.writeUInt32BE(data.length)
+    buf.writeUInt32BE(crc32(buf.subarray(4, -4)), buf.length - 4)
+    return buf
+  }
+  const pixel = Buffer.from(png.split(',')[1], 'base64')
+  const header = Buffer.concat([pixel.subarray(0, 8), chunk('IHDR', Buffer.from('00000001000000010103000000', 'hex'))])
+  const palette = chunk('PLTE', Buffer.alloc(6))
+  const data = chunk('IDAT', deflateSync(Buffer.from([0,0])))
+  for (const parts of [[palette, data], [data], [palette, palette, data], [data, palette],
+    [chunk('PLTE', Buffer.alloc(9)), data], [palette, chunk('ZOOM', Buffer.alloc(0)), data]]) {
+    const file = Buffer.concat([header, ...parts, pixel.subarray(-12)])
+    const { collect } = await fixture(t, file)
+    const run = collect(asset(file, 'image/png'))
+    if (parts[0] === palette && parts[1] === data) await run
+    else await assert.rejects(run)
+  }
+})
+
 test('WebP 只作为原始二进制附件，不冒充可预览图片', async t => {
   const data = Buffer.from('RIFF0000WEBP')
   const { collect, dir } = await fixture(t, data)
