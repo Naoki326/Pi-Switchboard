@@ -35,7 +35,7 @@ async function open(t: test.TestContext, width: number) {
       return route.fulfill({ json: data })
     }
     if (!path) return route.fulfill({ path: 'dist/index.html' })
-    if (['app.js', 'app.css', 'favicon.svg'].includes(path)) return route.fulfill({ path: 'dist/' + path })
+    if (['app.js', 'app.css', 'favicon.svg'].includes(path) || /^chunk-[A-Z0-9]+\.js$/.test(path)) return route.fulfill({ path: 'dist/' + path })
     if (path === 'api/desk') return route.fulfill({ json: { tasks: [], agents: [], projects: [] } })
     if (path === 'api/mail' || path === 'api/models') return route.fulfill({ json: [] })
     if (path === 'api/capabilities') return route.fulfill({ json: {

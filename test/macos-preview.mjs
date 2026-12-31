@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
-import { openSync, readFileSync } from 'node:fs'
+import { openSync, readdirSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
 import { chromium } from 'playwright-core'
@@ -14,6 +14,9 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']], ['/app.css', ['app.css', 'text/css']],
   ['/app.js', ['app.js', 'text/javascript']], ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
 ])
+if (delivery) for (const file of readdirSync('dist')) {
+  if (/^chunk-[A-Z0-9]+\.js$/.test(file)) assets.set('/' + file, [file, 'text/javascript'])
+}
 const server = http.createServer((req, res) => {
   if (delivery) {
     const asset = assets.get(req.url)
