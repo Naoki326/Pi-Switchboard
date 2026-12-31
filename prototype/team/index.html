@@ -1,0 +1,2362 @@
+<!doctype html>
+<html lang="zh-CN" data-carbon="true" data-variant="stage">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Switchboard · 团队（第四阶段 #100 高保真原型）</title>
+  <!--
+    Pi Switchboard Phase 4 (#100) — Team High-Fidelity Standalone Prototype
+    设计结论摘要：
+    1. 默认选定方案 ?variant=stage（剧场驻场台）：保留像素大厅空间叙事与行走动线，配对固定驻场名录与非模态三轨详情台；对照方案 ?variant=split（台账目录优先）可一键切换比较。
+    2. 根治五项审查问题：固定名录消除追点移动姓名（手机首屏直接触达 >=48px 成员行）；#agents/:id 路由化保留跳工作/读成果返回状态；非模态详情与右侧独立咨询栏并排共存不互关；责任（负责/持续参与）、执行（一次性委派/分工回报）、独立咨询（仅信封无正文）三轨分离且明确“已回报 ≠ 待验收 ≠ 已验收”；#agents/manage 重构为紧凑建制台账且严守 ADR-0010 零权限管理。
+    3. 离线直接打开，复用 ../../web/art/hall/*.webp 真实场景、服装与步行图集，无任何外部依赖或模型调用。
+  -->
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: #22201c;
+      --body: #4a463e;
+      --muted: #746d61;
+      --canvas: #f4f1ea;
+      --surface: #fcfbf8;
+      --raised: #fcfbf8;
+      --soft: #ece7dc;
+      --line: #dcd5c7;
+      --control: #c9c1b1;
+      --blue: #b43c19;
+      --accent: #b43c19;
+      --accent-hover: #923114;
+      --tint: #fbeee6;
+      --green: #0a7464;
+      --green-bg: #dff4ec;
+      --amber: #894a09;
+      --amber-bg: #faecd6;
+      --report: #1d5d82;
+      --report-bg: #e1eff8;
+      --red: #b3344f;
+      --red-bg: #ffeaed;
+      --shadow: 0 2px 6px rgba(24, 20, 14, 0.04), 0 10px 28px rgba(24, 20, 14, 0.07);
+      --serif: 'Songti SC', 'STSong', 'Noto Serif CJK SC', Georgia, serif;
+      --sans: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+      --head: calc(64px + env(safe-area-inset-top, 0px));
+      --proto-bar: 40px;
+      --dock: 0px;
+      --gutter: clamp(16px, 3vw, 40px);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --ink: #f2ece1;
+        --body: #c9c1b3;
+        --muted: #968d7e;
+        --canvas: #151412;
+        --surface: #1e1c19;
+        --raised: #24211d;
+        --soft: #282520;
+        --line: #3a352e;
+        --control: #6e6659;
+        --blue: #e0633e;
+        --accent: #e0633e;
+        --accent-hover: #ef7954;
+        --tint: #36211a;
+        --green: #38b89f;
+        --green-bg: #15332d;
+        --amber: #e59e42;
+        --amber-bg: #342512;
+        --report: #82c4f8;
+        --report-bg: #182c3c;
+        --red: #ff99a7;
+        --red-bg: #482737;
+        --shadow: 0 4px 18px rgba(0, 0, 0, 0.34);
+      }
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --ink: #f2ece1;
+      --body: #c9c1b3;
+      --muted: #968d7e;
+      --canvas: #151412;
+      --surface: #1e1c19;
+      --raised: #24211d;
+      --soft: #282520;
+      --line: #3a352e;
+      --control: #6e6659;
+      --blue: #e0633e;
+      --accent: #e0633e;
+      --accent-hover: #ef7954;
+      --tint: #36211a;
+      --green: #38b89f;
+      --green-bg: #15332d;
+      --amber: #e59e42;
+      --amber-bg: #342512;
+      --report: #82c4f8;
+      --report-bg: #182c3c;
+      --red: #ff99a7;
+      --red-bg: #482737;
+      --shadow: 0 4px 18px rgba(0, 0, 0, 0.34);
+    }
+    :root[data-theme="light"] { color-scheme: light; }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font: 14.5px/1.6 var(--sans);
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+      -webkit-text-size-adjust: 100%;
+    }
+    h1, h2, h3, h4, p { margin: 0; }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    small, time { font-size: 12px; color: var(--muted); }
+    button, input, select, textarea {
+      font: inherit;
+      font-size: 13.5px;
+      color: inherit;
+      border: 1px solid var(--control);
+      border-radius: 8px;
+      background: var(--surface);
+      padding: 7px 11px;
+      min-width: 0;
+      max-width: 100%;
+      line-height: 1.45;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background .14s, border-color .14s, transform .12s;
+    }
+    button:hover:not(:disabled) {
+      border-color: var(--blue);
+      background: var(--tint);
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    :root[data-theme="dark"] button.primary { color: #151412; }
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    button.quiet {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted);
+    }
+    button.quiet:hover:not(:disabled) {
+      background: var(--soft);
+      color: var(--ink);
+      border-color: transparent;
+    }
+    button.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+    button.danger:hover:not(:disabled) { background: var(--red-bg); border-color: var(--red); }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+    svg.ic { width: 16px; height: 16px; flex: none; stroke: currentColor; stroke-width: 1.9; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* Prototype Lab Switcher Bar (Prototype-only) */
+    .proto-bar {
+      position: sticky;
+      top: 0;
+      z-index: 9;
+      background: #1c1915;
+      color: #e8dfd1;
+      border-bottom: 1px solid #3c352c;
+      font-size: 12px;
+      padding: 5px var(--gutter);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      justify-content: space-between;
+    }
+    .proto-bar .proto-group { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .proto-tag {
+      background: #b43c19;
+      color: #fff;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      letter-spacing: .03em;
+    }
+    .proto-bar button {
+      background: #2b2620;
+      color: #dfd6c7;
+      border: 1px solid #4a4136;
+      border-radius: 5px;
+      padding: 3px 8px;
+      font-size: 11.5px;
+      min-height: 26px;
+    }
+    .proto-bar button[aria-pressed="true"] {
+      background: #f0e4cf;
+      color: #1c1915;
+      border-color: #f0e4cf;
+      font-weight: 700;
+    }
+
+    /* Global Masthead & Navigation */
+    .mast {
+      position: sticky;
+      top: var(--proto-bar);
+      z-index: 7;
+      background: color-mix(in srgb, var(--surface) 93%, transparent);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--line);
+    }
+    .wrap {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding-inline: max(var(--gutter), env(safe-area-inset-left, 0px)) max(var(--gutter), env(safe-area-inset-right, 0px));
+    }
+    .office[data-side="true"].wrap { max-width: 1380px; }
+    .mast .wrap {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: var(--head);
+      gap: 10px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      font-weight: 700;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    .brand:hover { text-decoration: none; }
+    .folio-mark {
+      display: grid;
+      place-items: center;
+      position: relative;
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: var(--ink);
+      color: var(--surface);
+      font: bold 16px Georgia, serif;
+    }
+    .folio-mark::after {
+      content: '';
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 2px solid var(--surface);
+      background: var(--accent);
+    }
+    .dock { display: flex; align-items: center; gap: 6px; }
+    .dock a, .dock button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 7px 12px;
+      border-radius: 9px;
+      font-size: 14px;
+      font-weight: 560;
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 38px;
+    }
+    .dock a:hover, .dock button:hover { text-decoration: none; background: var(--tint); color: var(--blue); }
+    .dock [aria-current="page"] { background: var(--tint); color: var(--blue); font-weight: 650; }
+    .dock button[aria-expanded="true"] { color: var(--green); background: var(--green-bg); }
+    .dock b.badge {
+      font-size: 11px;
+      line-height: 17px;
+      min-width: 17px;
+      padding: 0 5px;
+      border-radius: 99px;
+      background: var(--accent);
+      color: var(--surface);
+      text-align: center;
+    }
+    .tools { display: flex; align-items: center; gap: 8px; }
+
+    /* Main Office Grid + Side Companion Chat */
+    .office {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+      padding-top: 20px;
+      padding-bottom: calc(var(--dock) + 44px);
+    }
+    .office[data-side="true"] {
+      grid-template-columns: minmax(0, 1fr) 368px;
+    }
+    .office > main { min-width: 0; container: team / inline-size; }
+
+    /* Team Editorial Heading (Inherits today.css language) */
+    .team-head {
+      border-top: 2px solid var(--ink);
+      border-bottom: 1px solid var(--line);
+      padding: 16px 0 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 14px 20px;
+      margin-bottom: 20px;
+    }
+    .team-head-title h1 {
+      font: 700 clamp(24px, 2.8vw, 33px)/1.2 var(--serif);
+      letter-spacing: -0.01em;
+    }
+    .team-pulse {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      margin-top: 7px;
+      font-size: 13px;
+      color: var(--body);
+    }
+    .team-pulse span { display: inline-flex; align-items: center; gap: 5px; }
+    .team-pulse b { color: var(--blue); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+    .dot.working { background: var(--green); }
+    .dot.decision { background: var(--red); }
+    .dot.waiting { background: var(--amber); }
+    .dot.reported { background: var(--report); }
+    .dot.idle { background: var(--control); }
+    .team-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .team-head-actions a.nav-pill, .team-head-actions button { min-height: 38px; }
+    a.nav-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--body);
+      font-weight: 600;
+      font-size: 13.5px;
+    }
+    a.nav-pill:hover { border-color: var(--blue); color: var(--blue); text-decoration: none; background: var(--tint); }
+
+    /* Variant A (Default: Stage) Spatial Grid */
+    .stage-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    @container team (min-width: 980px) {
+      .stage-grid {
+        grid-template-columns: minmax(0, 1.44fr) minmax(380px, 1fr);
+        gap: 22px;
+      }
+      .stage-right-sticky {
+        position: sticky;
+        top: calc(var(--head) + var(--proto-bar) + 16px);
+      }
+    }
+
+    /* Variant B (Comparison: Split Directory-First) */
+    :root[data-variant="split"] .stage-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    :root[data-variant="split"] .split-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 18px;
+    }
+    @container team (min-width: 920px) {
+      :root[data-variant="split"] .split-layout[data-has-detail="true"] {
+        grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.95fr);
+        align-items: start;
+      }
+    }
+
+    /* Guild Hall Frame & Pixel Scene */
+    .guild {
+      container: guild / inline-size;
+      position: relative;
+      background: #12212e;
+      color: #ffedc5;
+      border-radius: 14px;
+      border: 2px solid #3a2d21;
+      box-shadow: var(--shadow), inset 0 0 0 1px rgba(255, 226, 168, 0.14);
+      overflow: hidden;
+    }
+    .guild-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      background: linear-gradient(180deg, #162936 0%, #11202b 100%);
+      border-bottom: 1px solid rgba(222, 182, 117, 0.28);
+      flex-wrap: wrap;
+    }
+    .guild-plaque {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: #ffe8b7;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      padding: 3px 12px;
+      border: 2px double #deb675;
+      background: #1b3845;
+      border-radius: 5px 12px;
+    }
+    .guild-top-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .guild-decision-btn {
+      background: #943523;
+      color: #fff;
+      font-weight: 700;
+      border: 1.5px solid #f6d79a;
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 12.5px;
+      min-height: 34px;
+      box-shadow: 0 2px 0 #48211c;
+    }
+    .guild-decision-btn:hover:not(:disabled) { background: #ad3f2a; border-color: #ffe8b8; }
+    .guild-fold-btn {
+      display: none;
+      background: rgba(255, 237, 197, 0.1);
+      color: #ffe8b7;
+      border: 1px solid rgba(222, 182, 117, 0.4);
+      font-size: 12px;
+      padding: 4px 9px;
+      min-height: 34px;
+    }
+
+    .pixel-hall-viewport { position: relative; overflow: hidden; }
+    .pixel-hall {
+      position: relative;
+      isolation: isolate;
+      aspect-ratio: 1672 / 941;
+      background:
+        radial-gradient(circle at 90% 70%, rgba(255, 165, 62, 0.22), transparent 28%),
+        radial-gradient(circle at 24% 68%, rgba(162, 224, 245, 0.15), transparent 24%),
+        linear-gradient(180deg, #1b2d3c 0%, #2b211b 55%, #231915 100%);
+      background-image: url('../../web/art/hall/wide.webp');
+      background-position: center;
+      background-size: 100% auto;
+      background-repeat: no-repeat;
+      --height: 11.2cqw;
+      --name-width: 11.4cqw;
+    }
+    .pixel-hall::before {
+      content: '';
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+      background-image: url('../../web/art/hall/walk.webp');
+    }
+
+    /* Subtle Station Zone Hints on Floor (Non-intrusive, toggleable on hover of legend) */
+    .station-pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: rgba(15, 25, 34, 0.72);
+      color: #dfd0b2;
+      border: 1px solid rgba(222, 182, 117, 0.35);
+      opacity: 0;
+      transition: opacity .18s;
+      z-index: 2;
+      white-space: nowrap;
+    }
+    .guild[data-show-zones="true"] .station-pin { opacity: 0.92; }
+
+    .spot {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      z-index: 10;
+    }
+    .spot:is(:hover, :focus-within), .spot[data-selected="true"] { z-index: 1100 !important; }
+    .guild-character {
+      position: relative;
+      display: block;
+      width: max(44px, calc(var(--height) * .76));
+      height: var(--height);
+      min-height: 44px;
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: #fff0c9;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .guild-character:hover:not(:disabled) { background: transparent; border-color: transparent; }
+    .guild-character::before {
+      position: absolute;
+      content: "";
+      bottom: -6%;
+      left: -8%;
+      width: 116%;
+      height: 18%;
+      border-radius: 50%;
+      background: radial-gradient(ellipse, rgba(32, 16, 12, 0.78) 0%, rgba(44, 20, 13, 0.5) 45%, transparent 72%);
+    }
+    /* Golden Spotlight Ring under Selected Character */
+    .spot[data-selected="true"] .guild-character::after {
+      content: '';
+      position: absolute;
+      bottom: -10%;
+      left: -18%;
+      width: 136%;
+      height: 26%;
+      border-radius: 50%;
+      border: 2px solid #ffd875;
+      background: radial-gradient(ellipse, rgba(255, 213, 107, 0.38) 0%, transparent 72%);
+      box-shadow: 0 0 12px rgba(255, 206, 92, 0.65);
+      pointer-events: none;
+    }
+    .guild-name {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      position: absolute;
+      z-index: 3;
+      left: 50%;
+      bottom: 103%;
+      transform: translateX(calc(-50% + var(--name-shift, 0px)));
+      font-size: clamp(11px, 1.48cqw, 14.5px);
+      line-height: 1.25;
+      white-space: nowrap;
+      width: max-content;
+      max-width: var(--name-width);
+      padding: 2px 6px;
+      background: rgba(16, 28, 39, 0.94);
+      border-radius: 5px;
+      border: 1px solid #c9ab74;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.45);
+    }
+    .guild-character[data-state="idle"] .guild-name { bottom: 87%; }
+    .spot[data-moving="true"] .guild-character .guild-name { bottom: 103%; }
+    .spot[data-selected="true"] .guild-name {
+      background: #fef3d6;
+      color: #24190e;
+      border-color: #f5b942;
+      box-shadow: 0 0 0 2px rgba(245, 185, 66, 0.45), 0 3px 8px rgba(0, 0, 0, 0.5);
+    }
+    .spot[data-selected="true"] .guild-status { color: #9c3316 !important; }
+    .guild-character:is(:hover, :focus-visible) .guild-name { outline: 2px solid #ffdc82; }
+    .guild-name b { overflow: hidden; text-overflow: ellipsis; }
+    .guild-count { font-size: 0.88em; opacity: 0.86; font-weight: 600; }
+    .guild-status { display: inline-flex; align-items: center; gap: 2px; color: #8ceac9; }
+    .guild-status svg.ic { width: 12px; height: 12px; stroke-width: 2.3; }
+    .guild-character[data-state="waiting"] .guild-status { color: #ffc557; }
+    .guild-character[data-state="idle"] .guild-status { color: #e4c993; }
+    .guild-character[data-state="reported"] .guild-status { color: #9ecbff; }
+    .guild-character[data-state="decision"] .guild-name { background: #942f21; border-color: #ffd981; color: #fff; }
+    .guild-character[data-state="decision"] .guild-status { color: #fff5bb; }
+    .guild-alert {
+      position: absolute;
+      top: 0;
+      right: -2px;
+      border-radius: 50%;
+      width: 19px;
+      height: 19px;
+      line-height: 17px;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 800;
+      background: #b83723;
+      color: #fff;
+      border: 1.5px solid #ffe09e;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.4);
+    }
+
+    .actor {
+      display: block;
+      position: relative;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      background: center bottom / contain no-repeat;
+      transform-origin: 50% 100%;
+      filter: drop-shadow(1px 2px 1px rgba(32, 16, 16, 0.52));
+      animation: breathe 3.6s ease-in-out infinite;
+    }
+    .actor[data-costume="0"] { background-image: url('../../web/art/hall/work0.webp'); --row: 0; }
+    .actor[data-costume="1"] { background-image: url('../../web/art/hall/work1.webp'); --row: 1; }
+    .actor[data-costume="2"] { background-image: url('../../web/art/hall/work2.webp'); --row: 2; }
+    .actor[data-costume="3"] { background-image: url('../../web/art/hall/work3.webp'); --row: 3; }
+    .guild-character[data-state="idle"] .actor[data-costume="0"] { background-image: url('../../web/art/hall/rest0.webp'); }
+    .guild-character[data-state="idle"] .actor[data-costume="1"] { background-image: url('../../web/art/hall/rest1.webp'); }
+    .guild-character[data-state="idle"] .actor[data-costume="2"] { background-image: url('../../web/art/hall/rest2.webp'); }
+    .guild-character[data-state="idle"] .actor[data-costume="3"] { background-image: url('../../web/art/hall/rest3.webp'); }
+    .guild-character[data-state="idle"] .actor { height: 83%; top: 17%; animation: read-book 7s ease-in-out infinite; }
+    .guild-character[data-state="idle"] .actor:is([data-costume="1"], [data-costume="2"]) { animation: sip 6s ease-in-out -2s infinite; }
+    .guild-character[data-state="working"] .actor { animation: busy 1.75s ease-in-out infinite; }
+    .spot[data-place="design"] .guild-character[data-state="working"] .actor { animation: sketch 2.5s ease-in-out infinite; }
+    .spot[data-place="workshop"] .guild-character[data-state="working"] .actor { animation: tap-tool 1.4s ease-in-out infinite; }
+    .spot[data-place="inspect"] .guild-character[data-state="working"] .actor { animation: examine 3s ease-in-out infinite; }
+    .guild-character[data-state="waiting"] .actor { animation: look-up 4s ease-in-out infinite; }
+    .guild-character[data-state="reported"] .actor { animation: nod 3s ease-out 1; }
+    .guild-character[data-state="decision"] .actor { animation: look-up 2.4s ease-in-out infinite; }
+
+    .spot[data-moving="true"] .actor[data-costume] {
+      width: var(--height);
+      height: 100%;
+      top: 0;
+      left: 50%;
+      translate: -50% 0;
+      background-image: url('../../web/art/hall/walk.webp');
+      background-size: 400% 400%;
+      background-position: calc(var(--step, 0) * 100% / 3) calc(var(--row, 0) * 100% / 3);
+      animation: none;
+    }
+    .spot[data-moving="true"][data-direction="left"] .actor { transform: scaleX(-1); }
+
+    .hall-letter {
+      position: absolute;
+      left: 42%;
+      top: 42%;
+      width: 39%;
+      aspect-ratio: 1.46;
+      pointer-events: none;
+      opacity: 0;
+      border: 2px solid #492815;
+      border-radius: 3px;
+      background:
+        linear-gradient(32deg, transparent 48%, #a07042 50%, transparent 54%) left / 50% 100% no-repeat,
+        linear-gradient(-32deg, transparent 48%, #a07042 50%, transparent 54%) right / 50% 100% no-repeat,
+        #ffe9b8;
+      box-shadow: 0 0 8px #ffdf85;
+    }
+    .hall-letter::after {
+      content: '';
+      position: absolute;
+      inset: 38% 38% 25%;
+      background: #bf4334;
+      border-radius: 50%;
+    }
+    .spot[data-deliver="true"][data-moving="false"] .hall-letter {
+      animation: deliver 1.8s .12s ease-in-out both;
+    }
+
+    .firelight, .glint { position: absolute; pointer-events: none; transform: translate(-50%, -50%); }
+    .firelight {
+      left: 90.3%;
+      top: 69.4%;
+      width: 16%;
+      aspect-ratio: 1;
+      background: radial-gradient(circle, rgba(255, 184, 65, 0.6) 0%, rgba(255, 116, 28, 0.32) 26%, transparent 69%);
+      mix-blend-mode: screen;
+      animation: glow 2.1s steps(8) infinite;
+    }
+    .glint {
+      left: 24.5%;
+      top: 77%;
+      width: 1.1%;
+      aspect-ratio: .74;
+      background: #e8ffff;
+      clip-path: polygon(50% 0,62% 40%,100% 50%,62% 60%,50% 100%,38% 60%,0 50%,38% 40%);
+      animation: glint 3.5s ease-in-out infinite;
+    }
+
+    @keyframes deliver {
+      0% { opacity: 0; translate: 0 0; }
+      16% { opacity: 1; translate: 0 0; rotate: -10deg; }
+      54% { transform: translateY(-210%) rotate(10deg); }
+      85% { opacity: 1; }
+      100% { opacity: 0; }
+    }
+    @keyframes look-up { 50%, 66% { transform: rotate(3deg) translateY(-2%); } }
+    @keyframes nod { 10%, 26% { transform: scaleY(.94); } 20%, 34% { transform: scaleY(1); } }
+    @keyframes sketch { 22%,53% { transform: translate(-3%, -2%) rotate(-4deg); } 33%,65% { transform: translateX(2%); } }
+    @keyframes tap-tool { 16%, 49% { transform: rotate(-5deg); } 23%, 55% { transform: rotate(5deg) scaleY(.95); } }
+    @keyframes examine { 40%,65% { transform: rotate(-6deg) translateX(-4%) scaleY(.95); } }
+    @keyframes read-book { 23%,75% { transform: scaleY(.978); } 55%,62% { transform: rotate(3deg) translateY(-2%); } }
+    @keyframes sip { 22%,78% { transform: scaleY(.97); } 48%,58% { transform: rotate(-4deg) scaleY(1.03); } }
+    @keyframes breathe { 50% { transform: scaleY(.976); } }
+    @keyframes busy { 20%,46% { transform: rotate(-2deg) scaleY(.975); } 32%,58% { transform: rotate(1deg); } }
+    @keyframes glow { 0%,50%,100% { opacity: .65; } 25%,73% { opacity: 1; } 40%,90% { opacity: .45; } }
+    @keyframes glint { 0%,70%,100% { opacity: 0; } 84% { opacity: 1; translate: 0 -6px; } }
+
+    /* Overflow Alcove (>9 members) + Hall Footer Legend */
+    .hall-alcove {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      background: #1a1512;
+      border-top: 1px solid rgba(222, 182, 117, 0.25);
+      font-size: 12px;
+      color: #dfd0b4;
+    }
+    .hall-alcove-label { font-weight: 700; color: #f3cf8a; white-space: nowrap; }
+    .alcove-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #27211c;
+      color: #f6e7c8;
+      border: 1px solid #594938;
+      border-radius: 99px;
+      padding: 4px 10px;
+      font-size: 12px;
+      min-height: 34px;
+    }
+    .alcove-pill[aria-current="true"] {
+      background: #fef3d6;
+      color: #24190e;
+      border-color: #f5b942;
+      font-weight: 700;
+    }
+    .guild-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px 12px;
+      padding: 8px 14px;
+      background: #0f1b26;
+      border-top: 1px solid rgba(222, 182, 117, 0.18);
+      font-size: 12px;
+      color: #d6c7aa;
+    }
+    .guild-zones-btn {
+      background: transparent;
+      border: 1px dashed rgba(222, 182, 117, 0.45);
+      color: #ecd8b0;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      min-height: 28px;
+    }
+    .guild-empty-overlay {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: rgba(14, 24, 34, 0.72);
+      padding: 20px;
+      text-align: center;
+    }
+    .guild-empty-card {
+      max-width: 340px;
+      background: rgba(23, 38, 50, 0.95);
+      border: 1px solid #deb675;
+      border-radius: 12px;
+      padding: 18px 20px;
+      color: #ffefd0;
+    }
+    .guild-empty-card p { color: #d8c7a6; font-size: 13px; margin: 8px 0 14px; }
+
+    /* Portrait Hall Switch for Narrow Containers */
+    @container guild (max-width: 640px) {
+      .pixel-hall {
+        aspect-ratio: 2 / 3;
+        background-image: url('../../web/art/hall/portrait.webp');
+        --height: 21.5cqw;
+        --name-width: max(58px, 22cqw);
+      }
+      .firelight { left: 93%; top: 73%; width: 29%; }
+      .glint { left: 22%; top: 73%; width: 2.2%; }
+      .guild-fold-btn { display: inline-flex; }
+      .guild:not([data-unfolded="true"]) .pixel-hall-viewport { max-height: 280px; }
+      .guild:not([data-unfolded="true"]) .pixel-hall-viewport::after {
+        content: '';
+        position: absolute;
+        inset: auto 0 0;
+        height: 36px;
+        background: linear-gradient(transparent, rgba(15, 27, 38, 0.92));
+        pointer-events: none;
+      }
+    }
+    .guild[data-folded="true"] .pixel-hall-viewport,
+    .guild[data-folded="true"] .hall-alcove { display: none; }
+
+    /* Quick Switcher Strip below Hall when Detail Open */
+    .quick-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+      padding: 8px 10px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+    .quick-pill {
+      min-height: 36px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      border: 1px solid var(--line);
+      background: var(--canvas);
+    }
+    .quick-pill[aria-current="true"] {
+      background: var(--tint);
+      border-color: var(--blue);
+      color: var(--blue);
+      font-weight: 700;
+    }
+
+    /* Stage Adaptive Grid when Companion is Open (~908px main) */
+    .stage-left { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    @container team (min-width: 720px) and (max-width: 979px) {
+      .stage-grid[data-has-detail="true"] {
+        grid-template-columns: minmax(0, 1fr) minmax(340px, 1fr);
+      }
+      .stage-grid[data-has-detail="true"] > .stage-left { display: contents; }
+      .stage-grid[data-has-detail="true"] .hall-wrap { grid-column: 1 / -1; }
+    }
+
+    /* Panels, Roster & Badges */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .panel-head {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+    }
+    .panel-head h2 { font: 700 17px/1.3 var(--serif); }
+    .roster-tools {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--soft) 45%, var(--surface));
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .filter-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .chip {
+      min-height: 34px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--body);
+    }
+    .chip[aria-pressed="true"] {
+      background: var(--ink);
+      color: var(--surface);
+      border-color: var(--ink);
+      font-weight: 650;
+    }
+    .search-box { display: flex; gap: 8px; align-items: center; }
+    .search-box input { flex: 1; min-height: 38px; background: var(--surface); }
+
+    .roster-list { list-style: none; margin: 0; padding: 0; }
+    .roster-row {
+      display: grid;
+      grid-template-columns: 42px minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 11px 14px;
+      min-height: 58px;
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
+      transition: background .14s;
+    }
+    .roster-row:last-child { border-bottom: 0; }
+    .roster-row:hover { background: color-mix(in srgb, var(--tint) 55%, var(--surface)); }
+    .roster-row[data-selected="true"] {
+      background: var(--tint);
+      box-shadow: inset 3px 0 0 var(--blue);
+    }
+    .avatar-box {
+      position: relative;
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      background: #1a2b38;
+      border: 1px solid #4c3d2d;
+      overflow: hidden;
+      flex: none;
+    }
+    .avatar-sprite {
+      display: block;
+      width: 100%;
+      height: 125%;
+      background: center top / contain no-repeat;
+    }
+    .avatar-sprite[data-costume="0"] { background-image: url('../../web/art/hall/work0.webp'); }
+    .avatar-sprite[data-costume="1"] { background-image: url('../../web/art/hall/work1.webp'); }
+    .avatar-sprite[data-costume="2"] { background-image: url('../../web/art/hall/work2.webp'); }
+    .avatar-sprite[data-costume="3"] { background-image: url('../../web/art/hall/work3.webp'); }
+    .avatar-dot {
+      position: absolute;
+      right: 2px;
+      bottom: 2px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      border: 2px solid #1a2b38;
+    }
+    .roster-main { min-width: 0; }
+    .roster-title { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+    .roster-title b { font-size: 14.5px; }
+    .roster-role { font-size: 12px; color: var(--muted); }
+    .roster-sub {
+      font-size: 12.5px;
+      color: var(--body);
+      margin-top: 2px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      line-height: 1.35;
+      background: var(--soft);
+      color: var(--body);
+    }
+    .pill.green { background: var(--green-bg); color: var(--green); }
+    .pill.amber { background: var(--amber-bg); color: var(--amber); }
+    .pill.report { background: var(--report-bg); color: var(--report); }
+    .pill.red { background: var(--red-bg); color: var(--red); }
+    .pill.outline { background: transparent; border: 1px solid var(--line); }
+    .roster-actions { display: flex; gap: 5px; align-items: center; }
+    .roster-actions button { min-height: 36px; padding: 5px 9px; font-size: 12.5px; }
+
+    /* Non-modal Member Detail Stage (#agents/:id) */
+    .detail-panel {
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - var(--head) - var(--proto-bar) - 32px);
+    }
+    .detail-mobile-back { display: none; }
+    .detail-head {
+      padding: 15px 16px;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--soft) 35%, var(--surface));
+    }
+    .detail-id-row {
+      display: grid;
+      grid-template-columns: 50px minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: start;
+    }
+    .detail-id-row .avatar-box { width: 50px; height: 50px; }
+    .detail-name { font: 700 19px/1.25 var(--serif); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .detail-meta { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+    .detail-cta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 12px;
+    }
+    .detail-cta-bar button { min-height: 38px; }
+    .detail-cta-bar .primary { flex: 1 1 150px; }
+    .detail-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .track-sec { display: flex; flex-direction: column; gap: 8px; }
+    .track-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      color: var(--muted);
+      text-transform: uppercase;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 5px;
+    }
+    .track-card {
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 10px 12px;
+      background: var(--raised);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .track-card[data-tone="amber"] { border-left: 3px solid var(--amber); }
+    .track-card[data-tone="red"] { border-left: 3px solid var(--red); }
+    .track-card[data-tone="report"] { border-left: 3px solid var(--report); }
+    .track-card[data-tone="green"] { border-left: 3px solid var(--green); }
+    .track-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .track-title { font-weight: 650; font-size: 13.8px; color: var(--ink); }
+    .track-note { font-size: 12.5px; color: var(--body); }
+    .track-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .track-links a, .track-links button {
+      min-height: 34px;
+      padding: 4px 10px;
+      font-size: 12.5px;
+      border-radius: 7px;
+      border: 1px solid var(--control);
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .track-links a.cta-deliver {
+      background: var(--amber-bg);
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+    .track-links a:hover { text-decoration: none; border-color: var(--blue); color: var(--blue); }
+    .mail-env {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px dashed var(--control);
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--soft) 30%, var(--surface));
+    }
+    .hist-fold {
+      border-top: 1px solid var(--line);
+      padding-top: 10px;
+      font-size: 13px;
+    }
+    .hist-fold summary { cursor: pointer; font-weight: 650; color: var(--body); padding: 4px 0; }
+    .hist-list { list-style: none; padding: 8px 0 0; margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
+    .detail-foot-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line);
+      font-size: 12.5px;
+    }
+
+    /* Variant B (Split Matrix) & Manage Table */
+    .table-wrap { overflow-x: auto; }
+    table.ledger { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    table.ledger th, table.ledger td {
+      text-align: left;
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: middle;
+    }
+    table.ledger th {
+      font-size: 12px;
+      color: var(--muted);
+      background: color-mix(in srgb, var(--soft) 50%, var(--surface));
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    table.ledger tr[data-selected="true"] { background: var(--tint); }
+    table.ledger tr:hover { background: color-mix(in srgb, var(--tint) 45%, var(--surface)); }
+    .cell-member { display: flex; align-items: center; gap: 10px; }
+    .cell-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .cell-actions button { min-height: 36px; padding: 4px 9px; font-size: 12.5px; }
+
+    /* Workspace / Deliverable Desk Mock View (#desk/:id/:runId) */
+    .desk-view { padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }
+    .desk-back-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .desk-doc {
+      padding: 16px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--soft) 40%, var(--surface));
+      border: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .desk-doc h3 { font: 700 18px/1.3 var(--serif); }
+
+    /* Right Companion Chat Sidebar */
+    aside.companion {
+      position: sticky;
+      top: calc(var(--head) + var(--proto-bar) + 16px);
+      height: calc(100vh - var(--head) - var(--proto-bar) - 32px);
+      display: none;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .office[data-side="true"] aside.companion { display: flex; }
+    .comp-head {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--soft) 45%, var(--surface));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .comp-topics {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .comp-msgs {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      max-width: 92%;
+      border: 1px solid var(--line);
+      background: var(--raised);
+    }
+    .msg.me { align-self: flex-end; background: var(--tint); border-color: color-mix(in srgb, var(--blue) 35%, var(--line)); }
+    .comp-form {
+      padding: 10px 12px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      gap: 8px;
+    }
+    .comp-form input { flex: 1; min-height: 40px; }
+    .comp-form button { min-height: 40px; }
+
+    /* Modals */
+    dialog.modal {
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--surface);
+      color: var(--ink);
+      padding: 0;
+      width: min(500px, calc(100vw - 24px));
+      box-shadow: 0 18px 50px rgba(0,0,0,0.35);
+    }
+    dialog.modal::backdrop { background: rgba(15, 14, 12, 0.56); }
+    .modal-box { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+    .modal-box h3 { font: 700 19px/1.3 var(--serif); }
+    .field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+    .field label { font-weight: 600; color: var(--body); }
+    .modal-foot { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--line); }
+    .empty-box { padding: 26px 16px; text-align: center; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 10px; }
+
+    /* Tablet & Mobile Navigation / Drawers (<=980px, <=640px, <=360px) */
+    @media (max-width: 980px) {
+      :root { --dock: 64px; }
+      .mast .dock {
+        position: fixed;
+        inset: auto 0 0;
+        height: calc(64px + env(safe-area-inset-bottom, 0px));
+        padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+        background: color-mix(in srgb, var(--surface) 96%, transparent);
+        backdrop-filter: blur(16px);
+        border-top: 1px solid var(--line);
+        justify-content: space-around;
+        z-index: 25;
+      }
+      .office[data-side="true"] { grid-template-columns: minmax(0, 1fr); }
+      aside.companion {
+        position: fixed;
+        inset: var(--proto-bar) 0 0 auto;
+        width: min(420px, 100vw);
+        height: calc(100dvh - var(--proto-bar));
+        z-index: 35;
+        border-radius: 0;
+      }
+    }
+    @media (max-width: 760px) {
+      table.ledger, table.ledger thead, table.ledger tbody, table.ledger tr, table.ledger td { display: block; width: 100%; }
+      table.ledger thead { display: none; }
+      table.ledger tr { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+      table.ledger td { padding: 4px 0; border: 0; }
+    }
+    @media (max-width: 640px) {
+      button, a.nav-pill, .chip, .alcove-pill, .quick-pill { min-height: 44px; }
+      .detail-panel {
+        position: fixed;
+        inset: var(--proto-bar) 0 var(--dock) 0;
+        max-height: none;
+        z-index: 22;
+        border-radius: 0;
+        border: 0;
+      }
+      .detail-mobile-back {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 14px;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+    }
+    @media (max-width: 360px) {
+      :root { --gutter: 10px; }
+      .mast .dock a, .mast .dock button { font-size: 11px; padding: 6px 5px; min-height: 44px; }
+      .team-head-actions, .detail-cta-bar, .roster-actions, .cell-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        width: 100%;
+      }
+      .pill, .chip { white-space: normal; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
+    :root[data-reduced-motion="true"] *,
+    :root[data-reduced-motion="true"] *::before,
+    :root[data-reduced-motion="true"] *::after { animation: none !important; transition: none !important; }
+  </style>
+</head>
+<body>
+  <div class="proto-bar" role="region" aria-label="原型对比切换栏">
+    <div class="proto-group">
+      <span class="proto-tag">#100 原型</span>
+      <button type="button" data-act="variant" data-val="stage" aria-pressed="true">方案A 剧场驻场台 (选定)</button>
+      <button type="button" data-act="variant" data-val="split" aria-pressed="false">方案B 台账优先</button>
+    </div>
+    <div class="proto-group">
+      <button type="button" data-act="scene" data-val="standard" aria-pressed="true">标准6人 (林深三轨)</button>
+      <button type="button" data-act="scene" data-val="overflow" aria-pressed="false">12人溢出轮值</button>
+      <button type="button" data-act="scene" data-val="empty" aria-pressed="false">0人空厅</button>
+      <button type="button" data-act="theme" aria-pressed="false">浅/深色</button>
+      <button type="button" data-act="motion" aria-pressed="false">减弱动态</button>
+    </div>
+  </div>
+
+  <header class="mast">
+    <div class="wrap">
+      <a class="brand" href="#agents"><span class="folio-mark">S</span><span>Switchboard</span></a>
+      <nav class="dock" aria-label="全局导航">
+        <a href="#today" data-nav="today">今日</a>
+        <a href="#desk/101" data-nav="desk">工作 <b class="badge" id="nav-work-badge">2</b></a>
+        <a href="#agents" data-nav="agents" aria-current="page">团队</a>
+        <button type="button" id="nav-chat-toggle" aria-expanded="false">对话 <b class="badge">2</b></button>
+      </nav>
+      <div class="tools">
+        <small id="shortcut-hint">快捷键：j/k 选人 · / 搜索 · Esc 返回</small>
+      </div>
+    </div>
+  </header>
+
+  <div class="office wrap" id="office" data-side="false">
+    <main id="app-main" tabindex="-1"></main>
+    <aside class="companion" id="companion" aria-label="独立咨询与对话栏"></aside>
+  </div>
+
+  <dialog class="modal" id="app-modal"></dialog>
+
+  <script>
+    (() => {
+      const STATIONS = {
+        map:      { label: '沙盘统筹', w: [31, 56], p: [30, 48] },
+        design:   { label: '绘图台',   w: [20, 74], p: [23, 64] },
+        workshop: { label: '开发工坊', w: [48, 63], p: [51, 55] },
+        inspect:  { label: '核验台',   w: [63, 57], p: [67, 49] },
+        counter:  { label: '回报柜台', w: [75, 62], p: [76, 61] },
+        rug:      { label: '议事毯',   w: [43, 81], p: [44, 75] },
+        fire:     { label: '炉边休整', w: [84, 78], p: [81, 78] },
+        bench:    { label: '长椅候场', w: [59, 83], p: [60, 84] },
+        window:   { label: '窗边阅读', w: [27, 86], p: [26, 84] }
+      };
+
+      const BASE_MEMBERS = [
+        {
+          id: '1', name: '林深', costume: 0, role: '系统架构与检索主编', model: 'claude-opus-4-6 · Anthropic',
+          presets: [
+            { id: 'p1', name: '架构主编预设', desc: '负责多源检索、边界拆分与交付把关', skills: 'domain-modeling · codebase-design', def: true },
+            { id: 'p2', name: '并发采样特派', desc: '受其他负责人委派执行短周期基准采样', skills: 'diagnosing-bugs', def: false }
+          ],
+          history: ['昨日 18:20 · 完成 #101 第 1 版基线调查并转入第 2 版修订', '3 天前 · 将 #98 归档核验交接予白露']
+        },
+        {
+          id: '2', name: '青禾', costume: 1, role: '领域建模与文档编修', model: 'gpt-5.4 · OpenAI',
+          presets: [{ id: 'p3', name: '词表与 ADR 编修', desc: '维护单上下文领域词表与迁移规则', skills: 'domain-modeling · writing-for-agents', def: true }],
+          history: ['今日 09:40 · 发起 #102 旧版缺摘录处理规则待决项']
+        },
+        {
+          id: '3', name: '白露', costume: 2, role: '回归核验与边界审计', model: 'gemini-3.1-pro · Google',
+          presets: [{ id: 'p4', name: '独立复核员', desc: '对跨任务改动做回归验证并向负责人回报', skills: 'code-review · tdd', def: true }],
+          history: ['12 分钟前 · 向北辰交回 #103 公开复核回执']
+        },
+        {
+          id: '4', name: '北辰', costume: 3, role: '运行时调度与并发底座', model: 'claude-sonnet-4-6 · Anthropic',
+          presets: [{ id: 'p5', name: '并发调度研发', desc: '维护队列退避、槽位采样与压测稳定性', skills: 'diagnosing-bugs · tdd', def: true }],
+          history: ['今日 10:15 · 委派林深协助 #103 一次性槽位采样']
+        },
+        {
+          id: '5', name: '绛雪', costume: 1, role: '界面版式与交互走查', model: 'gemini-3.1-pro · Google',
+          presets: [{ id: 'p6', name: '编辑部视觉走查', desc: '核验双主题对比度、触控热区与窄屏折行', skills: 'prototype · show-me', def: true }],
+          history: ['1 小时前 · #104 窄屏底栏触控热区回归获用户验收通过']
+        },
+        {
+          id: '6', name: '墨川', costume: 0, role: '自动化脚手架与构建', model: 'gpt-5.4-mini · OpenAI',
+          presets: [{ id: 'p7', name: '流水线维护', desc: '增量构建与产物校验', skills: 'tdd', def: true }],
+          history: ['今日 11:05 · 配合 #101 完成构建产物尺寸核对']
+        }
+      ];
+
+      const EXTRA_MEMBERS = [
+        { id: '7', name: '闻溪', costume: 2, role: '日志取证与追踪分析', model: 'claude-sonnet-4-6 · Anthropic', presets: [{ id: 'p8', name: '追踪取证', desc: '慢查询与异常链路定位', skills: 'diagnosing-bugs', def: true }], history: [] },
+        { id: '8', name: '远山', costume: 3, role: '数据迁移与快照核验', model: 'gpt-5.4 · OpenAI', presets: [{ id: 'p9', name: '迁移守护', desc: '幂等迁移校验', skills: 'tdd', def: true }], history: [] },
+        { id: '9', name: '知秋', costume: 0, role: '端到端场景回归', model: 'gpt-5.4-mini · OpenAI', presets: [{ id: 'p10', name: '端到端巡检', desc: '关键路径走查', skills: 'code-review', def: true }], history: [] },
+        { id: '10', name: '栖云', costume: 1, role: '发布纪要与变更编纂', model: 'gemini-3.1-pro · Google', presets: [{ id: 'p11', name: '发布编纂', desc: '整理交付摘要', skills: 'pr', def: true }], history: [] },
+        { id: '11', name: '松风', costume: 2, role: '基准压测与火焰图采样', model: 'claude-sonnet-4-6 · Anthropic', presets: [{ id: 'p12', name: '性能基线', desc: '吞吐与延迟剖析', skills: 'diagnosing-bugs', def: true }], history: [] },
+        { id: '12', name: '星河 · 跨仓契约联调特派员', costume: 3, role: '长姓名折行与多仓契约核对', model: 'gpt-5.4 · OpenAI', presets: [{ id: 'p13', name: '契约核验', desc: '接口兼容性扫描', skills: 'code-review', def: true }], history: [] }
+      ];
+
+      const makeInitialTasks = () => [
+        {
+          id: '101', code: '甲', title: '多源规范索引与增量摘录管线',
+          ownerId: '1', participants: ['6'],
+          status: 'deliverable', version: 2, deliverableRunId: 'run-101b',
+          waitNote: '已交回第 2 版成果 · 待你验收',
+          summary: '已完成增量摘录指纹去重与冷启动索引压缩，第 2 版补齐了断网回退校验与 42 组基准样本对比，请核对验收。'
+        },
+        {
+          id: '102', code: '乙', title: '旧版归档迁移与 ADR 引用校验',
+          ownerId: '2', participants: ['1', '3'],
+          status: 'decision', version: 1, deliverableRunId: '',
+          decisionQuestion: '旧版归档缺少新 ADR 摘录时的处理规则',
+          waitNote: '等待你决定（旧版缺少新 ADR 摘录时的处理规则） · 另等白露核验回执',
+          summary: '扫描发现 14 份早期归档未附 ADR 编号，需你拍板采用“自动补齐兜底标记”还是“保留原样仅记入索引”。'
+        },
+        {
+          id: '103', code: '丙', title: '高峰并发槽位采样与退避基线',
+          ownerId: '4', participants: [],
+          status: 'working', version: 1, deliverableRunId: '',
+          waitNote: '本轮 2 项协作运行中，1 份复核已回报待北辰核对',
+          summary: '北辰正在汇总高峰并发退避曲线，委派林深做一次性槽位采样，白露已完成边界复核并交回负责人。'
+        },
+        {
+          id: '104', code: '丁', title: '窄屏底栏触控热区回归',
+          ownerId: '5', participants: [],
+          status: 'accepted', version: 1, deliverableRunId: 'run-104a',
+          waitNote: '本周期第 1 版成果已验收通过',
+          summary: '320px–390px 触控热区全部达到 44×44px，零横向溢出，已由你验收归档。'
+        }
+      ];
+
+      const makeInitialRuns = () => [
+        { id: 'run-103c', taskId: '103', agentId: '1', kind: '一次性委派调查', state: 'working', progress: '并发槽位采样 3/4 · 采集 P99 尾延迟', place: 'workshop' },
+        { id: 'run-103a', taskId: '103', agentId: '4', kind: '负责人主线推进', state: 'working', progress: '合并退避抖动矩阵 2/3', place: 'inspect' },
+        { id: 'run-103b', taskId: '103', agentId: '3', kind: '公开复核', state: 'reported', progress: '分工已回报 · 待负责人北辰核对采用（非用户验收）', place: 'counter' },
+        { id: 'run-101b', taskId: '101', agentId: '1', kind: '第 2 版交付成果', state: 'deliverable', progress: '已正式交回第 2 版交付成果，等待你验收', place: 'counter' }
+      ];
+
+      const makeInitialMails = () => [
+        {
+          id: '204', agentId: '1', topic: '索引分片冷启动取舍', envStatus: '已回信 · 4 分钟前',
+          msgs: [
+            { from: 'me', text: '林深，先不立项，单独请教一下本地索引分片在 8GB 机器上的冷启动开销？', time: '14:12' },
+            { from: 'agent', text: '按实测双分片懒加载可把首屏冷启动压在 95ms 内；顺带一提 #101 的第 2 版成果刚交回给你，可随时去工作页审阅。', time: '14:16', ref: '#desk/101/run-101b', refLabel: '读 #101 第 2 版成果' }
+          ]
+        },
+        {
+          id: '205', agentId: '2', topic: '词表术语对齐咨询', envStatus: '已回信 · 28 分钟前',
+          msgs: [
+            { from: 'me', text: '青禾，“分工已回报”和“成果待验收”在词表里如何一句话界定？', time: '13:45' },
+            { from: 'agent', text: '执行者交回给任务负责人叫“分工已回报”；任务负责人正式提交给你核对才叫“成果待验收”。', time: '13:52' }
+          ]
+        }
+      ];
+
+      const params = new URLSearchParams(location.search);
+      const state = {
+        variant: params.get('variant') === 'split' ? 'split' : 'stage',
+        scene: 'standard',
+        dark: !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches,
+        reducedMotion: window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+        hallUnfolded: false,
+        hallFoldedSplit: false,
+        showZones: false,
+        filter: 'all',
+        query: '',
+        members: structuredClone(BASE_MEMBERS),
+        tasks: makeInitialTasks(),
+        runs: makeInitialRuns(),
+        mails: makeInitialMails(),
+        actors: {},
+        origin: '#agents',
+        chatReturnHash: '',
+        detailScroll: 0,
+        savedMemberId: '',
+        chatOpen: false,
+        chatMailId: '204'
+      };
+
+      document.documentElement.dataset.variant = state.variant;
+      document.documentElement.dataset.theme = state.dark ? 'dark' : 'light';
+      if (state.reducedMotion) document.documentElement.dataset.reducedMotion = 'true';
+
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      const byId = (list, id) => list.find((x) => x.id === id);
+
+      function computeProfile(member) {
+        const owned = state.tasks.filter((t) => t.ownerId === member.id);
+        const participating = state.tasks.filter((t) => t.ownerId !== member.id && t.participants.includes(member.id));
+        const activeRuns = state.runs.filter((r) => r.agentId === member.id && (r.state === 'working' || r.state === 'reported'));
+        const workingRuns = activeRuns.filter((r) => r.state === 'working');
+        const reportedRuns = activeRuns.filter((r) => r.state === 'reported');
+        const mails = state.mails.filter((m) => m.agentId === member.id);
+
+        const hasDecision = owned.some((t) => t.status === 'decision') || participating.some((t) => t.status === 'decision');
+        const hasDeliverable = owned.some((t) => t.status === 'deliverable');
+        const hasWaiting = hasDeliverable || participating.some((t) => t.status !== 'accepted');
+
+        let posture = 'idle';
+        let place = ['fire', 'window', 'bench', 'rug'][Number(member.id) % 4];
+        if (owned.some((t) => t.status === 'decision') && !workingRuns.length) {
+          posture = 'decision'; place = 'map';
+        } else if (workingRuns.length) {
+          posture = 'working'; place = workingRuns[0].place || 'workshop';
+        } else if (reportedRuns.length) {
+          posture = 'reported'; place = 'counter';
+        } else if (hasDeliverable) {
+          posture = 'waiting'; place = 'counter';
+        } else if (hasWaiting) {
+          posture = 'waiting'; place = 'design';
+        }
+
+        const totalActive = owned.filter((t) => t.status !== 'accepted').length + participating.filter((t) => t.status !== 'accepted').length + workingRuns.filter((r) => {
+          const t = byId(state.tasks, r.taskId);
+          return t && t.ownerId !== member.id && !t.participants.includes(member.id);
+        }).length;
+
+        const alert = (posture === 'working' && (hasDecision || hasDeliverable)) || owned.some((t) => t.status === 'decision');
+        return { owned, participating, activeRuns, workingRuns, reportedRuns, mails, posture, place, totalActive, alert, hasDecision, hasDeliverable, hasWaiting };
+      }
+
+      function arrangeHall() {
+        const profiles = new Map(state.members.map((m) => [m.id, computeProfile(m)]));
+        const rank = { decision: 0, working: 1, reported: 2, waiting: 3, idle: 4 };
+        const sorted = [...state.members].sort((a, b) => rank[profiles.get(a.id).posture] - rank[profiles.get(b.id).posture]);
+        const stageMembers = sorted.slice(0, 9);
+        const alcoveMembers = sorted.slice(9);
+        const used = {};
+        const isPortrait = window.innerWidth <= 640;
+
+        stageMembers.forEach((m) => {
+          const pf = profiles.get(m.id);
+          const base = STATIONS[pf.place] || STATIONS.rug;
+          const n = used[pf.place] || 0;
+          used[pf.place] = n + 1;
+          const coord = isPortrait ? base.p : base.w;
+          const offset = n === 0 ? [0, 0] : n === 1 ? [-5.5, 4.2] : [5.5, 4.5];
+          const gx = Math.max(9, Math.min(91, coord[0] + offset[0]));
+          const gy = Math.max(46, Math.min(90, coord[1] + offset[1]));
+          const cur = state.actors[m.id];
+          if (!cur) {
+            state.actors[m.id] = {
+              x: state.reducedMotion ? gx : Math.max(12, gx - 8),
+              y: state.reducedMotion ? gy : Math.min(86, gy + 5),
+              gx, gy, place: pf.place, step: 0, dir: 'right',
+              moving: !state.reducedMotion, paused: false,
+              deliver: pf.posture === 'reported'
+            };
+          } else {
+            if (Math.hypot(cur.gx - gx, cur.gy - gy) > 0.5) {
+              cur.gx = gx; cur.gy = gy;
+              if (state.reducedMotion) { cur.x = gx; cur.y = gy; cur.moving = false; }
+              else cur.moving = true;
+            }
+            cur.place = pf.place;
+            cur.deliver = pf.posture === 'reported';
+          }
+        });
+        return { profiles, stageMembers, alcoveMembers };
+      }
+
+      function parseRoute() {
+        const h = (location.hash || '#agents').slice(1);
+        const parts = h.split('/').filter(Boolean);
+        if (parts[0] === 'desk') return { page: 'desk', taskId: parts[1] || '101', runId: parts[2] || '' };
+        if (parts[0] === 'today') return { page: 'today' };
+        if (parts[0] === 'agents' && parts[1] === 'manage') return { page: 'manage' };
+        if (parts[0] === 'agents' && parts[1]) return { page: 'agents', memberId: parts[1] };
+        return { page: 'agents', memberId: '' };
+      }
+
+      function statusLabel(posture) {
+        return { decision: '等你决定', working: '执行中', reported: '分工已回报', waiting: '等待中', idle: '炉边休整' }[posture] || '休整';
+      }
+      function statusIcon(posture) {
+        if (posture === 'working') return '<svg class="ic" viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M4.9 4.9l2.8 2.8m8.6 8.6 2.8 2.8M3 12h4m10 0h4"/></svg>';
+        if (posture === 'decision') return '<svg class="ic" viewBox="0 0 24 24"><path d="M12 8v5m0 3h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>';
+        if (posture === 'reported') return '<svg class="ic" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/></svg>';
+        if (posture === 'waiting') return '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+        return '<svg class="ic" viewBox="0 0 24 24"><path d="M17 8h1a4 4 0 1 1 0 8h-1M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/></svg>';
+      }
+
+      function filterMembers(profiles) {
+        return state.members.filter((m) => {
+          const pf = profiles.get(m.id);
+          if (state.filter === 'working' && pf.posture !== 'working' && pf.posture !== 'reported') return false;
+          if (state.filter === 'waiting' && !pf.hasWaiting && !pf.hasDecision) return false;
+          if (state.filter === 'owner' && !pf.owned.length) return false;
+          if (state.filter === 'idle' && pf.posture !== 'idle') return false;
+          if (state.query) {
+            const q = state.query.toLowerCase();
+            return m.name.toLowerCase().includes(q) || m.role.toLowerCase().includes(q) || m.model.toLowerCase().includes(q);
+          }
+          return true;
+        });
+      }
+
+      function renderGuildHall(stageMembers, alcoveMembers, profiles, selectedId) {
+        const decisionTasks = state.tasks.filter((t) => t.status === 'decision');
+        const folded = state.variant === 'split' && state.hallFoldedSplit;
+        const spotsHtml = stageMembers.map((m) => {
+          const pf = profiles.get(m.id);
+          const ac = state.actors[m.id];
+          const shift = ac.x < 13 ? '16px' : ac.x > 87 ? '-16px' : '0px';
+          const sel = m.id === selectedId;
+          return `<div class="spot" data-spot-id="${esc(m.id)}" data-place="${esc(ac.place)}" data-selected="${sel}" data-moving="${ac.moving && !ac.paused}" data-direction="${ac.dir}" data-deliver="${ac.deliver}" style="left:${ac.x.toFixed(1)}%;top:${ac.y.toFixed(1)}%;z-index:${Math.round(ac.y * 10)};--step:${ac.step};--name-shift:${shift}">
+            <button type="button" class="guild-character" data-select-member="${esc(m.id)}" data-state="${pf.posture}" aria-label="${esc(m.name)} · ${statusLabel(pf.posture)} · 活跃事项 ${pf.totalActive}">
+              <span class="guild-name">
+                <span class="guild-status">${statusIcon(pf.posture)}</span>
+                <b>${esc(m.name)}</b>
+                ${pf.totalActive > 1 ? `<span class="guild-count">×${pf.totalActive}</span>` : ''}
+              </span>
+              <span class="actor" data-costume="${m.costume}"></span>
+              <span class="hall-letter"></span>
+              ${pf.alert ? '<span class="guild-alert" title="含待你决定或待你验收事项">!</span>' : ''}
+            </button>
+          </div>`;
+        }).join('');
+
+        const pinsHtml = Object.entries(STATIONS).map(([k, v]) => {
+          const c = window.innerWidth <= 640 ? v.p : v.w;
+          return `<span class="station-pin" style="left:${c[0]}%;top:${c[1]}%">${v.label}</span>`;
+        }).join('');
+
+        return `<section class="guild" id="guild-box" data-unfolded="${state.hallUnfolded}" data-folded="${folded}" data-show-zones="${state.showZones}" aria-label="像素公会大厅">
+          <div class="guild-top">
+            <div class="guild-plaque">公会大厅 · ${state.members.length} 人在册</div>
+            <div class="guild-top-tools">
+              ${decisionTasks.length ? `<button type="button" class="guild-decision-btn" data-open-decisions="true">等你决定 · ${decisionTasks.length}</button>` : ''}
+              ${state.variant === 'split' ? `<button type="button" class="guild-zones-btn" data-toggle-split-hall="true">${folded ? '展开大厅画卷' : '收起微缩大厅'}</button>` : ''}
+              <button type="button" class="guild-fold-btn" data-toggle-unfold="true">${state.hallUnfolded ? '收起为首屏窗' : '展开全景画卷'}</button>
+            </div>
+          </div>
+          <div class="pixel-hall-viewport">
+            <div class="pixel-hall" id="pixel-hall">
+              <span class="firelight"></span>
+              <span class="glint"></span>
+              ${pinsHtml}
+              ${spotsHtml}
+              ${state.members.length === 0 ? `<div class="guild-empty-overlay"><div class="guild-empty-card"><h3>公会大厅静候入驻</h3><p>炉火已燃，当前尚无协作成员。添加第一位成员后即可指派工作或发起独立咨询。</p><button type="button" class="primary" data-open-add="true">+ 添加第一位成员</button></div></div>` : ''}
+            </div>
+          </div>
+          ${alcoveMembers.length ? `<div class="hall-alcove"><span class="hall-alcove-label">侧廊轮值席 (+${alcoveMembers.length})：</span>${alcoveMembers.map((m) => {
+            const pf = profiles.get(m.id);
+            return `<button type="button" class="alcove-pill" data-select-member="${esc(m.id)}" aria-current="${m.id === selectedId}"><span class="dot ${pf.posture}"></span>${esc(m.name)} · ${statusLabel(pf.posture)}</button>`;
+          }).join('')}</div>` : ''}
+          <div class="guild-foot">
+            <span>工位语义：沙盘统筹 · 工坊执行 · 核验台 · 柜台回报 · 炉边休整（悬停人物即驻足）</span>
+            <button type="button" class="guild-zones-btn" data-toggle-zones="true">${state.showZones ? '隐藏工位坐标' : '显示工位坐标'}</button>
+          </div>
+        </section>`;
+      }
+
+      function renderRoster(filtered, profiles, selectedId) {
+        const counts = {
+          all: state.members.length,
+          working: state.members.filter((m) => ['working', 'reported'].includes(profiles.get(m.id).posture)).length,
+          waiting: state.members.filter((m) => profiles.get(m.id).hasWaiting || profiles.get(m.id).hasDecision).length,
+          owner: state.members.filter((m) => profiles.get(m.id).owned.length > 0).length,
+          idle: state.members.filter((m) => profiles.get(m.id).posture === 'idle').length
+        };
+        return `<section class="panel" aria-label="驻场成员名录">
+          <div class="panel-head">
+            <h2>驻场名录</h2>
+            <small>点选固定行直达三轨详情，免追点移动角色</small>
+          </div>
+          <div class="roster-tools">
+            <div class="filter-row" role="toolbar" aria-label="按状态筛选">
+              ${[['all', '全部'], ['working', '执行/已回报'], ['waiting', '待验收/等待'], ['owner', '负责工作'], ['idle', '空闲']].map(([k, lbl]) =>
+                `<button type="button" class="chip" data-filter="${k}" aria-pressed="${state.filter === k}">${lbl} (${counts[k]})</button>`
+              ).join('')}
+            </div>
+            <div class="search-box">
+              <input type="search" id="roster-search" value="${esc(state.query)}" placeholder="搜索姓名、职责或模型 (按 / 聚焦)…" aria-label="搜索成员" />
+              ${(state.query || state.filter !== 'all') ? '<button type="button" class="quiet" data-clear-filter="true">重置</button>' : ''}
+            </div>
+          </div>
+          ${filtered.length === 0 ? `<div class="empty-box"><p>${state.members.length === 0 ? '暂无在册成员' : '没有命中当前筛选条件的成员'}</p>${state.members.length === 0 ? '<button type="button" class="primary" data-open-add="true">+ 添加成员</button>' : '<button type="button" data-clear-filter="true">清除筛选条件</button>'}</div>` : `<ul class="roster-list">${filtered.map((m) => {
+            const pf = profiles.get(m.id);
+            const activeOwned = pf.owned.filter((t) => t.status !== 'accepted').length;
+            const activePart = pf.participating.filter((t) => t.status !== 'accepted').length;
+            const pills = [];
+            if (activeOwned || activePart) pills.push(`<span class="pill outline">负责 ${activeOwned} · 持续参与 ${activePart}</span>`);
+            if (pf.hasDecision) pills.push('<span class="pill red">等你决定</span>');
+            if (pf.hasDeliverable) pills.push('<span class="pill amber">成果待你验收</span>');
+            pf.workingRuns.forEach((r) => pills.push(`<span class="pill green">${esc(r.kind)}</span>`));
+            pf.reportedRuns.forEach(() => pills.push('<span class="pill report">分工已回报 ≠ 用户验收</span>'));
+            if (pf.mails.length) pills.push(`<span class="pill">信封 · ${esc(pf.mails[0].envStatus.split(' · ')[0])}</span>`);
+            if (!pills.length) pills.push('<span class="pill">炉边休整 · 随时可指派</span>');
+
+            const subLine = pf.workingRuns[0] ? `${pf.workingRuns[0].progress}` : pf.owned[0] ? `#${pf.owned[0].id} ${pf.owned[0].waitNote}` : m.role;
+            return `<li class="roster-row" data-select-member="${esc(m.id)}" data-selected="${m.id === selectedId}" tabindex="0" role="button" aria-label="查看 ${esc(m.name)} 详情">
+              <div class="avatar-box"><span class="avatar-sprite" data-costume="${m.costume}"></span><span class="avatar-dot dot ${pf.posture}"></span></div>
+              <div class="roster-main">
+                <div class="roster-title"><b>${esc(m.name)}</b><span class="roster-role">${esc(m.role)}</span></div>
+                <div class="roster-sub">${esc(subLine)}</div>
+                <div class="pill-row">${pills.join('')}</div>
+              </div>
+              <div class="roster-actions">
+                <button type="button" data-consult-member="${esc(m.id)}" title="右侧打开独立咨询">咨询</button>
+              </div>
+            </li>`;
+          }).join('')}</ul>`}
+        </section>`;
+      }
+
+      function renderDetailPanel(member, pf) {
+        const defPreset = member.presets.find((p) => p.def) || member.presets[0];
+        const respItems = [
+          ...pf.owned.map((t) => ({ t, rel: '负责推进 (Owner)' })),
+          ...pf.participating.map((t) => ({ t, rel: `持续参与 · 负责人：${(byId(state.members, t.ownerId) || { name: '未指派' }).name}` }))
+        ];
+
+        const respHtml = respItems.length ? respItems.map(({ t, rel }) => {
+          const isOwner = t.ownerId === member.id;
+          const tone = t.status === 'decision' ? 'red' : t.status === 'deliverable' ? 'amber' : t.status === 'accepted' ? 'green' : '';
+          const badge = t.status === 'deliverable'
+            ? `<span class="pill amber">已交回第 ${t.version} 版成果 · 待你验收</span>`
+            : t.status === 'decision'
+            ? '<span class="pill red">等待你决定</span>'
+            : t.status === 'accepted'
+            ? `<span class="pill green">第 ${t.version} 版已验收</span>`
+            : '<span class="pill green">推进中</span>';
+          return `<div class="track-card" data-tone="${tone}">
+            <div class="track-top">
+              <span class="track-title">任务${esc(t.code)} #${esc(t.id)} · ${esc(t.title)}</span>
+              ${badge}
+            </div>
+            <div class="track-note"><b>${esc(rel)}</b> — ${esc(t.waitNote)}</div>
+            <div class="track-links">
+              ${(isOwner && t.deliverableRunId && t.status === 'deliverable') ? `<a class="cta-deliver" href="#desk/${esc(t.id)}/${esc(t.deliverableRunId)}" data-jump-desk="true">读第 ${t.version} 版成果</a>` : ''}
+              <a href="#desk/${esc(t.id)}" data-jump-desk="true">进入工作 #${esc(t.id)}</a>
+              ${t.status === 'decision' ? `<button type="button" data-open-decisions="true">拍板待决项</button>` : ''}
+            </div>
+          </div>`;
+        }).join('') : '<div class="track-note">当前无负责或持续参与的工作，在炉边随时待命。</div>';
+
+        const execHtml = pf.activeRuns.length ? pf.activeRuns.map((r) => {
+          const t = byId(state.tasks, r.taskId);
+          const owner = t ? byId(state.members, t.ownerId) : null;
+          const isOneOff = t && t.ownerId !== member.id && !t.participants.includes(member.id);
+          const tone = r.state === 'reported' ? 'report' : 'green';
+          return `<div class="track-card" data-tone="${tone}">
+            <div class="track-top">
+              <span class="track-title">#${esc(r.taskId)} ${t ? esc(t.title) : ''}</span>
+              ${r.state === 'reported' ? '<span class="pill report">分工已回报 · 非用户验收</span>' : `<span class="pill green">${esc(r.kind)}</span>`}
+            </div>
+            <div class="track-note">${isOneOff ? `<b>一次性委派调查 · 负责人：${esc(owner ? owner.name : '')}</b> — ` : ''}${esc(r.progress)}</div>
+            <div class="track-links">
+              <a href="#desk/${esc(r.taskId)}/${esc(r.id)}" data-jump-desk="true">查看本轮执行现场</a>
+            </div>
+          </div>`;
+        }).join('') : '<div class="track-note">当前无运行中的执行轮次（持续参与关系保留在上方责任轨，不被掩盖）。</div>';
+
+        const mailHtml = pf.mails.length ? pf.mails.map((ml) => `<div class="mail-env">
+          <div>
+            <div><b>信封 #${esc(ml.id)} · ${esc(ml.topic)}</b></div>
+            <small>收发：你 ⇄ ${esc(member.name)} · 状态：${esc(ml.envStatus)}（团队页不展示信件正文）</small>
+          </div>
+          <button type="button" data-open-mail="${esc(ml.id)}">打开独立咨询</button>
+        </div>`).join('') : `<div class="mail-env"><div><small>尚无独立咨询信封（不展示正文，与任务执行隔离）</small></div><button type="button" data-consult-member="${esc(member.id)}">发起咨询</button></div>`;
+
+        return `<section class="panel detail-panel" id="detail-panel" aria-label="${esc(member.name)} 详情台">
+          <div class="detail-mobile-back">
+            <button type="button" data-close-detail="true">← 返回团队名录</button>
+            <span class="pill">${statusLabel(pf.posture)}</span>
+          </div>
+          <div class="detail-head">
+            <div class="detail-id-row">
+              <div class="avatar-box"><span class="avatar-sprite" data-costume="${member.costume}"></span><span class="avatar-dot dot ${pf.posture}"></span></div>
+              <div>
+                <div class="detail-name">${esc(member.name)} <span class="pill ${pf.posture === 'working' ? 'green' : pf.posture === 'decision' ? 'red' : pf.posture === 'reported' ? 'report' : 'outline'}">${statusLabel(pf.posture)}</span></div>
+                <div class="detail-meta">${esc(member.role)} · ${esc(member.model)}</div>
+                <div class="detail-meta">默认预设：${esc(defPreset ? defPreset.name : '通用协作')}</div>
+              </div>
+              <button type="button" class="quiet" data-close-detail="true" aria-label="关闭详情回到团队">✕</button>
+            </div>
+            <div class="detail-cta-bar">
+              <button type="button" class="primary" data-consult-member="${esc(member.id)}">独立咨询（单独聊聊）</button>
+              <button type="button" data-edit-member="${esc(member.id)}">编辑</button>
+              <button type="button" data-preset-member="${esc(member.id)}">预设 (${member.presets.length})</button>
+            </div>
+          </div>
+          <div class="detail-body" id="detail-body">
+            <div class="track-sec">
+              <div class="track-head"><span>1. 负责与持续参与（Task 责任轨）</span><span>${respItems.length} 项</span></div>
+              ${respHtml}
+            </div>
+            <div class="track-sec">
+              <div class="track-head"><span>2. 当前执行与本轮回报（Run 执行轨）</span><span>${pf.activeRuns.length} 项</span></div>
+              ${execHtml}
+            </div>
+            <div class="track-sec">
+              <div class="track-head"><span>3. 独立咨询信封（Mail 信封轨）</span><span>仅信封态</span></div>
+              ${mailHtml}
+            </div>
+            <details class="hist-fold">
+              <summary>过往执行与责任交接历史 (${member.history.length})</summary>
+              <ul class="hist-list">
+                ${member.history.length ? member.history.map((h) => `<li>• ${esc(h)}</li>`).join('') : '<li>暂无历史交接记录</li>'}
+              </ul>
+            </details>
+            <div class="detail-foot-links">
+              <a href="#agents/manage">前往成员管理台账 →</a>
+              <button type="button" class="danger quiet" data-delete-member="${esc(member.id)}">移除此成员…</button>
+            </div>
+          </div>
+        </section>`;
+      }
+
+      function renderSplitMatrix(filtered, profiles, selectedId) {
+        return `<section class="panel" aria-label="责任与执行矩阵台账">
+          <div class="panel-head"><h2>责任 × 执行矩阵（方案 B 对照）</h2><small>点击任意成员行在右侧/下方展开三轨详情</small></div>
+          <div class="table-wrap">
+            <table class="ledger">
+              <thead><tr><th>成员</th><th>责任轨（负责 / 参与）</th><th>执行轨（当前分工 / 回报）</th><th>独立咨询信封</th><th>操作</th></tr></thead>
+              <tbody>
+                ${filtered.map((m) => {
+                  const pf = profiles.get(m.id);
+                  return `<tr data-select-member="${esc(m.id)}" data-selected="${m.id === selectedId}" style="cursor:pointer">
+                    <td><div class="cell-member"><div class="avatar-box"><span class="avatar-sprite" data-costume="${m.costume}"></span></div><div><b>${esc(m.name)}</b><br><small>${esc(m.role)}</small></div></div></td>
+                    <td>${pf.owned.map((t) => `<span class="pill ${t.status === 'deliverable' ? 'amber' : t.status === 'decision' ? 'red' : 'outline'}">负责 #${t.id}</span>`).join(' ')} ${pf.participating.map((t) => `<span class="pill">参与 #${t.id}</span>`).join(' ') || '<small>—</small>'}</td>
+                    <td>${pf.activeRuns.map((r) => `<span class="pill ${r.state === 'reported' ? 'report' : 'green'}">#${r.taskId} ${esc(r.kind)}</span>`).join(' ') || '<small>休整</small>'}</td>
+                    <td>${pf.mails[0] ? `<small>${esc(pf.mails[0].envStatus)}</small>` : '<small>无</small>'}</td>
+                    <td><div class="cell-actions"><button type="button" data-select-member="${esc(m.id)}">详情</button><button type="button" data-consult-member="${esc(m.id)}">咨询</button></div></td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </section>`;
+      }
+
+      function renderManagePage(profiles) {
+        return `<div class="team-head">
+          <div class="team-head-title">
+            <h1>成员管理台账</h1>
+            <div class="team-pulse"><span>紧凑建制台账：聚焦身份、职责、模型、工作角色预设与交接安全移除（日常协作默认允许，无权限开关）</span></div>
+          </div>
+          <div class="team-head-actions">
+            <a class="nav-pill" href="${esc(state.savedMemberId ? `#agents/${state.savedMemberId}` : '#agents')}">← 返回团队大厅</a>
+            <button type="button" class="primary" data-open-add="true">+ 添加成员</button>
+          </div>
+        </div>
+        <section class="panel">
+          ${state.members.length === 0 ? '<div class="empty-box"><p>台账暂无成员</p><button type="button" class="primary" data-open-add="true">+ 添加第一位成员</button></div>' : `<div class="table-wrap"><table class="ledger">
+            <thead><tr><th>成员 / 立绘</th><th>职责定位</th><th>模型与服务商</th><th>能力预设（角色与技能包）</th><th>当前责任负载</th><th>操作</th></tr></thead>
+            <tbody>
+              ${state.members.map((m) => {
+                const pf = profiles.get(m.id);
+                const def = m.presets.find((p) => p.def) || m.presets[0];
+                return `<tr>
+                  <td><div class="cell-member"><div class="avatar-box"><span class="avatar-sprite" data-costume="${m.costume}"></span><span class="avatar-dot dot ${pf.posture}"></span></div><div><a href="#agents/${esc(m.id)}"><b>${esc(m.name)}</b></a><br><small>${statusLabel(pf.posture)}</small></div></div></td>
+                  <td>${esc(m.role)}</td>
+                  <td><code>${esc(m.model)}</code></td>
+                  <td><b>${esc(def ? def.name : '默认')}</b> <small>(共 ${m.presets.length} 套)</small></td>
+                  <td><span class="pill outline">负责 ${pf.owned.filter((t) => t.status !== 'accepted').length}</span> <span class="pill outline">参与 ${pf.participating.length}</span> <span class="pill ${pf.workingRuns.length ? 'green' : ''}">执行 ${pf.workingRuns.length}</span></td>
+                  <td><div class="cell-actions">
+                    <button type="button" data-select-member="${esc(m.id)}">详情</button>
+                    <button type="button" data-edit-member="${esc(m.id)}">编辑</button>
+                    <button type="button" data-preset-member="${esc(m.id)}">预设</button>
+                    <button type="button" class="danger" data-delete-member="${esc(m.id)}">删除</button>
+                  </div></td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table></div>`}
+        </section>`;
+      }
+
+      function renderDeskPage(taskId, runId) {
+        const t = byId(state.tasks, taskId) || state.tasks[0];
+        const owner = byId(state.members, t.ownerId);
+        const run = runId ? byId(state.runs, runId) : null;
+        const originMemberId = state.origin.startsWith('#agents/') ? state.origin.split('/')[1] : '';
+        const originMember = byId(state.members, originMemberId);
+        const backLabel = originMember ? `← 返回团队 · ${originMember.name}` : '← 返回团队大厅';
+
+        return `<section class="panel desk-view">
+          <div class="desk-back-bar">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <a class="nav-pill" href="${esc(state.origin || '#agents')}" data-return-origin="true">${esc(backLabel)}</a>
+              ${state.chatReturnHash ? `<button type="button" data-back-chat="true">← 回到原咨询话题</button>` : ''}
+            </div>
+            <span class="pill ${t.status === 'deliverable' ? 'amber' : t.status === 'decision' ? 'red' : 'green'}">${esc(t.waitNote)}</span>
+          </div>
+          <div>
+            <small>工作现场 #desk/${esc(t.id)}${runId ? '/' + esc(runId) : ''} · 负责人：${esc(owner ? owner.name : '待认领')}</small>
+            <h1 style="font:700 24px/1.25 var(--serif);margin-top:4px">任务${esc(t.code)} #${esc(t.id)} · ${esc(t.title)}</h1>
+          </div>
+          <div class="desk-doc">
+            <h3>${run ? `指定版本/轮次现场：${esc(run.kind)} (${esc(run.id)})` : `当前工作纪要（第 ${t.version} 版）`}</h3>
+            <p>${esc(t.summary)}</p>
+            ${run ? `<p class="track-note">执行状态：<b>${esc(run.progress)}</b></p>` : ''}
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
+              ${t.status === 'deliverable' ? `<button type="button" class="primary" data-accept-task="${esc(t.id)}">验收通过第 ${t.version} 版成果</button>` : ''}
+              ${t.status === 'decision' ? `<button type="button" class="primary" data-resolve-task="${esc(t.id)}">拍板：采用自动补齐兜底标记</button>` : ''}
+              <a class="nav-pill" href="${esc(state.origin || '#agents')}">${esc(backLabel)}（保留选中与滚动位置）</a>
+            </div>
+          </div>
+        </section>`;
+      }
+
+      function renderCompanion(route) {
+        const comp = document.getElementById('companion');
+        document.getElementById('office').dataset.side = String(state.chatOpen);
+        document.getElementById('nav-chat-toggle').setAttribute('aria-expanded', String(state.chatOpen));
+        if (!state.chatOpen) { comp.innerHTML = ''; return; }
+
+        const mail = byId(state.mails, state.chatMailId) || state.mails[0];
+        const agent = mail ? byId(state.members, mail.agentId) : null;
+        const activeDetailMember = route.page === 'agents' && route.memberId ? byId(state.members, route.memberId) : null;
+
+        comp.innerHTML = `<div class="comp-head">
+          <div>
+            <b>${agent ? `与 ${esc(agent.name)} 独立咨询` : '独立咨询信箱'}</b>
+            <div><small>${mail ? esc(mail.topic) : ''}</small></div>
+          </div>
+          <button type="button" class="quiet" data-close-chat="true">${activeDetailMember && window.innerWidth <= 980 ? `← 返回${esc(activeDetailMember.name)}详情` : '收起 ✕'}</button>
+        </div>
+        <div class="comp-topics">
+          ${state.mails.map((m) => {
+            const ag = byId(state.members, m.agentId);
+            return `<button type="button" class="chip" data-open-mail="${esc(m.id)}" aria-pressed="${mail && m.id === mail.id}">${esc(ag ? ag.name : '成员')} · ${esc(m.topic.slice(0, 7))}</button>`;
+          }).join('')}
+        </div>
+        <div class="comp-msgs" id="comp-msgs">
+          ${mail ? mail.msgs.map((msg) => `<div class="msg ${msg.from === 'me' ? 'me' : ''}">
+            <div>${esc(msg.text)}</div>
+            ${msg.ref ? `<div style="margin-top:6px"><a href="${esc(msg.ref)}" data-chat-visit="${esc(msg.ref)}">→ ${esc(msg.refLabel || msg.ref)}</a></div>` : ''}
+            <small>${esc(msg.time)}</small>
+          </div>`).join('') : '<div class="empty-box">暂无消息</div>'}
+        </div>
+        <form class="comp-form" id="comp-form">
+          <input type="text" name="msg" placeholder="发送独立咨询（不混入任务大厅）…" required />
+          <button type="submit" class="primary">发送</button>
+        </form>`;
+        const box = document.getElementById('comp-msgs');
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+
+      function render() {
+        const route = parseRoute();
+        const main = document.getElementById('app-main');
+        const { profiles, stageMembers, alcoveMembers } = arrangeHall();
+
+        document.querySelectorAll('.mast .dock [data-nav]').forEach((el) => {
+          const k = el.dataset.nav;
+          const cur = (k === 'agents' && (route.page === 'agents' || route.page === 'manage')) || (k === route.page);
+          if (cur) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
+        });
+        document.getElementById('nav-work-badge').textContent = String(state.tasks.filter((t) => t.status === 'deliverable' || t.status === 'decision').length);
+
+        if (route.page === 'desk') {
+          main.innerHTML = renderDeskPage(route.taskId, route.runId);
+          renderCompanion(route);
+          return;
+        }
+        if (route.page === 'today') {
+          main.innerHTML = `<section class="panel desk-view"><h2>今日编辑部概览</h2><p>当前共有 ${state.tasks.filter((t) => t.status === 'deliverable').length} 份成果待你验收、${state.tasks.filter((t) => t.status === 'decision').length} 项待你决定。</p><div><a class="nav-pill" href="${esc(state.origin || '#agents')}">← 返回团队视图</a></div></section>`;
+          renderCompanion(route);
+          return;
+        }
+        if (route.page === 'manage') {
+          main.innerHTML = renderManagePage(profiles);
+          renderCompanion(route);
+          return;
+        }
+
+        const selectedMember = route.memberId ? byId(state.members, route.memberId) : null;
+        if (selectedMember) state.savedMemberId = selectedMember.id;
+        const filtered = filterMembers(profiles);
+
+        const workingCount = state.members.filter((m) => profiles.get(m.id).posture === 'working').length;
+        const decisionCount = state.tasks.filter((t) => t.status === 'decision').length;
+        const deliverCount = state.tasks.filter((t) => t.status === 'deliverable').length;
+
+        const headHtml = `<div class="team-head">
+          <div class="team-head-title">
+            <h1>团队</h1>
+            <div class="team-pulse">
+              <span><b>${state.members.length}</b> 位协作者</span>
+              <span><i class="dot working"></i> ${workingCount} 人执行中</span>
+              <span><i class="dot decision"></i> <b>${decisionCount}</b> 项等你决定</span>
+              <span><i class="dot waiting"></i> <b>${deliverCount}</b> 份成果待你验收</span>
+            </div>
+          </div>
+          <div class="team-head-actions">
+            <a class="nav-pill" href="#agents/manage">成员管理</a>
+            <button type="button" class="primary" data-open-add="true">+ 添加成员</button>
+          </div>
+        </div>`;
+
+        const quickStrip = selectedMember ? `<div class="quick-strip" aria-label="快速切换成员">
+          <small>快速切人：</small>
+          ${state.members.slice(0, 8).map((m) => `<button type="button" class="quick-pill" data-select-member="${esc(m.id)}" aria-current="${m.id === selectedMember.id}"><span class="dot ${profiles.get(m.id).posture}"></span> ${esc(m.name)}</button>`).join('')}
+        </div>` : '';
+
+        if (state.variant === 'split') {
+          main.innerHTML = `${headHtml}
+            <div style="display:flex;flex-direction:column;gap:16px">
+              ${renderGuildHall(stageMembers, alcoveMembers, profiles, selectedMember ? selectedMember.id : '')}
+              <div class="split-layout" data-has-detail="${Boolean(selectedMember)}">
+                ${renderSplitMatrix(filtered, profiles, selectedMember ? selectedMember.id : '')}
+                ${selectedMember ? `<div class="stage-right-sticky">${renderDetailPanel(selectedMember, profiles.get(selectedMember.id))}</div>` : ''}
+              </div>
+            </div>`;
+        } else {
+          main.innerHTML = `${headHtml}
+            <div class="stage-grid" data-has-detail="${Boolean(selectedMember)}">
+              <div class="stage-left">
+                <div class="hall-wrap">
+                  ${renderGuildHall(stageMembers, alcoveMembers, profiles, selectedMember ? selectedMember.id : '')}
+                  ${quickStrip}
+                </div>
+                ${selectedMember ? renderRoster(filtered, profiles, selectedMember.id) : ''}
+              </div>
+              <div class="stage-right-sticky">
+                ${selectedMember ? renderDetailPanel(selectedMember, profiles.get(selectedMember.id)) : renderRoster(filtered, profiles, '')}
+              </div>
+            </div>`;
+        }
+
+        renderCompanion(route);
+        bindHallHoverAndPointer();
+        if (selectedMember && state.detailScroll > 0) {
+          requestAnimationFrame(() => {
+            const db = document.getElementById('detail-body');
+            if (db) db.scrollTop = state.detailScroll;
+          });
+        }
+      }
+
+      function bindHallHoverAndPointer() {
+        document.querySelectorAll('.spot[data-spot-id]').forEach((spot) => {
+          const id = spot.dataset.spotId;
+          const setPause = (v) => {
+            if (state.actors[id]) {
+              state.actors[id].paused = v;
+              spot.dataset.moving = String(state.actors[id].moving && !v);
+            }
+          };
+          spot.addEventListener('pointerenter', () => setPause(true));
+          spot.addEventListener('pointerleave', () => setPause(false));
+          spot.addEventListener('focusin', () => setPause(true));
+          spot.addEventListener('focusout', () => setPause(false));
+          const btn = spot.querySelector('.guild-character');
+          if (btn) {
+            btn.addEventListener('pointerdown', (e) => {
+              try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+            });
+          }
+        });
+      }
+
+      /* Walking Loop with Corridor Routing */
+      setInterval(() => {
+        if (state.reducedMotion) return;
+        let touched = false;
+        Object.entries(state.actors).forEach(([id, ac]) => {
+          if (!ac.moving || ac.paused) return;
+          const dx = ac.gx - ac.x;
+          const dy = ac.gy - ac.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 1.1) {
+            ac.x = ac.gx; ac.y = ac.gy; ac.moving = false; ac.step = 0;
+          } else {
+            const speed = 1.65;
+            ac.x += (dx / dist) * speed;
+            ac.y += (dy / dist) * speed;
+            ac.dir = dx < -0.15 ? 'left' : 'right';
+            ac.step = (ac.step + 1) % 4;
+          }
+          touched = true;
+          const el = document.querySelector(`.spot[data-spot-id="${id}"]`);
+          if (el) {
+            const shift = ac.x < 13 ? '16px' : ac.x > 87 ? '-16px' : '0px';
+            el.style.left = `${ac.x.toFixed(1)}%`;
+            el.style.top = `${ac.y.toFixed(1)}%`;
+            el.style.zIndex = String(Math.round(ac.y * 10));
+            el.style.setProperty('--step', String(ac.step));
+            el.style.setProperty('--name-shift', shift);
+            el.dataset.moving = String(ac.moving && !ac.paused);
+            el.dataset.direction = ac.dir;
+          }
+        });
+        void touched;
+      }, 145);
+
+      /* Modals: Add/Edit, Role Presets (Zero Permission Mgmt per ADR-0010), Safe Delete, Decisions */
+      const modal = document.getElementById('app-modal');
+      function openMemberForm(memberId) {
+        const m = memberId ? byId(state.members, memberId) : null;
+        modal.innerHTML = `<form method="dialog" class="modal-box" id="member-form" data-id="${m ? esc(m.id) : ''}">
+          <h3>${m ? `编辑成员 · ${esc(m.name)}` : '添加团队成员'}</h3>
+          <div class="field"><label>姓名</label><input name="name" required value="${m ? esc(m.name) : ''}" placeholder="如：云舒" /></div>
+          <div class="field"><label>职责定位</label><input name="role" required value="${m ? esc(m.role) : ''}" placeholder="如：检索管线与基准测试" /></div>
+          <div class="field"><label>模型与服务商</label><select name="model">
+            ${['claude-opus-4-6 · Anthropic', 'claude-sonnet-4-6 · Anthropic', 'gpt-5.4 · OpenAI', 'gemini-3.1-pro · Google'].map((opt) => `<option ${m && m.model === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+          </select></div>
+          <div class="field"><label>大厅服装形象</label><select name="costume">
+            ${['0 · 深蓝长袍学者', '1 · 暖褐披风编修', '2 · 青绿劲装核验', '3 · 玄黑工装匠人'].map((lbl, idx) => `<option value="${idx}" ${m && m.costume === idx ? 'selected' : ''}>${lbl}</option>`).join('')}
+          </select></div>
+          <small>注：日常协作默认允许，成员由负责人按目标调配，不设工具或目录权限开关。</small>
+          <div class="modal-foot">
+            <button type="button" data-close-modal="true">取消</button>
+            <button type="submit" class="primary">${m ? '保存修改' : '确认入驻'}</button>
+          </div>
+        </form>`;
+        modal.showModal();
+      }
+
+      function openPresetModal(memberId) {
+        const m = byId(state.members, memberId);
+        if (!m) return;
+        modal.innerHTML = `<div class="modal-box">
+          <h3>能力与工作角色预设 · ${esc(m.name)}</h3>
+          <small>仅配置角色适用场景与挂载技能说明包（遵循零权限管理原则）。</small>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            ${m.presets.map((p) => `<div class="track-card" data-tone="${p.def ? 'green' : ''}">
+              <div class="track-top"><b>${esc(p.name)}</b> ${p.def ? '<span class="pill green">当前默认</span>' : `<button type="button" data-make-def-preset="${esc(m.id)}:${esc(p.id)}">设为默认</button>`}</div>
+              <div class="track-note">${esc(p.desc)}</div>
+              <small>挂载技能说明：${esc(p.skills)}</small>
+            </div>`).join('')}
+          </div>
+          <form id="add-preset-form" data-id="${esc(m.id)}" style="display:grid;gap:8px;padding-top:8px;border-top:1px solid var(--line)">
+            <b>新增角色预设</b>
+            <input name="pname" required placeholder="预设名称（如：回归走查专员）" />
+            <input name="pdesc" required placeholder="适用场景说明" />
+            <input name="pskills" value="code-review · tdd" placeholder="挂载技能包" />
+            <div class="modal-foot">
+              <button type="button" data-close-modal="true">完成</button>
+              <button type="submit" class="primary">+ 添加预设</button>
+            </div>
+          </form>
+        </div>`;
+        modal.showModal();
+      }
+
+      function openDeleteModal(memberId) {
+        const m = byId(state.members, memberId);
+        if (!m) return;
+        const ownedActive = state.tasks.filter((t) => t.ownerId === m.id && t.status !== 'accepted');
+        modal.innerHTML = `<div class="modal-box">
+          <h3>确认移除成员「${esc(m.name)}」？</h3>
+          ${ownedActive.length ? `<div class="track-card" data-tone="red">
+            <b>责任交接提醒：该成员仍负责 ${ownedActive.length} 项进行中工作</b>
+            <div class="track-note">${ownedActive.map((t) => `#${t.id} ${esc(t.title)}`).join('；')}</div>
+            <small>移除后过往执行历史与署名完整保留，已启动的运行不会强制中断；上述工作将转为“待接回或转交”状态。</small>
+          </div>` : '<p class="track-note">该成员当前无担任负责人的活跃工作。移除后过往署名与对话归档完整保留。</p>'}
+          <div class="modal-foot">
+            <button type="button" data-close-modal="true">保留成员</button>
+            <button type="button" class="danger" data-confirm-delete="${esc(m.id)}">确认移除并保留历史署名</button>
+          </div>
+        </div>`;
+        modal.showModal();
+      }
+
+      function openDecisionsModal() {
+        const list = state.tasks.filter((t) => t.status === 'decision');
+        modal.innerHTML = `<div class="modal-box">
+          <h3>等你决定的阻塞项 (${list.length})</h3>
+          ${list.length ? list.map((t) => {
+            const ow = byId(state.members, t.ownerId);
+            return `<div class="track-card" data-tone="red">
+              <div class="track-top"><b>#${esc(t.id)} ${esc(t.title)}</b><span class="pill red">负责人：${esc(ow ? ow.name : '未指派')}</span></div>
+              <div class="track-note">待拍板问题：${esc(t.decisionQuestion)}</div>
+              <div class="track-links">
+                <button type="button" class="primary" data-resolve-task="${esc(t.id)}">拍板：采用自动补齐兜底标记</button>
+                <a href="#desk/${esc(t.id)}" data-jump-desk="true" data-close-modal="true">打开工作现场</a>
+              </div>
+            </div>`;
+          }).join('') : '<p class="track-note">当前所有待决阻塞均已拍板清空。</p>'}
+          <div class="modal-foot"><button type="button" data-close-modal="true">关闭</button></div>
+        </div>`;
+        modal.showModal();
+      }
+
+      function openConsult(memberId, mailId) {
+        let mail = mailId ? byId(state.mails, mailId) : state.mails.find((m) => m.agentId === memberId);
+        if (!mail && memberId) {
+          const ag = byId(state.members, memberId);
+          mail = {
+            id: String(206 + state.mails.length), agentId: memberId,
+            topic: `与${ag ? ag.name : ''}的单独咨询`, envStatus: '新会话 · 刚刚',
+            msgs: [{ from: 'agent', text: `你好，我是${ag ? ag.name : ''}。这里仅做独立咨询交流，不会打断当前任务排期。`, time: '刚刚' }]
+          };
+          state.mails.unshift(mail);
+        }
+        if (mail) state.chatMailId = mail.id;
+        state.chatOpen = true;
+        render();
+      }
+
+      /* Event Delegation */
+      document.addEventListener('click', (e) => {
+        const t = e.target.closest('button, a, [data-select-member]');
+        if (!t) return;
+
+        if (t.dataset.act === 'variant') {
+          state.variant = t.dataset.val;
+          document.documentElement.dataset.variant = state.variant;
+          const u = new URL(location.href);
+          u.searchParams.set('variant', state.variant);
+          history.replaceState(null, '', u);
+          document.querySelectorAll('[data-act="variant"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.val === state.variant)));
+          render(); return;
+        }
+        if (t.dataset.act === 'scene') {
+          state.scene = t.dataset.val;
+          state.actors = {};
+          if (state.scene === 'empty') state.members = [];
+          else if (state.scene === 'overflow') state.members = structuredClone([...BASE_MEMBERS, ...EXTRA_MEMBERS]);
+          else state.members = structuredClone(BASE_MEMBERS);
+          document.querySelectorAll('[data-act="scene"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.val === state.scene)));
+          if (location.hash.startsWith('#agents/') && location.hash !== '#agents/manage' && !state.members.length) location.hash = '#agents';
+          else render();
+          return;
+        }
+        if (t.dataset.act === 'theme') {
+          state.dark = !state.dark;
+          document.documentElement.dataset.theme = state.dark ? 'dark' : 'light';
+          t.setAttribute('aria-pressed', String(!state.dark));
+          return;
+        }
+        if (t.dataset.act === 'motion') {
+          state.reducedMotion = !state.reducedMotion;
+          document.documentElement.dataset.reducedMotion = String(state.reducedMotion);
+          t.setAttribute('aria-pressed', String(state.reducedMotion));
+          if (state.reducedMotion) Object.values(state.actors).forEach((a) => { a.x = a.gx; a.y = a.gy; a.moving = false; });
+          render(); return;
+        }
+
+        if (t.id === 'nav-chat-toggle') { state.chatOpen = !state.chatOpen; render(); return; }
+        if (t.dataset.closeChat) { state.chatOpen = false; render(); return; }
+        if (t.dataset.toggleUnfold) { state.hallUnfolded = !state.hallUnfolded; render(); return; }
+        if (t.dataset.toggleSplitHall) { state.hallFoldedSplit = !state.hallFoldedSplit; render(); return; }
+        if (t.dataset.toggleZones) { state.showZones = !state.showZones; render(); return; }
+        if (t.dataset.filter) { state.filter = t.dataset.filter; render(); return; }
+        if (t.dataset.clearFilter) { state.filter = 'all'; state.query = ''; render(); return; }
+
+        if (t.dataset.consultMember) { e.stopPropagation(); openConsult(t.dataset.consultMember); return; }
+        if (t.dataset.openMail) { e.stopPropagation(); openConsult('', t.dataset.openMail); return; }
+        if (t.dataset.openAdd) { openMemberForm(''); return; }
+        if (t.dataset.editMember) { e.stopPropagation(); openMemberForm(t.dataset.editMember); return; }
+        if (t.dataset.presetMember) { e.stopPropagation(); openPresetModal(t.dataset.presetMember); return; }
+        if (t.dataset.deleteMember) { e.stopPropagation(); openDeleteModal(t.dataset.deleteMember); return; }
+        if (t.dataset.openDecisions) { openDecisionsModal(); return; }
+        if (t.dataset.closeModal) { modal.close(); return; }
+
+        if (t.dataset.makeDefPreset) {
+          const [mid, pid] = t.dataset.makeDefPreset.split(':');
+          const m = byId(state.members, mid);
+          if (m) m.presets.forEach((p) => { p.def = p.id === pid; });
+          openPresetModal(mid); render(); return;
+        }
+        if (t.dataset.confirmDelete) {
+          const mid = t.dataset.confirmDelete;
+          state.members = state.members.filter((x) => x.id !== mid);
+          delete state.actors[mid];
+          modal.close();
+          if (location.hash === `#agents/${mid}`) location.hash = '#agents'; else render();
+          return;
+        }
+        if (t.dataset.acceptTask) {
+          const tk = byId(state.tasks, t.dataset.acceptTask);
+          if (tk) { tk.status = 'accepted'; tk.waitNote = `第 ${tk.version} 版成果已由你验收通过`; }
+          render(); return;
+        }
+        if (t.dataset.resolveTask) {
+          const tk = byId(state.tasks, t.dataset.resolveTask);
+          if (tk) { tk.status = 'working'; tk.waitNote = '你已拍板采用兜底补齐规则 · 等待白露核验回执'; }
+          if (modal.open) modal.close();
+          render(); return;
+        }
+        if (t.dataset.jumpDesk) {
+          const db = document.getElementById('detail-body');
+          state.detailScroll = db ? db.scrollTop : 0;
+          state.origin = location.hash || '#agents';
+          if (modal.open) modal.close();
+          return;
+        }
+        if (t.dataset.chatVisit) {
+          state.chatReturnHash = location.hash || '#agents';
+          state.origin = location.hash || '#agents';
+          return;
+        }
+        if (t.dataset.backChat) {
+          const target = state.chatReturnHash || '#agents';
+          state.chatReturnHash = '';
+          state.chatOpen = true;
+          location.hash = target;
+          return;
+        }
+        if (t.dataset.closeDetail) {
+          state.detailScroll = 0;
+          location.hash = '#agents';
+          return;
+        }
+        if (t.dataset.selectMember && !e.target.closest('button[data-consult-member], button[data-edit-member], button[data-preset-member], button[data-delete-member]')) {
+          const mid = t.dataset.selectMember;
+          state.detailScroll = 0;
+          location.hash = `#agents/${mid}`;
+        }
+      });
+
+      document.addEventListener('input', (e) => {
+        if (e.target.id === 'roster-search') {
+          state.query = e.target.value;
+          const pos = e.target.selectionStart;
+          render();
+          const inp = document.getElementById('roster-search');
+          if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+        }
+      });
+
+      document.addEventListener('submit', (e) => {
+        if (e.target.id === 'member-form') {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const id = e.target.dataset.id;
+          if (id) {
+            const m = byId(state.members, id);
+            if (m) {
+              m.name = String(fd.get('name')).trim();
+              m.role = String(fd.get('role')).trim();
+              m.model = String(fd.get('model'));
+              m.costume = Number(fd.get('costume'));
+            }
+          } else {
+            const nid = String(Date.now()).slice(-4);
+            state.members.push({
+              id: nid,
+              name: String(fd.get('name')).trim(),
+              role: String(fd.get('role')).trim(),
+              model: String(fd.get('model')),
+              costume: Number(fd.get('costume')),
+              presets: [{ id: 'pn', name: '标准协作预设', desc: '按任务目标自主推进', skills: 'domain-modeling', def: true }],
+              history: ['刚刚 · 入驻团队名录']
+            });
+          }
+          modal.close(); render();
+        }
+        if (e.target.id === 'add-preset-form') {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const m = byId(state.members, e.target.dataset.id);
+          if (m) {
+            m.presets.push({
+              id: 'p' + Date.now(),
+              name: String(fd.get('pname')).trim(),
+              desc: String(fd.get('pdesc')).trim(),
+              skills: String(fd.get('pskills')).trim(),
+              def: false
+            });
+            openPresetModal(m.id); render();
+          }
+        }
+        if (e.target.id === 'comp-form') {
+          e.preventDefault();
+          const inp = e.target.elements.msg;
+          const txt = inp.value.trim();
+          if (!txt) return;
+          const mail = byId(state.mails, state.chatMailId);
+          if (mail) {
+            mail.msgs.push({ from: 'me', text: txt, time: '刚刚' });
+            const ag = byId(state.members, mail.agentId);
+            mail.msgs.push({ from: 'agent', text: `收到，已记下关于「${txt.slice(0, 18)}」的咨询建议，稍后整理结论回信。`, time: '刚刚' });
+            mail.envStatus = '已回信 · 刚刚';
+          }
+          inp.value = '';
+          render();
+        }
+      });
+
+      /* Keyboard Accessibility: j/k, /, Enter, Escape Stack */
+      document.addEventListener('keydown', (e) => {
+        const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+        if (e.key === 'Escape') {
+          if (modal.open) { modal.close(); return; }
+          if (state.chatOpen) { state.chatOpen = false; render(); return; }
+          const r = parseRoute();
+          if (r.page === 'desk') { location.hash = state.origin || '#agents'; return; }
+          if (r.page === 'agents' && r.memberId) { location.hash = '#agents'; return; }
+        }
+        if (inField) return;
+        if (e.key === '/') {
+          const s = document.getElementById('roster-search');
+          if (s) { e.preventDefault(); s.focus(); }
+          return;
+        }
+        if (['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+          const r = parseRoute();
+          if (r.page !== 'agents' || !state.members.length) return;
+          const { profiles } = arrangeHall();
+          const list = filterMembers(profiles);
+          if (!list.length) return;
+          e.preventDefault();
+          const dir = (e.key === 'j' || e.key === 'ArrowDown') ? 1 : -1;
+          const idx = list.findIndex((m) => m.id === r.memberId);
+          const next = list[(idx + dir + list.length) % list.length];
+          location.hash = `#agents/${next.id}`;
+        }
+      });
+
+      window.addEventListener('hashchange', render);
+      window.addEventListener('resize', () => { arrangeHall(); render(); });
+      render();
+    })();
+  </script>
+</body>
+</html>
