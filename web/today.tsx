@@ -1,21 +1,16 @@
 import {
   ArrowUpRight,
-  CalendarDays,
-  FileCheck2,
   Flag,
-  Folder,
   Hourglass,
   MessageCircle,
   NotebookPen,
   Plus,
   UserRoundPlus,
 } from 'lucide-react'
-import { Landscape } from './landscape.tsx'
 import Markdown from 'react-markdown'
 import { subject } from './MailAttachments.tsx'
 import type { Mail } from '../src/mail.ts'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
-import { Avatar } from './avatar.tsx'
 import { canCancelTask } from '../src/task-state.ts'
 import { isStage } from '../src/delivery-facts.ts'
 import { pendingSteps, progressOf, recovering, supervisionProgress } from '../src/progress.ts'
@@ -31,6 +26,7 @@ type Props = {
   letters: Mail[]
   openChat: (chat: Chat) => void
   create: () => void
+  findWork: (query: string) => void
 }
 
 type Execution = { task: Task; run: RunSummary }
@@ -39,6 +35,7 @@ export function brief(tasks: Task[]) {
   const questions: { task: Task; entry: BoardEntry; live: boolean }[] = []
   const review: Execution[] = []
   const running: Task[] = []
+  const advancing = new Set<Task>()
   const followUp: Execution[] = []
   const workflows: Task[] = []
   const unassigned: Task[] = []
@@ -66,6 +63,7 @@ export function brief(tasks: Task[]) {
     const active = activeRuns(task)
     const underway = active.length > 0 || pendingSteps(task).length > 0 || task.reviews.some(r => r.status === 'running') ||
       (run?.cycle === task.cycle && recovering(run))
+    if (underway) advancing.add(parents.get(task) ?? task)
     if (!grouped && (underway || reopened(task))) running.push(task)
     // 只从原黑板收集请求。父任务的进展引用不是另一份待办。
     const pending = waiting(task)
@@ -97,7 +95,8 @@ export function brief(tasks: Task[]) {
     ...review.map(r => r.task), ...followUp.filter(r => r.run.rejectedAt).map(r => r.task),
   ]
   const workCount = new Set(requests.map(task => parents.get(task) ?? task)).size
-  return { questions, workflows, review, running, followUp, unassigned, independent, ready, count: requests.length,
+  for (const task of requests) advancing.delete(parents.get(task) ?? task)
+  return { advancing: advancing.size, questions, workflows, review, running, followUp, unassigned, independent, ready, count: requests.length,
     workCount, families, parents, requests }
 }
 
@@ -115,8 +114,7 @@ function ProjectName({ desk, task }: { desk: Desk; task: Task }) {
   const project = desk.projects.find((p) => p.id === task.projectId)
   return (
     <small className="today-project" title={project?.path}>
-      {project ? <Folder /> : <NotebookPen />}
-      {project?.name ?? '独立工作'}{task.ownerAgentId && ` · ${task.owner} 负责`}
+      {project?.name ?? '独立工作'} · #{task.id} · {task.owner} 负责
     </small>
   )
 }
@@ -137,11 +135,8 @@ function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'
     )
   }
   return (
-    <section className="today-section">
-      <h2>
-        <MessageCircle />
-        独立对话
-      </h2>
+    <details className="today-section today-conversations">
+      <summary><MessageCircle /> 独立对话</summary>
       {queued.map(message)}
       {replies.slice(0, 3).map(message)}
       {replies.length > 3 && (
@@ -150,12 +145,29 @@ function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'
           {replies.slice(3).map(message)}
         </details>
       )}
-    </section>
+    </details>
   )
 }
 
-export function Today({ desk, refresh, letters, openChat, create }: Props) {
-  const { questions, workflows, review, running, followUp, unassigned, independent, ready, count, workCount, families, parents } = brief(desk.tasks)
+function workScopes(desk: Desk) {
+  const counts = new Map<number | null, number>()
+  let total = 0
+  for (const task of desk.tasks) {
+    if (task.archivedAt) continue
+    total++
+    counts.set(task.projectId, (counts.get(task.projectId) ?? 0) + 1)
+  }
+  return [
+    { href: '#desk', name: '跨项目全部', label: '跨项目全部工作', path: null, count: total },
+    { href: '#project/none', name: '独立工作', label: '独立工作（不属任何项目）', path: null, count: counts.get(null) ?? 0 },
+    ...desk.projects.map(p => ({ href: `#project/${p.id}`, name: p.name, label: p.name, path: p.path, count: counts.get(p.id) ?? 0 })),
+  ]
+}
+
+export function Today({ desk, refresh, letters, openChat, create, findWork }: Props) {
+  const { advancing, questions, workflows, review, running, followUp, unassigned, independent, ready, count, workCount, families, parents, requests } = brief(desk.tasks)
+  const scopes = workScopes(desk)
+  const needsMe = new Set(requests.map(task => parents.get(task) ?? task))
   questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
   review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
   const empty = !count && !followUp.length && !workflows.length && !questions.length && !families.size && !running.length && !unassigned.length && !independent.length && !ready.length
@@ -175,14 +187,10 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
   const visible = shortcuts.filter(([, , size]) => size)
   const now = new Date()
   const date = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
-  return (
-    <article className="today">
-      <header className="today-heading">
-        <Landscape />
-        <time dateTime={now.toISOString()}>
-          <CalendarDays />
-          {date}
-        </time>
+  const heading = (
+    <header className="today-heading" aria-label="今日总览与全局检索">
+      <div>
+        <time dateTime={now.toISOString()}>{date}</time>
         <h1>我的一天</h1>
         <p>
           {count ? (
@@ -206,23 +214,41 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
           ) : (
             '目前没有待处理的工作'
           )}
+          {advancing > 0 && <>；另有 <b>{advancing}</b> 件正由负责人自行推进。</>}
         </p>
-      </header>
-      {visible.length > 1 && (
-        <div className="today-jump" role="group" aria-label="跳到事项">
-          {visible.map(([section, label, size]) => (
-            <button key={section} onClick={() => jumpTo(section)}>
-              {label}
-              <b>{size}</b>
-            </button>
-          ))}
+        {visible.length > 1 && (
+          <div className="today-jump" role="group" aria-label="跳到事项">
+            {visible.map(([section, label, size]) => (
+              <button key={section} onClick={() => jumpTo(section)}>{label}<b>{size}</b></button>
+            ))}
+          </div>
+        )}
+      </div>
+      <form className="today-finder" onSubmit={event => {
+        event.preventDefault()
+        findWork(String(new FormData(event.currentTarget).get('q') ?? ''))
+      }}>
+        <div className="today-search">
+          <input type="search" name="q" aria-label="免选项目检索全部工作" placeholder="免选项目搜目标、负责人或 #编号…" />
+          <button type="submit">查找全部</button>
         </div>
-      )}
+        <div className="today-scopes">
+          <span>直达范围：</span>
+          {scopes.map(scope => <a key={scope.href} href={scope.href}>{scope.name} ({scope.count})</a>)}
+        </div>
+      </form>
+    </header>
+  )
 
+  const sheet = (
+    <div className="today-sheet">
+      {!count && <p className="today-clear">
+        待办已清空，{advancing ? `同事仍在推进 ${advancing} 件工作。` : '暂无自行推进的工作。'}可在上方查找全部工作。
+      </p>}
       {workflows.map((task, i) => <section className="today-decision" key={task.id} id={i === 0 ? 'workflows' : undefined} tabIndex={-1}>
         <div className="today-about"><strong>{task.workflowStatus === 'approval' ? '工作流待确认' : '工作流失败'}</strong>
-          <a href={'#capabilities/workflows/' + task.id}>{task.goal} <ArrowUpRight/></a>
           <ProjectName task={task} desk={desk}/>
+          <h3><a href={'#capabilities/workflows/' + task.id}>{task.goal} <ArrowUpRight/></a></h3>
         </div>
         {task.workflowStatus === 'failed' && <CancelTask task={task} refresh={refresh} />}
       </section>)}
@@ -235,10 +261,10 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
         >
           <div className="today-about">
             <strong className={entry.answer ? 'answered' : undefined}>{entry.answer ? '可继续' : '待答复'}</strong>
-            <a href={taskLink(task, entry.runId ?? undefined)}>
-              {parents.has(task) && `${parents.get(task)!.goal} › `}{task.goal} <ArrowUpRight />
-            </a>
             <ProjectName desk={desk} task={task} />
+            <h3><a href={taskLink(task, entry.runId ?? undefined)}>
+              {parents.has(task) && `${parents.get(task)!.goal} › `}{task.goal} <ArrowUpRight />
+            </a></h3>
           </div>
           {task.consultations
             .filter((m) => m.runId === entry.runId)
@@ -254,16 +280,12 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
 
       {review.length > 0 && (
         <section className="today-section" id="reviews" tabIndex={-1}>
-          <h2>
-            <FileCheck2 />
-            待复核
-          </h2>
+          <h2>待复核</h2>
           {review.map(({ task, run }) => (
             <a key={run.id} className="today-review" href={taskLink(task, run.id)}>
-              <strong>{parents.has(task) && `${parents.get(task)!.goal} › 单独验收：`}{task.goal}</strong>
-              <ProjectName desk={desk} task={task} />
-              <span className="today-byline">
-                {run.agentId !== null && <Avatar id={run.agentId} size={32} />}
+              <div className="today-byline">
+                <strong className="answered">待核验交付</strong>
+                <ProjectName desk={desk} task={task} />
                 <span>
                   {run.executor} 提交了{attempt(task, run.id)}成果{isStage(run) ? ' · 阶段成果，仍有缺口' : ''}
                 </span>
@@ -278,22 +300,34 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
                     })}
                   </time>
                 )}
-              </span>
-              <span className="today-preview">
+              </div>
+              <h3>{parents.has(task) && `${parents.get(task)!.goal} › 单独验收：`}{task.goal} <ArrowUpRight /></h3>
+              <div className="today-preview">
+                <strong>交付摘要：</strong>
                 <Markdown allowedElements={['strong', 'em', 'code']} unwrapDisallowed skipHtml>
                   {/^(?:[\[{]|```(?:json|artifact|mindmap))/i.test(run.output.trim()) ? '打开工作查看完整成果' : run.output.trim().split(/\n\s*\n/, 1)[0] ||
                     task.board.findLast((e) => e.runId === run.id && e.kind === 'note' && e.agentId)?.text ||
                     '本次没有返回文字说明。'}
                 </Markdown>
-              </span>
-              <span className="today-open">
-                查看这次成果 <ArrowUpRight />
-              </span>
+              </div>
+              <div className="today-actions">
+                <small>进入工作后可查看交付、提出意见或验收</small>
+                <span className="today-open">查看这次成果 <ArrowUpRight /></span>
+              </div>
             </a>
           ))}
         </section>
       )}
+    </div>
+  )
 
+  const attention = (
+    <section aria-labelledby="need-me">
+      <div className="today-col-head">
+        <h2 id="need-me">需要我处理 · {count}</h2>
+        <small>拍板取舍与核验交付</small>
+      </div>
+      {sheet}
       {followUp.length > 0 && (
         <section className="today-section" id="follow" tabIndex={-1}>
           <h2>
@@ -317,31 +351,6 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
         </section>
       )}
 
-      {families.size > 0 && <section className="today-section" id="families" tabIndex={-1}>
-        <h2><Hourglass />整体进展</h2>
-        {[...families].map(([parent, children]) => <a key={parent.id} className="today-entry" href={taskLink(parent)}>
-          <strong>{parent.goal}</strong><ProjectName desk={desk} task={parent} />
-          <span>{parent.archivedAt ? '父任务已归档' : familyProgress(parent)}</span>
-          {children.map(child => <span key={child.id}>#{child.id} {child.goal} · {child.owner} 负责 · {familyProgress(child, parent)}</span>)}
-          <ArrowUpRight />
-        </a>)}
-      </section>}
-
-      {running.length > 0 && (
-        <section className="today-section" id="running" tabIndex={-1}>
-          <h2>
-            <Hourglass />
-            进行中
-          </h2>
-          {running.map(task => (
-            <a className="today-entry" key={task.id} href={taskLink(task)}>
-              <strong>{task.goal}</strong><ProjectName desk={desk} task={task} />
-              <span>{progressOf(task).description}</span><ArrowUpRight />
-            </a>
-          ))}
-        </section>
-      )}
-
       {empty && (
         <section className="today-start">
           <h2>先找同事聊聊，或交代一件工作</h2>
@@ -358,7 +367,51 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
           </div>
         </section>
       )}
-      <Conversations letters={letters} openChat={openChat} />
+    </section>
+  )
+
+  const progress = (
+    <section aria-labelledby="team-auto">
+        <div className="today-col-head">
+          <h2 id="team-auto">同事自行推进 · {advancing}</h2>
+          <small>{advancing === running.length + families.size ? '当前无需你介入' : '另列其他工作进展'}</small>
+        </div>
+        <div className="today-ledger">
+          {!running.length && !families.size && <p>暂无自行推进的工作</p>}
+          {families.size > 0 && <section className="today-section" id="families" tabIndex={-1}>
+            <h2>整体进展</h2>
+            {[...families].map(([parent, children]) => <a key={parent.id} className="today-entry" href={taskLink(parent)}>
+              <ProjectName desk={desk} task={parent} />
+              <strong>{parent.goal}</strong>
+              <span>{needsMe.has(parent) && <b className="today-wait">需你处理</b>}{parent.archivedAt ? '父任务已归档' : familyProgress(parent)}</span>
+              {children.map(child => <span key={child.id}>#{child.id} {child.goal} · {child.owner} 负责 · {familyProgress(child, parent)}</span>)}
+            </a>)}
+          </section>}
+          {running.length > 0 && <section className="today-section" id="running" tabIndex={-1}>
+            <h2>进行中</h2>
+            {running.map(task => {
+              const progress = progressOf(task)
+              return <a className="today-entry" key={task.id} href={taskLink(task)}>
+                <ProjectName desk={desk} task={task} />
+                <strong>{task.goal}</strong>
+                <span><b className={pendingSteps(task).length || needsMe.has(task) ? 'today-wait' : undefined}>{progress.phase}</b>{progress.description}</span>
+              </a>
+            })}
+          </section>}
+        </div>
+        <section className="today-directory">
+          <div className="today-col-head">
+            <h2>免选项目查工作</h2>
+            <small>共 {scopes[0].count} 件活跃</small>
+          </div>
+          <div className="today-ranges">
+            {scopes.map(scope => <a key={scope.href} href={scope.href}>
+              <span>{scope.label}{scope.path && <small> {scope.path}</small>}</span>
+              <b>{scope.count} 件 →</b>
+            </a>)}
+          </div>
+        </section>
+        <Conversations letters={letters} openChat={openChat} />
 
       {(
         [
@@ -386,6 +439,16 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
           </section>
         ) : null,
       )}
+    </section>
+  )
+
+  return (
+    <article className="today">
+      {heading}
+      <div className="today-columns">
+        {attention}
+        {progress}
+      </div>
     </article>
   )
 }

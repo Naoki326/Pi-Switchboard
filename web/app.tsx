@@ -5,6 +5,7 @@ import type { Desk } from '../src/model.ts'
 import { ApprovalRequest } from './ApprovalRequest.tsx'
 import { DeskExtensionPrompt } from './ExtensionDialog.tsx'
 import './app.css'
+import './folio.css'
 import { ProfileEditor } from './profiles.tsx'
 import { CapabilitiesPage } from './capabilities.tsx'
 import { Appearance } from './appearance.tsx'
@@ -17,17 +18,20 @@ import { Avatar } from './avatar.tsx'
 import type { Envelope } from './guild.ts'
 import { GuildHall } from './guild-hall.tsx'
 import { PixelHall } from './pixel-hall.tsx'
-import { ChooseWork, ProjectShelf, type Shelf, shelfLink } from './projects.tsx'
+import { WorkLibrary, type Shelf, shelfLink } from './projects.tsx'
 import { prioritized, runLabel, taskLink, time } from './work.ts'
 import { queued } from '../src/progress.ts'
 
 type Props = { desk: Desk; edit: (editor: Editor) => void }
 const readRoute = () => location.hash.slice(1).split('/')
+const isScoped = (view: string) => view === 'project' || view === 'events'
+function workId([view, key, sub]: string[]) {
+  return isScoped(view) ? Number(sub) : ['desk', 'archive', 'home'].includes(view) ? Number(key) : NaN
+}
 const nav = [
   ['home', '我的一天', Sun],
   ['desk', '工作', BriefcaseBusiness],
   ['agents', '团队', Users],
-  ['capabilities', '能力', Blocks],
 ] as const
 
 const compact = window.matchMedia('(max-width: 980px)')
@@ -38,19 +42,23 @@ function chatLink([, key, agent]: string[]): Chat {
 
 function App() {
   const [desk, update] = useState<Desk>()
-  const [[view, key, sub, detail], navigate] = useState(readRoute)
+  const [route, navigate] = useState(readRoute)
+  const [view, key, sub, detail] = route
+  const [origin, setOrigin] = useState<string>()
+  const [initialQuery, search] = useState<string>()
+  const reading = useRef(new Map<number, string>())
   const [editor, edit] = useState<Editor>()
   const [error, fail] = useState('')
   const mail = useMail()
   const [chat, select] = useState<Chat>(() => (view === 'mail' ? chatLink(readRoute()) : { kind: 'people' }))
   const [narrow, resize] = useState(compact.matches)
-  const [workFolded, foldWork] = useState(false)
+  const [workFolded, foldWork] = useState(view !== 'mail')
   const [settingsFolded, foldSettings] = useState(true)
   const [boardFolded, foldBoard] = useState(true)
-  const scoped = view === 'project' || view === 'events'
-  const id = Number(scoped ? sub : key)
+  const scoped = isScoped(view)
+  const id = workId(route)
   const projectView = scoped || view === 'desk' || view === 'archive'
-  const isWork = !!id && (projectView || view === 'home')
+  const isWork = !!id
   const [folded, fold] = view === 'capabilities' ? [settingsFolded, foldSettings]
     : isWork ? [boardFolded, foldBoard] : [workFolded, foldWork]
   const [overlay, cover] = useState(view === 'mail')
@@ -102,8 +110,21 @@ function App() {
       await refresh()
       if (mounted) timer = setTimeout(poll, 1500)
     }
-    const change = () => {
+    const change = (event: HashChangeEvent) => {
       const route = readRoute()
+      const previous = new URL(event.oldURL).hash
+      const task = workId(route)
+      if (route[0] !== 'desk' || task) search(undefined)
+      if (!task) setOrigin(undefined)
+      else if (!workId(previous.slice(1).split('/'))) {
+        const fromList = ['#desk', '#events', '#archive'].includes(previous)
+        setOrigin(fromList ? previous : undefined)
+        const version = fromList && reading.current.get(task)
+        if (version && route[0] === 'desk' && !route[2]) {
+          route[2] = version
+          history.replaceState(history.state, '', '#' + route.join('/'))
+        }
+      }
       if (route[0] === 'mail') {
         openChat(chatLink(route), foldWork)
       } else {
@@ -131,12 +152,17 @@ function App() {
   const scope = key === 'none' ? null : Number(key)
   // 工作编号全局唯一。旧项目的收藏链接和已打开的页面随工作迁移。
   const current = isWork ? tasks.find(t => t.id === id) : undefined
+  const version = scoped ? detail : sub
+  useEffect(() => {
+    if (origin && current && version && current.runs.some(run => run.id === version)) {
+      reading.current.set(current.id, version)
+    }
+  }, [origin, current, version])
   const projectId = current ? current.projectId : selected ? scope : undefined
   const project = desk?.projects.find((p) => p.id === projectId)
   const projectTasks = tasks.filter((t) => t.projectId === projectId)
   const list = prioritized(projectTasks.filter((t) => !t.archivedAt))
   const index = projectView && !isWork
-  const filterKey = mode + ':' + key
   function openSharedWork(taskId: number, created: boolean) {
     cover(false)
     foldBoard(false)
@@ -166,9 +192,13 @@ function App() {
         (e.target as HTMLElement).closest('input,select,textarea,button,[contenteditable]')
       )
         return
+      if (e.key === 'Escape' && current && origin && !shown) {
+        location.hash = origin
+        return
+      }
       if (e.key === '/') {
         e.preventDefault()
-        if (!index || !selected || mode !== 'work')
+        if (!index || mode === 'events')
           location.hash = projectId === undefined ? 'desk' : shelfLink('work', projectId)
         else document.querySelector<HTMLInputElement>('.filters input')?.focus()
         return
@@ -179,7 +209,7 @@ function App() {
     }
     window.addEventListener('keydown', move)
     return () => window.removeEventListener('keydown', move)
-  }, [current, list, index, narrow, overlay, mode, selected, projectId])
+  }, [current, list, index, narrow, overlay, mode, origin, shown, projectId])
   if (!desk)
     return (
       <main className="loading" role="status">
@@ -191,13 +221,14 @@ function App() {
   const newTask = () => edit({ kind: 'task' })
   const next = list.find((r) => r.task !== current && r.rank < 4)
   const count = attentionCount(tasks)
-  const back = shelfLink(view === 'events' ? 'events' : current?.archivedAt ? 'archive' : 'work', current?.projectId ?? null)
+  const carbon = active === 'home' || index
+  const back = origin ?? shelfLink(view === 'events' ? 'events' : current?.archivedAt ? 'archive' : 'work', current?.projectId ?? null)
   return (
     <>
-      <header className="mast" inert={narrow && overlay}>
+      <header className="mast" data-carbon={carbon} inert={narrow && overlay}>
         <div className="wrap">
           <a aria-label="Switchboard" className="brand" href="#home">
-            <img className="brand-mark" src="./favicon.svg" alt="" />
+            {carbon ? <b className="folio-mark" aria-hidden="true">S</b> : <img className="brand-mark" src="./favicon.svg" alt="" />}
             <span>Switchboard</span>
           </a>
           <nav className="dock" aria-label="个人工作栏" inert={narrow && overlay}>
@@ -219,6 +250,9 @@ function App() {
               <MessageCircle />
               对话
             </button>
+            <a href="#capabilities" aria-current={active === 'capabilities' ? 'page' : undefined}>
+              <Blocks />能力
+            </a>
           </nav>
           <div className="tools">
             <Appearance />
@@ -235,29 +269,29 @@ function App() {
           </div>
         </div>
       </header>
-      <div className="wrap office" data-side={shown} data-task={!!current}>
+      <div className="wrap office" data-carbon={carbon} data-side={shown} data-task={!!current}>
         <main inert={narrow && overlay}>
           {error && <div role="alert">{error}</div>}
           {desk.approvals?.map(item => shown && chat.kind === 'thread' && item.mailId === chat.id
             ? null : <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
           {practice ? <Practice desk={desk} refresh={refresh} /> : desk.lab && <p className="notice">隔离环境 · 模拟模型</p>}
           {active === 'home' ? (
-            <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask} />
+            <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask}
+              findWork={query => { search(query); location.hash = 'desk' }} />
           ) : active === 'capabilities' ? (
             practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : <CapabilitiesPage desk={desk} tab={key} focus={sub} />
           ) : active === 'agents' ? (
             <Team desk={desk} refresh={refresh} edit={edit} route={key} openChat={openChat}
               letters={mail.offline ? [] : mail.letters?.filter(m => m.taskId === null && m.status === 'running')
                 .map(({ id, agentId, taskId, status }) => ({ id, agentId, taskId, status }))} />
-          ) : index && !selected ? (
-            <ChooseWork desk={desk} mode={mode} register={() => edit({ kind: 'project' })} />
-          ) : index && (project || scope === null) ? (
-            <ProjectShelf
-              practice={practice}
-              key={filterKey}
-              project={project ?? null}
+          ) : index && (!selected || project || scope === null) ? (
+            <WorkLibrary
+              key={shelfLink(mode, projectId)}
+              desk={desk}
+              scope={projectId}
+              initialQuery={initialQuery}
+              register={() => edit({ kind: 'project' })}
               mode={mode}
-              tasks={projectTasks}
               refresh={refresh}
               openChat={openChat}
             />
@@ -269,7 +303,7 @@ function App() {
               onNavigate={() => foldBoard(true)}
               desk={desk}
               task={current}
-              runId={scoped ? detail : sub}
+              runId={version}
               refresh={refresh}
               edit={edit}
               back={back}

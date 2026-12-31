@@ -80,14 +80,14 @@
 .workspace .brief-links button { font-size: 13px; }
 .workspace :is(.phase, .pill) { border-radius: 5px; }
 .workspace h2 { font-size: 16px; }
-.workspace .question, .today-decision .question {
+.workspace .question {
   margin-top: 14px;
   padding: clamp(12px, 1.25vw, 20px);
   background: light-dark(#fffbf7, var(--surface));
   border: 1px solid color-mix(in srgb, var(--accent) 60%, var(--line));
   border-radius: 5px;
 }
-:is(.workspace,.today-decision) .question h2 { color: var(--blue); }
+.workspace .question h2 { color: var(--blue); }
 .question button[aria-pressed=true] { color: var(--blue); border-color: currentColor; background: var(--tint); }
 .question .answer-change { display: grid; gap: 3px; background: var(--soft); margin-block: 10px; padding: 10px; font-size: 14px; }
 .answer-change del { color: var(--muted); }
