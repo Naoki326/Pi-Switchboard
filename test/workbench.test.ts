@@ -1,7 +1,10 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { json } from 'node:stream/consumers'
 import assert from 'node:assert/strict'
 import { calls, waitRun } from './fixture.ts'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { environmentBlock, repairRequest } from '../src/environment.ts'
@@ -79,6 +82,47 @@ test('直接创建先解析再审批；拒绝不建档，全部允许不多问',
 })
 
 type Instance = Awaited<ReturnType<typeof instance>>
+
+// The recipient requests MCP tools and echoes their results. Owner runs stay on the workspace lab.
+async function repairChat(t: TestContext, app: Instance) {
+  const lab = createServer(async (req, res) => {
+    if (req.method === 'HEAD') return res.writeHead(204).end()
+    const { messages } = await json(req) as { messages: { role: string; content: unknown }[] }
+    const system = messages.find(m => m.role === 'system')?.content
+    if (typeof system !== 'string') return res.writeHead(400).end('缺少系统提示')
+    const plan = system.match(/task_repair_environment，核实过的参数：(\{[^}]+\})/)
+    const target = system.match(/本分支用户指明的工作编号：(\d+)。/)
+    if (!target) return res.writeHead(400).end('没有唯一工作')
+    const call = plan ? { tool: 'task_repair_environment', args: JSON.parse(plan[1]) }
+      : { tool: 'task_get', args: { taskId: Number(target[1]) } }
+    const last = messages.at(-1)!
+    const id = crypto.randomUUID()
+    const delta = last.role === 'tool' ? { content: last.content } : {
+      tool_calls: [{ index: 0, id: 'call_' + id, type: 'function', function: {
+        name: 'mcp_call', arguments: JSON.stringify({ server: 'pi-switchboard', ...call }),
+      } }],
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const chunk = (delta: object, finish_reason: string | null) => res.write('data: ' + JSON.stringify({
+      id: 'chatcmpl-' + id, object: 'chat.completion.chunk', model: 'scout', created: 1,
+      choices: [{ index: 0, delta, finish_reason }],
+    }) + '\n\n')
+    chunk({ role: 'assistant', ...delta }, null)
+    chunk({}, last.role === 'tool' ? 'stop' : 'tool_calls')
+    res.end('data: [DONE]\n\n')
+  })
+  lab.listen(0, '127.0.0.1')
+  await once(lab, 'listening')
+  t.after(() => lab[Symbol.asyncDispose]())
+  const address = lab.address()
+  assert.ok(address && typeof address !== 'string')
+  const path = join(app.dir, 'pi-config', 'models.json')
+  const config = JSON.parse(readFileSync(path, 'utf8'))
+  config.providers.repair = { ...config.providers.lab, baseUrl: `http://127.0.0.1:${address.port}/v1` }
+  writeFileSync(path, JSON.stringify(config))
+  await app.request('/agents/1', { name: '青禾', role: '青禾', provider: 'repair', model: 'scout' })
+}
+
 async function blocked(app: Instance, context = '', note = '保留交接说明', title = goal) {
   const { request } = app
   const { id } = await request('/tasks', { goal: title, context })
@@ -121,15 +165,16 @@ test('任一成员协助旧阻塞：逐次审批可拒绝，并发修复与重�
   t.after(app.close)
   const { task, entry, transferId } = await blocked(app)
   const project = await app.register()
+  await repairChat(t, app)
   const before = (await app.request('/tasks'))[0]
   const q = `工作 #${task.id} 的项目挂错成独立了，补好让原负责人继续`
-  await (await app.send(`帮工作 #${task.id} 补关联库存查询项目并继续`))()
+  const wrong = await (await app.send(`帮工作 #${task.id} 补关联库存查询项目并继续`))()
+  assert.deepEqual(wrong.work?.ids, [task.id])
   assert.deepEqual((await app.request('/tasks'))[0], before)
   const pending = await app.send(q, undefined, true)
   const approval = await poll(async () => (await app.request('/desk')).approvals?.[0])
   assert.equal(approval.tool, 'task_repair_environment')
-  assert.equal(approval.args.resume, true)
-  assert.equal(approval.args.projectId, project.id)
+  assert.deepEqual(approval.args, { taskId: task.id, projectId: project.id, runId: entry.runId, questionId: entry.id, resume: true })
   await app.request('/approvals/' + approval.id, { approved: false })
   assert.match((await pending()).answer!, /拒绝/)
   assert.deepEqual((await app.request('/tasks'))[0], before)
@@ -151,13 +196,16 @@ test('任一成员协助旧阻塞：逐次审批可拒绝，并发修复与重�
   assert.ok(next.board[0].environmentResolvedAt)
   assert.ok(!deliveries(next).some(r => r.id === entry.runId))
   const status = await (await app.send('现在怎么样？', letters[0].id))()
+  assert.deepEqual(status.work?.ids, [task.id])
   assert.doesNotMatch(status.answer!, /待答复|独立工作/)
   assert.match(status.answer!, /订单看板/)
   await waitRun(app, next.runs[0].id, r => r.status !== 'running')
   await app.close()
   const again = await instance(app.dir)
   t.after(again.close)
-  await (await again.send(q))()
+  await repairChat(t, again)
+  const repeated = await (await again.send(q))()
+  assert.deepEqual(repeated.work?.ids, [task.id])
   assert.equal((await again.request('/tasks'))[0].runs.length, 2)
 })
 
@@ -167,6 +215,7 @@ test('混合阻塞只补项目；明确不恢复不启动', async t => {
   const mixed = await blocked(app, '混合提问')
   const held = await blocked(app)
   const project = await app.register()
+  await repairChat(t, app)
   const ask = async (q: string) => (await app.send(q))()
   await ask(`工作 #${mixed.task.id} 请修好环境继续推进`)
   await ask(`工作 #${held.task.id} 请修复环境，不要恢复旧执行`)
@@ -231,6 +280,7 @@ test('错误项目、转交后过期审批、已删除的预设、无匹配均�
   await request(`/tasks/${wrong.task.id}/project`, { projectId: 1 })
   await assert.rejects(resume(wrong.entry), /登记项目/)
   await assert.rejects(resume(removed.entry), /预设/)
+  await repairChat(t, app)
   const mail = await app.send(`请给工作 #${stale.task.id} 修好环境，继续开发`, undefined, true)
   const approval = await poll(async () => (await request('/desk')).approvals?.[0])
   await request(`/tasks/${stale.task.id}/team`, { revision: stale.task.teamChanges.at(-1)!.id, ownerAgentId: null, participantIds: [] })
@@ -258,7 +308,9 @@ for (const mode of ['交办卡', '自助修复', '答复继续']) {
       original = task.runs[0].sessionId
       await app.register()
       if (mode === '自助修复') {
-        await (await app.send(`帮我修复工作 #${task.id} 的环境，接着做`))()
+        await repairChat(t, app)
+        const repaired = await (await app.send(`帮我修复工作 #${task.id} 的环境，接着做`))()
+        assert.match(repaired.answer!, /隔离副本/)
         runId = (await app.request('/tasks'))[0].runs[0].id
       } else {
         runId = (await app.request(`/board/${entry.id}/answer`, { text: '继续开发', resume: true })).id
@@ -330,9 +382,11 @@ test('模拟升级前原交办：从同一话题修复，不用重报工作、�
   db.prepare('DELETE FROM independent_choices WHERE taskId=?').run(receipt.taskId)
   db.close()
   const project = await app.register()
+  await repairChat(t, app)
   const follow = await (await app.send('帮我修好这项工作的环境，让原负责人接着做。', card.id))()
   assert.match(follow.answer!, /隔离副本/)
   const progress = await (await app.send('现在怎么样？', follow.id))()
+  assert.deepEqual(progress.work?.ids, [receipt.taskId])
   assert.match(progress.answer!, /工作 #1 · 推进工作台/)
   assert.ok(progress.answer!.includes(project.name))
   assert.deepEqual((await app.request('/mail') as Mail[]).find(m => m.id === card.id)!.handoff, receipt)
@@ -368,6 +422,7 @@ test('边界：修复但先别让原负责人继续', async t => {
   t.after(app.close)
   const { task } = await blocked(app)
   const project = await app.register()
+  await repairChat(t, app)
   await (await app.send(`请修好工作 #${task.id} 的环境，先别让原负责人继续。`))()
   const [after] = await app.request('/tasks')
   assert.equal(after.projectId, project.id)
@@ -381,13 +436,16 @@ test('边界：当前完整标题优先于上一轮编号，后续进度保持�
   const title = '推进工作台验收流程改进：允许继续补充反馈'
   const second = await blocked(app, '', '按原目标开发', title)
   const project = await app.register()
+  await repairChat(t, app)
   const previous = await (await app.send(`工作 #${first.task.id} 进度如何？`))()
+  assert.deepEqual(previous.work?.ids, [first.task.id])
   const result = await (await app.send(`请帮我修复《${title}》的环境，让原负责人继续`, previous.id))()
   const [b,a] = await app.request('/tasks')
   assert.equal(a.projectId, null)
   assert.equal(b.projectId, project.id)
   assert.equal(b.runs.length, 2)
   const progress = await (await app.send('现在怎么样？', result.id))()
+  assert.deepEqual(progress.work?.ids, [second.task.id])
   assert.ok(progress.answer?.includes(`工作 #${second.task.id} · ${title}`))
 })
 
@@ -426,6 +484,7 @@ test('部分解除只保留业务决定，范围过期拒绝；仅记录与明�
   const project = await app.register()
   const path = `/board/${entry.id}/answer`
   await assert.rejects(app.request(path, { text: '继续', resume: true, developmentProjectId: null }), /开发项目已变化/)
+  await repairChat(t, app)
   await (await app.send(`请帮工作 #${task.id} 修复环境，继续推进`))()
   const [next] = await app.request('/tasks')
   assert.equal(next.projectId, project.id)
@@ -493,6 +552,7 @@ test('环境修复遵守开发和模型暂缓指令，业务地址不是仓库�
   db.prepare('UPDATE board SET text=? WHERE id=?').run('请提供项目入口和反馈表单的跳转地址？', c.entry.id)
   db.close()
   const project = await app.register()
+  await repairChat(t, app)
   for (const [id, what] of [[a.task.id, '先不要开始开发'], [b.task.id, '不要调用模型'], [c.task.id, '接着做']]) {
     await (await app.send(`请帮我修好工作 #${id} 的环境，${what}。`))()
   }
