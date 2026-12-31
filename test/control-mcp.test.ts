@@ -170,7 +170,8 @@ test('指定交付的版本核对走原报告授权，只返回归属和校验�
   const approvals: unknown[] = []
   await client.connect(await controlTransport({ db, teams: taskTeam(db), kind: 'work', taskId: 2, taskIds,
     actor: 1, signal: new AbortController().signal, transaction: forbidden, post: forbidden, create: forbidden,
-    repair: forbidden, trial: forbidden, abilities: forbidden }, async (tool, _, args) => { approvals.push({ tool, args }) }))
+    repair: forbidden, trial: forbidden, abilities: forbidden,
+    workInfo: { read: forbidden, brief: forbidden, search: forbidden } }, async (tool, _, args) => { approvals.push({ tool, args }) }))
   const args = { sourceTaskId: 1, runId: codeId, verifyVersion: true }
   const check = async (sourceTaskId = 1) => {
     const result = await client.callTool('task_report', { ...args, sourceTaskId })

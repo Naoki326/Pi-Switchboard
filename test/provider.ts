@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { knowledgeReport } from './knowledge-report.ts'
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -6,6 +7,7 @@ import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
+import { documentationReply } from './documentation-lab.ts'
 
 const content = Type.Union([Type.String(), Type.Null(), Type.Array(Type.Object({ text: Type.Optional(Type.String()) }))])
 const tool = Type.Object({ name: Type.String() })
@@ -47,6 +49,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
 
   const error = system.includes('context summarization assistant') && prompt.includes('模拟摘要失败')
     ? '摘要服务不可用' : prompt.endsWith('模拟真实溢出') ? 'maximum context length exceeded'
+    : prompt.endsWith('\n本轮分工：整理验收规则冲突') ? '模拟整理中断'
     : lastTool === 'revise_child' && prompt.includes('模拟返工后故障') ? '模拟返工后故障' : null
   if (error) {
     res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: error } }))
@@ -80,6 +83,24 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  const pending = brief.match(/^背景：待决演练=(.+)$/m)
+  if (pending) {
+    if (prompt.includes('本次继续依据：')) return stop('已按答复继续')
+    if (owner && calls.length < 4) {
+      const index = Math.floor(calls.length / 2) + 1
+      if (calls.length % 2) return invoke('manage_work', { action: 'file', planId: index })
+      return invoke('plan_work', { key: `part-${index}`, ownerAgentId: 1, goal: `分项 ${index}`,
+        criteria: '核对样本', requirementKeys: [`1:${index}`] })
+    }
+    if (lastTool === 'ask_human') return stop(text(result!.content))
+    return invoke('ask_human', JSON.parse(pending[1]))
+  }
+  if (brief.startsWith('工作目标：文档演练：')) return documentationReply(brief,
+    turn.filter(m => m.role === 'tool').map(m => text(m.content)), invoke, stop)
+  if (brief.startsWith('工作目标：出具候选变更后的验收报告')) {
+    const report = knowledgeReport(prompt, path => invoke('read', { path }), result && text(result.content))
+    return report && stop(report)
+  }
   if (brief.startsWith('工作目标：分配指定快照')) {
     if (!result) return invoke('plan_work', { key: 'snapshot', requirementKeys: [], goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
       criteria: '读出功能模块', materials: 'https://example.invalid/spec', startFrom: JSON.parse(brief.split('\n')[1].slice(3)) })
@@ -447,6 +468,15 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop(text(result.content))
   }
 
+  // Echo the actual work material received by a direct conversation, not a canned status.
+  const lookup = prompt.match(/本次问题：核对现行工作 (task_get|task_search|read_work_brief) (.+)$/)
+  if (lookup) {
+    if (result) return stop(text(result.content))
+    const [, tool, target] = lookup
+    if (tool === 'read_work_brief') return invoke(tool, { taskId: Number(target) })
+    const args = tool === 'task_search' ? { keyword: target } : { taskId: Number(target) }
+    return invoke('mcp_call', { server: 'pi-switchboard', tool, args })
+  }
   if (prompt.includes('那你查一下啊')) {
     if (!available.has('read_work_brief')) return stop('未收到工作材料读取工具')
     if (!result) return invoke('read_work_brief', { taskId: 1 })

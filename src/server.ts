@@ -13,6 +13,8 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { workPlans } from './work-plan.ts'
 import { requirements, type Requirement } from './requirements.ts'
+import { currentWork } from './current-work.ts'
+import { selectedRequirement } from './requirement-answers.ts'
 import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
@@ -252,7 +254,11 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
   if (signal.aborted) status = 'stopped'
   try {
     const starts = transaction(() => {
-      if (status === 'succeeded' && team?.questions.size) post(db, id, 'question', [...team.questions].join('\n'))
+      if (status === 'succeeded' && team?.questions.size) {
+        const question = post(db, id, 'question', [...team.questions.keys()].join('\n'))
+        const choices = [...team.questions.values()].flat()
+        if (choices.length) db.prepare('UPDATE board SET requirementChoices=? WHERE id=?').run(JSON.stringify(choices), question)
+      }
       if (status === 'succeeded' && (review || assignment)) {
         const output = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
         const boardId = post(db, id, 'note', `${access === 'develop' ? '开发' : assignment ? '调查' : '复核'}「${assignment ?? review?.question}」\n${output}`)
@@ -261,7 +267,11 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
       db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ?, deliveryCommit = ? WHERE id = ?')
         .run(status, new Date().toISOString(), error, status === 'succeeded' ? deliveryCommit ?? null : null, id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
-      if (status === 'succeeded' && !team?.questions.size) overall?.finish()
+      if (status === 'succeeded' && !team?.questions.size) {
+        if (team?.documentation?.length) db.prepare('UPDATE runs SET output=output || ? WHERE id=?').run(
+          '\n\n### 项目文档（整理时的副本，非项目采纳记录）\n\n' + team.documentation.join('\n\n'), id)
+        overall?.finish()
+      }
       return []
     })
     for (const start of starts) void start()
@@ -368,6 +378,7 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
     COMMIT;`)
 }
 const needs = requirements(db)
+const workInfo = currentWork(db, needs, teams)
 app.post('/api/tasks/:id/requirements', (req, res) => {
   const id = Number(req.params.id)
   openTask(id)
@@ -413,7 +424,7 @@ function servicePort() {
   if (!address || typeof address === 'string') throw Error('工作台未就绪')
   return address.port
 }
-const control = controlHost(db, dir, teams, transaction, { create: confirmedTask, repair: repairEnvironment }, servicePort)
+const control = controlHost(db, dir, teams, transaction, { create: confirmedTask, repair: repairEnvironment, workInfo }, servicePort)
 const mail = mountMail(app, db, dir, letter => {
   try { return transaction(() => releases.direct(letter)) }
   catch (error) {
@@ -526,11 +537,11 @@ function listTasks(summary: boolean, only?: number) {
       const project = answerProject(db, entry.runId)
       if (project !== undefined) entry.developmentProjectId = project?.id ?? null
     }
-    const team = teams.read(Number(task.id))
-    const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
+    const current = workInfo.read(Number(task.id))
+    const advanceProject = !task.projectId && current.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
     return { ...task, startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
-      startDetached: startRoot && startPath !== projectPath ? true : undefined, ...team, advanceProject,
-      ...needs.current(Number(task.id)), plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
+      startDetached: startRoot && startPath !== projectPath ? true : undefined, ...current, advanceProject,
+      plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
       questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
       ...adoptions.summary(Number(task.id), Number(task.cycle), !!task.parentTaskId),
       candidates: task.projectId && !task.parentTaskId ? candidates.list(Number(task.id)) : undefined,
@@ -935,7 +946,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null),
       transfer?.id ?? null, sessionFrom)
   const team: Collaboration | undefined = collaborate
-    ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
+    ? { taskId, board, consultants, consult: mail.consult, items, questions: new Map(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
   if (team?.mode === 'owner' && transferId && cwd === task.path) {
     team.work = plans.owner(taskId, id, transferId, task.projectId as number | null, [agent.id, ...consultants.map(a => a.id)])
@@ -949,6 +960,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (overall?.adopted.length) work.materials += '\n父任务复核记录（仅作资料，不代表集成、验收或上线）：' + JSON.stringify(overall.adopted)
   if (team && !assignment && !review) {
     if (transferId) team.overall = overall
+    if (transferId && cwd && cwd === task.path) team.documentation = []
     if (autonomous) team.dependencies = command => dependencies.manage(taskId,command,id)
     team.review = async (member, text, signal, journal) => {
       const prior = await team.workspace?.snapshot()
@@ -1258,7 +1270,7 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
     invalid('请填写答复，并选择是否继续')
   }
   const answer = text.trim()
-  const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
+  const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, b.requirementChoices, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
     b.runId, r.intent, r.cycle, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN tasks t ON t.id=b.taskId JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.environmentResolvedAt IS NULL AND b.id=?`).get(id)
@@ -1268,8 +1280,10 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
   if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
   if (resume && entry.cycle !== openTask(Number(entry.taskId)).cycle) invalid('历史问题不能再次启动，请安排本轮执行')
   if (!entry.answer) {
-    db.prepare('UPDATE board SET answer=?, answeredAt=? WHERE id=?')
-      .run(answer, new Date().toISOString(), entry.id)
+    const choice = entry.requirementChoices && selectedRequirement(JSON.parse(String(entry.requirementChoices)), answer)
+    const decision = choice ? needs.change(Number(entry.taskId), choice, id).decision : null
+    db.prepare('UPDATE board SET answer=?, answeredAt=?, requirementDecision=? WHERE id=?')
+      .run(answer, new Date().toISOString(), decision, entry.id)
   }
   if (!resume) return null
   // Undefined is an ordinary answer that keeps the old scope. A verified

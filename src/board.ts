@@ -32,11 +32,18 @@ export function mountBoard(app: Express, db: DatabaseSync) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('board') WHERE name='remainingQuestion'").get()) {
     db.exec('ALTER TABLE board ADD COLUMN remainingQuestion TEXT')
   }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('board') WHERE name='requirementChoices'").get()) {
+    db.exec(`BEGIN;
+      ALTER TABLE board ADD COLUMN requirementChoices TEXT;
+      ALTER TABLE board ADD COLUMN requirementDecision INTEGER REFERENCES board;
+      COMMIT;`)
+  }
   db.exec(`CREATE VIEW IF NOT EXISTS pending_questions AS SELECT * FROM board
     WHERE kind='question' AND answer IS NULL AND environmentResolvedAt IS NULL;
     CREATE TABLE IF NOT EXISTS independent_choices(taskId INTEGER PRIMARY KEY REFERENCES tasks) STRICT;`)
   const list = db.prepare(`SELECT b.id, b.taskId, b.kind, b.author, b.agentId, b.runId, b.text, b.createdAt,
-    b.answer, b.answeredAt, b.environmentResolvedAt, b.remainingQuestion, r.id AS continuationId FROM board b LEFT JOIN runs r ON r.replyTo=b.id
+    b.answer, b.answeredAt, b.environmentResolvedAt, b.remainingQuestion, b.requirementChoices, b.requirementDecision,
+    r.id AS continuationId FROM board b LEFT JOIN runs r ON r.replyTo=b.id
     WHERE b.taskId=? ORDER BY b.id`)
   const insert = db.prepare(`INSERT INTO board(taskId, requestId, kind, author, text, createdAt, runId)
     VALUES (?,?,?,'我',?,?,?) ON CONFLICT(taskId,requestId) DO NOTHING`)
@@ -56,7 +63,9 @@ export function mountBoard(app: Express, db: DatabaseSync) {
     if (row.kind !== kind || row.text !== text.trim() || row.runId !== artifactRunId) return res.status(409).send('这次发言已经提交，内容不同')
     res.status(changes ? 201 : 200).json({ id: row.id })
   })
-  return (taskId: number) => list.all(taskId) as unknown as BoardEntry[]
+  return (taskId: number) => list.all(taskId).map(row => ({ ...row,
+    requirementChoices: row.requirementChoices ? JSON.parse(String(row.requirementChoices)) : undefined,
+  })) as unknown as BoardEntry[]
 }
 
 export function boardRecord(e: BoardEntry) {

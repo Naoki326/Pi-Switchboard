@@ -51,6 +51,8 @@ export interface BoardEntry {
   answer: string | null
   answeredAt: string | null
   remainingQuestion?: string | null
+  requirementChoices?: import('./requirement-answers.ts').RequirementChoice[]
+  requirementDecision?: number | null
   environmentResolvedAt?: string | null
   developmentProjectId?: number | null
   continuationId: string | null

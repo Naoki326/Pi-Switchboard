@@ -21,6 +21,7 @@ function Activities({ items }: { items: Activity[] }) {
     {items.map((a, i) => <a key={a.href + a.kind + i} href={a.href} data-kind={a.kind}>
       <strong>{a.label}</strong><ArrowUpRight/>
       <span>{a.title}</span>
+      {a.owner && <small>负责人：{a.owner}</small>}
       {a.detail && <small>{a.detail}</small>}
     </a>)}
   </div>
