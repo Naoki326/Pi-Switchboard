@@ -89,6 +89,17 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     const matches = prompt.includes('黄昏，雨停了。') && prompt.includes('清晨，雨停了。')
     return invoke('verify_feedback', { matches, evidence: matches ? '两版时间已核对' : '未见两版正文' })
   }
+  if (brief.startsWith('工作目标：目录隔离回环')) {
+    if (!calls.length) return invoke('artifact_help', {})
+    const preview = prompt.match(/预览索引 (\{[^\n]+\})/)
+    if (preview && calls.length === 1) return invoke('write', { path: 'artifact-views/index.json', content: preview[1] })
+    if (lastTool === 'prepare_artifact') return stop('目录隔离正文')
+    return invoke('prepare_artifact', { draft: {
+      formatVersion: 1, title: '目录隔离', assets: [],
+      sections: [{ id: 's', title: '正文', blocks: [{ id: 'b', kind: 'text', text: '目录隔离正文' }] }],
+      projections: [{ schema: 'sample', schemaVersion: 1, anchors: [{ sectionId: 's' }], dataRef: { sectionId: 's', blockId: 'b' } }],
+    } })
+  }
   if (history.includes('分开交回稿件与说明') && available.has('prepare_artifact')) {
     if (prompt.includes('接续执行')) {
       if (history.includes('撤销旧稿') && !calls.length && history.split('接续执行').length === 2)

@@ -92,7 +92,7 @@ export async function recordViews(db: DatabaseSync, dir: string, runId: string, 
   }
   db.exec('BEGIN IMMEDIATE')
   try {
-    const current = db.prepare('SELECT generation FROM view_catalog WHERE project=? AND path=?').get(project, path)
+    const current = db.prepare('SELECT generation,views FROM view_catalog WHERE project=? AND path=?').get(project, path)
     const owner = scope(db, runId)
     if (owner?.project !== project || owner.path !== path || Number(current?.generation ?? 0) > Number(generation)) {
       db.exec('ROLLBACK')
@@ -103,9 +103,11 @@ export async function recordViews(db: DatabaseSync, dir: string, runId: string, 
       for (const v of views) {
         if (!pin.run(project, path, v.id, v.version, v.manifestDigest).changes) throw Error('同版本视图内容不同')
       }
-      db.prepare('UPDATE view_catalog SET root=?,tree=?,views=? WHERE project=? AND path=?').run(root, tree, JSON.stringify(views), project, path)
-      // A newly adopted index supersedes older previews, including explicit removals.
-      db.prepare(`DELETE FROM view_previews WHERE project=? AND path=? AND runId IN (SELECT id FROM runs WHERE rowid<=?)`).run(project, path, generation)
+      const index = JSON.stringify(views)
+      db.prepare('UPDATE view_catalog SET root=?,tree=?,views=? WHERE project=? AND path=?').run(root, tree, index, project, path)
+      if (current?.views !== index) {
+        db.prepare(`DELETE FROM view_previews WHERE project=? AND path=? AND runId IN (SELECT id FROM runs WHERE rowid<=?)`).run(project, path, generation)
+      }
     } else {
       // Unadopted bytes cannot reserve a version for other work or resurrect a retired pin.
       const known = db.prepare('SELECT 1 FROM view_versions WHERE project=? AND path=? AND id=? AND version=?')
