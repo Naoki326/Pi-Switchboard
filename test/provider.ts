@@ -50,6 +50,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const error = system.includes('context summarization assistant') && prompt.includes('模拟摘要失败')
     ? '摘要服务不可用' : prompt.endsWith('模拟真实溢出') ? 'maximum context length exceeded'
     : prompt.endsWith('\n本轮分工：整理验收规则冲突') ? '模拟整理中断'
+    : lastTool === 'deliver_feedback' && prompt.includes('交回后中断') ? '交回后中断'
     : lastTool === 'revise_child' && prompt.includes('模拟返工后故障') ? '模拟返工后故障' : null
   if (error) {
     res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: error } }))
@@ -83,16 +84,25 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (history.includes('分开交回稿件与说明') && available.has('verify_feedback')) {
+    if (result) return stop('已核对')
+    const matches = prompt.includes('黄昏，雨停了。') && prompt.includes('清晨，雨停了。')
+    return invoke('verify_feedback', { matches, evidence: matches ? '两版时间已核对' : '未见两版正文' })
+  }
   if (history.includes('分开交回稿件与说明') && available.has('prepare_artifact')) {
     const version = prompt.includes('换作清晨') ? '清晨' : '黄昏'
+    if (prompt.includes('只换说明')) return result ? stop('没有新稿') : invoke('deliver_feedback', { kind: 'report', evidence: '核对过', artifact: '另写说明' })
     if (!calls.length) return invoke('artifact_help', {})
     if (calls.length === 1) return invoke('prepare_artifact', { draft: { formatVersion: 9 } })
-    if (calls.length < 4) return invoke('prepare_artifact', { draft: {
+    const replace = lastTool === 'deliver_feedback' && prompt.includes('交回后换稿')
+    if (calls.length < 4 || replace) return invoke('prepare_artifact', { draft: {
       formatVersion: 1, title: '开篇', assets: [],
-      sections: [{ id: 'opening', title: '第一段', blocks: [{ id: 'sentence', kind: 'text', text: version + '，雨停了。' }] }],
+      sections: [{ id: 'opening', title: '第一段', blocks: [{ id: 'sentence', kind: 'text', text: (replace ? '正午' : version) + '，雨停了。' }] }],
     } })
     if (available.has('deliver_feedback') && !prompt.includes('只做暂存') && calls.length === 4)
-      return invoke('deliver_feedback', { kind: 'report', evidence: '已经改写', artifact: '修订说明：完整稿件已另交。' })
+      return invoke('deliver_feedback', { kind: 'report', evidence: '已经改写',
+        artifact: prompt.includes('沿用说明') ? '执行说明：已核对来源。' : '修订说明：完整稿件已另交。' })
+    if (calls.length === 5 && prompt.includes('撤销报告')) return invoke('deliver_feedback', { kind: 'revision', evidence: '改按最终代码树核实' })
     return stop('执行说明：已核对来源。')
   }
   if (brief.startsWith('工作目标：核查输入')) return result ? stop('缺少原始材料') : invoke('ask_human', { question: '原始材料在哪里？' })
