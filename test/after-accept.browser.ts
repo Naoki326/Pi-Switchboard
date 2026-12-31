@@ -1,7 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
-import { assignOwner, report, seed } from './artifact-fixture.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { contentDigest } from '../src/artifacts/store.ts'
+import { assignOwner, codeId, report, seed } from './artifact-fixture.ts'
 import { calls, launch } from './fixture.ts'
 import type { Task } from '../src/model.ts'
 
@@ -20,8 +23,26 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
   const phase = (name: string) => page.locator(`.work-meta .phase[data-phase="${name}"]`).waitFor()
   const fit = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   const url = app.url + '/#desk/1'
-  await app.request('/tasks/1/accept', { runId: 'report' })
   await page.goto(url)
+  await click('打开阅览器')
+  const reader = page.getByRole('dialog', { name: '成果阅览器' })
+  await reader.getByLabel('对照版本').selectOption('report')
+  await reader.locator('[data-run="report"] .art-body').waitFor()
+  await click('互换主副窗')
+  assert.equal(await reader.locator('[data-run="report"] .art-accept').count(), 1)
+  assert.equal(await reader.locator('[data-run="' + codeId + '"] .art-accept').count(), 0)
+  const search = reader.locator('[data-run="report"]').getByLabel('搜索正文')
+  await search.fill('两种导出格式不兼容')
+  await search.press('Enter')
+  await reader.locator('.art-actions[data-section]').waitFor()
+  await click('验收主读整份交付')
+  const request = page.waitForRequest(r => r.url().endsWith('/accept'))
+  await click('确认验收')
+  const payload = (await request).postDataJSON()
+  assert.deepEqual(Object.keys(payload).sort(), ['latestRunId', 'revision', 'runId', 'versions'])
+  assert.equal(payload.runId, 'report')
+  assert.equal(payload.latestRunId, codeId)
+  await reader.waitFor({ state: 'detached' })
   await phase('已验收')
   await fit()
   await page.screenshot({ path: `.scratch/screens/after-accept-${width}.png` })
@@ -70,6 +91,10 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
   await page.goto(url + '/report')
   await page.locator('.latest').waitFor()
   assert.equal(await button('验收任务').count(), 0)
+  await click('打开阅览器')
+  await reader.locator('[data-run="report"] .art-body').waitFor()
+  assert.equal(await reader.locator('.art-accept').count(), 0)
+  await click('关闭阅览器')
   await assert.rejects(app.request('/tasks/1/accept', { runId: 'report' }))
   await page.goto(app.url + '/#home')
   await page.locator(`.today-review[href="#desk/1/${run.id}"]`).click()
@@ -90,4 +115,65 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
   assert.equal(await page.getByLabel('切换执行记录').inputValue(), 'report')
   assert.equal(await button('验收任务').count(), 0)
   await fit()
+})
+
+test('主读作品缺损时不能用执行说明验收，恢复后仍要按现行要求核对', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  db.exec("INSERT INTO artifact_deliveries VALUES('report')")
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  for (const width of [1440, 390, 320]) {
+    const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 844 }, hasTouch: width < 500 })
+    page.setDefaultTimeout(5000)
+    const reader = page.getByRole('dialog', { name: '成果阅览器' })
+    const action = reader.getByRole('button', { name: '验收主读整份交付' })
+    const confirm = page.getByRole('dialog', { name: '验收任务' })
+    const submit = confirm.getByText('确认验收', { exact: true })
+    await page.goto(app.url + '/#desk/1')
+    await page.getByText('打开阅览器', { exact: true }).click()
+    await reader.getByLabel('对照版本').selectOption('report')
+    await reader.locator('[data-run="report"]').waitFor()
+    await reader.getByLabel('互换主副窗').click()
+    if (width === 1440) {
+      await reader.getByText('重试读取作品').waitFor()
+      assert.equal(await action.count(), 0)
+      const manifest = JSON.stringify({ formatVersion: 1, title: '封存作品', assets: [], sections: [
+        { id: 's', title: '段落', blocks: [{ id: 'b', kind: 'text', text: '独立的作品正文' }] },
+      ] })
+      db.prepare(`INSERT INTO artifacts SELECT id,taskId,cycle,executor,NULL,revision,?,? FROM runs WHERE id='report'`)
+        .run(manifest, contentDigest(manifest))
+      await page.route('**/sections/s?*', route => route.fulfill({ status: 409 }), { times: 1 })
+      await reader.getByText('重试读取作品').click()
+      await reader.getByText('重试区块').waitFor()
+      assert.equal(await action.count(), 0)
+      await reader.getByText('重试区块').click()
+    }
+    await reader.getByText('独立的作品正文').waitFor()
+    await action.waitFor()
+    assert.equal(await reader.locator('[aria-label="对照"] .art-accept').count(), 0)
+    assert.ok(await reader.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await page.screenshot({ path: `.scratch/screens/reader-accept-${width}.png` })
+    if (width < 500) await action.tap()
+    else await action.click()
+    await submit.waitFor()
+    assert.match(await confirm.innerText(), /所读交付 · 第 2 次/)
+    if (width === 1440) {
+      await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '重新核对作品' })
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await confirm.getByText(/现行要求已变化/).waitFor()
+      assert.ok(await submit.isDisabled())
+    } else if (width === 320) {
+      await submit.tap()
+      await reader.waitFor({ state: 'detached' })
+    }
+    await page.close()
+  }
+  const rows = db.prepare('SELECT runId,snapshot FROM acceptances a JOIN acceptance_checks c ON a.id=c.acceptanceId').all()
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].runId, 'report')
+  assert.equal(JSON.parse(String(rows[0].snapshot))[0].text, '重新核对作品')
 })
