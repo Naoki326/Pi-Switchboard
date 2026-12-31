@@ -14,10 +14,11 @@ import tempfile
 import time
 
 ROOT = Path.cwd().resolve()
-REFS = {'current': '1f9e079', 'ar01': 'adfcebe', 'pre15': '044eb6f',
+REFS = {'current': '0ad9b40', 'ar01': 'adfcebe', 'pre15': '044eb6f',
         'pre19': '7caec0b', 'reader': '8488c46', 'head': 'HEAD'}
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--dry-run', action='store_true')
+parser.add_argument('--only', action='append', help='exact probe name, e.g. B6-13; repeat to select several')
 parser.add_argument('--samples', default=os.getenv('ARTIFACT_SAMPLES'))
 for key in REFS:
     if key != 'head':
@@ -35,7 +36,39 @@ scratch = ROOT / '.scratch'
 if scratch.is_symlink():
     parser.error('.scratch 不能是链接')
 
-sources = {key: getattr(args, key, None) for key in REFS}
+jobs = []
+
+
+def probe(name, command, base=None, raw=None, *, extra=(), **env):
+    jobs.append(dict(name=name, command=command, base=base, env=env, raw=raw,
+                     dependencies=([base] if base else []) + list(extra), status='pending'))
+
+
+probe('B1-02', 'node --test --test-timeout=100000 test/artifact-contract.test.ts',
+      raw='02.json', ARTIFACT_B1='.scratch/02.json')
+probe('B1-03', 'node test/artifact-contract-b1.ts', raw='03.json', ARTIFACT_LEGACY_B1='.scratch/03.json')
+probe('B2-04', 'node test/artifact-assets-b2.ts')
+for suffix in ['', ' --draft']:
+    probe('B2-05' + ('-draft' if suffix else ''), 'node test/artifact-service-perf.ts ../current' + suffix,
+          raw='service-*.jsonl', extra=('current',))
+probe('B2-07', 'node test/artifact-author-b2.ts ../current', raw='author-*.jsonl', extra=('current',))
+probe('B3-06', 'node docs/evidence/artifact-reader/AR-06/b3.mjs', 'current', 'b3.json', extra=('ar01',))
+probe('B3-15', 'node --test test/artifact-catalog.browser.ts', 'pre15', 'b3.jsonl')
+probe('B3-15-help', 'node --test --test-timeout=105000 test/artifact-help-bench.mjs', raw='help.jsonl', extra=('pre15',))
+probe('B3-19', 'node --test test/artifact-onboarding-b3.mjs', 'pre19', 'onboarding.jsonl')
+probe('B3-19-cli', 'node --test --test-timeout=240000 --test-name-pattern=B3: test/check-artifact-view.integration.ts', AR19_B3='1')
+for width in ['1440', '390', '320']:
+    probe('B6-12-' + width, 'node test/inquiry-perf.ts', 'reader', INQUIRY_WIDTH=width)
+probe('B6-13', 'node test/feedback-perf.mjs', 'current', 'feedback.jsonl')
+probe('B6-14', 'node --test test/artifact-accept-perf.ts', extra=('reader',), AR_BASE='../reader')
+
+if args.only:
+    unknown = set(args.only) - {job['name'] for job in jobs}
+    if unknown:
+        parser.error('未知探针: ' + ', '.join(sorted(unknown)))
+    jobs = [job for job in jobs if job['name'] in args.only]
+needed = {'head'} | {key for job in jobs for key in job['dependencies']}
+sources = {key: getattr(args, key, None) for key in REFS if key in needed}
 versions = {}
 for key, source in sources.items():
     if source:
@@ -47,31 +80,14 @@ for key, source in sources.items():
     else:
         versions[key] = {'sha': git('rev-parse', '--verify', REFS[key] + '^{commit}')}
 
-jobs = []
-
-
-def probe(name, command, base=None, raw=None, **env):
-    jobs.append(dict(name=name, command=command, base=base, env=env, raw=raw,
-                     status='pending' if command else 'missing: node .scratch/b6.mjs'))
-
-
-probe('B1-02', 'node --test --test-timeout=100000 test/artifact-contract.test.ts',
-      raw='02.json', ARTIFACT_B1='.scratch/02.json')
-probe('B1-03', 'node test/artifact-contract-b1.ts', raw='03.json', ARTIFACT_LEGACY_B1='.scratch/03.json')
-probe('B2-04', 'node test/artifact-assets-b2.ts')
-for suffix in ['', ' --draft']:
-    probe('B2-05' + ('-draft' if suffix else ''), 'node test/artifact-service-perf.ts ../current' + suffix,
-          raw='service-*.jsonl')
-probe('B2-07', 'node test/artifact-author-b2.ts ../current', raw='author-*.jsonl')
-probe('B3-06', 'node docs/evidence/artifact-reader/AR-06/b3.mjs', 'current', 'b3.json')
-probe('B3-15', 'node --test test/artifact-catalog.browser.ts', 'pre15', 'b3.jsonl')
-probe('B3-15-help', 'node --test --test-timeout=105000 test/artifact-help-bench.mjs', raw='help.jsonl')
-probe('B3-19', 'node --test test/artifact-onboarding-b3.mjs', 'pre19', 'onboarding.jsonl')
-probe('B3-19-cli', 'node --test --test-timeout=240000 --test-name-pattern=B3: test/check-artifact-view.integration.ts', AR19_B3='1')
-for width in ['1440', '390', '320']:
-    probe('B6-12-' + width, 'node test/inquiry-perf.ts', 'reader', INQUIRY_WIDTH=width)
-probe('B6-13', None)
-probe('B6-14', 'node --test test/artifact-accept-perf.ts', AR_BASE='../reader')
+if 'current' in needed:
+    main = versions['current']
+    main['product'] = git('rev-parse', '4ea8176^{commit}')
+    if main['sha'] and git('rev-parse', main['sha'] + ':src', main['sha'] + ':web') != git(
+            'rev-parse', '4ea8176:src', '4ea8176:web'):
+        parser.error('current 产品源码不是 4ea8176')
+    if sources['current'] and not (sources['current'] / 'test/artifact-baseline.ts').is_file():
+        parser.error('current 缺少 AR-01 测试入口，请使用 0ad9b40')
 
 if args.dry_run:
     for job in jobs:
@@ -83,9 +99,11 @@ if args.dry_run:
     print(json.dumps({'sources': versions, 'build': 'npm run build per copy', 'jobs': jobs}, indent=2))
     raise SystemExit
 
-if not args.samples or not Path(args.samples).is_file() or not os.access(os.getenv('CHROME', ''), os.X_OK):
-    parser.error('需要 ARTIFACT_SAMPLES 和可执行的 CHROME')
-samples = Path(args.samples).resolve()
+needs_samples = any(j['name'].startswith(('B1-02', 'B2-05', 'B3-06')) for j in jobs)
+if needs_samples and (not args.samples or not Path(args.samples).is_file()):
+    parser.error('需要 ARTIFACT_SAMPLES')
+if not os.access(os.getenv('CHROME', ''), os.X_OK):
+    parser.error('需要可执行的 CHROME')
 if not (ROOT / 'node_modules/.bin/esbuild').is_file():
     parser.error('需要已安装的只读 node_modules')
 scratch.mkdir(exist_ok=True)
@@ -94,10 +112,13 @@ print(run, flush=True)
 head = run / 'head'
 work = head / '.scratch'
 env = dict(PATH=os.environ['PATH'], CHROME=str(Path(os.environ['CHROME']).resolve()),
-           ARTIFACT_SAMPLES=str(samples), HOME=str(run), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
+           HOME=str(run), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
            npm_config_offline='true', npm_config_cache=str(run / 'npm'), GIT_TERMINAL_PROMPT='0')
-manifest = dict(sources=versions, jobs=jobs, builds={}, chrome=env['CHROME'],
-                samplesSha256=hashlib.sha256(samples.read_bytes()).hexdigest())
+manifest = dict(sources=versions, jobs=jobs, builds={}, chrome=env['CHROME'])
+if needs_samples:
+    samples = Path(args.samples).resolve()
+    env['ARTIFACT_SAMPLES'] = str(samples)
+    manifest['samplesSha256'] = hashlib.sha256(samples.read_bytes()).hexdigest()
 
 
 def save():
@@ -187,11 +208,10 @@ for key, source in sources.items():
         raise SystemExit('构建失败，未运行探针：' + key)
     build['appSha256'] = hashlib.sha256((dest / 'dist/app.js').read_bytes()).hexdigest()
 
-(work / 'pre').symlink_to(run / 'pre15')
-(work / 'ar01').symlink_to(run / 'ar01')
+for alias, key in [('pre', 'pre15'), ('ar01', 'ar01')]:
+    if key in needed:
+        (work / alias).symlink_to(run / key)
 for job in jobs:
-    if not job['command']:
-        continue
     if job['base']:
         link = work / 'base'
         link.unlink(missing_ok=True)
@@ -215,7 +235,5 @@ for job in jobs:
             job['status'] = 'incomplete'
     save()
     print(job['name'], job['status'], flush=True)
-if any(j['command'] and j['status'] != 'completed' for j in jobs):
+if any(j['status'] != 'completed' for j in jobs):
     raise SystemExit(1)
-if any(not j['command'] for j in jobs):
-    raise SystemExit(2)
