@@ -16,8 +16,8 @@ test('双窗摘要各回所读版本，拒用另一版的摘要，保留原报�
     const save = db.prepare(`INSERT INTO artifacts SELECT id,taskId,cycle,executor,NULL,revision,?,? FROM runs WHERE id=?`)
     for (const row of [older, newer]) {
       const manifest = JSON.stringify({ formatVersion: 1, title: '修订原件', assets: [],
-        sections: [{ id: row.id, title: '修订', blocks: [{ id: 'source', kind: 'text', text: row.output }] }],
-        summary: row === older ? [{ text: '第一版作者概括', target: { sectionId: older.id, blockId: 'source' } }] : [] })
+        sections: [{ id: 'chapter', title: '修订', blocks: [{ id: 'source', kind: 'text', text: row.output }] }],
+        summary: row === older ? [{ text: '第一版作者概括', target: { sectionId: 'chapter', blockId: 'source' } }] : [] })
       save.run(manifest, sha(manifest), row.id)
     }
   } finally { db.close() }
@@ -94,10 +94,10 @@ test('双窗摘要各回所读版本，拒用另一版的摘要，保留原报�
     await fits()
     await shot('compare')
     await click(author)
-    await side.locator(`[data-section="${older.id}"] [data-located]`).waitFor()
+    await side.locator(`[data-section="chapter"] [data-located]`).waitFor()
     assert.ok(await main.locator('.reader-brief').isVisible())
     await click(main.locator('.reader-excerpt').first())
-    await main.locator(`[data-section="${newer.id}"] [data-located]`).waitFor()
+    await main.locator(`[data-section="chapter"] [data-located]`).waitFor()
     for (const [pane, row] of [[main, newer], [side, older]] as const) {
       assert.equal(sha((await pane.locator('.art-text').textContent())!), sha(row.output))
     }

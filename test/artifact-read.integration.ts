@@ -59,7 +59,8 @@ test('项目改注册后仍读原封存，不按当前项目、报告或其他�
   const get = (suffix: string) => fetch(app.url + '/api' + path + suffix)
   assert.deepEqual(await app.request(path), { runId: codeId, taskId: 1, kind: 'snapshot', digest, title: '作品',
     sections: [{ id: 'part', title: '章节' }], assets: [asset] })
-  assert.deepEqual(await app.request(path + '/hints'), { summary })
+  assert.deepEqual(await app.request(path + '/hints'), { runId: codeId, digest,
+    summary: summary.map(item => ({ ...item, runId: codeId, digest })) })
   assert.deepEqual(await app.request(path + '/sections/part?taskId=1&digest=' + digest), section)
   for (const suffix of ['?taskId=2', '/sections/part?taskId=2', '/assets/file?taskId=2', '/assets/none', '/sections/none']) {
     assert.equal((await get(suffix)).status, 404)
