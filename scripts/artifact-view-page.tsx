@@ -38,7 +38,9 @@ async function start() {
       pane.dataset.ready = String(images.length)
     }, () => fail('resource'))
   }
-  root.render(<ProjectView reading={reading} choice={choice} ready={ready} fail={fail} select={() => fail('selection')} />)
+  // The CLI already reports coverage. There is no reader pane to track later focus changes.
+  root.render(<ProjectView reading={reading} choice={choice} coverage={() => {}}
+    ready={ready} fail={fail} select={() => fail('selection')} />)
 }
 window.addEventListener('pagehide', () => root.unmount())
 void start().catch(() => fail('preview'))
