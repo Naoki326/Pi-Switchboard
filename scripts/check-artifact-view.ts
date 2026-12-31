@@ -26,8 +26,9 @@ async function projectFiles(root: string, json: string) {
 export async function check(project: string, file: string, requested?: string) {
   const root = await realpath(project)
   const arg = relative(resolve(project), resolve(file))
-  const json = !isAbsolute(file) && arg.startsWith('..' + sep) ? file : arg
-  if (isAbsolute(json) || !json.endsWith('.json') || json.split(sep).some(part => !part || part.startsWith('.') || /^auth\.json$/i.test(part)))
+  const json = !isAbsolute(file) && arg.startsWith('..' + sep) ? relative(project, resolve(project, file)) : arg
+  const excluded = (part: string) => part.startsWith('.') || /^(?:auth\.json|.+\.(?:pem|key|pfx))$/i.test(part)
+  if (isAbsolute(json) || !json.endsWith('.json') || json.split(sep).some(excluded))
     throw Error('请指定项目内可交付的普通 .json 文件')
   const allowed = await projectFiles(root, json)
   async function read(name: string, limit = packageLimit) {
