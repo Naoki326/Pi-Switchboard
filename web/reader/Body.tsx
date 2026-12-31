@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { Anchor, Asset, Block, Section } from '../../src/artifacts/contract.ts'
 import { EmbeddedVisual } from '../ArtifactVisual.tsx'
 import { Formatted } from '../history.tsx'
@@ -17,7 +17,18 @@ function Resource({ reading, asset, name }: { reading: Reading; asset: Asset; na
   </div>
 }
 
-function Material({ block, reading }: { block: Block; reading: Reading }) {
+const LocatedText = memo(function LocatedText({ text, line }: { text: string; line: number }) {
+  const breaks = /\r\n?|\n/g
+  for (let i = 1; i < line; i++) {
+    if (!breaks.test(text)) return text
+  }
+  const start = breaks.lastIndex
+  const end = breaks.exec(text)?.index ?? text.length
+  if (line === 1 && end === text.length) return text
+  return <>{text.slice(0, start)}<span data-source-line={line}>{text.slice(start, end)}</span>{text.slice(end)}</>
+})
+
+function Material({ block, reading, range }: { block: Block; reading: Reading; range?: Anchor['range'] }) {
   if (!('text' in block)) {
     const asset = reading.assets.find(item => item.id === block.assetId)
     return asset ? <Resource reading={reading} asset={asset} name={block.name}/> : <span>此版缺少资源：{block.name}</span>
@@ -26,7 +37,8 @@ function Material({ block, reading }: { block: Block; reading: Reading }) {
   if (block.kind === 'diagram') return <EmbeddedVisual text={block.text}/>
   if (block.kind === 'code') return <pre><code>{block.text.split(/\r\n?|\n/).map((line, i, lines) =>
     <span key={i} data-source-line={i + 1}>{line}{i < lines.length - 1 && '\n'}</span>)}</code></pre>
-  return <p className="art-text">{block.text}</p>
+  return <p className="art-text">{range?.kind === 'text'
+    ? <LocatedText text={block.text} line={range.startLine}/> : block.text}</p>
 }
 
 type Selection = { selectable: boolean; selected?: Anchor }
@@ -61,7 +73,7 @@ function Part({ reading, index, target, locate, selectable, selected }: Selectio
     {source && <small>来源 · {source.id} · L{source.startLine}–{source.endLine} · SHA-256 {source.digest}</small>}
     {entry.line && <small>{entry.path ?? '原报告'} · L{entry.line}</small>}
     {section ? section.blocks.map(block => <div key={block.id} data-block={block.id}>
-      <Material block={block} reading={reading}/>
+      <Material block={block} reading={reading} range={target?.blockId === block.id ? target.range : undefined}/>
       {selectable && <button aria-pressed={selected?.sectionId === entry.id && selected.blockId === block.id}
         onClick={() => locate({ runId: reading.runId, sectionId: entry.id, blockId: block.id })}>选中此段</button>}
     </div>)
