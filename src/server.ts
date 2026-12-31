@@ -5,6 +5,7 @@ import { busyTimeout, isSqliteBusy, finishFailure } from './sqlite-lock.ts'
 import express from 'express'
 import { openWorkspace, type Workspace } from './development.ts'
 import { candidateRevision, codeDelivery, forkHistory, initialRevision, revisionFor } from './versions.ts'
+import { isDeepStrictEqual } from 'node:util'
 import { feedbackRecords, type FeedbackCheck, type FeedbackWork } from './feedback.ts'
 import type { Agent, CodeStart, Revision, Run, Task } from './model.ts'
 import { mountProfiles, performer, withPresets } from './profiles.ts'
@@ -1265,7 +1266,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     if (opinion?.id) {
       work.materials += feedback.history(taskId, String(opinion.id))
       work.feedback = feedback.start(id, members, { feedbackId: String(opinion.id) })
-      if (work.feedback.stage) work.materials += '\n' + work.feedback.stage
+      if (work.feedback.originalArtifact) work.materials += '\n所读原稿：' + JSON.stringify(work.feedback.originalArtifact.draft)
+      if (work.feedback.context) work.materials += '\n' + work.feedback.context
     }
   }
   const job: Job = { id, items, prompt, work, agent, cwd, team, overall, access, prior, priorRunId, review, assignment: assignment?.question }
@@ -1292,7 +1294,7 @@ async function checkFeedback(id: string, work: FeedbackWork, executor: number, c
     attempt.gap = '本次执行未包含负责人，交回材料待负责人核对'
     return
   }
-  const run = db.prepare('SELECT taskId,sourceRunId,question,ownerChangeId,output FROM runs WHERE id=?').get(id)!
+  const run = db.prepare('SELECT taskId,ownerChangeId,output FROM runs WHERE id=?').get(id)!
   const taskId = Number(run.taskId)
   const current = () => teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
   const transfer = current()
@@ -1300,16 +1302,16 @@ async function checkFeedback(id: string, work: FeedbackWork, executor: number, c
     attempt.gap = '负责人已变更，待接手人核对'
     return
   }
-  const question = `请用 verify_feedback 核对原交付 ${run.sourceRunId} 的正式意见：${run.question}\n成员交回 ${id}，核对不代表验收。`
+  const question = `请用 verify_feedback 核对${work.opinion}\n成员交回 ${id}，核对不代表验收。`
   const job = schedule({ task: openTask(taskId), requestId: crypto.randomUUID(), scope: cwd,
     agent: performer(db, teams.member(attempt.ownerAgentId), transfer.presetId), consultants: [], collaborate: true,
     prior: revisionFor(db, id, taskId), source: null, question: null, review: { parentRunId: id, question } })
   const check: FeedbackCheck = {}
   job.work.feedbackCheck = check
-  const original = originalArtifact ? JSON.stringify(originalArtifact.draft) : work.original
+  const original = originalArtifact ? JSON.stringify(originalArtifact.draft) : work.originalReport
   const revised = work.changedTree ? run.output : artifact && candidate.kind === 'report' ? JSON.stringify(artifact.draft) : report?.output
   job.work.delivery = `原交付：${original}\n针对意见交回：${revised}\n依据：${candidate.evidence}`
-  if (work.stage) job.work.materials += '\n' + work.stage
+  if (work.context) job.work.materials += '\n' + work.context
   if (work.items) job.work.delivery += `\n逐项核对依据和剩余缺口，阶段交付不表示全部解决：${JSON.stringify(work.items)}`
   attempt.checkRunId = job.id
   feedback.record(id, attempt)
@@ -1495,7 +1497,7 @@ function cancelRound(id: string, after: Effect[]) {
 type StartInput = {
   requestId: string; agentId: number; presetId?: string | null; consultantIds?: number[]; collaborate?: boolean
   question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number | null; cwd?: string; candidateId?: string
-  review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null; remaining?: boolean }
+  review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null; remaining?: boolean; anchor?: unknown }
 }
 function startRun(taskId: number, body: StartInput, after: Effect[], instruction?: string) {
   const { requestId, agentId, question = null, collaborate = true, consultantIds } = body ?? {}
@@ -1505,9 +1507,15 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   if (Object.keys(body).some(key => !fields.includes(key)) || (!question && body.sourceRunId != null)) {
     throw Error('请在新建工作时选择代码起点，执行时只能指定本工作的补充来源')
   }
-  const previous = db.prepare(`SELECT id,retryOf,agentId,question,sourceRunId,json_extract(choice,'$.id') AS presetId
+  const previous = db.prepare(`SELECT id,retryOf,agentId,question,sourceRunId,feedback,json_extract(choice,'$.id') AS presetId
     FROM runs WHERE taskId=? AND requestId=?`).get(taskId, requestId)
   if (previous) {
+    const saved: FeedbackWork['attempt'] | undefined = previous.feedback ? JSON.parse(String(previous.feedback)) : undefined
+    const remaining = !!saved && saved.id !== previous.id
+    if (!!saved !== !!body.review || remaining !== !!body.review?.remaining ||
+        !isDeepStrictEqual(remaining ? undefined : saved?.anchor, body.review?.anchor)) {
+      invalid('本次请求已经提交，意见或所选片段不同', 409)
+    }
     if (previous.retryOf || (question !== null || previous.question !== null) && (previous.question !== question ||
         previous.sourceRunId !== body.sourceRunId || previous.agentId !== agentId ||
         (body.presetId != null && previous.presetId !== body.presetId))) {
@@ -1579,10 +1587,10 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
     autonomous: body.transferId != null && body.autonomous !== false,
     source: question ? body.sourceRunId ?? null : null, instruction, candidateId: body.candidateId })
   if (review) {
-    const work = feedback.start(job.id, teams.read(taskId), { remaining: review.remaining })
+    const work = feedback.start(job.id, teams.read(taskId), { remaining: review.remaining, anchor: review.anchor })
     job.work.feedback = work
     if (work.originalArtifact) job.work.materials += '\n所读原稿：' + JSON.stringify(work.originalArtifact.draft)
-    if (work.stage) job.work.materials += '\n' + work.stage
+    if (work.context) job.work.materials += '\n' + work.context
   }
   job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })
