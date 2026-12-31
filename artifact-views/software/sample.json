@@ -1,0 +1,23 @@
+{
+  "formatVersion": 1,
+  "title": "示例 · 同名声明",
+  "sections": [
+    {"id":"idle","title":"静止","blocks":[{"id":"note","kind":"text","text":"未附截图，测试未运行。"}]},
+    {"id":"source","title":"example.ts","blocks":[{"id":"body","kind":"code","text":"function sample(x: string): void\nfunction sample(x: number): void\nfunction sample(x: unknown) {}"}]},
+    {"id":"tests","title":"example.test.ts","blocks":[{"id":"body","kind":"code","text":"test('示例', () => {})"}]}
+  ],
+  "assets": [],
+  "projections": [{
+    "schema":"software-review", "schemaVersion":1, "preferredView":"software",
+    "dataRef":{"sectionId":"idle","blockId":"note"},
+    "anchors":[
+      {"sectionId":"idle"},
+      {"sectionId":"source","blockId":"body","range":{"kind":"code","startLine":1,"endLine":1}},
+      {"sectionId":"source","blockId":"body","range":{"kind":"code","startLine":2,"endLine":2}},
+      {"sectionId":"source","blockId":"body","range":{"kind":"code","startLine":3,"endLine":3}},
+      {"sectionId":"source"},
+      {"sectionId":"tests","blockId":"body","range":{"kind":"code","startLine":1,"endLine":1}},
+      {"sectionId":"tests"}
+    ]
+  }]
+}
