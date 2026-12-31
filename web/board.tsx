@@ -86,7 +86,9 @@ export function Board({
   letters,
   openChat,
   rememberReading,
+  returnTo,
 }: Work & {
+  returnTo?: Letter
   rememberReading?: (id: string) => void
   runId?: string
   edit: (v: Editor) => void
@@ -443,7 +445,7 @@ export function Board({
                   报告加载失败：{report.error}<button onClick={report.reload}>重新加载</button>
                 </div>
               ) : report.data ? (
-                <Report key={run.id} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
+                <Report key={returnTo ? `inquiry:${returnTo.id}` : run.id} returnTo={returnTo?.anchor} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
                   onStart={startFrom ? () => edit({ kind: 'task', startFrom }) : undefined}
                   reviewActions={reviewActions}
                   onAccept={canReview ? accept : undefined}

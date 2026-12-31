@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { Anchor } from '../src/artifacts/contract.ts'
 import type { ChildReview, Desk, OverallDelivery, RunSummary, Task } from '../src/model.ts'
 import { api, Modal } from './forms.tsx'
 import { attempt, deliveries, taskLink, time } from './work.ts'
@@ -7,14 +8,14 @@ import './overall.css'
 
 const labels = { full: '全部采用', part: '部分采用', supplement: '要求补充', replace: '另作安排' }
 
-export function Inquiry({ run, open }: { run: RunSummary; open: (id: number) => void }) {
+export function Inquiry({ run, anchor, open }: { run: RunSummary; anchor?: Anchor; open: (id: number) => void }) {
   const [requestId, show] = useState('')
   const [busy, saving] = useState(false)
   const [error, fail] = useState('')
   async function ask(question: FormDataEntryValue | null) {
     saving(true)
     try {
-      const { id } = await api(`/tasks/${run.taskId}/inquiry`, { runId: run.id, requestId, question })
+      const { id } = await api(`/tasks/${run.taskId}/inquiry`, { runId: run.id, requestId, question, anchor })
       show('')
       open(id)
     } catch (e) { fail(String(e)) } finally { saving(false) }
@@ -24,7 +25,7 @@ export function Inquiry({ run, open }: { run: RunSummary; open: (id: number) => 
     <button onClick={() => { fail(''); show(crypto.randomUUID()) }}>{run.overall ? '追问这份整体成果' : '追问这份成果'}</button>
     {requestId && <Modal title={`向${run.executor}追问`} close={() => show('')}>
       <form className="sb-editor" onSubmit={e => { e.preventDefault(); void ask(new FormData(e.currentTarget).get('question')) }}>
-        <small>只讨论这份交付，不安排修改。</small>
+        <small>只讨论这份交付，不安排修改。{anchor && '将附上所选片段的原文。'}</small>
         <label>追问内容<textarea name="question" required data-initial-focus /></label>
         {error && <div role="alert">{error}</div>}
         <button disabled={busy}>发送追问</button>

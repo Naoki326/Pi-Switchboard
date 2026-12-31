@@ -625,7 +625,8 @@ export function Conversations({ desk, refresh, mail, chat, select, visible }: Pr
     : !agent || delivery.agentId !== inquiry.agentId ? '原交付人已不可用，无法继续追问。' : ''
   const source = task && (!inquiry || delivery) ? {
     goal: task.goal,
-    href: taskLink(task, delivery?.id ?? task.reviews.find(r => r.id === current.runId)?.parentRunId ?? current.runId ?? undefined),
+    href: taskLink(task, delivery?.id ?? task.reviews.find(r => r.id === current.runId)?.parentRunId ?? current.runId ?? undefined)
+      + (inquiry?.anchor ? `/inquiry/${inquiry.id}` : ''),
   } : undefined
   const draft = drafts[key] ?? { text: '', presetId: current?.presetId ?? undefined }
   const canFast = agent && desk.codexFastProviders?.includes((selected(agent, draft.presetId)?.model ?? agent).provider)
@@ -753,7 +754,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible }: Pr
                 {taskMail ? `${current.fromName} → ${current.toName}` : (agent?.name ?? current?.toName)}
               </h3>
               {inquiry && source ? (
-                <small>{taskTopic(inquiry)} · <a href={source.href}>回到原交付</a></small>
+                <small>{taskTopic(inquiry)} · <a href={source.href}>{inquiry.anchor ? '回到所读片段' : '回到原交付'}</a></small>
               ) : taskMail ? (
                 <small>{taskTopic(current)} · 只读</small>
               ) : topic && topics.some(([, last]) => last.id !== current?.id) ? (
