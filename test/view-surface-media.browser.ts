@@ -90,6 +90,32 @@ test('图片失败后仅手动重试原地址，换格、缩放和重试不串�
   assert.deepEqual(app.errors, [])
 })
 
+test('可见格换源时首帧即指向新图，不空等下一次滚动观测', { timeout: 30000 }, async t => {
+  const app = await component(script, new Map([[old, phone], [next, desktop], [other, desktop]]))
+  t.after(app.close)
+  const page = await app.open(390)
+  const pane = page.locator('[data-run=old]')
+  assert.equal(await decodedWidth(pane.getByAltText('old first')), phone.readUInt32BE(16))
+  const change = pane.getByText('第二格')
+  await change.evaluate(button => {
+    const observer = new MutationObserver(() => {
+      if (button.getAttribute('aria-pressed') !== 'true') return
+      observer.disconnect()
+      requestAnimationFrame(() => {
+        const image = document.querySelector<HTMLImageElement>('[data-run=old] img')
+        document.body.setAttribute('data-frame', image?.alt ?? 'empty')
+      })
+    })
+    observer.observe(button, { attributeFilter: ['aria-pressed'] })
+  })
+  await change.tap()
+  await page.locator('body[data-frame]').waitFor()
+  assert.equal(await page.locator('body').getAttribute('data-frame'), 'old second')
+  assert.equal(await decodedWidth(pane.getByAltText('old second')), desktop.readUInt32BE(16))
+  assert.equal(await page.locator('img').count(), 1)
+  assert.deepEqual(app.errors, [])
+})
+
 test('手机对读只加载可见窗，切换与横转时图片仍对应各自交付', { timeout: 30000 }, async t => {
   const app = await component(script, new Map([[old, phone], [other, desktop]]))
   t.after(app.close)
