@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 export function usePaneVisibility() {
   const ref = useRef<HTMLDivElement>(null)
@@ -23,9 +23,19 @@ export function usePaneVisibility() {
 export function useVisibleMedia() {
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const box = ref.current!
+    const pane = box.closest('.art-page')?.getBoundingClientRect()
+    const rect = box.getBoundingClientRect()
+    const left = Math.max(rect.left, pane?.left ?? 0, 0)
+    const top = Math.max(rect.top, pane?.top ?? 0, 0)
+    const right = Math.min(rect.right, pane?.right ?? innerWidth, innerWidth)
+    const bottom = Math.min(rect.bottom, pane?.bottom ?? innerHeight, innerHeight)
+    if (left < right && top < bottom && box.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))) {
+      setVisible(true)
+    }
     const observer = new IntersectionObserver(entries => setVisible(entries[entries.length - 1].isIntersecting))
-    observer.observe(ref.current!)
+    observer.observe(box)
     return () => observer.disconnect()
   }, [])
   return { ref, visible }
