@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MailContext } from '../src/mail.ts'
 import { PageSelection, pageContext, workContext } from './MailContext.tsx'
-import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks, Trash2 } from 'lucide-react'
+import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks } from 'lucide-react'
 import type { Desk } from '../src/model.ts'
 import { ApprovalRequest } from './ApprovalRequest.tsx'
 import { DeskExtensionPrompt } from './ExtensionDialog.tsx'
@@ -16,15 +16,11 @@ import { Conversations, type Chat, useMail } from './mail.tsx'
 import { attentionCount, Today } from './today.tsx'
 import { OpenSharedWork } from './share.tsx'
 import { Workspace } from './Workspace.tsx'
-import { Avatar } from './avatar.tsx'
+import { Team, type TeamMemory } from './team.tsx'
 import type { Envelope } from './guild.ts'
-import { GuildHall } from './guild-hall.tsx'
-import { PixelHall } from './pixel-hall.tsx'
 import { WorkLibrary, type Shelf, shelfLink } from './projects.tsx'
-import { deliveries, prioritized, runLabel, taskLink, time } from './work.ts'
-import { queued } from '../src/progress.ts'
+import { deliveries, prioritized, taskLink } from './work.ts'
 
-type Props = { desk: Desk; edit: (editor: Editor) => void }
 const readRoute = () => location.hash.slice(1).split('/')
 const isScoped = (view: string) => view === 'project' || view === 'events'
 function workId([view, key, sub]: string[]) {
@@ -81,6 +77,8 @@ function App() {
   const [route, navigate] = useState(readRoute)
   const [view, key, sub, detail] = route
   const [listOrigin, setOrigin] = useState<string>()
+  const teamMemory = useRef<TeamMemory>({})
+  const teamTrigger = useRef<HTMLElement>(null)
   const [initialQuery, search] = useState<string>()
   const reading = useRef(new Map<number, string>())
   const [editor, edit] = useState<Editor>()
@@ -129,7 +127,12 @@ function App() {
     if (mailbox) location.hash = 'home'
     fold(true)
     cover(false)
-    toggle.current?.focus({ preventScroll: true })
+    const trigger = teamTrigger.current
+    teamTrigger.current = null
+    requestAnimationFrame(() => {
+      const target = trigger?.isConnected ? trigger : toggle.current
+      target?.focus({ preventScroll: true })
+    })
   }
   useEffect(() => {
     const change = () => {
@@ -172,8 +175,9 @@ function App() {
       if (!task) setOrigin(undefined)
       else if (!workId(previous.slice(1).split('/'))) {
         const fromList = /^#(?:home|desk|archive|events(?:\/[^/]+)?)$/.test(previous)
-        setOrigin(fromList ? previous : undefined)
-        const version = fromList && reading.current.get(task)
+        const fromTeam = /^#agents(?:\/(?:\d+|manage))?$/.test(previous)
+        setOrigin(fromList || fromTeam ? previous : undefined)
+        const version = (fromList || fromTeam) && reading.current.get(task)
         const index = isScoped(route[0]) ? 3 : 2
         if (version && !route[index]) {
           route[index] = version
@@ -181,6 +185,7 @@ function App() {
         }
       }
       cover(false)
+      teamTrigger.current = null
       setVisit(active => active?.target === location.hash ? active : undefined)
       attach(undefined)
       if (route[0] === 'mail') {
@@ -250,6 +255,14 @@ function App() {
   }, [returning, current?.id, view, version])
   useEffect(() => {
     function move(e: KeyboardEvent) {
+      if (active === 'agents') {
+        if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !document.querySelector('dialog[open], :popover-open')) {
+          if (shown) hideChat()
+          else if (returning) returnToChat()
+          else if (key && !(e.target as HTMLElement).closest('input,select,textarea,[contenteditable]')) location.hash = 'agents'
+        }
+        return
+      }
       if (
         modalChat ||
         e.isComposing ||
@@ -277,7 +290,7 @@ function App() {
     }
     window.addEventListener('keydown', move)
     return () => window.removeEventListener('keydown', move)
-  }, [current, list, index, modalChat, mode, origin, shown, projectId])
+  }, [active, key, current, list, index, modalChat, mode, origin, shown, projectId, returning])
   if (!desk)
     return (
       <main className="loading" role="status">
@@ -289,7 +302,9 @@ function App() {
   const newTask = () => edit({ kind: 'task' })
   const next = list.find((r) => r.task !== current && r.rank < 4)
   const count = attentionCount(tasks)
-  const carbon = active === 'home' || index
+  const inTeam = active === 'agents'
+  const selectedMember = inTeam && desk.agents.find(a => a.id === Number(key))
+  const carbon = active === 'home' || index || inTeam
   const readingId = context?.taskId === current?.id ? context?.runId : undefined
   const editions = current && readingId ? deliveries(current) : []
   const edition = editions.findIndex(r => r.id === readingId)
@@ -346,9 +361,9 @@ function App() {
         </div>
       </header>
       <PageSelection task={current} onChat={openSelection} onInquiry={id => openChat({ kind: 'thread', id })} />
-      <div className="wrap office" data-carbon={carbon} data-side={shown} data-task={!!current} data-mailbox={mailbox}>
+      <div className="wrap office" data-carbon={carbon} data-side={shown} data-team={inTeam} data-task={!!current} data-mailbox={mailbox}>
         <main hidden={mailbox} inert={modalChat}>
-          {returning && active === 'agents' && <button className="quiet chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button>}
+          {returning && inTeam && !selectedMember && <button className="quiet chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button>}
           {error && <div role="alert">{error}</div>}
           {desk.approvals?.map(item => shown && chat.kind === 'thread' && item.mailId === chat.id
             ? null : <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
@@ -359,9 +374,14 @@ function App() {
           ) : active === 'capabilities' ? (
             practice ? <p className="notice">演练不读取或修改正式能力配置。</p> : <CapabilitiesPage desk={desk} tab={key} focus={sub} />
           ) : active === 'agents' ? (
-            <Team desk={desk} refresh={refresh} edit={edit} route={key} openChat={openChat}
-              letters={mail.offline ? [] : mail.letters?.filter(m => m.taskId === null && m.status === 'running')
-                .map(({ id, agentId, taskId, status }) => ({ id, agentId, taskId, status }))} />
+            <TeamPage desk={desk} refresh={refresh} edit={edit} route={key} memory={teamMemory.current}
+              returnToChat={returning ? returnToChat : undefined}
+              chatOpen={shown} openChat={next => {
+                teamTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+                showChat(next, undefined)
+              }}
+              letters={mail.offline ? [] : (mail.letters ?? []).filter(m => m.taskId === null && m.fromId === null)
+                .map(({ id, agentId, taskId, status, createdAt, replyTo }) => ({ id, agentId, taskId, status, createdAt, replyTo }))} />
           ) : index && (!selected || project || scope === null) ? (
             <WorkLibrary
               key={shelfLink(mode, projectId)}
@@ -408,7 +428,10 @@ function App() {
           aria-label="同事与对话"
           hidden={!shown}
           onKeyDown={(e) => {
-            if (e.key === 'Escape' && !document.querySelector('dialog[open]')) hideChat()
+            if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+              e.stopPropagation()
+              hideChat()
+            }
           }}
           onClick={(e) => {
             const link = (e.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
@@ -423,7 +446,9 @@ function App() {
           }}
         >
           <header>
-            {current && narrow ? <button className="quiet mail-to-work" onClick={hideChat}>
+            {selectedMember && narrow ? <button className="quiet mail-to-work" onClick={hideChat}>
+              ← 返回{selectedMember.name}详情
+            </button> : current && narrow ? <button className="quiet mail-to-work" onClick={hideChat}>
               ← 返回工作 #{current.id}{edition >= 0 && `（第 ${editions.length - edition} 版）`}
             </button> : <h2><MessageCircle /> {mailbox ? '对话与信箱' : '对话'}</h2>}
             <button className="quiet" aria-label="收起对话" onClick={hideChat}>
@@ -454,7 +479,8 @@ function App() {
   )
 }
 
-function DeleteAgent({ agent, close, refresh }: {
+function DeleteAgent({ agent, close, refresh, owned }: {
+  owned: number
   agent: Desk['agents'][number]; close: () => void; refresh: () => Promise<void>
 }) {
   const [busy, saving] = useState(false)
@@ -474,6 +500,7 @@ function DeleteAgent({ agent, close, refresh }: {
   return <Modal title="删除 Agent" close={busy ? () => {} : close}>
     <div className="sb-editor">
       <p>确定删除「{agent.name}」？删除后，该成员将从团队中移除，不能再接收委派或新消息。</p>
+      {!!owned && <p>该成员仍负责 {owned} 项工作，删除后需接回或转交。</p>}
       <small>历史工作、执行记录、对话和署名都会保留。已启动的执行不会被停止。该成员负责的工作需手动接回或转交，引用该成员的工作流需重新选择成员。</small>
       {error && <div role="alert">{error}</div>}
       <footer className="sb-actions">
@@ -484,98 +511,31 @@ function DeleteAgent({ agent, close, refresh }: {
   </Modal>
 }
 
-function Team({ desk, edit, route, openChat, refresh, letters }: Props & {
+function TeamPage({ desk, edit, refresh, ...view }: {
+  desk: Desk
+  edit: (editor: Editor) => void
   route?: string
+  memory: TeamMemory
+  returnToChat?: () => void
+  chatOpen: boolean
   openChat: (chat: Chat) => void
   refresh: () => Promise<void>
-  letters?: Envelope[]
+  letters: Envelope[]
 }) {
-  const id = Number(route)
-  const hall = route !== 'manage' && !id
-  const [profile, configure] = useState<number>()
-  const [deleting, confirmDelete] = useState<Desk['agents'][number]>()
-  const member = desk.agents.find(a => a.id === profile)
-  return (
-    <section className="team">
-      {deleting && <DeleteAgent agent={deleting} close={() => confirmDelete(undefined)} refresh={refresh}/>}
-      {member && <ProfileEditor agent={member} refresh={refresh} close={() => configure(undefined)}/>}
-      <div className="line page-head">
-        <h1 className="flex">{hall ? '团队' : '成员管理'}</h1>
-        {hall ? <a href="#agents/manage">成员管理</a> : <a href="#agents">公会大厅</a>}
-        {desk.practice !== 'active' && (
-          <button onClick={() => edit({ kind: 'agent' })}>
-            <Plus />
-            添加成员
-          </button>
-        )}
-      </div>
-      {!desk.agents.length && <p>添加成员后，点「能力与预设」调整个人能力，或为同一位成员创建多套工作预设。</p>}
-      {hall ? <GuildHall desk={desk} letters={letters} Scene={PixelHall} openChat={openChat}/> : desk.agents
-        .toSorted((a, b) => Number(b.id === id) - Number(a.id === id))
-        .map((a) => {
-          const jobs = desk.tasks
-            .flatMap((task) => [...task.runs, ...task.reviews].filter((r) => r.agentId === a.id).map((run) => ({ task, run })))
-            .sort((a, b) => b.run.startedAt.localeCompare(a.run.startedAt))
-          const ongoing = desk.tasks.filter(t => !t.archivedAt && !t.acceptedAt && !t.canceledAt)
-          const involved = ongoing.filter(t => t.ownerAgentId === a.id || t.participantIds.includes(a.id))
-          const planned = ongoing.filter(t => t.agentId === a.id && !t.runs.length && !involved.includes(t))
-          const live = jobs.filter((j) => j.run.status === 'running')
-          const inQueue = live.filter(j => queued(j.run)).length
-          const working = live.length - inQueue
-          const past = jobs.filter((j) => j.run.status !== 'running')
-          const row = ({ task, run }: (typeof jobs)[number]) => (
-            <a className="line" key={run.id} href={taskLink(task, run.parentRunId ?? run.id)}>
-              {task.goal}
-              <small>
-                {run.assignment ? '分工 · ' : run.parentRunId && '复核 · '}
-                {runLabel(task, run)} ·{' '}
-                {time(run.startedAt)}
-              </small>
-            </a>
-          )
-          return (
-            <section key={a.id} className="panel person">
-              <div className="line">
-                <Avatar id={a.id} size={46} />
-                <h2>{a.name}</h2>
-                <small>{[working && `${working} 项调查中`, inQueue && `${inQueue} 项排队中`].filter(Boolean).join(' · ') || '没有进行中的调查'}</small>
-                <button className="end" onClick={() => openChat({ kind: 'person', id: a.id })}>
-                  <MessageCircle />
-                  单独聊聊
-                </button>
-                {desk.practice !== 'active' && <>
-                  <button onClick={() => edit({ kind: 'agent', agent: a })}>编辑 Agent</button>
-                  <button className="profile-entry" onClick={() => configure(a.id)}><Blocks/>能力与预设</button>
-                  <button className="danger" onClick={() => confirmDelete(a)}><Trash2/>删除 Agent</button>
-                </>}
-              </div>
-              <p>{a.role}</p>
-              <small>
-                {a.provider} / {a.model}
-                {!!a.presets?.length && <> · {a.presets.length} 套预设 · 默认：{a.presets.find(p => p.id === a.defaultPresetId)?.name ?? '成员基础'}</>}
-              </small>
-              {involved.map(t => <a className="line" key={t.id} href={taskLink(t)}>
-                {t.goal}
-                <small>{[t.ownerAgentId === a.id && '负责推进', t.participantIds.includes(a.id) && '持续参与'].filter(Boolean).join(' · ')}</small>
-              </a>)}
-              {live.map(row)}
-              {planned.map((t) => (
-                <a className="line" key={t.id} href={taskLink(t)}>
-                  {t.goal}
-                  <small>计划委派</small>
-                </a>
-              ))}
-              {!!past.length && (
-                <details>
-                  <summary>过往调查 · {past.length}</summary>
-                  {past.map(row)}
-                </details>
-              )}
-            </section>
-          )
-        })}
-    </section>
-  )
+  const [dialog, show] = useState<{ kind: 'profile' | 'delete'; id: number }>()
+  const member = desk.agents.find(a => a.id === dialog?.id)
+  const close = () => show(undefined)
+  return <>
+    <Team desk={desk} {...view} actions={{
+      add: () => edit({ kind: 'agent' }),
+      edit: agent => edit({ kind: 'agent', agent }),
+      profile: agent => show({ kind: 'profile', id: agent.id }),
+      remove: agent => show({ kind: 'delete', id: agent.id }),
+    }} />
+    {member && dialog?.kind === 'delete' && <DeleteAgent agent={member} close={close} refresh={refresh}
+      owned={desk.tasks.filter(t => t.ownerAgentId === member.id && !t.canceledAt && !t.acceptedAt).length} />}
+    {member && dialog?.kind === 'profile' && <ProfileEditor agent={member} refresh={refresh} close={close} />}
+  </>
 }
 
 function Practice({ desk, refresh }: { desk: Desk; refresh: () => Promise<void> }) {

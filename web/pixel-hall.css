@@ -1,15 +1,23 @@
+.pixel-hall-viewport { position: relative; container-type: inline-size; }
 .pixel-hall {
   position: relative;
   isolation: isolate;
   aspect-ratio: 1672 / 941;
   background: url('./art/hall/wide.webp') center / 100% auto no-repeat;
   --painting: wide;
-  --height: 10.8cqw;
-  --name-width: 10cqw;
+  --height: 11.2cqw;
+  --name-width: 11.4cqw;
 }
+.station-pin {
+  position: absolute; transform: translate(-50%, -50%); z-index: 2;
+  pointer-events: none; white-space: nowrap;
+  font-size: 10.5px; padding: 1px 6px; border-radius: 99px;
+  background: #0f1922b8; color: #dfd0b2; border: 1px solid #deb67559;
+  opacity: 0; transition: opacity .18s;
+}
+.guild[data-show-zones=true] .station-pin { opacity: .92; }
 .spot { position: absolute; transform: translate(-50%, -100%); }
-.spot .guild-name { translate: var(--name-shift, 0) 0; }
-.spot:focus-within { z-index: 1100 !important; }
+.spot:is([data-paused=true],[data-selected=true]) { z-index: 1100 !important; }
 /* Decode the walk atlas before the first assignment, not mid-stride. */
 .pixel-hall::before {
   content: ''; position: absolute; width: 1px; height: 1px; opacity: 0;
@@ -54,7 +62,7 @@
 .actor[data-costume="2"] { --row: 2; }
 .actor[data-costume="3"] { --row: 3; }
 .spot[data-moving="true"][data-direction="left"] .actor { transform: scaleX(-1); }
-.spot[data-moving="true"] .guild-character .guild-name { bottom: 103%; }
+.spot[data-paused=true] .guild-character .actor[data-costume] { animation: none; }
 .hall-letter {
   position: absolute; left: 42%; top: 42%; width: 39%; aspect-ratio: 1.46;
   pointer-events: none; opacity: 0; border: 2px solid #492815; border-radius: 3px;
@@ -63,7 +71,7 @@
   box-shadow: 0 0 8px #ffdf85;
 }
 .hall-letter::after { content: ''; position: absolute; inset: 38% 38% 25%; background: #bf4334; border-radius: 50%; }
-.spot[data-moving="false"] .hall-letter { animation: deliver 1.7s .15s ease-in-out both; }
+.spot[data-travelling="false"] .hall-letter { animation: deliver 1.7s .15s ease-in-out both; }
 @keyframes deliver {
   0% { opacity: 0; translate: 0 0; }
   16% { opacity: 1; translate: 0 0; rotate: -10deg; }
@@ -93,49 +101,28 @@
 @keyframes busy { 20%,46% { transform: rotate(-2deg) scaleY(.975); } 32%,58% { transform: rotate(1deg); } }
 @keyframes glow { 0%,50%,100% { opacity: .65; } 25%,73% { opacity: 1; } 40%,90% { opacity: .45; } }
 @keyframes glint { 0%,70%,100% { opacity: 0; } 84% { opacity: 1; translate: 0 -6px; } }
-.hall-gallery {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
-  justify-items: center;
-  padding: 40px 4px 10px;
-  row-gap: 44px;
-  --height: 76px;
-  --name-width: 82px;
-  background: #3a2824;
+@container team (601px <= width < 1020px) {
+  .pixel-hall-viewport { max-width: calc(400px * 1672 / 941); margin-inline: auto; }
 }
-@container (max-width: 640px) {
-  .pixel-hall {
+@container guild (max-width: 600px) {
+  .pixel-hall-viewport { padding-bottom: 8px; }
+  .pixel-hall { --height: max(44px, 11.2cqw); --name-width: clamp(50px, 18cqw, 68px); }
+  .guild[data-unfolded=true] .pixel-hall {
     --painting: portrait;
     aspect-ratio: 2 / 3;
     background-image: url('./art/hall/portrait.webp');
-    --height: 22cqw;
-    --name-width: max(54px, 21cqw);
+    --height: 21.5cqw;
+    --name-width: max(58px, 22cqw);
   }
-  .firelight { left: 93%; top: 73%; width: 29%; }
-  .glint { left: 22%; top: 73%; width: 2.2%; }
-}
-/* Keep the whole upper aisle below the decisions button. Only crop foreground. */
-@media (max-width: 720px) {
-  .team:has(.pixel-hall) { margin-top: 8px; }
-  .team:has(.pixel-hall) .page-head { margin-bottom: 9px; }
-  .notice + .team { --hall-notice: 46px; }
-  .team > .guild {
-    width: min(100%, max(240px, (100svh - var(--head) - var(--dock) - 65px - var(--hall-notice, 0px)) / 1.4));
-    margin-inline: auto;
-  }
-}
-@media (min-width: 981px) and (max-width: 1120px) {
-  .office[data-side=true] .team > .guild {
-    width: min(100%, max(280px, (100svh - var(--head) - 160px) / 1.5));
-    margin-inline: auto;
-  }
-}
-@media (max-width: 680px) and (max-aspect-ratio: 1/1) and (max-height: 735px) {
-  .team .pixel-hall { margin-bottom: -9cqw; }
-  .team .guild > small { display: none; }
-  .team .guild-bar { padding: 3px; }
-  .team .guild-bar h2 { font-size: 13px; padding: 2px 8px; }
+  .guild[data-unfolded=true] .firelight { left: 93%; top: 73%; width: 29%; }
+  .guild[data-unfolded=true] .glint { left: 22%; top: 73%; width: 2.2%; }
+  .guild[data-unfolded=false] .spot .guild-name { padding: 1px 3px; gap: 2px; }
+  .guild[data-unfolded=false] .guild-status svg { width: 10px; height: 10px; }
+  .guild[data-unfolded=false] .guild-alert { width: 15px; height: 15px; line-height: 13px; }
+  .guild-empty-overlay { padding: 5px; }
+  .guild-empty-card { padding: 8px; }
+  .guild-empty-card p { margin: 4px 0 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pixel-hall :is(.actor,.glint,.firelight,.hall-letter), .hall-gallery .actor { animation: none; }
+  .guild *, .guild *::before, .guild *::after { animation: none !important; transition: none !important; }
 }

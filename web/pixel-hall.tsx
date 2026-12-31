@@ -1,16 +1,33 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SceneProps } from './guild-hall.tsx'
 import type { GuildMember } from './guild.ts'
 import { advance, arrange, pace, portrait, walk, wide, type Floor, type Place, type Roster, type Walker } from './hall-motion.ts'
 import './pixel-hall.css'
 
-function paint(spot: HTMLElement, w: Walker) {
+const stations: Record<Place, string> = {
+  map: '沙盘统筹', design: '绘图台', workshop: '开发工坊', inspect: '核验台', counter: '回报柜台',
+  rug: '议事毯', fire: '炉边休整', bench: '长椅候场', window: '窗边阅读',
+}
+
+function motionPreference() {
+  const media = matchMedia('(prefers-reduced-motion: reduce)')
+  return {
+    snapshot: () => media.matches,
+    subscribe(notify: () => void) {
+      media.addEventListener('change', notify)
+      return () => media.removeEventListener('change', notify)
+    },
+  }
+}
+
+function paint(spot: HTMLElement, w: Walker, paused: boolean) {
   const [x, y] = w.at
   spot.style.left = x + '%'
   spot.style.top = y + '%'
   spot.style.zIndex = String(Math.round(y * 10))
-  spot.dataset.moving = String(!!w.path.length)
-  spot.dataset.direction = w.left ? 'left' : 'right'
+  spot.dataset.moving = String(!paused && !!w.path.length)
+  spot.dataset.travelling = String(!!w.path.length)
+  spot.dataset.direction = paused ? 'front' : w.left ? 'left' : 'right'
   spot.style.setProperty('--step', String(Math.floor(w.stride * 8) % 4))
 }
 
@@ -34,22 +51,21 @@ function nameplates(root: HTMLElement, walkers: Map<number, Walker>) {
     actors.forEach((a, i) => {
       const { x, y, seated } = bodies[i]
       const { radius, line } = a
-      const top = y - a.body * (seated ? .86 : 1.03) - line
+      const top = y - a.body * (seated ? .87 : 1.03) - line
       // Keep the previous side while passing, then slide back above the head.
-      const blocked: { x: number; gap: number }[] = []
+      const blocked: { x: number; radius: number }[] = []
       bodies.forEach((b, j) => {
-        if (j === i || top >= b.y - a.body * .12 || top + line <= b.y - a.body * .94) return
-        blocked.push({ x: b.x, gap: radius + a.half * .8 })
+        if (j === i || top >= b.y || top + line <= b.y - a.body) return
+        blocked.push({ x: b.x, radius: a.half })
       })
-      for (const b of labels) if (top < b.y + b.line && top + line > b.y) {
-        blocked.push({ x: b.x, gap: radius + b.radius + 2 })
-      }
-      // In a narrow gap allow the edges to overlap before covering a centre.
-      let center = x
-      for (const clearance of [1, .8, .65]) {
-        const options = [x, ...blocked.flatMap(b => [b.x - b.gap * clearance, b.x + b.gap * clearance])]
-          .filter(p => p >= radius && p <= width - radius && Math.abs(p - x) <= a.body * 1.15 &&
-            blocked.every(b => Math.abs(p - b.x) + .01 >= b.gap * clearance))
+      for (const b of labels) if (top < b.y + b.line && top + line > b.y) blocked.push(b)
+      // Even at minimum clearance, neither target may cover the other's centre.
+      let center = Math.max(radius, Math.min(width - radius, x))
+      for (const clearance of [1, .6, .3, 0]) {
+        const gap = (r: number) => Math.max(radius, r) + Math.min(radius, r) * clearance + 1
+        const options = [x, ...blocked.flatMap(b => [b.x - gap(b.radius), b.x + gap(b.radius)])]
+          .filter(p => p >= radius && p <= width - radius && (!clearance || Math.abs(p - x) <= a.body * 1.15) &&
+            blocked.every(b => Math.abs(p - b.x) + .01 >= gap(b.radius)))
         if (options.length) {
           const prior = x + a.shift
           center = options[0] === x ? x : options.sort((l, r) => Math.abs(l - prior) - Math.abs(r - prior))[0]
@@ -65,7 +81,10 @@ function nameplates(root: HTMLElement, walkers: Map<number, Walker>) {
 
 // One clock for the entire painting. Preserve strides, current positions and
 // idle deadlines across desk refreshes, even when the list changes order.
-function useWalkers(root: React.RefObject<HTMLDivElement | null>, floor: Floor, places: Roster, reduced: boolean) {
+function useWalkers(root: React.RefObject<HTMLDivElement | null>, floor: Floor, places: Roster,
+  hovered?: number, focused?: number) {
+  const [preference] = useState(motionPreference)
+  const reduced = useSyncExternalStore(preference.subscribe, preference.snapshot)
   const motion = useRef(new Map<number, Walker>())
   const stroll = useRef<{ id: number; due: number }>(undefined)
   useLayoutEffect(() => {
@@ -94,14 +113,18 @@ function useWalkers(root: React.RefObject<HTMLDivElement | null>, floor: Floor, 
     observer.observe(hall)
     for (const name of hall.querySelectorAll('.guild-name')) observer.observe(name)
     let frame = 0, timer = 0, last = performance.now()
+    const paused = (id: number) => id === hovered || id === focused
     function tick(now: number) {
+      // MediaQueryList.matches changes before the browser dispatches change.
+      const settle = preference.snapshot()
+      if (settle) stroll.current = undefined
       const elapsed = Math.max(0, Math.min(.08, (now - last) / 1000))
       last = now
       let moving = false
       for (const [id, actor] of actors) {
         let w = actor
-        advance(w, elapsed * pace(id))
-        if (!w.path.length && id === guest) {
+        advance(w, elapsed * pace(id), { paused: paused(id), settle: settle ? floor.feet[places.get(id)!.place] : undefined })
+        if (!settle && !paused(id) && !w.path.length && id === guest) {
           if (w.goal === floor.stroll) w = walk(floor, floor.feet.rug, w)
           else {
             stroll.current ??= { id, due: now + 9000 + id % 5 * 1100 }
@@ -112,12 +135,14 @@ function useWalkers(root: React.RefObject<HTMLDivElement | null>, floor: Floor, 
           }
           actors.set(id, w)
         }
-        paint(nodes.get(id)!, w)
-        moving ||= !!w.path.length
+        paint(nodes.get(id)!, w, paused(id))
+        moving ||= !paused(id) && !!w.path.length
       }
       layout()
       if (moving) frame = requestAnimationFrame(tick)
-      else if (stroll.current) timer = window.setTimeout(() => tick(performance.now()), Math.max(1, stroll.current.due - now))
+      else if (stroll.current && !paused(stroll.current.id)) {
+        timer = window.setTimeout(() => tick(performance.now()), Math.max(1, stroll.current.due - now))
+      }
     }
     tick(last)
     return () => {
@@ -125,7 +150,7 @@ function useWalkers(root: React.RefObject<HTMLDivElement | null>, floor: Floor, 
       cancelAnimationFrame(frame)
       clearTimeout(timer)
     }
-  }, [root, floor, places, reduced])
+  }, [root, floor, places, reduced, preference, hovered, focused])
 }
 
 function sprite(member: GuildMember) {
@@ -145,45 +170,67 @@ function reply(member: GuildMember, floor: Floor, places: Roster, from: Place) {
   }}/>
 }
 
-export function PixelHall({ members, character }: SceneProps) {
+export function PixelHall({ members, character, selected, empty }: SceneProps) {
   const hall = useRef<HTMLDivElement>(null)
   const [floor, changeFloor] = useState<Floor>(wide)
-  const [reduced, reduce] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+  const [hovered, hover] = useState<number>()
+  const [focused, focus] = useState<number>()
   const previous = useRef<Roster>(new Map())
   const places = arrange(members, previous.current)
-  useLayoutEffect(() => { previous.current = places })
+  useLayoutEffect(() => {
+    previous.current = places
+    if (hovered !== undefined && !places.has(hovered)) hover(undefined)
+    if (focused !== undefined && !places.has(focused)) focus(undefined)
+  }, [places, hovered, focused])
   useLayoutEffect(() => {
     const root = hall.current!
-    const media = matchMedia('(prefers-reduced-motion: reduce)')
-    const preference = () => reduce(media.matches)
+    const release = () => { hover(undefined); focus(undefined) }
     const resize = () => changeFloor(getComputedStyle(root).getPropertyValue('--painting').trim() === 'portrait' ? portrait : wide)
     const observer = new ResizeObserver(resize)
     observer.observe(root)
     resize()
-    media.addEventListener('change', preference)
+    window.addEventListener('blur', release)
     return () => {
-      media.removeEventListener('change', preference)
+      window.removeEventListener('blur', release)
       observer.disconnect()
     }
   }, [])
-  useWalkers(hall, floor, places, reduced)
+  useWalkers(hall, floor, places, hovered, focused)
   // Re-inserting an existing button in DOM order drops pointer capture in
   // Chromium. A refreshed list must not move the pressed node under the user.
   const ordered = members.toSorted((a, b) => a.agent.id - b.agent.id)
   const extra = ordered.filter(m => !places.has(m.agent.id))
   return <>
-    <div ref={hall} className="pixel-hall">
-      <i className="firelight" aria-hidden="true"/>
-      <i className="glint" aria-hidden="true"/>
-      {ordered.map(m => {
-        const seat = places.get(m.agent.id)
-        if (!seat) return null
-        return <div key={m.agent.id} data-id={m.agent.id} className="spot" data-place={seat.place}>
-          {character(m, sprite(m))}
-          {reply(m, floor, places, seat.place)}
-        </div>
-      })}
+    <div className="pixel-hall-viewport">
+      <div ref={hall} className="pixel-hall">
+        <i className="firelight" aria-hidden="true"/>
+        <i className="glint" aria-hidden="true"/>
+        {Object.entries(floor.feet).map(([place, [x, y]]) => <span key={place} className="station-pin"
+          style={{ left: `${x}%`, top: `${y}%` }}>{stations[place as Place]}</span>)}
+        {ordered.map(m => {
+          const id = m.agent.id
+          const seat = places.get(id)
+          if (!seat) return null
+          return <div key={id} data-id={id} className="spot" data-place={seat.place} data-selected={selected === id}
+            data-paused={hovered === id || focused === id}
+            onPointerEnter={e => { if (e.pointerType === 'mouse') hover(id) }}
+            onPointerDown={() => { focus(undefined); hover(id) }}
+            onPointerLeave={() => hover(current => current === id ? undefined : current)}
+            onLostPointerCapture={e => { if (e.pointerType !== 'mouse') hover(undefined) }}
+            onPointerUp={e => { if (e.pointerType !== 'mouse') hover(undefined) }}
+            onPointerCancel={() => hover(undefined)}
+            onFocus={e => { if (e.target.matches(':focus-visible')) focus(id) }}
+            onBlur={() => { focus(undefined); hover(current => current === id ? undefined : current) }}>
+            {character(m, sprite(m))}
+            {reply(m, floor, places, seat.place)}
+          </div>
+        })}
+      </div>
+      {empty}
     </div>
-    {!!extra.length && <div className="hall-gallery">{extra.map(m => character(m, sprite(m)))}</div>}
+    {!!extra.length && <div className="hall-alcove">
+      <span className="hall-alcove-label">侧廊轮值席 (+{extra.length})：</span>
+      {extra.map(m => character(m))}
+    </div>}
   </>
 }

@@ -29,7 +29,9 @@ export function Workspace({ narrow, scoped, back, next, onNavigate, returnToChat
   const toolbar = useRef<HTMLDivElement>(null)
   const parent = desk.tasks.find(t => t.id === task.parentTaskId && t.projectId === task.projectId)
   const project = desk.projects.find(p => p.id === task.projectId)
-  const backLabel = back === '#home' ? '返回首页' : back === '#desk' ? '返回列表' : back === '#archive' ? '返回归档' : back === '#events' ? '返回动态'
+  const member = back.startsWith('#agents/') && desk.agents.find(a => a.id === Number(back.split('/')[1]))
+  const backLabel = member ? '返回团队 · ' + member.name : back === '#agents/manage' ? '返回成员管理'
+    : back.startsWith('#agents') ? '返回团队' : back === '#home' ? '返回首页' : back === '#desk' ? '返回列表' : back === '#archive' ? '返回归档' : back === '#events' ? '返回动态'
     : back.startsWith('#events/') ? project ? '项目动态' : '独立工作动态'
     : back.endsWith('/archive') ? '返回归档' : project ? '项目工作' : '独立工作'
   const queue = <WorkQueue desk={desk} current={task} scoped={scoped} openChat={chat => {
@@ -52,7 +54,7 @@ export function Workspace({ narrow, scoped, back, next, onNavigate, returnToChat
         {narrow ? <button className="quiet" aria-label="工作队列" aria-haspopup="dialog" onClick={() => browse(true)}>
           <ListTree />队列
         </button> : folded && <button className="quiet" onClick={() => fold(false)}><PanelLeftOpen />展开队列</button>}
-        {(!narrow || !returnToChat) && <a href={back}><ArrowLeft />{backLabel}</a>}
+        {(!narrow || !returnToChat) && <a href={back} className={member ? 'team-origin' : undefined}><ArrowLeft /><span>{backLabel}</span></a>}
         {returnToChat ? <button className="quiet chat-return" onClick={returnToChat}><ArrowLeft />回到原话题</button> : parent ? <a className="end back-parent" href={taskLink(parent)}>
           父任务 #{parent.id}<span> · {parent.goal}</span>
         </a> : next && <a className="end next-task" href={taskLink(next.task)} aria-label={'下一件 · ' + next.phase}>

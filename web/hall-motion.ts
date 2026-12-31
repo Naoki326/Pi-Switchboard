@@ -41,6 +41,7 @@ const nearby: Record<Station | 'counter', Place[]> = {
   inspect: ['counter', 'map', 'bench', 'rug'], map: ['counter', 'window', 'bench', 'rug'],
   counter: ['map', 'bench', 'window', 'rug'],
 }
+const priority = { decision: 0, working: 1, waiting: 2, reported: 3, idle: 4 }
 export type Destination = { place: Place; target: Place | 'rest'; home?: Place }
 export type Roster = Map<number, Destination>
 
@@ -49,7 +50,11 @@ export type Roster = Map<number, Destination>
 export function arrange(members: GuildMember[], previous: Roster): Roster {
   const result: Roster = new Map()
   const free = new Set(seats)
-  const requests = members.map(m => ({ id: m.agent.id, target: m.state === 'reported' ? 'counter' as const : m.station }))
+  // Choose the cast before reserving stations, so an idle incumbent cannot
+  // keep a working member in the alcove. Keep ID order for shared stations.
+  const requests = members.toSorted((a, b) => priority[a.state] - priority[b.state] || a.agent.id - b.agent.id)
+    .slice(0, seats.length)
+    .map(m => ({ id: m.agent.id, target: m.state === 'reported' ? 'counter' as const : m.station }))
     .sort((a, b) => a.id - b.id)
   function take({ id, target }: typeof requests[number], place?: Place) {
     if (result.has(id) || !place || !free.delete(place)) return
@@ -166,7 +171,15 @@ export function walk(floor: Floor, goal: Point, old?: Walker, traffic?: Traffic,
   const path = route(floor, old.at, goal, traffic, tempo)
   return { ...old, goal, path, left: path.length > 0 && path[0][0] < old.at[0] }
 }
-export function advance(w: Walker, seconds: number) {
+export function advance(w: Walker, seconds: number, options?: { paused: boolean; settle?: Point }) {
+  if (options?.settle) {
+    w.at = w.goal = options.settle
+    w.path = []
+    w.stride = 0
+    w.left = false
+    return
+  }
+  if (options?.paused) return
   let budget = w.floor.speed * seconds
   while (budget > 0 && w.path.length) {
     const p = w.path[0], d = distance(w.floor, w.at, p)

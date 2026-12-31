@@ -43,6 +43,8 @@
   border-bottom: 1px solid var(--line);
 }
 .switcher a { min-height: 44px; }
+.switcher .team-origin { max-width: min(48vw, 18em); }
+.switcher .team-origin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .switcher .back-parent { line-height: 44px; }
 .workspace .paper {
   display: grid;

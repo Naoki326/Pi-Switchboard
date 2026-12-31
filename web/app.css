@@ -497,15 +497,14 @@ button.chat-return { color: var(--blue); min-height: 44px; font-size: 13px; }
   color: var(--blue);
   margin-bottom: 18px;
 }
-.team {
-  margin-top: 30px;
-}
-.page-head {
-  margin-bottom: 22px;
-}
-.page-head > a {
-  font-size: 14px;
-  margin-right: 10px;
+.office[data-team=true] > main { container: team / inline-size; }
+.office[data-team=true][data-side=false] { max-width: 1260px; }
+.office[data-team=true] .mail-to-work { min-width: 0; overflow-wrap: anywhere; }
+@media (min-width: 981px) {
+  .office[data-team=true][data-side=true] {
+    max-width: 1380px;
+    grid-template-columns: minmax(0, 1fr) 368px;
+  }
 }
 .filters {
   display: grid;
@@ -560,22 +559,6 @@ button.chat-return { color: var(--blue); min-height: 44px; font-size: 13px; }
 }
 .bucket .panel {
   overflow: hidden;
-}
-.person {
-  padding: 22px 26px;
-  margin: 18px 0;
-}
-.person p {
-  margin: 12px 0 4px;
-}
-.person a.line,
-.person details {
-  margin-top: 12px;
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
-}
-.person summary {
-  font-size: 14px;
 }
 @media (max-width: 1080px) {
   .brand span { display: none; }
@@ -681,18 +664,6 @@ button.chat-return { color: var(--blue); min-height: 44px; font-size: 13px; }
   select {
     font-size: 16px;
   }
-  .page-head {
-    gap: 6px;
-  }
-  .page-head > a {
-    margin-right: 0;
-  }
-  .page-head select {
-    max-width: 60%;
-  }
-  .team {
-    margin-top: 20px;
-  }
   .filters {
     grid-template-columns: minmax(0, 1fr) 105px;
     gap: 8px;
@@ -712,19 +683,6 @@ button.chat-return { color: var(--blue); min-height: 44px; font-size: 13px; }
   }
   .bucket a small {
     order: 3;
-  }
-  .person {
-    padding: 15px;
-  }
-  .person .line small {
-    order: 3;
-    flex-basis: 100%;
-  }
-  .person a.line {
-    gap: 4px;
-  }
-  .person h2 {
-    font-size: 16px;
   }
 }
 @media (max-width: 480px) {
