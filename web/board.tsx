@@ -421,9 +421,9 @@ export function Board({
                 <small>正在读取本次调查…</small>
               )}
               <RunChecks task={task} run={run} delivery={delivery} />
-              {delivery && run.overall && <>
+              {run.overall && <>
                 <DeliveryBasis task={task} desk={desk} basis={run.overall} />
-                <Inquiry key={run.id} run={run} open={id => openChat({ kind: 'thread', id })} />
+                {delivery && <Inquiry key={run.id} run={run} open={id => openChat({ kind: 'thread', id })} />}
               </>}
               {delivery && connections}
               {delivery && <Reviews task={task} run={run} />}
