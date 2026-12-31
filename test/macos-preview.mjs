@@ -67,8 +67,11 @@ try {
     await page.goto('http://preview.invalid/')
     if (delivery) {
       await page.getByRole('link', { name: '项目工作', exact: true }).click()
-      await page.getByRole('heading', { name: '独立工作' }).waitFor()
+      const directory = page.getByRole('complementary', { name: '工作范围' })
+      await directory.getByRole('heading', { name: '工作范围' }).waitFor()
       assert.equal(new URL(page.url()).hash, '#desk')
+      await directory.getByRole('link', { name: /^独立工作/ }).click()
+      await page.getByRole('heading', { name: '独立工作', exact: true }).waitFor()
     } else {
       await page.getByText('查看结果').click()
       await page.getByText('已完成交互').waitFor()
