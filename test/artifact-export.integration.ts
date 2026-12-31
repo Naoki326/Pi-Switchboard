@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright-core'
@@ -43,7 +44,7 @@ async function sealed(dir: string, files: Map<string, Buffer>, title: string) {
 test('legacy 原件保留换行和围栏，不能由区块反推', async () => {
   const original = '  \r\n```json\r\n{"x":1,"x":2}\r\n```\r\n'
   const draft = legacyArtifact('one', original, '旧记录')!
-  const html = await exportArtifact('', { ...identity, kind: 'legacy', draft, digest: sha(original) }, original)
+  const html = await text(await exportArtifact('', { ...identity, kind: 'legacy', draft, digest: sha(original) }, original))
   assert.ok(html.includes(Buffer.from(original).toString('base64')))
   assert.ok(html.includes('原报告'))
 })
@@ -56,13 +57,15 @@ test('快照只导出本版材料，重复引用不复制图片，缺件或同�
   const blocks = snap.draft.sections[0].blocks
   blocks.push({ ...blocks[0], id: 'again' })
   snap.digest = sha(JSON.stringify(snap.draft))
-  const html = (await exportArtifact(dir, snap, log)).toString()
+  const html = await text(await exportArtifact(dir, snap, log))
   assert.doesNotMatch(html, /<script|<img src=x|href="https?:/i)
   assert.ok(!html.includes(log) && !html.includes(Buffer.from(log).toString('base64')))
   assert.equal(html.match(/<img /g)?.length, 1)
   assert.ok(html.includes(png))
   await assert.rejects(exportArtifact(dir, { ...snap, taskId: 2 }, log))
+  const inFlight = await exportArtifact(dir, snap, log)
   await writeFile(join(dir, 'artifacts', '1', sha(image)), Buffer.alloc(image.length))
+  await assert.rejects(text(inFlight))
   await assert.rejects(exportArtifact(dir, snap, log))
 })
 

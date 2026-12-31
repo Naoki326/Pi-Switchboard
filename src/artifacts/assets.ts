@@ -93,11 +93,27 @@ function checkIdentity(asset: Asset) {
   }
 }
 
-async function verified(path: string, asset: Asset) {
+async function openObject(path: string, asset: Asset) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = await file.stat()
     if (!stat.isFile() || stat.size !== asset.byteLength) throw Error('资源长度不符')
+    return file
+  } catch (error) {
+    await file.close()
+    throw error
+  }
+}
+
+export async function* assetChunks(dir: string, taskId: number, asset: Asset, signal?: AbortSignal): AsyncGenerator<Buffer> {
+  checkIdentity(asset)
+  const file = await openObject(join(await scope(dir, taskId, false), asset.digest), asset)
+  try { yield* file.createReadStream({ signal }) } finally { await file.close() }
+}
+
+async function verified(path: string, asset: Asset) {
+  const file = await openObject(path, asset)
+  try {
     const data = await file.readFile()
     if (data.length !== asset.byteLength || createHash('sha256').update(data).digest('hex') !== asset.digest) {
       throw Error('资源散列不符')
