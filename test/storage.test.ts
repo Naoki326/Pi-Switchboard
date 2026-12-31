@@ -117,7 +117,9 @@ test('周序私聊经 MCP 按已保存范围维护，不接受路径；其他成
   const f = await fixture(t), service = f.start(), entry = await f.add()
   const {db} = f
   db.exec(`CREATE TABLE tasks(id INTEGER PRIMARY KEY); CREATE TABLE agents(id INTEGER PRIMARY KEY,name,role,provider,model); INSERT INTO agents(id) VALUES(1),(5);`)
-  const host = controlHost(db,f.dir,taskTeam(db),write => write(),{create:()=>0,repair:()=>''},()=>0)
+  const unused = () => assert.fail('不应操作工作')
+  const host = controlHost(db,f.dir,taskTeam(db),write => write(),{create:unused,repair:unused,
+    workInfo:{read:unused,brief:unused,search:unused}},()=>0)
   host.storage = { ...service, steward: () => ({stewardId:5,steward:'周序',repo:'repo',branch:'master'}) }
   async function open(actor:number, work = false) {
     const client = new McpClient({name:'test',version:'1'})

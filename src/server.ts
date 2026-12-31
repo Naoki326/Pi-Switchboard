@@ -13,6 +13,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { workPlans } from './work-plan.ts'
 import { requirements, type Requirement } from './requirements.ts'
+import { currentWork } from './current-work.ts'
 import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
@@ -368,6 +369,7 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
     COMMIT;`)
 }
 const needs = requirements(db)
+const workInfo = currentWork(db, needs, teams)
 app.post('/api/tasks/:id/requirements', (req, res) => {
   const id = Number(req.params.id)
   openTask(id)
@@ -413,7 +415,7 @@ function servicePort() {
   if (!address || typeof address === 'string') throw Error('工作台未就绪')
   return address.port
 }
-const control = controlHost(db, dir, teams, transaction, { create: confirmedTask, repair: repairEnvironment }, servicePort)
+const control = controlHost(db, dir, teams, transaction, { create: confirmedTask, repair: repairEnvironment, workInfo }, servicePort)
 const mail = mountMail(app, db, dir, letter => {
   try { return transaction(() => releases.direct(letter)) }
   catch (error) {
@@ -526,11 +528,11 @@ function listTasks(summary: boolean, only?: number) {
       const project = answerProject(db, entry.runId)
       if (project !== undefined) entry.developmentProjectId = project?.id ?? null
     }
-    const team = teams.read(Number(task.id))
-    const advanceProject = !task.projectId && team.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
+    const current = workInfo.read(Number(task.id))
+    const advanceProject = !task.projectId && current.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
     return { ...task, startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
-      startDetached: startRoot && startPath !== projectPath ? true : undefined, ...team, advanceProject,
-      ...needs.current(Number(task.id)), plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
+      startDetached: startRoot && startPath !== projectPath ? true : undefined, ...current, advanceProject,
+      plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
       questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
       ...adoptions.summary(Number(task.id), Number(task.cycle), !!task.parentTaskId),
       candidates: task.projectId && !task.parentTaskId ? candidates.list(Number(task.id)) : undefined,
