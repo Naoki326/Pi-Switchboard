@@ -134,6 +134,7 @@ if not (ROOT / 'node_modules/.bin/esbuild').is_file():
 scratch.mkdir(exist_ok=True)
 run = Path(tempfile.mkdtemp(dir=scratch, prefix='ar22-'))
 print(run, flush=True)
+sp.run(['git', 'init', '-q', '--template=', str(run)], check=True, timeout=10)
 head = run / 'head'
 work = head / '.scratch'
 env = dict(PATH=os.environ['PATH'], HOME=str(run), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
