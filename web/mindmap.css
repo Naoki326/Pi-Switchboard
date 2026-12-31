@@ -40,6 +40,8 @@ dialog.mindmap[open] {
   position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab;
   background: radial-gradient(var(--line) 1px, transparent 1.3px) center / 22px 22px var(--canvas);
 }
+.mm-inline .mm-canvas { touch-action: pan-y; }
+.mm-inline .mm-node { touch-action: none; }
 .mm-canvas:active { cursor: grabbing; }
 .mm-plane { position: absolute; transform-origin: 0 0; }
 .mm-plane > svg { position: absolute; overflow: visible; pointer-events: none; fill: none; opacity: .76; }

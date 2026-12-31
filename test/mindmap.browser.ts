@@ -50,11 +50,11 @@ test('内嵌导图空白处单指纵滑滚动正文，横滑平移，双指缩�
   const canvas = page.locator('.mm-canvas')
   const cdp = await page.context().newCDPSession(page)
   const rect = (await canvas.boundingBox())!
-  const x = rect.x + rect.width / 2, y = rect.y + 140
+  const x = rect.x + rect.width / 2, y = rect.y + 110
   const swipe = async (dx: number, dy: number, pinch = false) => {
     for (let i = 0; i <= 5; i++) {
       const touchPoints = [{ x: x + i * dx, y: y + i * dy }]
-      if (pinch) touchPoints.push({ x, y: y + 60 - i * dy })
+      if (pinch) touchPoints.push({ x, y: y + 40 - i * dy })
       await cdp.send('Input.dispatchTouchEvent', { type: i ? 'touchMove' : 'touchStart', touchPoints })
     }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
@@ -66,7 +66,10 @@ test('内嵌导图空白处单指纵滑滚动正文，横滑平移，双指缩�
   await swipe(0, -8, true)
   assert.ok((await root.boundingBox())!.width > before.width * 1.5)
   assert.equal(await page.evaluate(() => scrollY), 0)
+  const mapY = () => canvas.evaluate(el => el.querySelector('.mm-root')!.getBoundingClientRect().y - el.getBoundingClientRect().y)
+  const top = await mapY()
   await swipe(0, -15)
   await page.waitForFunction(() => scrollY > 20)
+  assert.equal(await mapY(), top)
   assert.deepEqual(app.errors, [])
 })
