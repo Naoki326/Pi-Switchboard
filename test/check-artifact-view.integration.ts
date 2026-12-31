@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { check } from '../scripts/check-artifact-view.ts'
+import { png } from './artifact-fixture.ts'
 
 const target = { sectionId: 'a', blockId: 'body' }
 const draft = { formatVersion: 1, title: 'Preview', assets: [], sections: [
@@ -62,6 +63,73 @@ test('offline command loads the pinned module only in the sandbox and renders ea
   assert.equal(run(1, 'draft.json').previews[0].error, 'selection')
   await install(source.replace('return { tree }', 'while (true) {}'))
   assert.equal(run(1, 'draft.json').previews[0].error, 'timeout')
+})
+
+test('partial compatibility reports every projection and fails even after a good preview', async t => {
+  const { root, run } = await fixture()
+  t.after(() => rm(root, { recursive: true }))
+  const projections = [draft.projections[0], { ...draft.projections[0], schemaVersion: 2 }]
+  await writeFile(join(root, 'mixed.json'), JSON.stringify({ ...draft, projections }))
+  for (const args of [[], ['demo']]) {
+    const result = run(1, 'mixed.json', ...args)
+    assert.equal(result.matches.length, 2)
+    assert.equal(result.matches[0].issue, undefined)
+    assert.equal(result.matches[1].schemaVersion, 2)
+    assert.match(result.matches[1].issue, /accepts/)
+    assert.deepEqual(result.matches[1].anchors, [target])
+    assert.deepEqual(result.previews.map((p: { projection: number }) => p.projection), [0, 0, 0, 0])
+  }
+})
+
+function asset(id: string, mediaType: string, bytes: Buffer) {
+  return { id, mediaType, byteLength: bytes.length, digest: createHash('sha256').update(bytes).digest('hex'),
+    relation: 'attachment', caption: id }
+}
+
+test('offline host decodes an image-only tree using an asset JSON projection', async t => {
+  const { root, run, install } = await fixture()
+  t.after(() => rm(root, { recursive: true }))
+  const pixel = Buffer.from(png.split(',')[1], 'base64')
+  const data = Buffer.from('{"label":"ok","image":"pixel"}')
+  const assets = [asset('data', 'application/json', data), asset('pixel', 'image/png', pixel)]
+  const projections = [{ ...draft.projections[0], dataRef: { assetId: 'data' } }]
+  const paths = { data: 'private-input.json', pixel: '.scratch/image.png' }
+  await mkdir(join(root, '.scratch'))
+  await writeFile(join(root, '.gitignore'), '.scratch/\n')
+  await writeFile(join(root, paths.pixel), pixel)
+  await writeFile(join(root, paths.data), data)
+  const file = join(root, '.scratch/sample.json')
+  await writeFile(file, JSON.stringify({ draft: { ...draft, assets, projections }, paths }))
+  await install(source.replace("kind: 'text', key: 'title', text: c.projection.label",
+    "kind: 'image', key: 'image', assetId: c.projection.image, alt: 'test'"))
+  const result = run(0, file)
+  assert.equal(result.previews.length, 4)
+  assert.doesNotMatch(JSON.stringify(result), /private-input|image\.png|base64/)
+  await writeFile(join(root, paths.data), Buffer.from('{"label":"no","image":"pixel"}'))
+  assert.equal(run(1, file).previewMs, null)
+  await writeFile(join(root, paths.data), data)
+  pixel[32] ^= 1
+  await writeFile(join(root, paths.pixel), pixel)
+  assets[1] = asset('pixel', 'image/png', pixel)
+  await writeFile(file, JSON.stringify({ draft: { ...draft, assets, projections }, paths }))
+  assert.equal(run(1, file).previewMs, null)
+})
+
+test('asset mappings must name exactly the declared regular files inside the copy', async t => {
+  const { root, run } = await fixture()
+  t.after(() => rm(root, { recursive: true }))
+  const bytes = Buffer.from('{}')
+  const assets = [asset('data', 'application/json', bytes)]
+  for (const name of ['data.json', 'auth.json', 'ignored.json', 'original.json']) await writeFile(join(root, name), bytes)
+  await writeFile(join(root, '.gitignore'), 'ignored.json\n')
+  await symlink('data.json', join(root, 'link.json'))
+  await link(join(root, 'original.json'), join(root, 'hard.json'))
+  for (const paths of [{}, { data: 'data.json', extra: 'data.json' }, ...[
+    'link.json', 'hard.json', 'ignored.json', 'auth.json', 'artifact-views', '../data.json', join(root, 'data.json'),
+  ].map(data => ({ data }))]) {
+    await writeFile(join(root, 'case.json'), JSON.stringify({ draft: { ...draft, assets }, paths }))
+    assert.equal(run(1, 'case.json').previewMs, null)
+  }
 })
 
 test('ambiguous matches require an explicit choice; never mount the other module', async t => {
