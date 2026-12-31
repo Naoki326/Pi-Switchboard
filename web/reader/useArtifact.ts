@@ -11,6 +11,7 @@ type IndexPage = {
 }
 export type Reading = {
   runId: string; title: string; kind: 'snapshot' | 'legacy'; sections: Entry[]; assets: Asset[]
+  viewsUrl?: (id?: string) => string
   fields?: boolean
   standaloneMap?: () => Topic | undefined
   readSection: (id: string) => Promise<Section>
@@ -52,6 +53,7 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal): Pro
   const cache = new Map<string, Promise<Section>>()
   return {
     ...index, kind: 'snapshot', exportUrl: base + '/export' + query,
+    viewsUrl: id => base + '/views' + (id ? '/' + encodeURIComponent(id) : '') + query,
     assetUrl: id => `${base}/assets/${encodeURIComponent(id)}${query}`,
     readHints: () => get<Hints>(base + '/hints' + query, signal),
     readSection(id) {

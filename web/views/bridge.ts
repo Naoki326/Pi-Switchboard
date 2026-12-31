@@ -67,7 +67,18 @@ export function openView({ source, context, targets, onResult, onError }: Option
     if (phase === 'idle') return fail('protocol')
     let result
     try { result = reply(data, id, n, targets, user) } catch (error) { return invalid(error) }
-    if (result === 'ready') return submit('mount', payload)
+    if (result === 'ready') {
+      // UTF-16 pages stay below 64 KiB even for three-byte BMP characters.
+      const pageSize = 16384
+      let offset = 0
+      while (payload.length - offset > pageSize) {
+        port1.postMessage({ id, api: 1, n: ++n, type: 'page', payload: payload.slice(offset, offset + pageSize) })
+        offset += pageSize
+      }
+      submit('mount', payload.slice(offset))
+      payload = ''
+      return
+    }
     clearTimeout(timer)
     phase = 'idle'
     onResult(result)
@@ -86,7 +97,7 @@ export function openView({ source, context, targets, onResult, onError }: Option
   }
   try {
     bounded(source, 512 * 1024)
-    payload = bounded(JSON.stringify(contextData(context)), 64 * 1024)
+    payload = bounded(JSON.stringify(contextData(context)), 2 * 1024 * 1024)
     targets = JSON.parse(JSON.stringify(targets))
     void launch().catch(() => fail('unsupported'))
   } catch (error) { invalid(error) }

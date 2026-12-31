@@ -1,6 +1,6 @@
 import type { Anchor } from '../../src/artifacts/contract.ts'
 
-export const views = { body: '正文', summary: '摘要', map: '导图' }
+export const views = { body: '正文', summary: '摘要', map: '导图', project: '项目视图' }
 export type View = keyof typeof views
 export type Pane = { slot: 0 | 1; runId: string; view: View; target?: Anchor }
 export type ReaderSession = {
@@ -15,6 +15,7 @@ export type Action =
   | { type: 'swap' }
   | { type: 'layout'; layout: ReaderSession['layout'] }
   | { type: 'view'; slot: Pane['slot']; view: View }
+  | { type: 'fallback'; slot: Pane['slot']; runId: string }
   | { type: 'select'; slot: Pane['slot']; anchor: Anchor; reveal?: boolean }
 
 export function startSession(runId: string): ReaderSession {
@@ -43,12 +44,18 @@ export function transition(state: ReaderSession, action: Action): ReaderSession 
     case 'swap':
       return side ? { ...state, main: side, side: main, layout: state.layout === 'stack' ? 'stack' : 'main' } : state
     case 'layout': return side ? { ...state, layout: action.layout } : state
+    case 'fallback': {
+      const key = main.slot === action.slot ? 'main' : 'side'
+      const pane = state[key]
+      return pane?.runId === action.runId && pane.view === 'project'
+        ? { ...state, [key]: { ...pane, view: 'body' } } : state
+    }
     case 'view': {
       const key = main.slot === action.slot ? 'main' : 'side'
       const pane = state[key]
       if (!pane) return state
       const other = key === 'main' ? side : main
-      if (other?.runId === pane.runId && other.view === action.view) {
+      if (action.view !== 'project' && other?.runId === pane.runId && other.view === action.view && pane.view !== 'project') {
         return { ...state, main: { ...main, view: side!.view }, side: { ...side!, view: main.view } }
       }
       return { ...state, [key]: { ...pane, view: action.view } }

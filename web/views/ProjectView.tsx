@@ -1,0 +1,94 @@
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import type { Anchor, Target } from '../../src/artifacts/contract.ts'
+import type { Reading } from '../reader/useArtifact.ts'
+import type { Choice } from './ProjectTabs.tsx'
+import { openView } from './bridge.ts'
+import { validateTree, type ViewNode } from './nodes.ts'
+import { contextFor, covered, eventQueue } from './projection.ts'
+import { Surface } from './Surface.tsx'
+
+type Props = {
+  reading: Reading; choice: Choice; target?: Anchor
+  select: (anchor: Anchor) => void; fail: (reason: string) => void; ready: () => void
+}
+
+export function ProjectView({ reading, choice, target, select, fail, ready }: Props) {
+  const root = useRef<HTMLDivElement>(null)
+  const queue = useRef<ReturnType<typeof eventQueue>>(undefined)
+  const own = useRef<Anchor>(undefined)
+  const [tree, setTree] = useState<ViewNode>()
+  const [anchors, setAnchors] = useState<Target[]>()
+  const images = reading.assets.filter(a => a.mediaType === 'image/png').map(a => a.id)
+  const failed = useEffectEvent(fail)
+  const mounted = useEffectEvent(ready)
+  const selection = useEffectEvent(select)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const { view, projection } = choice
+    const box = root.current!, pane = box.closest('.art-page')!
+    let instance: ReturnType<typeof openView> | undefined
+    const events = eventQueue((event, native) => instance?.update(event, native) ?? false)
+    queue.current = events
+    function stop() {
+      controller.abort()
+      events.close()
+      instance?.dispose()
+      observer.disconnect()
+      pane.removeEventListener('scroll', viewport)
+    }
+    function error(code: string) {
+      if (signal.aborted) return
+      stop()
+      failed(code)
+    }
+    function viewport() {
+      const area = pane.getBoundingClientRect(), rect = box.getBoundingClientRect()
+      if (!area.width || getComputedStyle(box).visibility === 'hidden') return
+      const start = Math.max(0, Math.round(area.top - rect.top))
+      events.push({ type: 'viewport', start, end: Math.max(start, Math.round(Math.min(rect.height, area.bottom - rect.top))) })
+    }
+    const observer = new ResizeObserver(() => {
+      if (pane.clientWidth) events.push({ type: 'resize', width: box.clientWidth, height: pane.clientHeight })
+    })
+    async function start() {
+      const [res, hints] = await Promise.all([
+        fetch(reading.viewsUrl!(view.id) + '&viewDigest=' + view.digest, { signal }), reading.readHints(),
+      ])
+      const spec = hints.projections?.[projection]
+      if (!res.ok || !spec) return error('missing')
+      const pkg = await res.json()
+      if (pkg.digest !== view.digest || pkg.id !== view.id || pkg.version !== view.version) return error('missing')
+      const context = await contextFor(reading, spec, signal)
+      if (signal.aborted) return
+      setAnchors(spec.anchors)
+      instance = openView({ source: pkg.module, context, targets: spec.anchors, onError: error,
+        onResult(result) {
+          if (signal.aborted) return
+          try { setTree(validateTree(result.tree, images)) } catch { return error('tree') }
+          mounted()
+          if (result.selection) {
+            own.current = { ...result.selection, runId: reading.runId }
+            selection(own.current)
+          }
+          events.ready()
+        },
+      })
+      if (signal.aborted) return instance.dispose()
+      observer.observe(pane)
+      pane.addEventListener('scroll', viewport)
+    }
+    void start().catch(e => error(e.message))
+    return stop
+  }, [reading, choice])
+  useEffect(() => {
+    if (!anchors || !target || target === own.current) return
+    const match = covered(anchors, target)
+    if (!match) return failed('coverage')
+    queue.current?.push({ type: 'focus', target: match })
+  }, [target, anchors])
+  return <div ref={root} aria-label={choice.view.name} role="region">
+    {tree ? <Surface tree={tree} assetIds={images} assetUrl={reading.assetUrl}
+      onEvent={(event, native) => queue.current?.push(event, native)}/> : '正在打开项目视图…'}
+  </div>
+}
