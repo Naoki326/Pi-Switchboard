@@ -11,7 +11,7 @@ import { api, EditorDialog, Modal, type Editor } from './forms.tsx'
 import { Conversations, type Chat, useMail } from './mail.tsx'
 import { attentionCount, Today } from './today.tsx'
 import { OpenSharedWork } from './share.tsx'
-import { Board } from './board.tsx'
+import { Workspace } from './Workspace.tsx'
 import { Avatar } from './avatar.tsx'
 import type { Envelope } from './guild.ts'
 import { GuildHall } from './guild-hall.tsx'
@@ -45,7 +45,13 @@ function App() {
   const [narrow, resize] = useState(compact.matches)
   const [workFolded, foldWork] = useState(false)
   const [settingsFolded, foldSettings] = useState(true)
-  const [folded, fold] = view === 'capabilities' ? [settingsFolded, foldSettings] : [workFolded, foldWork]
+  const [boardFolded, foldBoard] = useState(true)
+  const scoped = view === 'project' || view === 'events'
+  const id = Number(scoped ? sub : key)
+  const projectView = scoped || view === 'desk' || view === 'archive'
+  const isWork = !!id && (projectView || view === 'home')
+  const [folded, fold] = view === 'capabilities' ? [settingsFolded, foldSettings]
+    : isWork ? [boardFolded, foldBoard] : [workFolded, foldWork]
   const [overlay, cover] = useState(view === 'mail')
   const shown = narrow ? overlay : !folded
   const panel = useRef<HTMLElement>(null)
@@ -58,7 +64,7 @@ function App() {
     cover(compact.matches)
   }
   function hideChat() {
-    if (!compact.matches) fold(true)
+    if (!compact.matches || isWork) fold(true)
     cover(false)
     toggle.current?.focus({ preventScroll: true })
   }
@@ -117,10 +123,6 @@ function App() {
     }
   }, [])
   const tasks = desk?.tasks ?? []
-  const scoped = view === 'project' || view === 'events'
-  const id = Number(scoped ? sub : key)
-  const projectView = scoped || view === 'desk' || view === 'archive'
-  const isWork = !!id && (projectView || view === 'home')
   const active = view === 'capabilities' || view === 'agents' ? view : projectView || isWork ? 'desk' : 'home'
   const mode: Shelf =
     view === 'events' ? 'events' : view === 'archive' || (view === 'project' && sub === 'archive') ? 'archive' : 'work'
@@ -136,6 +138,7 @@ function App() {
   const filterKey = mode + ':' + key
   function openSharedWork(taskId: number, created: boolean) {
     cover(false)
+    foldBoard(false)
     const target = '#desk/' + taskId
     if (!created && current?.id === taskId) {
       document.querySelector('.blackboard')?.scrollIntoView()
@@ -230,7 +233,7 @@ function App() {
           </div>
         </div>
       </header>
-      <div className="wrap office" data-side={shown}>
+      <div className="wrap office" data-side={shown} data-task={!!current}>
         <main inert={narrow && overlay}>
           {error && <div role="alert">{error}</div>}
           {desk.approvals?.map(item => shown && chat.kind === 'thread' && item.mailId === chat.id
@@ -257,8 +260,11 @@ function App() {
               openChat={openChat}
             />
           ) : current ? (
-            <Board
-              key={current.id}
+            <Workspace
+              narrow={narrow}
+              scoped={scoped}
+              letters={shown ? [] : mail.letters ?? []}
+              onNavigate={() => foldBoard(true)}
               desk={desk}
               task={current}
               runId={scoped ? detail : sub}

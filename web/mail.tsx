@@ -83,6 +83,22 @@ function indexMail(letters: Mail[]) {
   return { byId, children, roots, frequency, topics: [...topics] }
 }
 
+// 同一工作的其他交付也可以追问。打开最新回信，仍沿原话题绑定到当时所读的交付。
+export function TaskInquiries({ task, letters, openChat }: {
+  task: Desk['tasks'][number]; letters: Mail[]; openChat: (chat: Chat) => void
+}) {
+  const inquiries = letters.filter(m => m.taskId === task.id && m.runId && m.fromId === null)
+  if (!inquiries.length) return null
+  return <section className="task-family task-inquiries">
+    <h2>成果追问</h2>
+    {indexMail(inquiries).topics.map(([first, last]) =>
+      <button key={first.id} onClick={() => openChat({ kind: 'thread', id: last.id })}>
+        <span className="cut">{subject(first)}</span>
+        <small>{last.toName} · {mailStatus[last.status]}</small>
+      </button>)}
+  </section>
+}
+
 function SentAt({ iso, compact = false }: { iso: string; compact?: boolean }) {
   const date = new Date(iso)
   const now = new Date()

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Archive,
   ArchiveRestore,
-  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   CheckCheck,
@@ -28,7 +27,8 @@ import { CancelTask } from './CancelTask.tsx'
 import { ReviewOpinion } from './ReviewOpinion.tsx'
 import { Report } from './Artifact.tsx'
 import { FeedbackContinuation } from './FeedbackContinuation.tsx'
-import type { Chat } from './mail.tsx'
+import { TaskInquiries, type Chat } from './mail.tsx'
+import type { Mail as Letter } from '../src/mail.ts'
 import { Responsibility } from './responsibility.tsx'
 import { Dependencies } from './Dependencies.tsx'
 import { TaskFamily } from './TaskFamily.tsx'
@@ -80,15 +80,13 @@ export function Board({
   runId,
   refresh,
   edit,
-  back,
+  letters,
   openChat,
-  next,
 }: Work & {
   runId?: string
   edit: (v: Editor) => void
-  back: string
+  letters: Letter[]
   openChat: (chat: Chat) => void
-  next?: { task: Task; phase: string }
 }) {
   const [intent, show] = useState<Intent>()
   const [after, selectAfter] = useState<AfterAction>()
@@ -98,10 +96,11 @@ export function Board({
   const [moving, move] = useState(false)
   const [materials, showMaterials] = useState(false)
   const blackboard = useRef<HTMLElement>(null)
+  const results = useRef<HTMLElement>(null)
+  useEffect(() => { results.current?.scrollTo(0, 0) }, [runId])
   const [error, fail] = useState('')
   const [busy, setBusy] = useState(false)
   const project = desk.projects.find((p) => p.id === task.projectId)
-  const parent = desk.tasks.find(t => t.id === task.parentTaskId && t.projectId === task.projectId)
   const { phase, description } = summarize(task)
   const [last] = task.runs
   // Polling may insert a later run while the reader is open on the unversioned route.
@@ -224,32 +223,9 @@ export function Board({
   const prompts = questions.toSorted((a, b) => Number(b.runId === runId) - Number(a.runId === runId) || Number(!!a.answer) - Number(!!b.answer))
     .map(q => <Question key={q.id} {...props} entry={q} live={!!live} answerFirst />)
   return (
-    <article className="workspace">
-      <div className="line switcher">
-        <a href={back}>
-          <ArrowLeft />
-          {back.startsWith('#events/')
-            ? project
-              ? '项目动态'
-              : '独立工作动态'
-            : back.endsWith('/archive')
-              ? '返回归档'
-              : project
-                ? '项目工作'
-                : '独立工作'}
-        </a>
-        {parent ? <a className="end back-parent" href={taskLink(parent)}>
-          父任务 #{parent.id} · {parent.goal}
-        </a> : next && (
-          <a className="end" href={taskLink(next.task)}>
-            下一件 · {next.phase}
-            <span className="cut">{next.task.goal}</span>
-            <ArrowRight />
-          </a>
-        )}
-      </div>
+    <>
       <div className="paper panel">
-        <section>
+        <section className="work-main">
           <header className={focused ? 'brief focused' : 'brief'}>
             <div className="line work-meta">
               <span className="cut" title={project?.path}>{project?.name || '独立工作'}</span>
@@ -277,7 +253,6 @@ export function Board({
               {task.context && <p>{task.context}</p>}
               <div className="line owner">{task.creator} 提出于 {time(task.createdAt)}</div>
               {task.criteria && <div className="criteria"><CheckCheck /><span>验收要求</span><div>{task.criteria}</div></div>}
-              {responsibility}
             </>}
             <div className="line brief-links">
               {focused && <button onClick={() => showMaterials(true)}>
@@ -332,9 +307,7 @@ export function Board({
               </button>
             </div>
           })}
-          {!reviewFirst && prompts}
-          {focused && !delivery && responsibility}
-          {!delivery && correspondence}
+          {prompts}
           {canAct && !delivery && (!asked || !mayResume(task, run!) || scopeChanged) && (
             <div className="setup">
               {!run && !task.ownerAgentId && (
@@ -353,6 +326,22 @@ export function Board({
               )}
             </div>
           )}
+          <div className="work-detail">
+            <WorkPlan {...props} key={`plan:${task.id}`} />
+            {!task.parentTaskId && <TaskFamily {...props} />}
+            <Dependencies key={task.id} {...props} />
+          </div>
+          <section className="blackboard" aria-label="任务黑板" ref={blackboard}>
+            <div className="line">
+              <h2>共同讨论与决定</h2>
+              <small>这件工作的共享黑板</small>
+            </div>
+            <Compose {...props} />
+            <Stream entries={posts} openChat={openChat} />
+          </section>
+        </section>
+        <section ref={results} className="work-results" aria-label="成果与协作">
+          <h2 className="results-title">{delivery ? '交付与核验' : run ? '执行与协作' : '工作责任'}</h2>
           <DeliveryFacts task={task} desk={desk} reading={delivery ? run.id : undefined} />
           {run && !(asked && questions.includes(asked) && task.runs.length === 1) && (
             <section className="reading">
@@ -470,20 +459,13 @@ export function Board({
               <GitStatus run={viewing!} receipt={receipts[run.id]} refresh={refresh} />
             </section>
           )}
-          {reviewFirst && prompts}
-          {delivery && responsibility}
-          {delivery && correspondence}
-          <WorkPlan {...props} key={`plan:${task.id}`} />
-          {!task.parentTaskId && <TaskFamily {...props} />}
-          <Dependencies key={task.id} {...props} />
-        </section>
-        <section className="blackboard" aria-label="任务黑板" ref={blackboard}>
-          <div className="line">
-            <h2>共同讨论与决定</h2>
-            <small>这件工作的共享黑板</small>
-          </div>
-          <Compose {...props} />
-          <Stream entries={posts} openChat={openChat} />
+          {responsibility}
+          {correspondence}
+          <TaskInquiries task={task} letters={letters} openChat={openChat} />
+          {!delivery && focused && task.criteria && <section className="task-family work-criteria">
+            <h2>验收要求</h2>
+            <p>{task.criteria}</p>
+          </section>}
         </section>
       </div>
       {moving && <MoveProject {...props} runId={runId} close={() => move(false)} register={() => {
@@ -512,7 +494,7 @@ export function Board({
       {intent && (!task.canceledAt || intent.action === 'release') && <Action {...props} intent={intent} close={() => show(undefined)}
         receipt={'run' in intent ? receipts[intent.run.id] : undefined}
         released={(id, receipt) => { selectRelease(undefined); record(all => ({ ...all, [id]: receipt })) }} />}
-    </article>
+    </>
   )
 }
 
@@ -634,8 +616,11 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
         {entry.requirementChoices.map((choice, i, all) => {
           const label = all.some(c => c !== choice && c.answer === choice.answer) ? `${choice.key}：${choice.answer}` : choice.answer
           return <p key={i}>
-            <button disabled={busy} onClick={() => write(label)}>{label}</button>{' '}
-            要求 {choice.key}：{choice.before === choice.text ? '维持 ' : ''}{choice.text}
+            <button aria-pressed={text.trim() === label} disabled={busy} onClick={() => write(label)}>{label}</button>{' '}
+            要求 {choice.key}：{choice.before === choice.text ? '维持 ' : ''}
+            {text.trim() === label && choice.before !== choice.text ? <span className="answer-change" aria-live="polite">
+              <del>{choice.before}</del><ins>{choice.text}</ins>
+            </span> : choice.text}
           </p>
         })}
       </div>}
@@ -816,7 +801,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
             </div>
             {run && <RunChecks task={task} run={task.runs.find(r => r.id === run.id) ?? run} />}
             {run?.overall && <DeliveryBasis task={task} desk={desk} basis={run.overall} />}
-            <p>确认验收这次成果？验收后仍可讨论、重新打开或继续推进。新交付需要重新验收。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
+            <p>验收这次成果？验收后仍可讨论、重新打开或继续推进。新交付需要重新验收。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
           </>
         ) : (
           <>

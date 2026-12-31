@@ -35,7 +35,7 @@ type Props = {
 
 type Execution = { task: Task; run: RunSummary }
 
-function brief(tasks: Task[]) {
+export function brief(tasks: Task[]) {
   const questions: { task: Task; entry: BoardEntry; live: boolean }[] = []
   const review: Execution[] = []
   const running: Task[] = []
@@ -98,7 +98,7 @@ function brief(tasks: Task[]) {
   ]
   const workCount = new Set(requests.map(task => parents.get(task) ?? task)).size
   return { questions, workflows, review, running, followUp, unassigned, independent, ready, count: requests.length,
-    workCount, families, parents }
+    workCount, families, parents, requests }
 }
 
 export function attentionCount(tasks: Task[]): number {
