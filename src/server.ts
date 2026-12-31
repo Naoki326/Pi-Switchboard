@@ -20,7 +20,10 @@ import { selectedRequirement } from './requirement-answers.ts'
 import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
-import { mountCapabilities } from './capabilities.ts'
+import { extensionCatalog, mountCapabilities } from './capabilities.ts'
+import { extensionState } from './extension-controls.ts'
+import { extensionPrompts } from './extension-dialogs.ts'
+import { codexFastPath, codexFastProviders, rootTask } from './codex-fast.ts'
 import { mountMailControl } from './mail-control.ts'
 import { mountMail } from './mail.ts'
 import { mountStorage } from './storage.ts'
@@ -396,6 +399,17 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 12) {
     PRAGMA user_version = 13;
     COMMIT;`)
 }
+if (!db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name='codexFast'").get()) {
+  db.exec('ALTER TABLE tasks ADD COLUMN codexFast INTEGER NOT NULL DEFAULT 0')
+}
+app.post('/api/tasks/:id/codex-fast', (req, res) => {
+  const codexFast = req.body?.codexFast
+  if (typeof codexFast !== 'boolean') return res.sendStatus(400)
+  if (codexFast && !codexFastPath()) return res.status(400).send('未安装 Codex Fast 扩展')
+  const result = db.prepare(`UPDATE tasks SET codexFast=? WHERE id=(${rootTask})`).run(Number(codexFast), Number(req.params.id))
+  if (!result.changes) return res.sendStatus(404)
+  res.json({ codexFast })
+})
 const needs = requirements(db)
 const workInfo = currentWork(db, needs, teams, taskSummary)
 app.post('/api/tasks/:id/requirements', (req, res) => {
@@ -499,7 +513,7 @@ app.post('/api/projects', (req, res) => {
   res.status(201).json(project)
 })
 mountProjectGit(app, db)
-mountCapabilities(app, dir)
+mountCapabilities(app, dir, mail.closeExtensions)
 app.post(['/api/agents', '/api/agents/:id'], (req, res) => {
   const { name, role, provider, model } = req.body ?? {}
   if (![name, role, provider, model].every(s => typeof s === 'string' && s.trim())) {
@@ -523,9 +537,10 @@ app.post('/api/agents/:id/delete', (req, res) => {
 
 function listTasks(summary: boolean, only?: number) {
   const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
-  const tasks = db.prepare(`SELECT t.*,json_extract(w.state,'$.status') AS workflowStatus,
+  const tasks = db.prepare(`SELECT t.*, root.codexFast AS taskFast, json_extract(w.state,'$.status') AS workflowStatus,
     json_extract(w.state,'$.runId') AS workflowRunId,
     coalesce(s.cwd,(SELECT cwd FROM candidates WHERE id=t.startCandidateId)) AS startPath, p.path AS projectPath FROM tasks t
+    JOIN tasks root ON root.id=coalesce(t.parentTaskId,t.id)
     LEFT JOIN runs s ON s.id=t.startRunId LEFT JOIN projects p ON p.id=t.projectId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
@@ -542,7 +557,7 @@ function listTasks(summary: boolean, only?: number) {
     FROM mail WHERE taskId=? ORDER BY id`)
   const waits = dependencies.list()
   const runningService = releases.running()
-  return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, ...task }) => {
+  return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, taskFast, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
     const release = releases.forTask(Number(task.id), runningService)
     const runs = history.all(task.id).map(({ file, sessionLeaf, contextLost, intent, pendingActions, confirmedActions, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
@@ -564,7 +579,7 @@ function listTasks(summary: boolean, only?: number) {
     }
     const current = workInfo.read(Number(task.id))
     const advanceProject = !task.projectId && current.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
-    return { ...task, startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
+    return { ...task, codexFast: !!taskFast, ...extensionState(db, 'task:' + (task.parentTaskId ?? task.id)), startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
       startDetached: startRoot && startPath !== projectPath ? true : undefined, ...current, advanceProject,
       plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
       questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
@@ -582,8 +597,14 @@ app.post('/api/approvals/:id', (req, res) => {
 })
 app.get('/api/desk', (_, res) => {
   const approvals = pendingApprovals()
+  const fast = codexFastPath()
+  const catalog = extensionCatalog(dir)
   res.json({
     approvals: approvals.length ? approvals : undefined,
+    codexFastProviders: fast ? codexFastProviders : undefined,
+    extensionHost: !!fast || !!catalog,
+    extensionCatalog: catalog,
+    extensionPrompts: extensionPrompts(db),
     lab: process.env.SWITCHBOARD_LAB === '1',
     practice: practice ? 'available' : undefined,
     tasks: listTasks(true),
@@ -591,19 +612,20 @@ app.get('/api/desk', (_, res) => {
     agents: db.prepare('SELECT * FROM active_agents ORDER BY id').all().map(row => withPresets(db, row as unknown as Agent)),
   })
 })
-function createTask(input: { goal: string; projectId?: number | null; agentId?: number | null; presetId?: string; context?: string; criteria?: string; priority?: string }, creator: string, start?: CodeStart & { root: string }) {
+function createTask(input: { goal: string; projectId?: number | null; agentId?: number | null; presetId?: string; context?: string; criteria?: string; priority?: string; codexFast?: boolean }, creator: string, start?: CodeStart & { root: string }) {
   const goal = input?.goal
   if (typeof goal !== 'string' || !goal.trim()) throw Error('请填写工作目标')
-  const { projectId = null, agentId = null, context = '', criteria = '', priority = '普通' } = input
+  const { projectId = null, agentId = null, context = '', criteria = '', priority = '普通', codexFast = false } = input
+  if (typeof codexFast !== 'boolean' || (codexFast && !codexFastPath())) throw Error('无法使用 Codex Fast，请检查插件和开关设置')
   if (typeof context !== 'string' || typeof criteria !== 'string' || !['普通','高','低'].includes(priority)) throw Error('请检查任务信息')
   if (agentId !== null || input.presetId != null) {
     const agent = teams.member(agentId!)
     if (input.presetId != null) performer(db, agent, input.presetId)
   }
   const record = db.prepare(`INSERT INTO tasks(goal,creator,owner,createdAt,projectId,agentId,context,criteria,priority,presetId,
-    startTaskId,startRunId,startTree,startRoot) VALUES (?, ?, '我', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    startTaskId,startRunId,startTree,startRoot,codexFast) VALUES (?, ?, '我', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(goal.trim(), creator, new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority, input.presetId ?? null,
-      start?.taskId ?? null, start?.runId ?? null, start?.tree ?? null, start?.root ?? null)
+      start?.taskId ?? null, start?.runId ?? null, start?.tree ?? null, start?.root ?? null, Number(codexFast))
   return Number(record.lastInsertRowid)
 }
 app.post('/api/tasks/:id/children', async (req, res) => {
@@ -636,7 +658,7 @@ app.post('/api/tasks/:id/children', async (req, res) => {
 })
 app.post('/api/tasks', async (req, res) => {
   const input = req.body ?? {}
-  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent']
+  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent', 'codexFast']
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error('请核对工作信息，不能指定路径或自定义快照')
   if (input.independent !== undefined) {
     if (input.independent !== true || input.projectId !== null || input.startFrom !== undefined) throw Error('请核对独立工作范围')
@@ -1509,6 +1531,7 @@ if (probation) {
   process.on('disconnect', () => { if (paused) process.exit(1) })
 } else process.on('disconnect', async () => {
   if (active.size || mail.active()) process.exit()
+  await mail.closeExtensions()
   server.close()
   server.closeAllConnections()
   await closePractice?.()

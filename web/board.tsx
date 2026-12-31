@@ -19,7 +19,8 @@ import {
 } from 'lucide-react'
 import type { BoardEntry, CandidatePreview, Desk, RunSummary, Task } from '../src/model.ts'
 import { isReleaseCommand } from '../src/release-command.ts'
-import { api, Assignment, CodeOrigin, type Editor, initialAssignment, Modal } from './forms.tsx'
+import { api, Assignment, CodeOrigin, FastButton, type Editor, initialAssignment, Modal } from './forms.tsx'
+import { ExtensionCommands } from './ExtensionCommands.tsx'
 import { GitOptions, GitStatus, releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, useReport } from './history.tsx'
 import { AcceptanceHistory, AfterAcceptance, type AfterAction } from './AfterAcceptance.tsx'
@@ -102,6 +103,8 @@ export function Board({
   const [busy, setBusy] = useState(false)
   const project = desk.projects.find((p) => p.id === task.projectId)
   const parent = desk.tasks.find(t => t.id === task.parentTaskId && t.projectId === task.projectId)
+  const transfer = task.teamChanges.findLast(c => c.kind === 'transfer')
+  const extensionTarget = transfer?.agentId ? transfer : task
   const { phase, description } = summarize(task)
   const [last] = task.runs
   // Polling may insert a later run while the reader is open on the unversioned route.
@@ -256,6 +259,15 @@ export function Board({
               {!task.acceptedAt && archive}
             </div>
             <h1>{task.goal}</h1>
+            {desk.codexFastProviders && <div className="line">
+              <FastButton enabled={!!task.codexFast} disabled={busy}
+                toggle={() => void send(`/tasks/${task.id}/codex-fast`, { codexFast: !task.codexFast })}/>
+              <small className="flex">工作 #{task.parentTaskId ?? task.id} 和所有子任务共用。支持 Fast 的模型从下次请求起生效。</small>
+            </div>}
+            {desk.extensionHost && <ExtensionCommands
+              path={`/tasks/${task.id}/extensions`} version={desk.extensionCatalog}
+              agent={desk.agents.find(a => a.id === extensionTarget.agentId)} presetId={extensionTarget.presetId}
+              status={task.extensionStatus} flags={task.extensionFlags} disabled={busy} refresh={refresh}/>}
             {!task.acceptedAt && !task.canceledAt && <section className="sb-origin" aria-label="当前推进">
               <strong>负责人：{task.owner}</strong> · {description}
               <div className="line">

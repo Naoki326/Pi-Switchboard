@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CodeXml, FolderCode, Network, Puzzle, RefreshCw, Trash2 } from 'lucide-react'
 import type { Capabilities, DiscoveredService, Skill } from '../src/capabilities.ts'
 import type { ExtensionInfo, InstalledExtension, LocalExtension } from '../src/extensions.ts'
@@ -68,14 +68,24 @@ export function Discover({ name, section, revision }: { name: string; section: '
       <div className="cap-results">
         {error && <div role="alert">{error}</div>}
         {result && <>
-          <p>{'events' in result ? '已执行扩展初始化，仅显示加载时注册的工具与事件。' : `连接成功${result.version ? ' · 版本 ' + result.version : ''}，未调用工具。`}</p>
+          {'events' in result ? <>
+            <p>已执行扩展初始化。以下是加载时注册的内容。启用后，可在工作和私聊中运行命令、回答插件提问或操作插件的自定义界面。</p>
+            <h3>命令 · {result.commands.length}</h3>
+            {result.commands.map(c => <div key={c.name}><strong>/{c.name}</strong><p>{c.description}</p></div>)}
+            <p>监听事件：{result.events.join('、') || '无'}</p>
+            <h3>启动参数 · {result.flags.length}</h3>
+            {result.flags.map(f => <div key={f.name}><strong>--{f.name}</strong><p>{f.description}</p></div>)}
+          </> : <p>连接成功{result.version ? ' · 版本 ' + result.version : ''}，未调用工具。</p>}
           <h3>发现 {result.tools.length} 个工具</h3>
           {result.tools.map(t => <div key={t.name}><strong>{t.name}</strong> <small>{'approval' in t ? t.approval ? '按会话授权' : '只读免确认' : t.exposure}</small><p>{t.description}</p></div>)}
-          {'events' in result && result.events.length > 0 && <p>监听事件：{result.events.join('、')}</p>}
         </>}
       </div>
     </Modal>}
   </>
+}
+
+function extensionSource(item: LocalExtension) {
+  return [item.source, item.version, item.digest.slice(0, 12)].filter(Boolean).join(' · ')
 }
 
 export function Extensions({ data, busy, save }: Props) {
@@ -92,28 +102,30 @@ export function Extensions({ data, busy, save }: Props) {
     catch (e) { fail(String(e)) }
     finally { scan(false) }
   }
+  useEffect(() => { void refresh() }, [])
   return <div className="cap-runtime">
     <section className="panel cap-list">
       <header><h2><Puzzle/>Pi 扩展 <small>{extensions.filter(e => e.enabled).length} / {extensions.length} 已启用</small></h2>
-        <button disabled={busy || scanning} onClick={refresh}><RefreshCw/>扫描本机</button>
+        <button disabled={busy || scanning} onClick={refresh}><RefreshCw/>{scanning ? '扫描中…' : '扫描本机'}</button>
       </header>
-      <p>支持独立的 .ts 和 .js 文件。扫描本机 Pi 的 extensions 目录和工作台数据目录下的 extensions，不运行代码。安装会复制单个文件，默认停用。</p>
+      <p>自动扫描本机 Pi 包以及 Pi 和工作台的 extensions 目录，不执行代码。安装后默认停用。Pi 包在原位置加载，保留依赖；单个 .ts 或 .js 文件会复制到工作台。</p>
       {error && <div role="alert">{error}</div>}
-      {local && <div className="cap-local"><h3>本机可安装 · {local.length}</h3>
-        {!local.length && <p>未发现单文件扩展。将可信入口放进上述目录后重新扫描。</p>}
+      {local && <div className="cap-local"><h3>本机扫描结果 · {local.length}</h3>
+        {!local.length && <p>未发现 Pi 包或单文件扩展。</p>}
         {local.map(item => {
           const previous = extensions.find(e => e.name === item.name)
           const installed = previous?.digest === item.digest
-          return <div className="cap-item" key={item.source + item.name}>
-            <div><strong>{item.name}</strong><p>{item.source} · {item.digest.slice(0, 12)}</p></div>
-            <button disabled={busy || installed} onClick={() => save({ section, action: 'install', ...item }, `${item.name} 已安装，尚未启用`)}>
-              {installed ? '已安装' : previous ? '替换并停用' : '安装'}</button>
+          return <div className="cap-item" key={`${item.source}:${item.name}:${item.digest}`}>
+            <div><strong>{item.name}</strong><p>{extensionSource(item)}</p></div>
+            {item.managed ? <small>工作台内置 Fast，无需安装</small> :
+              <button disabled={busy || installed} onClick={() => save({ section, action: 'install', ...item }, `${item.name} 已安装，尚未启用`)}>
+                {installed ? '已安装' : previous ? '替换并停用' : '安装'}</button>}
           </div>
         })}
       </div>}
-      {!extensions.length && <div className="cap-empty"><Puzzle/><strong>还没有扩展</strong><span>扫描后选择要复制到工作台的扩展。</span></div>}
+      {!extensions.length && <div className="cap-empty"><Puzzle/><strong>尚未安装扩展</strong><span>从本机扫描结果中选择要安装的扩展。</span></div>}
       {extensions.map(item => <div className="cap-item" key={item.name}>
-        <div><h3>{item.name}</h3><p>{item.source} · {item.digest.slice(0, 12)} · {item.enabled ? '新会话加载' : '已停用'}</p></div>
+        <div><h3>{item.name}</h3><p>{extensionSource(item)} · {item.enabled ? '新会话加载' : '已停用'}</p></div>
         <div className="cap-controls">
           <Toggle label={item.name} checked={item.enabled} busy={busy} update={enabled => enabled ? ask({ item, action: 'edit' }) :
             save({ section, action: 'edit', name: item.name, enabled }, `${item.name} 已停用`)}/>
@@ -130,7 +142,7 @@ export function Extensions({ data, busy, save }: Props) {
         ask(undefined)
         void save({ section, name: item.name, action, enabled: true }, item.name + (action === 'edit' ? ' 已启用' : ' 已移除'))
       }}>
-        <p>{pending.action === 'edit' ? '扩展可以读写宿主文件、访问凭据和网络，不受项目隔离与 MCP 审批约束。仅在你已检查并信任此扩展时启用。' : '仅移除工作台安装的副本，不改动本机原件。'}</p>
+        <p>{pending.action === 'edit' ? '扩展可以读写宿主文件、访问凭据和网络，不受项目隔离与 MCP 审批约束。仅在你已检查并信任此扩展时启用。' : '从工作台移除此扩展，不改动本机的包或原始文件。'}</p>
         <footer><button type="button" onClick={() => ask(undefined)}>取消</button><button type="submit" className="primary">{pending.action === 'edit' ? '信任并启用' : '确认移除'}</button></footer>
       </form>
     </Modal>}

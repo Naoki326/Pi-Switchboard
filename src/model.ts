@@ -32,6 +32,10 @@ export interface Approval {
 
 export interface Desk {
   approvals?: Approval[]
+  codexFastProviders?: string[]
+  extensionHost?: boolean
+  extensionPrompts?: import('./extension-dialogs.ts').ExtensionPrompt[]
+  extensionCatalog?: string
   practice?: 'available' | 'active'
   lab: boolean
   projects: Project[]
@@ -155,6 +159,9 @@ export interface Task {
   dependencies?: import('./dependencies.ts').Dependency[]
   questionRefs?: Pick<BoardEntry, 'id' | 'taskId' | 'text' | 'answer' | 'runId'>[]
   parentTaskId?: number | null
+  codexFast?: boolean
+  extensionStatus?: string[]
+  extensionFlags?: Record<string, boolean>
   advanceProject?: { id: number; name: string }
   cycle: number
   acceptances: Acceptance[]

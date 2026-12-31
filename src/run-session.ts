@@ -8,7 +8,7 @@ import { receivedAttempt } from './run-context.ts'
 
 // Pi skips malformed lines, migrates old files in place and follows parentId
 // without a cycle guard. Validate the append-only log before opening it.
-function readSession(file: string, id: unknown, cwd: string): string | SessionEntry[] {
+export function readSession(file: string, id: unknown, cwd: string): string | SessionEntry[] {
   let raw: string
   try { raw = readFileSync(file, 'utf8') } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '原会话缺失'

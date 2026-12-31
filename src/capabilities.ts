@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsManager, VERSION, type ExtensionFactory, type ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsManager, VERSION, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
-import { discard, inspectExtension, install, loadResources, localExtensions, switches, toolSelection, type InstalledExtension } from './extensions.ts'
+import { discard, extensionPaths, inspectExtension, install, loadResources, localExtensions, switches, toolSelection, type InstalledExtension } from './extensions.ts'
 import type { Options } from './choices.ts'
 import { networkView, parseNetwork, testNetwork, type NetworkView } from './network.ts'
 import { mcpTools } from './mcp.ts'
@@ -103,11 +103,16 @@ export function sessionPreferences(dir: string, overrides: Options = {}, trial =
       return { content: [{ type: 'text', text: parseFrontmatter(selected.markdown).body }], details: undefined }
     },
   })] : []
-  async function options(cwd: string, systemPrompt: string, custom: ToolDefinition[], observer?: ExtensionFactory) {
-    const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !trial && !disabled.includes('codemode'), systemPrompt, instructions, observer)
+  async function options(cwd: string, systemPrompt: string, custom: ToolDefinition[], observers: InlineExtension[] = [], managedPath?: string) {
+    const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !trial && !disabled.includes('codemode'), systemPrompt, instructions, observers, managedPath)
     return { cwd, agentDir: join(dir, 'agent'), resourceLoader, settingsManager, ...toolSelection([...custom, ...tools], disabled) }
   }
-  return { settingsManager, tools, options }
+  return { settingsManager, tools, options, verify: () => extensionPaths(dir, extensions), hasExtensions: extensions.some(item => item.enabled) }
+}
+
+export function extensionCatalog(dir: string) {
+  const enabled = read(dir, profile).extensions?.filter((item: InstalledExtension) => item.enabled)
+  return enabled?.length ? createHash('sha256').update(JSON.stringify(enabled)).digest('hex') : undefined
 }
 
 function service(name: string, config: unknown): Service {
@@ -138,15 +143,15 @@ export function capabilitySummary(dir: string) {
     extensions: view.extensions.map(entry), tools: switches.map(name => ({ name, enabled: !view.disabled.includes(name) })) }
 }
 
-export function mountCapabilities(app: Express, dir: string) {
+export function mountCapabilities(app: Express, dir: string, resetExtensions: () => Promise<void>) {
   app.get('/api/capabilities', (_, res) => res.json(current(dir).view))
   app.post('/api/capabilities/network/test', async (req, res) => {
     const { view, network } = current(dir)
     if (req.body?.revision !== view.revision) return res.status(409).send('配置已更新，请刷新页面后重试')
     res.json(await testNetwork(parseNetwork(req.body.network, network), req.body.target))
   })
-  app.post('/api/capabilities/local', (req, res) => {
-    if (req.body?.section === 'extensions') return res.json(localExtensions(dir))
+  app.post('/api/capabilities/local', async (req, res) => {
+    if (req.body?.section === 'extensions') return res.json(await localExtensions(dir))
     if (req.body?.section !== 'skills') throw Error('请选择要扫描的能力')
     const { skills } = loadSkillsFromDir({ dir: join(getAgentDir(), 'skills'), source: 'user' })
     if (req.body.index === undefined) return res.json(skills.map(({ name, description, disableModelInvocation }) =>
@@ -174,7 +179,7 @@ export function mountCapabilities(app: Express, dir: string) {
     const models = await catalog()
     res.json(req.query.defaults ? { models, defaultModel: preferences(dir).settings.defaultModel } : models)
   })
-  app.post('/api/capabilities', (req, res) => {
+  app.post('/api/capabilities', async (req, res) => {
     const { view, servers, document, config, network } = current(dir)
     const { revision, section, action, name, enabled, settings, markdown, connection, readOnly } = req.body ?? {}
     if (revision !== view.revision) return res.status(409).send('配置已更新，请刷新页面后重试')
@@ -192,7 +197,8 @@ export function mountCapabilities(app: Express, dir: string) {
       const entries = new Map(config.extensions.map(e => [e.name, e]))
       const previous = entries.get(name)
       if (action === 'install') {
-        const next = install(dir, req.body)
+        const next = await install(dir, req.body)
+        if (revision !== current(dir).view.revision) return res.status(409).send('配置已更新，请刷新页面后重试')
         entries.set(next.name, next)
       } else if (!previous) throw Error('未找到该扩展')
       else if (action === 'remove') entries.delete(name)
@@ -201,6 +207,7 @@ export function mountCapabilities(app: Express, dir: string) {
       const extensions = [...entries.values()]
       save(dir, profile, { ...config, extensions })
       if (previous) discard(dir, previous, extensions)
+      if (previous?.enabled || enabled) await resetExtensions()
     } else {
       if (!['add', 'edit', 'remove'].includes(action) || (action !== 'remove' && typeof enabled !== 'boolean')) {
         throw Error('请指定操作和启用状态')

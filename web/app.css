@@ -113,6 +113,8 @@ button:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--blue) 50%, var(--line));
   background: var(--tint);
 }
+button.codex-fast { flex: none; white-space: nowrap; padding-inline: 9px; }
+button.codex-fast[aria-pressed=true] { color: var(--blue); border-color: var(--blue); background: var(--tint); font-weight: 650; }
 button.primary {
   color: white;
   background: var(--accent);
