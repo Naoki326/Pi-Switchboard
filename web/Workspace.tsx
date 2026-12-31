@@ -28,7 +28,7 @@ export function Workspace({ narrow, scoped, back, next, onNavigate, ...board }: 
   const toolbar = useRef<HTMLDivElement>(null)
   const parent = desk.tasks.find(t => t.id === task.parentTaskId && t.projectId === task.projectId)
   const project = desk.projects.find(p => p.id === task.projectId)
-  const backLabel = back === '#desk' ? '返回列表' : back === '#archive' ? '返回归档' : back === '#events' ? '返回动态'
+  const backLabel = back === '#home' ? '返回首页' : back === '#desk' ? '返回列表' : back === '#archive' ? '返回归档' : back === '#events' ? '返回动态'
     : back.startsWith('#events/') ? project ? '项目动态' : '独立工作动态'
     : back.endsWith('/archive') ? '返回归档' : project ? '项目工作' : '独立工作'
   const queue = <WorkQueue desk={desk} current={task} scoped={scoped} openChat={chat => {
