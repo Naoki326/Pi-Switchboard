@@ -1,5 +1,6 @@
 import type { RunSummary, Task } from '../src/model.ts'
 import { isAdopted } from '../src/adoption-state.ts'
+import { remainingItems } from '../src/feedback-items.ts'
 import { awaitingTeam } from '../src/task-state.ts'
 export { awaitingTeam }
 
@@ -26,7 +27,7 @@ export function runLabel(task: Task, run: RunSummary) {
   if (run.status !== 'succeeded') return statuses[run.status]
   if (run.nextStep) return awaitingTeam(task, run) ? '等待反馈' : '已安排协作'
   if (run.parentRunId) return '已回报'
-  if (run.overall?.gaps.length) return '阶段成果'
+  if (run.overall?.gaps.length || remainingItems(run).length) return '阶段成果'
   if (run.feedback && !run.feedback.response && !questionFor(task, run)) return run.feedback.gap ? '意见受阻' : '尚未交付'
   return questionFor(task, run) ? '提出问题' : '已交付'
 }
@@ -100,8 +101,10 @@ export function summarize(task: Task) {
     return state(wait.cycle ? '需跟进' : '进行中', `${wait.step} · ${wait.cycle ? '相互等待' : '等'} ${missing.join('、')}，随后${wait.executor}接续`)
   }
   if (last?.rejectedAt) return state('需跟进', '交付已退回，可以要求补充')
-  if (last && deliveries(task).includes(last))
-    return state('待复核', `${last.executor} 提交了${attempt(task, last.id)}成果`)
+  if (last && deliveries(task).includes(last)) {
+    const remaining = remainingItems(last).length
+    return state('待复核', `${last.executor} 提交了${attempt(task, last.id)}成果` + (remaining ? `，仍有 ${remaining} 项待补` : ''))
+  }
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
   if (last && last.status !== 'succeeded')
     return state('需跟进', `${last.executor} · ${last.error || statuses[last.status]}`)

@@ -1,9 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { FeedbackAttempt, OverallDelivery } from './model.ts'
+import type { FeedbackAttempt, FeedbackItem, OverallDelivery } from './model.ts'
+import { opinionItems, remainingItems } from './feedback-items.ts'
 
 type Response = NonNullable<FeedbackAttempt['response']>
 export interface FeedbackWork {
   attempt: FeedbackAttempt
+  runId: string
+  items?: FeedbackItem[]
+  stage?: string
   original: string
   changedTree?: string
   report?: { response: Response; output: string }
@@ -27,11 +31,22 @@ export function feedbackRecords(db: DatabaseSync) {
   function record(runId: string, attempt: FeedbackAttempt) {
     save.run(JSON.stringify(attempt), runId)
   }
-  function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>): FeedbackWork {
+  function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>, remaining = false): FeedbackWork {
+    const source = db.prepare(`SELECT s.id,s.output,s.feedback,r.question FROM runs r
+      JOIN runs s ON s.id=r.sourceRunId WHERE r.id=?`).get(id)!
     const attempt = { id, owner, ownerAgentId }
+    const work: FeedbackWork = { attempt, runId: id, original: String(source.output) }
+    if (remaining) {
+      // sourceRunId pins the working copy; feedback.id keeps the original submission across editions.
+      const prior: FeedbackAttempt | undefined = source.feedback ? JSON.parse(String(source.feedback)) : undefined
+      if (!prior || !remainingItems({ feedback: prior }).length) throw Error('请选择有剩余项的阶段交付')
+      const first = db.prepare('SELECT sourceRunId,question FROM runs WHERE id=?').get(prior.id)!
+      attempt.id = prior.id
+      work.items = prior.response!.items
+      work.stage = `原交付 ${first.sourceRunId} 的正式意见：${first.question}\n阶段交付 ${source.id} 的逐项结果（沿用原编号，只补剩余项）：${JSON.stringify(work.items)}`
+    } else work.items = opinionItems(String(source.question))
     record(id, attempt)
-    const original = db.prepare('SELECT output FROM runs WHERE id=(SELECT sourceRunId FROM runs WHERE id=?)').get(id)!
-    return { attempt, original: String(original.output) }
+    return work
   }
   function candidate(work: FeedbackWork) {
     if (work.changedTree) return { kind: 'revision' as const, evidence: `相对所读版本有实际修改，交回树 ${work.changedTree}` }
@@ -48,7 +63,7 @@ export function feedbackRecords(db: DatabaseSync) {
       if (output && output !== work.original.trim()) response = { kind: 'report', evidence }
     }
     if (report && !changedTree) db.prepare('UPDATE runs SET output=? WHERE id=?').run(report.output, id)
-    if (response && !attempt.gap) attempt.response = response
+    if (response && !attempt.gap) attempt.response = { ...response, items: work.items }
     record(id, attempt)
   }
   return { start, record, candidate, finish }

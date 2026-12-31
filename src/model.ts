@@ -266,6 +266,12 @@ export interface Release {
   updatedAt: string
 }
 
+export type FeedbackItem = { issue: string } & (
+  | { status: 'pending' }
+  | { status: 'verified' | 'modified' | 'blocked'; runId: string; evidence: string; next?: string }
+  | { status: 'unchanged'; runId: string; evidence: string; impact: string; recommendation: string }
+)
+
 export interface FeedbackAttempt {
   id: string
   owner: string
@@ -273,8 +279,9 @@ export interface FeedbackAttempt {
   checkRunId?: string
   checked?: string
   gap?: string
-  response?: { kind: 'revision' | 'report'; evidence: string } |
-    { kind: 'unchanged'; evidence: string; impact: string; recommendation: string }
+  response?: { items?: FeedbackItem[] } & (
+    { kind: 'revision' | 'report'; evidence: string } |
+    { kind: 'unchanged'; evidence: string; impact: string; recommendation: string })
 }
 
 export interface RunSummary {
