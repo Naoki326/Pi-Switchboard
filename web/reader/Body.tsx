@@ -11,7 +11,7 @@ const relation = { work: '作品', attachment: '本版附件', reference: '参�
 function Resource({ reading, asset, name }: { reading: Reading; asset: Asset; name?: string }) {
   const url = reading.assetUrl(asset.id)
   return <div className="art-resource">
-    {name && asset.mediaType === 'image/png' && <ReaderImage url={url} label={name}/>}
+    {name && asset.mediaType === 'image/png' && <div className="report"><ReaderImage url={url} label={name}/></div>}
     <small>{relation[asset.relation]} · {asset.caption} · {asset.byteLength} B</small>{' '}
     <a href={url} download={name || asset.id}>下载 {name || asset.id}</a>
   </div>
@@ -55,7 +55,7 @@ function Part({ reading, index, target }: { reading: Reading; index: number; tar
   return <article ref={root} data-section={entry.id} data-child={!!entry.parentId} aria-current={!!target}>
     <h3><span>{String(index + 1).padStart(2, '0')}</span>{entry.title}</h3>
     {source && <small>来源 · {source.id} · L{source.startLine}–{source.endLine} · SHA-256 {source.digest}</small>}
-    {entry.line && <small>原报告 L{entry.line}</small>}
+    {entry.line && <small>{entry.path ?? '原报告'} · L{entry.line}</small>}
     {section ? section.blocks.map(block => <div key={block.id} data-block={block.id}><Material block={block} reading={reading}/></div>)
       : failed ? <div role="alert">区块读取失败。<button onClick={() => { fail(false); reload(n => n + 1) }}>重试区块</button></div> : '正在读取区块…'}
   </article>
@@ -71,7 +71,7 @@ export function Body({ reading, ref, children, json = false }: {
   const [status, message] = useState('')
   const search = useRef(0)
   const next = useRef(0)
-  const entries = json && reading.sections.length > 1 ? reading.sections.slice(0, -1) : reading.sections
+  const entries = reading.sections
   const index = entries.findIndex(item => item.id === target?.sectionId)
   const size = json ? 32 : 8
   const offset = Math.floor(Math.max(0, index) / size) * size

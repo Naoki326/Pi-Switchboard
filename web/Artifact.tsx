@@ -253,8 +253,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   }
   const links: { title: string; key: string | number; nested?: boolean }[] = [{ title: '完整正文', key: 'body' }]
   if (structured && reading) {
-    const sections = reading.kind === 'legacy' && reading.sections.length > 1 ? reading.sections.slice(0, -1) : reading.sections
-    sections.forEach(s => links.push({ title: s.title, key: 'section:' + s.id, nested: !!s.parentId }))
+    reading.sections.forEach(s => links.push({ title: s.title, key: 'section:' + s.id, nested: !!s.parentId }))
   }
   if (long && !data.hasArtifact) artifact.headings.forEach(h => links.push({ title: h.title, key: h.line, nested: h.depth > 2 }))
   links.push({ title: '核对资料', key: 'records' }, { title: '提要', key: data.hasArtifact || long ? 'summary' : 'top' })
