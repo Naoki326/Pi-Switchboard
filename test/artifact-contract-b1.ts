@@ -5,6 +5,9 @@ import { writeFileSync } from 'node:fs'
 import { cpus, loadavg, platform, arch } from 'node:os'
 import { readArtifact } from '../web/artifact.ts'
 import { parseArtifact } from '../src/artifacts/contract.ts'
+import { legacyArtifact } from '../src/artifacts/legacy.ts'
+
+const legacyPath = process.env.ARTIFACT_LEGACY_B1
 
 const sections = Array.from({ length: 1000 }, (_, i) => {
   const title = `part-${i}`
@@ -23,11 +26,13 @@ const manifest = Buffer.from(JSON.stringify({ formatVersion: 1, title: 'B1', sec
 const expected = sections.map((s, i) => [s.title, 3 * i + 1])
 
 async function measure(side: 'base' | 'draft') {
-  const input = side === 'base' ? wire : manifest
+  const input = side === 'base' || legacyPath ? wire : manifest
   const start = performance.now()
   const source = input.toString('utf8')
   const legacy = side === 'base' ? readArtifact(source) : undefined
-  const draft = side === 'draft' ? parseArtifact(JSON.parse(source)) : undefined
+  const draft = side === 'base' ? undefined : legacyPath
+    ? legacyArtifact('b1', source, 'B1', hash('sha256', input))
+    : parseArtifact(JSON.parse(source))
   const parsed = performance.now()
   const output = draft ? draft.sections.map(s => s.blocks.map(b => 'text' in b ? b.text : '').join('')).join('') : source
   const blob = new Blob([output], { type: 'text/plain;charset=utf-8' })
@@ -37,13 +42,17 @@ async function measure(side: 'base' | 'draft') {
   const end = performance.now()
   assert.ok(bytes.equals(wire))
   if (draft) {
-    assert.equal(draft.map?.children.length, 1999)
+    if (!legacyPath) assert.equal(draft.map?.children.length, 1999)
     let line = 1
     assert.deepEqual(draft.sections.map(s => {
       const block = s.blocks[0]
       assert.ok('text' in block)
       const start = line
       line += block.text.split('\n').length - 1
+      if (legacyPath) {
+        assert.equal(s.source?.startLine, start)
+        assert.equal(s.source?.endLine, line - 1)
+      }
       return [s.title, start]
     }), expected)
   } else {
@@ -58,12 +67,15 @@ async function pair(reverse: boolean) {
   return { base: await measure('base'), draft: await measure('draft') }
 }
 
-if (process.argv[2] === 'cold') console.log(JSON.stringify(await pair(process.argv[3] === 'BA')))
+if (process.argv[2] === 'cold') console.log(JSON.stringify(legacyPath
+  ? await measure(process.argv[3] === 'base' ? 'base' : 'draft')
+  : await pair(process.argv[3] === 'BA')))
 if (process.argv[2] === 'profile') for (let i = 0; i < 30; i++) await measure('draft')
 
 export async function benchmark(path: string) {
   const meta = { node: process.version, platform: platform(), arch: arch(), cpu: cpus()[0].model, cores: cpus().length,
-    load: loadavg(), text: hash('sha256', wire), draft: hash('sha256', manifest), manifestBytes: manifest.length }
+    load: loadavg(), text: hash('sha256', wire), ...(legacyPath ? { operation: 'legacyArtifact', bytes: wire.length } :
+      { draft: hash('sha256', manifest), manifestBytes: manifest.length }) }
   const runs: { mode: string; round: number; stats: { base: number; draft: number; decode: number }; samples: Awaited<ReturnType<typeof pair>>[] }[] = []
   for (const mode of ['cold', 'warm']) {
     if (mode === 'warm') await pair(false)
@@ -73,9 +85,14 @@ export async function benchmark(path: string) {
         const reverse = round % 2 === 1
         if (mode === 'warm') samples.push(await pair(reverse))
         else {
-          const child = spawnSync(process.execPath, [import.meta.filename, 'cold', reverse ? 'BA' : 'AB'], { timeout: 10000, encoding: 'utf8' })
-          assert.equal(child.status, 0, child.stderr)
-          samples.push(JSON.parse(child.stdout))
+          const cold = (side: string) => {
+            const child = spawnSync(process.execPath, [import.meta.filename, 'cold', side], { timeout: 10000, encoding: 'utf8' })
+            assert.equal(child.status, 0, child.stderr)
+            return JSON.parse(child.stdout)
+          }
+          if (!legacyPath) samples.push(cold(reverse ? 'BA' : 'AB'))
+          else if (reverse) samples.push({ draft: cold('draft'), base: cold('base') })
+          else samples.push({ base: cold('base'), draft: cold('draft') })
         }
       }
       function p95(side: 'base' | 'draft', key: 'parse' | 'total') {
@@ -91,7 +108,10 @@ export async function benchmark(path: string) {
     function median(key: 'base' | 'draft' | 'decode') {
       return runs.filter(r => r.mode === mode).map(r => r.stats[key]).sort((a, b) => a - b)[2]
     }
-    assert.ok(median('decode') <= 80)
+    assert.ok(median('decode') <= (legacyPath ? 150 : 80))
+    if (legacyPath) assert.ok(median('draft') <= 150)
     assert.ok(median('draft') <= Math.max(median('base') * 1.15, median('base') + 30))
   }
 }
+
+if (import.meta.main && legacyPath && !process.argv[2]) await benchmark(legacyPath)
