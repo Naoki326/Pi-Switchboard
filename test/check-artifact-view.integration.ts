@@ -103,11 +103,17 @@ test('offline host decodes an image-only tree using an asset JSON projection', a
   await install(source.replace("kind: 'text', key: 'title', text: c.projection.label",
     "kind: 'image', key: 'image', assetId: c.projection.image, alt: 'test'"))
   const result = run(0, file)
-  assert.equal(result.previews.length, 4)
+  assert.deepEqual(result.previews.map((p: { decodedImages: number }) => p.decodedImages), [1, 1, 1, 1])
   assert.doesNotMatch(JSON.stringify(result), /private-input|image\.png|base64/)
   await writeFile(join(root, paths.data), Buffer.from('{"label":"no","image":"pixel"}'))
   assert.equal(run(1, file).previewMs, null)
+  const invalid = Buffer.from('{bad json}')
+  await writeFile(join(root, paths.data), invalid)
+  assets[0] = asset('data', 'application/json', invalid)
+  await writeFile(file, JSON.stringify({ draft: { ...draft, assets, projections }, paths }))
+  assert.equal(run(1, file).previewMs, null)
   await writeFile(join(root, paths.data), data)
+  assets[0] = asset('data', 'application/json', data)
   pixel[32] ^= 1
   await writeFile(join(root, paths.pixel), pixel)
   assets[1] = asset('pixel', 'image/png', pixel)
@@ -118,16 +124,21 @@ test('offline host decodes an image-only tree using an asset JSON projection', a
 test('asset mappings must name exactly the declared regular files inside the copy', async t => {
   const { root, run } = await fixture()
   t.after(() => rm(root, { recursive: true }))
-  const bytes = Buffer.from('{}')
+  const bytes = Buffer.from('{"label":"ok"}')
   const assets = [asset('data', 'application/json', bytes)]
   for (const name of ['data.json', 'auth.json', 'ignored.json', 'original.json']) await writeFile(join(root, name), bytes)
   await writeFile(join(root, '.gitignore'), 'ignored.json\n')
   await symlink('data.json', join(root, 'link.json'))
   await link(join(root, 'original.json'), join(root, 'hard.json'))
+  const projections = [draft.projections[0], { ...draft.projections[0], dataRef: { assetId: 'data' } }]
+  const sample = { ...draft, assets, projections }
+  await writeFile(join(root, 'case.json'), JSON.stringify({ draft: sample, paths: { data: 'data.json' } }))
+  const result = run(0, 'case.json')
+  assert.deepEqual(result.previews.map((p: { projection: number }) => p.projection), [0, 0, 0, 0, 1, 1, 1, 1])
   for (const paths of [{}, { data: 'data.json', extra: 'data.json' }, ...[
     'link.json', 'hard.json', 'ignored.json', 'auth.json', 'artifact-views', '../data.json', join(root, 'data.json'),
   ].map(data => ({ data }))]) {
-    await writeFile(join(root, 'case.json'), JSON.stringify({ draft: { ...draft, assets }, paths }))
+    await writeFile(join(root, 'case.json'), JSON.stringify({ draft: sample, paths }))
     assert.equal(run(1, 'case.json').previewMs, null)
   }
 })
@@ -145,7 +156,10 @@ test('ambiguous matches require an explicit choice; never mount the other module
   const demo = { id: 'demo', version: '1.0.0', digest: createHash('sha256').update(source).digest('hex') }
   await writeFile(join(root, 'artifact-views/index.json'), JSON.stringify({ views: [pin, demo] }))
   assert.equal(run(1, 'draft.json').matches[0].selected, null)
-  assert.equal(run(0, './draft.json', 'demo').coverage[0].id, 'demo')
+  const explicit = run(0, './draft.json', 'demo')
+  assert.equal(explicit.coverage[0].id, 'demo')
+  assert.equal(explicit.matches[0].selected, 'demo')
+  assert.equal(explicit.matches[0].issue, undefined)
   assert.equal(run(3, 'draft.json', 'demo').stage, 'preview')
 })
 
