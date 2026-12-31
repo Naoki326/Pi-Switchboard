@@ -92,6 +92,10 @@ test('历史导出区分损坏的清单、已删除的路径和缺失的图片',
   t.after(() => db.close())
   const url = `${app.url}/api/runs/${codeId}`
   const download = () => fetch(url + '/artifact/export')
+  await t.test('无修订或仅改非图片仍可导出，不需要历史库', async () => {
+    assert.equal((await fetch(app.url + '/api/runs/report/artifact/export')).status, 200)
+    assert.equal((await download()).status, 200)
+  })
   const cwd = join(app.dir, 'development', codeId)
   await mkdir(cwd, { recursive: true })
   const git = (...args: string[]) => execFileSync('git', ['--git-dir=.', '--work-tree=.', ...args],
@@ -100,6 +104,9 @@ test('历史导出区分损坏的清单、已删除的路径和缺失的图片',
   await writeFile(join(cwd, '旧 图.png'), Buffer.from(png.split(',')[1], 'base64'))
   git('add', '旧 图.png')
   const base = git('write-tree')
+  await writeFile(join(cwd, 'README'), '说明')
+  git('add', 'README')
+  const readme = git('write-tree')
   git('rm', '--cached', '旧 图.png')
   const deleted = git('write-tree')
   await writeFile(join(cwd, 'new.png'), Buffer.from(png.split(',')[1], 'base64'))
@@ -116,9 +123,11 @@ test('历史导出区分损坏的清单、已删除的路径和缺失的图片',
     if (res.ok) t.diagnostic(`HTTP ${res.status}, ${(await res.text()).match(/<img /g)?.length ?? 0} images`)
     assert.equal(res.status, 409)
   }
-  await t.test('无修订或仅改非图片仍可导出，不需要历史库', async () => {
-    assert.equal((await fetch(app.url + '/api/runs/report/artifact/export')).status, 200)
-    assert.equal((await download()).status, 200)
+  await t.test('仅改 README 不导出未改的图片', async () => {
+    record(readme)
+    const res = await download()
+    assert.equal(res.status, 200)
+    assert.doesNotMatch(await res.text(), /<img /)
   })
   await t.test('有修订但缺失清单', async () => {
     record(renamed)
@@ -152,12 +161,10 @@ test('历史导出区分损坏的清单、已删除的路径和缺失的图片',
     assert.ok(html.includes(`<img alt="new.png" src="${png}">`))
     assert.equal((await fetch(url + '/image?path=' + encodeURIComponent('旧 图.png'))).status, 404)
   })
-  await t.test('树差异不能补入清单外的图片', async () => {
-    record(renamed, ['旧 图.png'])
+  await t.test('仅列 README 却漏掉新增图片，拒绝导出也不开放读图', async () => {
+    record(renamed, ['README'])
     assert.equal((await fetch(url + '/image?path=new.png')).status, 404)
-    const res = await download()
-    assert.equal(res.status, 200)
-    assert.doesNotMatch(await res.text(), /<img /)
+    await rejectIncomplete()
   })
   await t.test('真实删除不能掩盖另一张缺图', async () => {
     record(renamed, ['旧 图.png', 'new.png', 'missing.png'])
