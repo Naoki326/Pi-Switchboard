@@ -1,4 +1,4 @@
-import { type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, LockKeyhole, Plus, Quote, Reply, Send, Square, X,
 } from 'lucide-react'
@@ -424,7 +424,9 @@ type Action = { command: 'wake' | 'stop'; error?: string }
 
 type Positions = Map<number, { top: number; following: boolean }>
 
-function ReadingPane({ current, positions, children }: { current?: Mail; positions: Positions; children: ReactNode }) {
+function ReadingPane({ current, positions, newReceipt, children }: {
+  current?: Mail; positions: Positions; newReceipt: RefObject<number | undefined>; children: ReactNode
+}) {
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const [away, setAway] = useState(false)
@@ -446,7 +448,12 @@ function ReadingPane({ current, positions, children }: { current?: Mail; positio
     }
     function layout() {
       if (!scroll.clientHeight) return
-      if (!opened) {
+      const receipt = newReceipt.current === undefined ? null
+        : scroll.querySelector(`[data-receipt="${newReceipt.current}"]`)
+      if (receipt) {
+        newReceipt.current = undefined
+        receipt.scrollIntoView({ block: 'nearest' })
+      } else if (!opened) {
         // 打开原信先读本轮开头；收起的侧栏等重新可见后再定位。
         if (saved) scroll.scrollTop = saved.following ? scroll.scrollHeight : saved.top
         else if (current?.handoff?.status === 'pending') scroll.scrollTop = scroll.scrollHeight
@@ -454,11 +461,11 @@ function ReadingPane({ current, positions, children }: { current?: Mail; positio
           const turn = scroll.querySelector<HTMLElement>('.mail-turn:last-of-type')!
           scroll.scrollTop = turn.offsetTop
         }
-        opened = true
       } else if (following) {
         // 只在原本贴底时跟随回信或输入区高度变化。翻阅旧信时不写入滚动位置。
         scroll.scrollTop = scroll.scrollHeight
       }
+      opened = true
       track()
     }
     layout()
@@ -470,7 +477,7 @@ function ReadingPane({ current, positions, children }: { current?: Mail; positio
       observer.disconnect()
       scroll.removeEventListener('scroll', track)
     }
-  }, [current?.id, current?.replyTo, positions])
+  }, [current?.id, current?.replyTo, positions, newReceipt])
 
   function jumpToLatest() {
     const scroll = viewport.current!
@@ -636,12 +643,6 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
   const view = useRef(0)
   const panel = useRef<HTMLDivElement>(null)
   const newReceipt = useRef<number | undefined>(undefined)
-  useLayoutEffect(() => {
-    if (newReceipt.current !== undefined) {
-      panel.current?.querySelector(`[data-receipt="${newReceipt.current}"]`)?.scrollIntoView({ block: 'nearest' })
-      newReceipt.current = undefined
-    }
-  }, [receipts])
   const focusReply = useRef(false)
   function focusEditor() {
     panel.current?.querySelector<HTMLTextAreaElement>('.mail-composer textarea')?.focus({ preventScroll: true })
@@ -856,7 +857,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
             status={topic ? topic.extensionStatus : draft.extension?.status} flags={topic ? topic.extensionFlags : draft.extension?.flags}
             disabled={savingTopic || draft.sending || draft.extension?.running} runDraft={runDraft}/>}
           {topicError && topic?.id === topicError.topic && <div role="alert">{topicError.message}</div>}
-          <ReadingPane key={key} current={current} positions={full ? positions.wide : positions.single}>
+          <ReadingPane key={key} current={current} newReceipt={newReceipt} positions={full ? positions.wide : positions.single}>
             {current && !taskMail && !agent && <p className="mail-scope"><LockKeyhole /> 成员已删除，对话仅供查看。</p>}
             {retry && agent && <p className="mail-scope">可编辑原问题后重新发送。{current.attachments?.length ? '请重新添加所需附件。' : ''}</p>}
             {current && (
