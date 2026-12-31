@@ -1,0 +1,557 @@
+{
+  "sha": "b194b947ab436342bffa69c32e3d27b26431d733",
+  "width": 1440,
+  "height": 900,
+  "chrome": "145.0.7632.6",
+  "reply": "私人背景：我周五要陪家人看诊，请别转述。\n首次启动要预置模型，中断恢复要保存检查点。\n下一步：比较离线方案，列出启动条件与恢复差异。",
+  "steps": [
+    {
+      "name": "proposal",
+      "hash": "#mail/new/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "topics",
+      "hash": "#mail/new/1",
+      "mailVisible": false,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "draft",
+      "hash": "#mail/new/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "excerpt-cancel",
+      "hash": "#mail/new/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "excerpt",
+      "hash": "#mail/new/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "board",
+      "hash": "#desk/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [
+            "首次启动要预置模型，中断恢复要保存检查点。"
+          ],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "return",
+      "hash": "#desk/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [
+            "首次启动要预置模型，中断恢复要保存检查点。"
+          ],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "follow",
+      "hash": "#desk/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [
+            "首次启动要预置模型，中断恢复要保存检查点。"
+          ],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 3,
+          "replyTo": 2,
+          "taskId": null
+        },
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "superseded"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "record-card",
+      "hash": "#desk/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [
+            "首次启动要预置模型，中断恢复要保存检查点。"
+          ],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 4,
+          "replyTo": 3,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 3,
+          "replyTo": 2,
+          "taskId": null
+        },
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "superseded"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "recorded",
+      "hash": "#desk/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 2,
+          "goal": "比较离线方案",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        },
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [
+            "首次启动要预置模型，中断恢复要保存检查点。"
+          ],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 4,
+          "replyTo": 3,
+          "taskId": null,
+          "proposal": "record",
+          "work": 2
+        },
+        {
+          "id": 3,
+          "replyTo": 2,
+          "taskId": null
+        },
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "superseded"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "start-card",
+      "hash": "#desk/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 2,
+          "goal": "比较离线方案",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        },
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [
+            "首次启动要预置模型，中断恢复要保存检查点。"
+          ],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 5,
+          "replyTo": 4,
+          "taskId": null,
+          "proposal": "pending"
+        },
+        {
+          "id": 4,
+          "replyTo": 3,
+          "taskId": null,
+          "proposal": "record",
+          "work": 2
+        },
+        {
+          "id": 3,
+          "replyTo": 2,
+          "taskId": null
+        },
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "superseded"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "started",
+      "hash": "#desk/1",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 3,
+          "goal": "比较离线方案",
+          "projectId": null,
+          "owner": "北辰",
+          "ownerAgentId": 1,
+          "board": [
+            "先梳理目标和约束，区分已知材料与待验证的假设。",
+            "哪些条件是必须满足的？"
+          ],
+          "runs": [
+            [
+              "c466b03d-5607-42a3-a19d-e2b53711f157",
+              "succeeded"
+            ]
+          ]
+        },
+        {
+          "id": 2,
+          "goal": "比较离线方案",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        },
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [
+            "首次启动要预置模型，中断恢复要保存检查点。"
+          ],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 5,
+          "replyTo": 4,
+          "taskId": null,
+          "proposal": "start",
+          "work": 3
+        },
+        {
+          "id": 4,
+          "replyTo": 3,
+          "taskId": null,
+          "proposal": "record",
+          "work": 2
+        },
+        {
+          "id": 3,
+          "replyTo": 2,
+          "taskId": null
+        },
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "superseded"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    },
+    {
+      "name": "work",
+      "hash": "#desk/3",
+      "mailVisible": true,
+      "tasks": [
+        {
+          "id": 3,
+          "goal": "比较离线方案",
+          "projectId": null,
+          "owner": "北辰",
+          "ownerAgentId": 1,
+          "board": [
+            "先梳理目标和约束，区分已知材料与待验证的假设。",
+            "哪些条件是必须满足的？"
+          ],
+          "runs": [
+            [
+              "c466b03d-5607-42a3-a19d-e2b53711f157",
+              "succeeded"
+            ]
+          ]
+        },
+        {
+          "id": 2,
+          "goal": "比较离线方案",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [],
+          "runs": []
+        },
+        {
+          "id": 1,
+          "goal": "核对断网启动条件",
+          "projectId": null,
+          "owner": "我",
+          "ownerAgentId": null,
+          "board": [
+            "首次启动要预置模型，中断恢复要保存检查点。"
+          ],
+          "runs": []
+        }
+      ],
+      "mail": [
+        {
+          "id": 5,
+          "replyTo": 4,
+          "taskId": null,
+          "proposal": "start",
+          "work": 3
+        },
+        {
+          "id": 4,
+          "replyTo": 3,
+          "taskId": null,
+          "proposal": "record",
+          "work": 2
+        },
+        {
+          "id": 3,
+          "replyTo": 2,
+          "taskId": null
+        },
+        {
+          "id": 2,
+          "replyTo": null,
+          "taskId": null,
+          "proposal": "superseded"
+        },
+        {
+          "id": 1,
+          "replyTo": null,
+          "taskId": null
+        }
+      ]
+    }
+  ],
+  "errors": []
+}
