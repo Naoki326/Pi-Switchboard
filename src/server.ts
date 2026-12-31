@@ -999,7 +999,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     const opinion = db.prepare("SELECT json_extract(feedback,'$.id') AS id FROM runs WHERE id=?").get(retryOf)
     if (opinion?.id) {
       work.materials += feedback.history(taskId, String(opinion.id))
-      work.feedback = feedback.start(id, members, String(opinion.id))
+      work.feedback = feedback.start(id, members, { feedbackId: String(opinion.id) })
+      if (work.feedback.stage) work.materials += '\n' + work.feedback.stage
     }
   }
   return { id, items, prompt, work, agent, cwd, team, overall, access, prior, priorRunId, review, assignment: assignment?.question }
@@ -1029,6 +1030,8 @@ async function checkFeedback(id: string, work: FeedbackWork, executor: number, c
   const check: FeedbackCheck = {}
   job.work.feedbackCheck = check
   job.work.delivery = `原交付：${work.original}\n针对意见交回：${work.changedTree ? run.output : work.report!.output}\n依据：${candidate.evidence}`
+  if (work.stage) job.work.materials += '\n' + work.stage
+  if (work.items) job.work.delivery += `\n逐项核对依据和剩余缺口，阶段交付不表示全部解决：${JSON.stringify(work.items)}`
   attempt.checkRunId = job.id
   feedback.record(id, attempt)
   const status = await execute(job, signal)
@@ -1168,7 +1171,7 @@ function cancelRound(id: string, after: Effect[]) {
 type StartInput = {
   requestId: string; agentId: number; presetId?: string | null; consultantIds?: number[]; collaborate?: boolean
   question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number | null; cwd?: string; candidateId?: string
-  review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null }
+  review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null; remaining?: boolean }
 }
 function startRun(taskId: number, body: StartInput, after: Effect[], instruction?: string) {
   const { requestId, agentId, question = null, collaborate = true, consultantIds } = body ?? {}
@@ -1251,7 +1254,11 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
       teams.read(taskId).ownerAgentId === agent.id ? review.ownerChangeId : null),
     autonomous: body.transferId != null && body.autonomous !== false,
     source: question ? body.sourceRunId ?? null : null, instruction, candidateId: body.candidateId })
-  if (review) job.work.feedback = feedback.start(job.id, teams.read(taskId))
+  if (review) {
+    const work = feedback.start(job.id, teams.read(taskId), { remaining: review.remaining })
+    job.work.feedback = work
+    if (work.stage) job.work.materials += '\n' + work.stage
+  }
   job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })
   return { id: job.id, created: true }

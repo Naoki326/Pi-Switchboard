@@ -92,7 +92,7 @@ export function Board({
   const [after, selectAfter] = useState<AfterAction>()
   const [receipts, record] = useState<Record<string, Receipt>>({})
   const [selection, selectRelease] = useState<{ runId: string; id: string }>()
-  const [review, evaluateRun] = useState<RunSummary>()
+  const [review, evaluateRun] = useState<{ run: RunSummary; remaining?: boolean }>()
   const [moving, move] = useState(false)
   const [materials, showMaterials] = useState(false)
   const blackboard = useRef<HTMLElement>(null)
@@ -430,9 +430,9 @@ export function Board({
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
                   }}
                   onInquiry={delivery ? id => openChat({ kind: 'thread', id }) : undefined}
-                  onReview={delivery && !task.acceptedAt && !task.canceledAt ? target => {
+                  onReview={delivery && !task.acceptedAt && !task.canceledAt ? (target, remaining) => {
                     if (!runId) pin(run.id)
-                    evaluateRun(target)
+                    evaluateRun({ run: target, remaining })
                   } : undefined} />
               ) : (
                 <small>正在读取本次调查…</small>
@@ -499,7 +499,7 @@ export function Board({
           void refresh()
         }
       }} />}
-      {review && !task.canceledAt && <ReviewOpinion {...props} run={review} close={() => evaluateRun(undefined)} />}
+      {review && !task.canceledAt && <ReviewOpinion {...props} {...review} close={() => evaluateRun(undefined)} />}
       {intent && (!task.canceledAt || intent.action === 'release') && <Action {...props} intent={intent} close={() => show(undefined)}
         receipt={'run' in intent ? receipts[intent.run.id] : undefined}
         released={(id, receipt) => { selectRelease(undefined); record(all => ({ ...all, [id]: receipt })) }} />}

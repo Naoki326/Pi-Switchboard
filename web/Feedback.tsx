@@ -1,6 +1,8 @@
 import type { RunSummary, Task } from '../src/model.ts'
-import { attempt, questionFor, statuses, taskLink, transferFor } from './work.ts'
-import { FeedbackContinuation, FeedbackHistory } from './FeedbackContinuation.tsx'
+import { attempt, questionFor, runLabel, statuses, taskLink, transferFor } from './work.ts'
+import { remainingItems } from '../src/feedback-items.ts'
+import { FeedbackItems } from './FeedbackItems.tsx'
+import { FeedbackContinuation } from './FeedbackContinuation.tsx'
 import './feedback.css'
 
 function progress(task: Task, run: RunSummary) {
@@ -9,8 +11,8 @@ function progress(task: Task, run: RunSummary) {
   if (response) {
     const next = accepted ? accepted.runId === run.id ? '已验收此版' : accepted.runId ? `本周期已验收${attempt(task, accepted.runId)}成果` : '本周期已验收'
       : run.rejectedAt ? '此版已退回，尚未启动新的修改' : task.canceledAt ? '工作已取消'
-      : task.ownerAgentId === null ? '请作为负责人核对成果，另行决定是否验收' : '请查看成果，决定是否验收'
-    return { status: '已有回应交付', next }
+      : remainingItems(run).length ? '仍有缺口，可从这版补充' : task.ownerAgentId === null ? '请作为负责人核对成果，另行决定是否验收' : '请查看成果，决定是否验收'
+    return { status: remainingItems(run).length ? '已有阶段交付' : '已有回应交付', next }
   }
   if (run.status === 'running') return { status: '处理中', next: checkRunId ? `等${task.owner}核对交回成果` : `等${run.executor}交回成果` }
   const question = questionFor(task, run)
@@ -20,33 +22,39 @@ function progress(task: Task, run: RunSummary) {
   return { status: block ? '受阻' : '待处理', block, next }
 }
 
-export function Feedback({ task, source, read, close }: {
+export function Feedback({ task, source, read, close, onReview }: {
   task: Task; source: RunSummary; read?: (id: string) => void; close?: () => void
+  onReview?: (run: RunSummary, remaining: true) => void
 }) {
-  const attempts = task.runs.filter(r => r.feedback && r.sourceRunId === source.id)
-  if (!attempts.length) return null
+  const originals = task.runs.filter(r => r.feedback?.id === r.id && r.sourceRunId === source.id)
+  if (!originals.length && !source.feedback?.response?.items) return null
   return <section className="feedback" aria-label="意见跟进" data-target="feedback">
-    <h3>意见跟进</h3>
-    {Array.from(Map.groupBy(attempts, r => r.feedback!.id).values(), runs => {
-      const [run] = runs
-      const { response, owner, ownerChangeId, checked } = run.feedback!
-      const transferred = !response && run.cycle === task.cycle && ownerChangeId !== (transferFor(task)?.id ?? null)
-      const { status, block, next } = progress(task, run)
-      const label = `${response ? '打开回应交付' : '查看处理记录'} · ${attempt(task, run.id)}`
-      return <article key={run.id}>
-        <div><strong>{status}</strong> · 负责人{transferred ? task.owner : owner} · {transferred && `当时负责人${owner} · `}执行者{run.executor}</div>
-        <p>{run.question}</p>
-        {response && <div>{response.kind === 'unchanged' ? '维持原状报告 · 未改代码' : response.kind === 'revision' ? '修改成果' : '修订报告'}
-          <p>核查依据：{response.evidence}</p>
-          {response.kind === 'unchanged' && <><p>影响：{response.impact}</p><p>建议：{response.recommendation}</p></>}
-        </div>}
-        {checked && <p>负责人核对：{checked}</p>}
-        {block && <p>阻塞：{block}</p>}
-        <p>下一步：{next}</p>
-        <FeedbackContinuation task={task} run={run}/>
-        <FeedbackHistory task={task} runs={runs} close={close}/>
-        {response && read ? <button onClick={() => read(run.id)}>{label}</button> : <a href={taskLink(task, run.id)} onClick={close}>{label}</a>}
-      </article>
-    })}
+    <FeedbackItems task={task} run={source} onReview={onReview}/>
+    {!!originals.length && <h3>意见跟进</h3>}
+    {originals.map(original => <article key={original.id}>
+      <p>{original.question}</p>
+      {task.runs.filter(r => r.feedback?.id === original.id).map((run, index) => {
+        const { response, owner, ownerChangeId, checked, confirmedActions } = run.feedback!
+        const transferred = !index && !response && run.cycle === task.cycle && ownerChangeId !== (transferFor(task)?.id ?? null)
+        const { status, block, next } = progress(task, run)
+        const label = `${response ? '打开回应交付' : '查看处理记录'} · ${attempt(task, run.id)}`
+        return <div key={run.id} className="feedback-edition">
+          <div><strong>{index ? '此前记录' : status}</strong> · 负责人{transferred ? task.owner : owner} · {transferred && `当时负责人${owner} · `}执行者{run.executor}</div>
+          <FeedbackItems task={task} run={run} onReview={onReview}/>
+          {response && <div>{response.kind === 'unchanged' ? '维持原状报告 · 未改代码' : response.kind === 'revision' ? '修改成果' : '修订报告'}
+            <p>核查依据：{response.evidence}</p>
+            {response.kind === 'unchanged' && <><p>影响：{response.impact}</p><p>建议：{response.recommendation}</p></>}
+          </div>}
+          {checked && <p>负责人核对：{checked}</p>}
+          {confirmedActions && <p>已确认操作：{confirmedActions}</p>}
+          {run.recovery && <p>{run.recovery}</p>}
+          {block && <p>阻塞：{block}</p>}
+          {!index && <><p>下一步：{next}</p><FeedbackContinuation task={task} run={run}/></>}
+          {response && read ? <button onClick={() => read(run.id)}>{label}</button> : <a href={taskLink(task, run.id)} onClick={close}>
+            {label}{!!index && !response && ` · ${run.executor} · ${runLabel(task, run)}`}
+          </a>}
+        </div>
+      })}
+    </article>)}
   </section>
 }

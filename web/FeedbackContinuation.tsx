@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { RunSummary, Task } from '../src/model.ts'
 import { api } from './forms.tsx'
-import { activeRuns, attempt, questionFor, runLabel, taskLink, transferFor } from './work.ts'
+import { activeRuns, questionFor, transferFor } from './work.ts'
 
 export function FeedbackContinuation({ task, run, started }: {
   task: Task; run: RunSummary; started?: (id: string) => void
@@ -30,15 +30,4 @@ export function FeedbackContinuation({ task, run, started }: {
     <button disabled={busy} onClick={resume}>{changed ? `请${task.owner}核对并继续` : '核对并继续'}</button>
     {error && <p role="alert">{error}</p>}
   </div>
-}
-
-export function FeedbackHistory({ task, runs, close }: { task: Task; runs: RunSummary[]; close?: () => void }) {
-  return <>{runs.map((run, index) => <div key={run.id}>
-    {index > 0 && <a href={taskLink(task, run.id)} onClick={close}>
-      {attempt(task, run.id)} · 负责人{run.feedback!.owner} · {run.executor} · {runLabel(task, run)}
-    </a>}
-    {index > 0 && (run.error || run.feedback!.gap) && <p>{run.error || run.feedback!.gap}</p>}
-    {run.feedback!.confirmedActions && <p>已确认操作：{run.feedback!.confirmedActions}</p>}
-    {run.recovery && <p>{run.recovery}</p>}
-  </div>)}</>
 }

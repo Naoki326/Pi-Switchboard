@@ -7,14 +7,14 @@ import { calls, launch, waitRun } from './fixture.ts'
 import type { Task } from '../src/model.ts'
 import { deliveries } from '../web/work.ts'
 
-async function setup(t: TestContext, beforeReply: () => Promise<void>, project = false) {
+async function setup(t: TestContext, beforeReply: () => Promise<void>, project = false, goal = '核对导出说明') {
   const app = await launch(undefined, { beforeReply })
   t.after(app.close)
   const { request } = app
   const agent = (name: string) => request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })
   const lead = await agent('林深'), member = await agent('青禾')
   const projectId = project ? (await request('/projects', { path: app.project })).id : null
-  const root = '/tasks/' + (await request('/tasks', { goal: '核对导出说明', projectId })).id
+  const root = '/tasks/' + (await request('/tasks', { goal, projectId })).id
   const task = async (): Promise<Task> => (await request('/desk')).tasks[0]
   const transfer = async (ownerAgentId: number) => {
     const revision = (await task()).teamChanges.at(-1)?.id ?? 0
@@ -133,6 +133,30 @@ test('按答复处理到一半转交：接手人获得已记录的答复，不�
   const done = await waitRun(app, next.id, r => r.status === 'succeeded')
   assert.match(calls(app.dir).at(-1)!.input, /只看已付款/)
   assert.equal(done.feedback?.id, id)
+})
+
+test('补齐阶段交付时失败，接手人仍获得原版问题、已核实项和剩余项', async t => {
+  let fail = false
+  const { app, submit, lead, member, ownerChangeId, transfer, source } = await setup(t, async () => {
+    if (fail) throw Error('补充中断')
+  }, false, '改善阅读体验')
+  const question = '调大字号\n图片预览\n历史折叠'
+  const first = await submit(question)
+  const stage = await waitRun(app, first.id, r => r.status === 'succeeded')
+  fail = true
+  const pending = await app.request(`/tasks/${stage.taskId}/runs`, { sourceRunId: stage.id, requestId: 'remaining',
+    agentId: lead.id, question: '补齐剩余项', review: { ownerChangeId, projectId: null, revision: null, remaining: true } })
+  await waitRun(app, pending.id, r => r.status === 'failed')
+  fail = false
+  const current = await transfer(member.id)
+  const retry = await app.request(`/runs/${pending.id}/retry`, { requestId: 'recover', ownerChangeId: current })
+  const done = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  const { input } = calls(app.dir).at(-1)!
+  for (const text of [source.id, question, stage.id, '实测正文 18px', '补齐长列表样本']) assert.ok(input.includes(text), text)
+  assert.equal(done.feedback?.id, first.id)
+  assert.equal(done.sourceRunId, stage.id)
+  assert.deepEqual(done.feedback?.response?.items?.[0], stage.feedback?.response?.items?.[0])
+  assert.equal(done.feedback?.response?.items?.[2].status, 'unchanged')
 })
 
 test('中断重启后先查回执；接手人复核实际阶段快照再交回，不重复写入、不转发私聊', async t => {

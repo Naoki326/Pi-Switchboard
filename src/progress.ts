@@ -2,6 +2,7 @@ import type { RunSummary, Task } from './model.ts'
 import type { Dependency } from './dependencies.ts'
 import { awaitingTeam } from './task-state.ts'
 import { deliveries } from './delivery-facts.ts'
+import { remainingItems } from './feedback-items.ts'
 
 export const activeRuns = (task: Task) =>
   task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
@@ -85,7 +86,10 @@ export function progressOf(task: Task) {
   if (reopened(task)) return state('进行中', `已重新打开，仍由${task.owner}负责，尚未启动执行，下一步尚未安排`)
   const [last] = task.runs
   if (last?.rejectedAt) return state('需跟进', '交付已退回，尚未安排补充')
-  if (last && deliveries(task).includes(last)) return state('待复核', `${last.executor} 提交了第 ${task.runs.length} 次成果，待核对`)
+  if (last && deliveries(task).includes(last)) {
+    const remaining = remainingItems(last).length
+    return state('待复核', `${last.executor} 提交了第 ${task.runs.length} 次成果，待核对` + (remaining ? `，仍有 ${remaining} 项待补` : ''))
+  }
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
   if (last && last.status !== 'succeeded') {
     const status = { failed: '执行失败', interrupted: '已中断', stopped: '已停止', running: '执行中' }[last.status]
