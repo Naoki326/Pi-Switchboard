@@ -19,8 +19,11 @@ function compute() {
     }
     Object.defineProperty(URL, 'createObjectURL', { value: undefined, configurable: false, writable: false })
     let view
-    port.onmessage = async ({data: {type, source, payload}}) => {
+    const getter = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data').get
+    const read = getter.call.bind(getter)
+    port.onmessage = async event => {
       try {
+        const {type, source, payload} = read(event)
         if (type === 'dispose') {
           await view?.dispose()
           return send({type:'disposed'})
@@ -49,7 +52,11 @@ window.onmessage = event => {
   function stop() {
     worker?.terminate()
     port1.close()
-    host.close()
+    window.onpagehide = null
+    setTimeout(() => {
+      host.postMessage({id, api, n, type:'stopped'})
+      host.close()
+    }, 20)
   }
   window.onpagehide = stop
   function fail(data) {

@@ -34,8 +34,13 @@ export function openView({ source, context, targets, onResult, onError }: Option
   }
   function fail(reason: ViewError) {
     if (phase === 'closed' || phase === 'disposing') return
-    port1.postMessage({ id, api: 1, n: ++n, type: 'stop' })
-    close()
+    if (phase === 'connecting') close()
+    else {
+      clearTimeout(timer)
+      phase = 'disposing'
+      port1.postMessage({ id, api: 1, n: ++n, type: 'stop' })
+      timer = window.setTimeout(close, 100)
+    }
     onError(reason)
   }
   function invalid(error: unknown) {
@@ -54,7 +59,7 @@ export function openView({ source, context, targets, onResult, onError }: Option
   port1.onmessage = ({ data }) => {
     if (phase === 'closed') return
     if (phase === 'disposing') {
-      if (data?.id === id && data.api === 1 && data.n === n && data.type === 'disposed') close()
+      if (data?.id === id && data.api === 1 && data.type === 'stopped' && (data.n === n || data.n === n - 1)) close()
       return
     }
     if (phase === 'idle') return fail('protocol')
