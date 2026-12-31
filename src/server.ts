@@ -1319,7 +1319,10 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
   const change = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
   const changed = origin.ownerChangeId !== (change?.id ?? null)
   // A fresh assignment names this transfer, not just the member (including A → B → A).
-  const handover = changed && opinion && change?.agentId && change.id === ownerChangeId ? change : undefined
+  // A member outside the owner's collaboration scope can hand back a draft, not
+  // start the owner. Only an explicit continuation naming that owner can do so.
+  const needsOwner = opinion?.pending && !opinion.checkRunId && origin.agentId !== opinion.ownerAgentId
+  const handover = (changed || needsOwner) && opinion && change?.agentId && change.id === ownerChangeId ? change : undefined
   if (origin.cycle !== task.cycle || (changed && !handover) || origin.cwd !== task.path) {
     invalid('验收周期、责任或项目已变化，请重新安排', 409)
   }
