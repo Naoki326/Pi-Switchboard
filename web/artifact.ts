@@ -240,17 +240,28 @@ export function summaryExcerpt(text: string) {
     !/^(?:拟稿|原拟|原稿|草稿|弃稿|旧稿|反例|错误示例|验收结果|命令|执行命令)(?:\s*[:：]|\s*$)|^(?:npm |git |\$ )/.test(item.text))
 }
 
-export function readArtifact(text: string): Artifact {
-  const source = text.trim()
-  const fence = /^```(json|mindmap|artifact)\s*\n([\s\S]*?)\n```$/i.exec(source)
-  if (fence || /^[\[{]/.test(source)) {
+export function readArtifactSource(text: string): {
+  artifact: Artifact; json?: { source: string; offset: number; value: unknown }
+} {
+  const trimmed = text.trim()
+  const fence = /^(```(json|mindmap|artifact)\s*\n)([\s\S]*?)\n```$/i.exec(trimmed)
+  if (fence || /^[\[{]/.test(trimmed)) {
     try {
-      const value: unknown = JSON.parse(fence?.[2] ?? source)
-      if (team(value)) return { kind: 'team', proposal: value }
-      if (validVisual(value)) return { kind: 'visual', visual: value }
-      if (fence?.[1] === 'mindmap' || (record(value) && filled(value.name) && Array.isArray(value.children))) return { kind: 'map' }
-      return { kind: 'json' }
+      const source = fence?.[3] ?? trimmed
+      const value: unknown = JSON.parse(source)
+      const offset = text.length - text.trimStart().length + (fence?.[1].length ?? 0)
+      const json = { source, offset, value }
+      if (team(value)) return { artifact: { kind: 'team', proposal: value }, json }
+      if (validVisual(value)) return { artifact: { kind: 'visual', visual: value }, json }
+      if (fence?.[2] === 'mindmap' || (record(value) && filled(value.name) && Array.isArray(value.children))) {
+        return { artifact: { kind: 'map' }, json }
+      }
+      return { artifact: { kind: 'json' }, json }
     } catch { /* A report can begin with a Markdown link. */ }
   }
-  try { return markdown(text) } catch { return { kind: 'plain' } }
+  try { return { artifact: markdown(text) } } catch { return { artifact: { kind: 'plain' } } }
+}
+
+export function readArtifact(text: string): Artifact {
+  return readArtifactSource(text).artifact
 }

@@ -1,3 +1,5 @@
+export const maxArtifactDepth = 32
+
 export type Asset = {
   id: string
   mediaType: string
@@ -188,7 +190,7 @@ function parse(value: unknown, warnings?: ArtifactError[]): ArtifactDraft {
     const visited = new Set([id])
     for (let next = parentId; next; next = parents.get(next)) {
       if (!parents.has(next) || visited.has(next)) fail(path, 'reference', '父级缺失或成环')
-      if (visited.size >= 32) fail(path, 'limit', '请将区块层级拆到 32 层以内')
+      if (visited.size >= maxArtifactDepth) fail(path, 'limit', `请将区块层级拆到 ${maxArtifactDepth} 层以内`)
       visited.add(next)
     }
   })
@@ -221,7 +223,7 @@ function parse(value: unknown, warnings?: ArtifactError[]): ArtifactDraft {
   const topicIds = new Set<string>()
   let addedChildren = false
   function topic(item: unknown, p: string, depth: number): Topic {
-    if (depth > 32) fail(p, 'limit', '请将导图拆到 32 层以内')
+    if (depth > maxArtifactDepth) fail(p, 'limit', `请将导图拆到 ${maxArtifactDepth} 层以内`)
     const node = object(item, p, 'name id ref target children')
     const result: Topic = { name: text(node.name, `${p}.name`), children: [] }
     if ('id' in node) result.id = unique(node.id, `${p}.id`, topicIds)
