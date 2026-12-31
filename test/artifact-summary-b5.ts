@@ -6,8 +6,10 @@ import { chromium, type Page } from 'playwright-core'
 import { baseline, sha } from './artifact-baseline.ts'
 import { calls } from './fixture.ts'
 
+const smoke = process.argv.includes('--smoke')
+const count = smoke ? 2 : 20
 async function measure(page: Page, candidate: boolean, cold: boolean, line: number, sample: string) {
-  return page.evaluate(async ({ candidate, cold, line, sample }) => {
+  return page.evaluate(async ({ candidate, cold, line, sample, count }) => {
     const frame = () => new Promise(requestAnimationFrame)
     const get = (css: string) => document.querySelector<HTMLElement>(css)!
     const hit = (el: HTMLElement) => {
@@ -31,7 +33,7 @@ async function measure(page: Page, candidate: boolean, cold: boolean, line: numb
       throw Error('not visible ' + selector)
     }
     const result = []
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < count; i++) {
       if (cold || !i) {
         activate(Array.from(document.querySelectorAll<HTMLButtonElement>('.art-site button')).find(b => b.textContent === '打开阅览器')!)
         await frame()
@@ -55,7 +57,9 @@ async function measure(page: Page, candidate: boolean, cold: boolean, line: numb
       function assertScroll() { if (pane.scrollTop < 1) throw Error('no scroll') }
       let open, jump
       if (candidate) {
-        start = activate(get('.reader-views button:last-child'))
+        const summary = Array.from(document.querySelectorAll<HTMLButtonElement>('.reader-views button')).find(b => b.textContent === '摘要')
+        if (!summary) throw Error('没有摘要入口')
+        start = activate(summary)
         open = await ready('.reader-excerpt span', sample) - start
         const item = Array.from(document.querySelectorAll<HTMLButtonElement>('.reader-excerpt')).find(b => b.querySelector('b')?.textContent === heading)!
         start = activate(item)
@@ -69,7 +73,7 @@ async function measure(page: Page, candidate: boolean, cold: boolean, line: numb
       }
     }
     return result
-  }, { candidate, cold, line, sample })
+  }, { candidate, cold, line, sample, count })
 }
 
 const app = await baseline()
@@ -84,12 +88,12 @@ try {
     const js = readFileSync(root + '/app.js')
     return { hash: sha(js), gzip: gzipSync(js).length }
   })
-  save({ builds, browser: browser.version(), node: process.version, cores: cpus().length, load: loadavg(), source: sha(row.output) })
+  save({ smoke, builds, browser: browser.version(), node: process.version, cores: cpus().length, load: loadavg(), source: sha(row.output) })
   const lines = row.output.split('\n')
   const line = app.real ? 28 : lines.indexOf('## 验证结果') + 1
   const sample = app.real ? lines[2].replaceAll('*', '').slice(0, 10) : '查看本节'
   for (const width of [1440, 390, 320, 1360]) for (const cold of [true, false]) {
-    for (let round = 1; round <= 5; round++) for (const candidate of [false, true]) {
+    for (let round = 1; round <= (smoke ? 1 : 5); round++) for (const candidate of round % 2 ? [false, true] : [true, false]) {
       const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : width === 320 ? 568 : 844 }, isMobile: width < 500, hasTouch: width < 500 })
       page.setDefaultTimeout(5000)
       page.on('pageerror', () => failures++)
@@ -99,7 +103,7 @@ try {
         await page.goto(`${app.url}/#desk/5/${row.id}`)
         await page.locator('.art-site').getByRole('button', { name: '打开阅览器' }).waitFor()
         const samples = await measure(page, candidate, cold, line, sample)
-        assert.equal(samples.length, 20)
+        assert.equal(samples.length, count)
         save({ width, cold, round, candidate, samples, failures, load: loadavg() })
         console.log(width, cold, round, candidate, failures)
       } catch (error) {
