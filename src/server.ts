@@ -304,13 +304,13 @@ async function execute(job: Job, parent?: AbortSignal) {
         } finally { await Promise.all([workspace.close(), handback?.close()]) }
       }
     }
-    if (status === 'succeeded' && !signal.aborted && work.feedback && !team?.questions.size) {
-      await checkFeedback(id, work.feedback, agent.id, team?.consultants, cwd, signal)
-    }
     if (status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment)
       artifact = await verifyDraft(db, dir, id)
     if (artifact?.draft.projections?.length && startingTree && access === 'develop') {
       await recordViews(db, dir, id, { startingTree }).catch(() => console.warn('artifact-views: preview rejected'))
+    }
+    if (status === 'succeeded' && !signal.aborted && work.feedback && !team?.questions.size) {
+      await checkFeedback(id, work.feedback, agent.id, team?.consultants, cwd, signal, artifact)
     }
   } catch (e) {
     status = 'failed'
@@ -1255,8 +1255,15 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
 }
 
 // Review the pinned member result, not the latest delivery. Inspection edits never enter the response.
-async function checkFeedback(id: string, work: FeedbackWork, executor: number, consultants: Agent[] | undefined, cwd: string | null, signal: AbortSignal) {
-  const { attempt } = work
+async function checkFeedback(id: string, work: FeedbackWork, executor: number, consultants: Agent[] | undefined,
+  cwd: string | null, signal: AbortSignal, artifact: Awaited<ReturnType<typeof verifyDraft>>) {
+  const { attempt, report, originalArtifact } = work
+  if (!work.changedTree && report?.response.kind === 'report' &&
+      (report.draft?.attempt !== artifact?.attempt || report.draft?.digest !== artifact?.digest)) {
+    work.report = undefined
+    attempt.gap = '交回后的草稿已改变，请重新用 deliver_feedback 交回修订稿'
+    return
+  }
   const candidate = feedback.candidate(work)
   if (!candidate || !attempt.ownerAgentId || attempt.ownerAgentId === executor) return
   if (!consultants?.some(member => member.id === attempt.ownerAgentId)) {
@@ -1277,7 +1284,9 @@ async function checkFeedback(id: string, work: FeedbackWork, executor: number, c
     prior: revisionFor(db, id, taskId), source: null, question: null, review: { parentRunId: id, question } })
   const check: FeedbackCheck = {}
   job.work.feedbackCheck = check
-  job.work.delivery = `原交付：${work.original}\n针对意见交回：${work.changedTree ? run.output : work.report!.output}\n依据：${candidate.evidence}`
+  const original = originalArtifact ? JSON.stringify(originalArtifact.draft) : work.original
+  const revised = work.changedTree ? run.output : artifact && candidate.kind === 'report' ? JSON.stringify(artifact.draft) : report?.output
+  job.work.delivery = `原交付：${original}\n针对意见交回：${revised}\n依据：${candidate.evidence}`
   if (work.stage) job.work.materials += '\n' + work.stage
   if (work.items) job.work.delivery += `\n逐项核对依据和剩余缺口，阶段交付不表示全部解决：${JSON.stringify(work.items)}`
   attempt.checkRunId = job.id
@@ -1550,6 +1559,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   if (review) {
     const work = feedback.start(job.id, teams.read(taskId), { remaining: review.remaining })
     job.work.feedback = work
+    if (work.originalArtifact) job.work.materials += '\n所读原稿：' + JSON.stringify(work.originalArtifact.draft)
     if (work.stage) job.work.materials += '\n' + work.stage
   }
   job.relocateFrom = relocateFrom

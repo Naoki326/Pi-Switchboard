@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { FeedbackAttempt, FeedbackItem, OverallDelivery } from './model.ts'
 import { opinionItems, remainingItems } from './feedback-items.ts'
+import { snapshot, type Snapshot } from './artifacts/store.ts'
 
 type Response = NonNullable<FeedbackAttempt['response']>
 export interface FeedbackWork {
@@ -9,10 +10,11 @@ export interface FeedbackWork {
   items?: FeedbackItem[]
   stage?: string
   original: string
+  originalArtifact?: Snapshot
   originalTree?: string
   checkpointEvidence?: string
   changedTree?: string
-  report?: { response: Response; output: string }
+  report?: { response: Response; output?: string; draft?: { attempt: string; digest: string } }
 }
 export interface FeedbackCheck {
   result?: { matches: boolean; evidence: string }
@@ -47,7 +49,8 @@ export function feedbackRecords(db: DatabaseSync) {
     const source = db.prepare(`SELECT s.id,s.output,s.feedback,r.question,json_extract(v.data,'$.tree') AS tree FROM runs r
       JOIN runs s ON s.id=r.sourceRunId LEFT JOIN revisions v ON v.runId=s.id WHERE r.id=?`).get(id)!
     const attempt = { id: feedbackId, owner, ownerAgentId }
-    const work: FeedbackWork = { attempt, runId: id, original: String(source.output), originalTree: source.tree ? String(source.tree) : undefined }
+    const work: FeedbackWork = { attempt, runId: id, original: String(source.output),
+      originalArtifact: snapshot(db, String(source.id)), originalTree: source.tree ? String(source.tree) : undefined }
     // A retry of a supplement still starts from the same edition, not a new opinion about it.
     const prior: FeedbackAttempt | undefined = source.feedback ? JSON.parse(String(source.feedback)) : undefined
     if (remaining || prior?.id === feedbackId) {
@@ -71,11 +74,11 @@ export function feedbackRecords(db: DatabaseSync) {
     // A child reply isn't an overall handback. Keep the parent's own conclusion and its evidence.
     const evidence = overall?.checks.map(c => c.evidence).filter(Boolean).join('；')
     if (overall?.gaps.length && !report) attempt.gap = overall.gaps.join('；')
-    if (!response && evidence) {
+    if (!response && evidence && !work.originalArtifact) {
       const output = String(db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output).trim()
       if (output && output !== work.original.trim()) response = { kind: 'report', evidence }
     }
-    if (report && !changedTree) db.prepare('UPDATE runs SET output=? WHERE id=?').run(report.output, id)
+    if (report?.output !== undefined && !changedTree) db.prepare('UPDATE runs SET output=? WHERE id=?').run(report.output, id)
     if (response && !attempt.gap) attempt.response = { ...response, items: work.items }
     else if (response && attempt.ownerAgentId && !attempt.checked) attempt.pending = { ...response, items: work.items }
     record(id, attempt)
