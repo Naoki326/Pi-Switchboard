@@ -1,0 +1,54 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { McpClient } from '@earendil-works/pi-mcp'
+import { controlTransport } from '../src/control-mcp.ts'
+import { taskTeam } from '../src/team.ts'
+import { launch, prepare, waitRun } from './fixture.ts'
+import { progress } from './delivery-fixture.ts'
+
+async function conversation(t: TestContext) {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const client = new McpClient({ name: 'test', version: '1' })
+  t.after(() => client.close())
+  const unused = () => { throw Error('意外的工作台操作') }
+  await client.connect(await controlTransport({ db, teams: taskTeam(db), actor: 1, kind: 'chat', taskIds: new Set([1]),
+    signal: new AbortController().signal, post: (path, data) => app.request(path, data),
+    transaction: unused, create: unused, trial: unused, repair: unused, abilities: unused,
+    workInfo: { read: unused, brief: unused, search: unused, detail: unused } }, async () => {}))
+  return { app, client }
+}
+
+test('对话验收必须携带所读要求版本，并发改动后重查原交付才可验收', async t => {
+  const { app, client } = await conversation(t)
+  const { request } = app
+  await request('/tasks', { goal: '核对导出样本', criteria: '格式 CSV' })
+  const run = await request('/tasks/1/runs', { agentId: 1, requestId: 'first' })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  const selected = { taskId: 1, runId: run.id, revision: null }
+  const read = () => progress(request, 1, run.id)
+  const before = await read()
+  assert.equal(before.versions, '1:0@0,1:1@0')
+  assert.equal(before.requirementChecks[1].status, '执行已获得 · 待核对')
+  const { decision } = await request('/tasks/1/requirements', { key: '1:1', decision: 0, text: '格式 JSON' })
+  await assert.rejects(client.callTool('task_accept', selected), /参数无效/)
+  const stale = await client.callTool('task_accept', { ...selected, versions: before.versions })
+  assert.ok(stale.isError)
+  assert.match(JSON.stringify(stale.content), /现行要求已变化/)
+  const next = await request('/tasks/1/runs', { agentId: 1, requestId: 'second' })
+  await waitRun(app, next.id, r => r.status === 'succeeded')
+  const current = await read()
+  assert.equal(current.acceptedRunId, null)
+  assert.equal(current.versions, `1:0@0,1:1@${decision}`)
+  assert.equal(current.requirementChecks[1].received, false)
+  assert.match(current.requirementChecks[1].status, /未确认获得此版要求/)
+  assert.equal((await progress(request, 1, next.id)).requirementChecks[1].received, true)
+  const result = await client.callTool('task_accept', { ...selected, versions: current.versions })
+  assert.ok(!result.isError, JSON.stringify(result.content))
+  assert.equal((await read()).acceptedRunId, run.id)
+})

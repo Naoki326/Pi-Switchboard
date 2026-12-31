@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { answerProject, developmentProject, type Repair } from './environment.ts'
 import type { projectSelection } from './workbench-project.ts'
 import { workFact } from './mail-work.ts'
+import { checkStatus, requirementChecks, requirementVersions } from './requirement-checks.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { revisionFor } from './versions.ts'
 import type { taskTeam } from './team.ts'
@@ -189,13 +190,19 @@ export const commands = [
     if (ctx.kind === 'chat') ctx.onWork?.(matches, true)
     return rows
   }),
-  command('task_get', '查指定工作的现行目标、要求、负责人、执行者、等待条件和下一步、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。传 runId 核对所读交付；按交付编号区分最新、采用与验收，不按代码版本推断。以 runningService 和每次上线的 relation 核对当前服务，历史上线、正式集成与推送分开。', 'read', { taskId: id, runId: optional(runId) }, (ctx, { taskId, runId }) => {
+  command('task_get', '查指定工作的现行目标、要求、负责人、执行者、等待条件和下一步、历史执行及版本、待答复编号和发布记录。执行成功不代表业务已完成。传 runId 查所读交付的 requirementChecks 和现行要求版本 versions；按交付编号区分最新、采用与验收，不按代码版本推断。以 runningService 和每次上线的 relation 核对当前服务，历史上线、正式集成与推送分开。', 'read', { taskId: id, runId: optional(runId) }, (ctx, { taskId, runId }) => {
     const { db } = ctx
-    const { task: current, progress, versions } = ctx.workInfo.detail(taskId, runId)
+    const { task: current, progress, versions: facts } = ctx.workInfo.detail(taskId, runId)
+    const selected = runId && current.runs.find(r => r.id === runId)
+    const items = current.requirements!
     if (ctx.kind === 'chat') ctx.onWork?.([taskId], false)
-    return { summary: workFact(db, taskId, { ...current, phase: progress.phase }, versions) + '\n' + progress.next,
-      ...progress, ...versions, goal: current.goal, criteria: current.criteria, owner: current.owner,
-      requirementChanges: current.requirements!.filter(item => item.decision).map(({ sourceId, key, decision }) => ({ sourceId, key, decision })),
+    return { summary: workFact(db, taskId, { ...current, phase: progress.phase }, facts) + '\n' + progress.next,
+      ...progress, ...facts, goal: current.goal, criteria: current.criteria, owner: current.owner,
+      versions: requirementVersions(items),
+      requirementChecks: selected ? requirementChecks(items, selected.requirementReceipts ?? []).map(check => ({
+        key: check.key, decision: check.decision, text: check.text, received: check.received, status: checkStatus(check),
+      })) : undefined,
+      requirementChanges: items.filter(item => item.decision).map(({ sourceId, key, decision }) => ({ sourceId, key, decision })),
       projectId: current.projectId, ownerAgentId: current.ownerAgentId, participantIds: current.participantIds,
       revision: current.teamChanges.at(-1)?.id ?? 0, transferId: current.teamChanges.findLast(c => c.kind === 'transfer')?.id,
       workflow: db.prepare(`SELECT json_extract(state,'$.revision') AS revision,json_extract(state,'$.status') AS status
@@ -263,7 +270,8 @@ export const commands = [
     (ctx, { taskId, ...change }) => ctx.post(`/tasks/${taskId}/project`, change, ctx.signal)),
   command('task_reject', '退回指定代码交付，不自动执行。', 'chat', { ...artifact, revision: text, reason: text },
     (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/reject`, { ...a, requestId: requestId() }, ctx.signal)),
-  command('task_accept', '按用户明确的验收指令锁定具体交付，不上线。', 'chat', artifact,
+  command('task_accept', '仅按用户明确的验收指令，携带 task_get 核对所选 runId 时的 versions 锁定具体交付，不上线。', 'chat',
+    { ...artifact, versions: Type.String() },
     (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/accept`, a, ctx.signal)),
   command('automation_list', '列出工作流与事件的名称、编号、启用状态和版本，不返回密钥。', 'chat', {}, ({ db }) =>
     ({ workflows: automation(db, 'workflows'), events: automation(db, 'event_sources') })),
