@@ -42,6 +42,8 @@ export function WorkPlan({ task, refresh }: { task: Task; refresh: () => Promise
       <h2>现行要求</h2>
       {task.requirements?.map(item => <div key={item.key}>
         <Evidence item={item} taskId={task.id} />
+        {task.board.filter(q => q.requirementDecision === item.decision).map(q =>
+          <p key={q.id}>问题 #{q.id}：{q.text}<br />你的答复：{q.answer}</p>)}
         {item.sourceId === task.id && !task.acceptedAt && !task.canceledAt && <button aria-label={'修改 ' + item.text}
           onClick={() => { fail(''); edit(item) }}>修改</button>}
       </div>)}

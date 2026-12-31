@@ -66,12 +66,17 @@ export function requirements(db: DatabaseSync) {
     const [goal, ...conditions] = items
     return { goal: goal.text, criteria: conditions.map(c => c.text).filter(Boolean).join('\n'), requirements: items }
   }
-  function change(id: number, input: { key: string; decision: number; text: string }) {
+  function change(id: number, input: { key: string; decision: number; text: string }, question?: number) {
     const item = read(id).find(i => i.sourceId === id && i.key === input.key)
-    if (!item || input.decision !== item.decision) throw Error('原要求已变化，请刷新后核对')
+    if (question && item && item.text === input.text) return { decision: null }
+    if (!item || input.decision !== item.decision) {
+      if (question && item) throw Error(`要求 ${item.key} 已变为「${item.text || '已取消'}」，按原问题答复会替换为「${input.text}」。未更改要求或启动执行，请说明以哪项为准`)
+      throw Error('原要求已变化，请刷新后核对')
+    }
     if (typeof input.text !== 'string' || (!input.text.trim() && input.key === `${id}:0`)) throw Error('请填写工作目标或现行要求')
     const replacement = input.text.trim()
-    const note = `要求 ${input.key}：${item.text} → ${replacement || '明确取消此项要求'}`
+    const basis = question ? `答复问题 #${question} · ` : ''
+    const note = `${basis}要求 ${input.key}：${item.text} → ${replacement || '明确取消此项要求'}`
     const { lastInsertRowid } = db.prepare(`INSERT INTO board(taskId,author,kind,text,createdAt) VALUES (?,'我','decision',?,?)`)
       .run(id, note, new Date().toISOString())
     db.prepare('INSERT INTO requirement_changes VALUES (?,?,?)').run(lastInsertRowid, item.key, replacement)

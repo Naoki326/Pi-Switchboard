@@ -19,8 +19,9 @@ export function Inquiry({ run, open }: { run: RunSummary; open: (id: number) => 
       open(id)
     } catch (e) { fail(String(e)) } finally { saving(false) }
   }
+  if (run.agentDeleted && !requestId) return <span>原交付人已删除，无法追问。</span>
   return <>
-    <button onClick={() => { fail(''); show(crypto.randomUUID()) }}>追问这份整体成果</button>
+    <button onClick={() => { fail(''); show(crypto.randomUUID()) }}>{run.overall ? '追问这份整体成果' : '追问这份成果'}</button>
     {requestId && <Modal title={`向${run.executor}追问`} close={() => show('')}>
       <form className="sb-editor" onSubmit={e => { e.preventDefault(); void ask(new FormData(e.currentTarget).get('question')) }}>
         <small>只讨论这份交付，不安排修改。</small>
