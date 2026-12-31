@@ -12,13 +12,14 @@ import { choicesFor, requirementQuestion, type RequirementChoice } from './requi
 import { adoptionTools, type OverallSession } from './adoption-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 import { boardResult } from './run-context.ts'
-import { documentationGuide, documentationTool } from './documentation.ts'
+import { documentationGuide, documentationTool, type Documentation } from './documentation.ts'
 
 export interface Collaboration {
   overall?: OverallSession
-  documentation?: string[]
+  documentation?: Documentation[]
   taskId: number
   work?: PlanTools
+  verifyDelivery?: PlanTools['verify']
   consultants: Agent[]
   consult: ReturnType<typeof mountMail>['consult']
   board: (taskId: number) => BoardEntry[]
@@ -77,24 +78,27 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
     }),
   ]
   const documentation = team.documentation
-  if (documentation && team.workspace) tools.push(documentationTool(team.workspace, () => board(taskId), note => {
+  if (documentation && team.workspace) tools.push(documentationTool(team.workspace, () => board(taskId), (note, item) => {
     signal.throwIfAborted()
     journal.dispatch('record_documentation', fingerprint(['record_documentation', note]), () => post(db, runId, 'note', '项目文档 · 当前副本\n' + note))
-    documentation.push(note)
+    documentation.push(item)
   }))
   const work = team.work
   if (work) tools.push(defineTool({
     name: 'read_plan', label: '核对拆分', description: '查本工作现行要求、可提升的调查、拆分、实际分派与子任务交付。', parameters: Type.Object({}),
     async execute() { return result(JSON.stringify(work.list())) },
   }), defineTool({
-    name: 'verify_requirement', label: '复核要求', description: '核实子任务交付确实满足指定要求后，记录具体交付、证据原文和判断依据。不表示采用或验收。', parameters: proofSchema,
-    async execute(_, input) { signal.throwIfAborted(); return result(JSON.stringify(work.verify(input))) },
-  }), defineTool({
     name: 'plan_work', label: '计划拆分', executionMode: 'sequential', description: '记录一项独立结果的计划，不建档、不执行。返回 planId。', parameters: briefSchema,
     async execute(_, brief) { signal.throwIfAborted(); return result(JSON.stringify(work.plan(brief))) },
   }), defineTool({
     name: 'manage_work', label: '安排工作', executionMode: 'sequential', description: '按计划编号 file 建档，start 实际分派。adjust 明确调整负责人或补充要求后可另行 start。merge 将剩余要求交给同级 targetTaskId；cancel 撤销安排（不取消工作目标），detach 脱离，archive 归档。撤下后原安排不再派发。', parameters: actionSchema,
     async execute(_, action) { signal.throwIfAborted(); return result(JSON.stringify(await work.manage(action, signal))) },
+  }))
+  const verify = team.verifyDelivery ?? work?.verify
+  if (verify) tools.push(defineTool({
+    name: 'verify_requirement', label: '复核要求', parameters: proofSchema,
+    description: `逐项核实${work ? '子任务交付' : '本次所选交付'}确实满足指定要求后，记录具体交付、证据原文和判断依据。缺证据时说明待核对。不表示采用或验收。`,
+    async execute(_, input) { signal.throwIfAborted(); return result(JSON.stringify(verify(input))) },
   }))
   if (team.dependencies) tools.push(defineTool({
     name: 'task_dependencies', label: '协调工作接续',

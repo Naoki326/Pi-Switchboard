@@ -32,6 +32,8 @@ import { Responsibility } from './responsibility.tsx'
 import { Dependencies } from './Dependencies.tsx'
 import { TaskFamily } from './TaskFamily.tsx'
 import { WorkPlan } from './WorkPlan.tsx'
+import { RunChecks } from './RequirementChecks.tsx'
+import { requirementVersions } from '../src/requirement-checks.ts'
 import { DeliveryBasis, Inquiry } from './Overall.tsx'
 import { DeliveryFacts } from './DeliveryFacts.tsx'
 import { Avatar } from './avatar.tsx'
@@ -437,6 +439,7 @@ export function Board({
               ) : (
                 <small>正在读取本次调查…</small>
               )}
+              <RunChecks task={task} run={run} delivery={delivery} />
               {run.overall && <>
                 <DeliveryBasis task={task} desk={desk} basis={run.overall} />
                 {delivery && <Inquiry key={run.id} run={run} open={id => openChat({ kind: 'thread', id })} />}
@@ -508,10 +511,10 @@ export function Board({
 }
 
 function Reviews({ task, run }: { task: Task; run: RunSummary }) {
-  return task.reviews.filter(r => r.parentRunId === run.id).map(r => <Review key={r.id} review={r} />)
+  return task.reviews.filter(r => r.parentRunId === run.id).map(r => <Review key={r.id} task={task} review={r} />)
 }
 
-function Review({ review }: { review: RunSummary }) {
+function Review({ task, review }: { task: Task; review: RunSummary }) {
   const [open, toggle] = useState(false)
   const report = useReport(open ? review : undefined)
   return <details className="review-note" onToggle={e => toggle(e.currentTarget.open)}>
@@ -520,6 +523,7 @@ function Review({ review }: { review: RunSummary }) {
       {review.status !== 'succeeded' && ` · ${statuses[review.status]}`}
     </summary>
     {review.assignment && <p>{review.assignment}</p>}
+    {open && <RunChecks task={task} run={review} delivery={false} />}
     {review.error && <div role="alert">{review.error}</div>}
     {report.data ? <Report run={review} data={report.data} asked={false} /> :
       report.error ? <button onClick={report.reload}>重新加载复核</button> : <small>读取中…</small>}
@@ -750,7 +754,8 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         if (more) ask('')
         void refresh()
       } else if (accept) {
-        await api(`/tasks/${task.id}/accept`, { runId: run!.id, revision: run!.revision, latestRunId })
+        await api(`/tasks/${task.id}/accept`, { runId: run!.id, revision: run!.revision, latestRunId,
+          versions: requirementVersions(task.requirements ?? []) })
         await refresh()
       } else {
         request.current ||= crypto.randomUUID()
@@ -802,6 +807,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
               <h3>验收要求</h3><p>{task.criteria || '未填写'}</p>
               {task.context && <details><summary>工作背景</summary><p>{task.context}</p></details>}
             </div>
+            {run && <RunChecks task={task} run={task.runs.find(r => r.id === run.id) ?? run} />}
             {run?.overall && <DeliveryBasis task={task} desk={desk} basis={run.overall} />}
             <p>确认验收这次成果？验收后仍可讨论、重新打开或继续推进。新交付需要重新验收。{run?.revision && '不会合并、发布或修改来源项目。'}</p>
           </>

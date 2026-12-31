@@ -4,6 +4,7 @@ import type { taskTeam } from './team.ts'
 import type { CodeStart } from './model.ts'
 import { codeDelivery, forkHistory } from './versions.ts'
 import type { requirements, proofSchema, Requirement } from './requirements.ts'
+import { requirementChecks } from './requirement-checks.ts'
 
 const text = Type.String({ pattern: '\\S' })
 export const briefSchema = Type.Object({
@@ -252,7 +253,8 @@ export function workPlans(db: DatabaseSync, host: Host) {
         WHERE d.taskId=? AND p.id=? AND d.revision IS NOT NULL`).all(sourceId, projectId)
       return { startFrom, versions, investigations: investigations(sourceId), requirements: requirements.read(sourceId), plans: summaries(sourceId).map(p => ({ ...p,
         deliveries: db.prepare(`SELECT d.id,d.output,d.revision FROM deliveries d JOIN tasks t ON t.id=d.taskId
-          WHERE t.id=? AND t.parentTaskId=? AND d.cycle=t.cycle ORDER BY d.startedAt DESC`).all(p.taskId, sourceId) })) }
+          WHERE t.id=? AND t.parentTaskId=? AND d.cycle=t.cycle ORDER BY d.startedAt DESC`).all(p.taskId, sourceId)
+          .map(d => ({ ...d, checks: requirementChecks(p.requirements, requirements.receipts(String(d.id))) })) })) }
     }
     function verify(input: Static<typeof proofSchema>) {
       current()
