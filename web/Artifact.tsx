@@ -1,6 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { BookOpen, Check, Maximize, MessageSquarePlus, Minimize, Network, X } from 'lucide-react'
+import { BookOpen, Maximize, MessageSquarePlus, Minimize, Network, X } from 'lucide-react'
 import type { RunSummary, Task } from '../src/model.ts'
 import { attempt, deliveries, runLabel, time } from './work.ts'
 import { CodeChanges, Download, Evidence, Formatted, Origin, useReport, type ReportData } from './history.tsx'
@@ -97,8 +97,8 @@ function OpinionButton({ onClick }: { onClick: () => void }) {
   return <button className="primary" onClick={onClick}><MessageSquarePlus/>提出意见</button>
 }
 
-export function Report({ run, data, asked, task, onReview, onInquiry, onRead, onAccept, onStart }: Source & Context & {
-  asked: boolean; onAccept?: () => void; onStart?: () => void
+export function Report({ run, data, asked, task, onReview, onInquiry, onRead, reviewActions, onStart }: Source & Context & {
+  asked: boolean; reviewActions?: ReactNode; onStart?: () => void
 }) {
   const [start, setStart] = useState<Destination>()
   function open(target: Destination, trigger: HTMLButtonElement) {
@@ -116,12 +116,12 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
     : run.assignment ? '调查回报' : run.parentRunId ? '复核意见'
     : run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
   return <section className="delivery art-site">
-    <div className="art-entry" data-review={!!onAccept}>
+    <div className="art-entry" data-review={!!reviewActions}>
       <h3>{artifact.kind === 'team' ? `团队分工 · ${artifact.proposal.members.length} 人` : title}</h3>
       {!live && <div className="line">
         <button className={onReview ? undefined : 'primary'} onClick={e => open('top', e.currentTarget)}><BookOpen/>打开阅览器</button>
         {onReview && <OpinionButton onClick={() => onReview(run)}/>}
-        {onAccept && <button className="art-accept" onClick={onAccept}><Check/>验收任务</button>}
+        {reviewActions}
       </div>}
     </div>
     <Summary artifact={artifact} text={text} run={run} compact go={open} files={data.changes?.files}/>

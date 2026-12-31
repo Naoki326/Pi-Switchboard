@@ -4,6 +4,7 @@ import {
   ArchiveRestore,
   ArrowRight,
   ArrowUpRight,
+  Check,
   CheckCheck,
   ChevronDown,
   CircleHelp,
@@ -223,7 +224,11 @@ export function Board({
       <span>预设 · </span>{run.presetName}
     </small>}
   </span>
-  const reviewFirst = delivery && canAct && run.cycle === task.cycle
+  const cancel = <CancelTask key={task.id} task={task} refresh={refresh} />
+  const reviewActions = canReview && run.cycle === task.cycle && !run.rejectedAt && <>
+    <button className="art-accept" onClick={() => show({ action: 'accept', run })}><Check />验收任务</button>
+    {cancel}
+  </>
   const prompts = questions.toSorted((a, b) => Number(b.runId === runId) - Number(a.runId === runId) || Number(!!a.answer) - Number(!!b.answer))
     .map(q => <Question key={q.id} {...props} entry={q} live={!!live} answerFirst />)
   return (
@@ -275,7 +280,7 @@ export function Board({
               <button className="discussion-link" onClick={() => blackboard.current?.scrollIntoView()}>
                 <span>讨论<span className="discussion-detail">与决定</span> · {task.board.length}</span><ChevronDown />
               </button>
-              <CancelTask key={task.id} task={task} refresh={refresh} />
+              {!reviewActions && cancel}
               <button className="move-project" onClick={() => move(true)}><FolderInput />更改所属项目</button>
             </div>
           </header>
@@ -436,7 +441,7 @@ export function Board({
               ) : report.data ? (
                 <Report key={run.id} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
                   onStart={startFrom ? () => edit({ kind: 'task', startFrom }) : undefined}
-                  onAccept={reviewFirst && !run.rejectedAt ? () => show({ action: 'accept', run }) : undefined}
+                  reviewActions={reviewActions}
                   onRead={open => {
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
                   }}
