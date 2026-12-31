@@ -23,6 +23,7 @@ function Activities({ items }: { items: Activity[] }) {
       <span>{a.title}</span>
       {a.owner && <small>负责人：{a.owner}</small>}
       {a.detail && <small>{a.detail}</small>}
+      {a.next && <small>{a.next}</small>}
     </a>)}
   </div>
 }

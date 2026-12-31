@@ -74,6 +74,7 @@ export function MailWork({ task, mail, desk, sync, active, focus, onInquiry }: {
     <a className="mail-work" href={taskLink(task)}>
       <strong>工作 #{task.id} · {task.goal} <ArrowUpRight /></strong>
       <small>{project} · 负责人：{task.owner}{task.archivedAt && ' · 已归档'}</small>
+      <small>下一步：{phase.description}</small>
       <small>当前：{phase.phase} · {latest ? releaseLabels[latest.status] + ' ' + latest.revision.slice(0, 8) : '没有上线记录'}</small>
     </a>
     {!candidate && <>

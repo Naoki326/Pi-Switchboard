@@ -5,7 +5,8 @@ import { codeDelivery } from './versions.ts'
 
 export interface Input {
   source: number
-  kind: 'version' | 'delivery' | 'acceptance'
+  kind: 'version' | 'delivery' | 'acceptance' | 'verification'
+  condition?: string
   runId?: string
   sourceStep?: string
 }
@@ -18,7 +19,17 @@ interface Fact {
   error: string | null
   acceptedAt: string | null
 }
+interface Check {
+  releaseId: string
+  evidence: string
+  passed: boolean
+  next?: string
+  origin?: string
+  at: string
+}
 interface Condition extends Input {
+  releaseId?: string
+  checks?: Check[]
   received?: Fact
   matched?: Fact
 }
@@ -174,13 +185,16 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     const agentId = order.agentId ?? next.responsible
     const executor = db.prepare('SELECT name FROM active_agents WHERE id=?').get(agentId)?.name
     if (!executor) throw Error('请选择接续执行者')
-    const conditions = inputs.map(({ source, kind, runId, sourceStep }) => {
+    const conditions = inputs.map(({ source, kind, runId, sourceStep, condition }) => {
       const from = task(source)
       if (from.family !== next.family || from.projectId !== next.projectId || source === target || from.canceledAt) throw Error('请选择同组同项目的其他工作')
-      if (!['version','delivery','acceptance'].includes(kind) || (kind === 'version' && !from.projectId)) throw Error('请核对等待条件和项目')
+      if (kind === 'verification') {
+        if (!runId || typeof condition !== 'string' || !condition.trim() || !db.prepare(`SELECT 1 FROM deliveries d JOIN tasks t ON t.id=d.taskId AND t.cycle=d.cycle
+          WHERE d.id=? AND d.taskId=? AND d.revision IS NOT NULL AND d.rejectedAt IS NULL`).get(runId,source)) throw Error('请指定修复交付和原阻塞条件')
+      } else if (!['version','delivery','acceptance'].includes(kind) || (kind === 'version' && !from.projectId)) throw Error('请核对等待条件和项目')
       if (runId && !db.prepare('SELECT 1 FROM runs WHERE id=? AND taskId=? AND parentRunId IS NULL').get(runId,source)) throw Error('请核对来源执行')
       if (sourceStep != null && typeof sourceStep !== 'string') throw Error('请核对来源步骤')
-      return { source, kind, runId, sourceStep: sourceStep?.trim() || undefined }
+      return { source, kind, runId, sourceStep: sourceStep?.trim() || undefined, condition: kind === 'verification' ? condition!.trim() : undefined }
     })
     if (conditions.filter(input => input.kind === 'version').length > 1) throw Error('请指定一个代码起点')
     // “下一份”包含建安排时正在执行的来源，不用毫秒时间戳区分同时到达的回报。
@@ -204,6 +218,21 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       inputs: plan.inputs.map(input => ({ ...input, runId: input.matched?.id ?? input.runId })) }, plan.id, origin,
       attempt ? String(attempt.id) : plan.retryRunId)
   }
+  const released = db.prepare(`SELECT id FROM releases WHERE runId=? AND revision=? AND status='succeeded' ORDER BY rowid DESC LIMIT 1`)
+  function verify(id: number, order: Check & { planId: number; inputIndex: number }, origin?: string) {
+    const plan = all().find(p => p.id === order.planId && (p.target === id || p.organizer === id))
+    const input = plan?.inputs[order.inputIndex]
+    if (!plan || plan.runId || plan.withdrawn || plan.error || input?.kind !== 'verification') throw Error('请指定仍有效的现场核查安排')
+    const { releaseId, evidence, passed, next } = order
+    if (!input.releaseId || input.releaseId !== releaseId) throw Error('请核对修复交付的上线记录')
+    if (typeof passed !== 'boolean' || typeof evidence !== 'string' || !evidence.trim() || (!passed && (typeof next !== 'string' || !next.trim()))) {
+      throw Error('请记录核查结论、依据和仍受阻时的下一步')
+    }
+    input.checks ??= []
+    input.checks.push({ releaseId, evidence, passed, next: passed ? undefined : next, origin, at: new Date().toISOString() })
+    save(plan)
+    return { planId: plan.id, passed }
+  }
   function collect(plan: Plan, input: Condition) {
     const pinned = input.runId ?? input.matched?.id ?? null
     const acceptance = input.kind === 'acceptance'
@@ -218,9 +247,18 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       ORDER BY r.endedAt,r.rowid`).all(input.source,pinned,pinned,Number(acceptance),plan.cursor,JSON.stringify(plan.pending),
         input.sourceStep ?? null,input.sourceStep ?? null)
     delete input.matched
+    delete input.releaseId
     for (const { delivery, ...row } of reports) {
       const fact = row as unknown as Fact
       input.received = fact
+      if (delivery && input.kind === 'verification') {
+        const receipt = released.get(fact.id,fact.revision)
+        if (!receipt) continue
+        input.releaseId = String(receipt.id)
+        const check = input.checks?.at(-1)
+        if (!check?.passed || check.releaseId !== input.releaseId) continue
+        if (check.origin && !db.prepare("SELECT 1 FROM runs WHERE id=? AND status='succeeded'").get(check.origin)) continue
+      }
       if (delivery && (input.kind !== 'version' || fact.revision) && (!acceptance || fact.acceptedAt)) {
         input.matched = fact
         break
@@ -280,7 +318,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
             const input = plan.inputs.find(i => i.kind === 'version')
             const code = input && { taskId: input.source, runId: input.matched!.id, tree: input.matched!.revision! }
             const start = code && { runId: code.runId, prior: codeDelivery(db, plan.projectId!, code) }
-            const evidence = plan.inputs.map(i => ({ source: i.source, ...i.matched,
+            const evidence = plan.inputs.map(i => ({ source: i.source, ...i.matched, condition: i.condition, check: i.checks?.at(-1),
               output: db.prepare('SELECT output FROM deliveries WHERE id=?').get(i.matched!.id)!.output }))
             plan.satisfiedAt = new Date().toISOString()
             // Both retry entry points must reconcile the same action receipts and stage snapshot.
@@ -292,7 +330,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     })
   }
   function manage(id: number, command: unknown, origin?: string) {
-    const order = command as Order & { op?: string; questionId: number; planId: number }
+    const order = command as Order & Check & { op?: string; questionId: number; planId: number; inputIndex: number }
     const { op, planId, target, questionId } = order
     if (origin) {
       requireActive(origin)
@@ -310,6 +348,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       order.requestId = JSON.stringify([origin,op,planId,target,order.agentId,order.step,order.action,order.inputs])
     }
     const result = host.commit(after => {
+      if (op === 'verify') return verify(id,order,origin)
       if (op === 'reference') return reference(id,target,questionId)
       if (op === 'retry') return retry(id,planId,order.requestId,origin)
       if (op === 'pause' && !origin) return withdraw(p => p.organizer === id, `#${id} 暂停接续`, after)
