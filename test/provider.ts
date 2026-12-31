@@ -89,6 +89,31 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     const matches = prompt.includes('黄昏，雨停了。') && prompt.includes('清晨，雨停了。')
     return invoke('verify_feedback', { matches, evidence: matches ? '两版时间已核对' : '未见两版正文' })
   }
+  if (brief.startsWith('工作目标：新项目视图演练')) {
+    if (!calls.length) return invoke('artifact_help', {})
+    if (calls.length === 1) return text(result?.content).includes('"topic":"views"')
+      ? invoke('artifact_help', { topic: 'views' }) : stop('未发现模板')
+    const help = turn.filter(m => m.role === 'tool').map(m => text(m.content)).find(s => s.includes('模板='))
+    if (!help) return stop('缺少公开模板')
+    const { files, draft, viewId } = JSON.parse(help.match(/模板=(.+)/)![1])
+    const path = `artifact-views/${viewId}/main.js`
+    const names = Object.keys(files)
+    const writes = calls.filter(c => c.function.name === 'write').length
+    if (writes < names.length) {
+      const name = names[writes]
+      return invoke('write', { path: name, content: files[name] + (name === path ? ' ' : '') })
+    }
+    if (lastTool === 'prepare_artifact') return stop('已交回，未运行预览。')
+    if (lastTool === 'check_artifact_view') {
+      const report = text(result?.content)
+      if (report.includes('digest') && writes === names.length) return invoke('write', { path, content: files[path] })
+      if (report.includes('accepts')) return invoke('check_artifact_view', { draft, viewId })
+      if (report.includes(`"selected":"${viewId}"`)) return invoke('prepare_artifact', { draft })
+      return stop('未能修正视图')
+    }
+    draft.projections[0].schemaVersion = 2
+    return invoke('check_artifact_view', { draft, viewId })
+  }
   if (brief.startsWith('工作目标：目录隔离回环')) {
     if (!calls.length) return invoke('artifact_help', {})
     const preview = prompt.match(/预览索引 (\{[^\n]+\})/)
