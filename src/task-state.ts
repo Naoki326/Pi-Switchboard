@@ -4,9 +4,12 @@ export function awaitingTeam(task: Task, run: RunSummary) {
   return !!run.nextStep && run.status === 'succeeded' && !task.runs.some(next => next.resumedFrom === run.id)
 }
 
-// The last attempt may have failed while a parallel run or review is still active.
-// Canceling a goal must never implicitly stop a run or a collaboration round.
 export function canCancelTask(task: Task) {
+  return !task.canceledAt
+}
+
+// 是否列入「需跟进」与用户能否取消工作无关。
+export function needsFollowUp(task: Task) {
   if (task.acceptedAt || task.canceledAt || task.runs.some(r => r.status === 'running' || awaitingTeam(task, r)) ||
       task.reviews.some(r => r.status === 'running')) return false
   if (task.workflowStatus === 'failed') return true
@@ -16,5 +19,5 @@ export function canCancelTask(task: Task) {
 }
 
 export function cancellationTarget(task: Task) {
-  return { latestRunId: task.runs[0]?.id ?? null, lastEntryId: task.board.at(-1)?.id ?? null }
+  return { acceptedAt: task.acceptedAt, latestRunId: task.runs[0]?.id ?? null, lastEntryId: task.board.at(-1)?.id ?? null }
 }

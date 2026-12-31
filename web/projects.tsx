@@ -163,7 +163,9 @@ export function WorkLibrary({ desk, mode, scope, register, refresh, openChat, in
     ].join(' ').toLowerCase().includes(term)
   })
   const filtering = !!(term || search.phase)
-  const byId = new Map(all.map(row => [row.task.id, row]))
+  // 归档页保留来源；工作列表只在未归档的父任务下分组。
+  const groupRows = archived ? all : rows
+  const parentIds = new Set(groupRows.map(row => row.task.id))
   const hits = new Set(matches.map(row => row.task.id))
   const children = new Map<number, typeof rows>()
   let childCount = 0
@@ -171,12 +173,12 @@ export function WorkLibrary({ desk, mode, scope, register, refresh, openChat, in
     const parent = row.task.parentTaskId
     if (!parent) continue
     childCount++
-    if (!byId.has(parent)) continue
+    if (!parentIds.has(parent)) continue
     if (!children.has(parent)) children.set(parent, [])
     children.get(parent)!.push(row)
   }
-  const roots = all.filter(({ task }) => children.has(task.id) ||
-    (hits.has(task.id) && !(task.parentTaskId && byId.has(task.parentTaskId))))
+  const roots = groupRows.filter(({ task }) => children.has(task.id) ||
+    (hits.has(task.id) && !(task.parentTaskId && parentIds.has(task.parentTaskId))))
   function groupPhase(row: typeof rows[number]) {
     const items = children.get(row.task.id)
     if (!items) return row.phase
@@ -198,12 +200,12 @@ export function WorkLibrary({ desk, mode, scope, register, refresh, openChat, in
             <span>{nameOf(task.projectId)} · #{task.id}</span><span>{task.owner} 负责</span>
             <time dateTime={task.createdAt} title={time(task.createdAt)}>{date}</time>
             {task.parentTaskId && <span>子任务 · 父任务 #{task.parentTaskId}</span>}
-            {!!task.archivedAt !== archived && <span>{archived ? '父任务未归档' : '父任务已归档'}</span>}
+            {archived && !task.archivedAt && <span>父任务未归档</span>}
           </div>
           <h3 aria-label={`${phase} · ${task.goal}`}><strong>{task.goal}</strong> <span aria-hidden="true">↗</span></h3>
           <span className="row-detail">{items.length ? `整体下一步：${familyProgress(task)}` : parent ? familyProgress(task, parent) : description}</span>
         </a>
-        {phase === '需跟进' && hits.has(task.id) && <CancelTask task={task} refresh={refresh} />}
+        {hits.has(task.id) && <CancelTask task={task} refresh={refresh} />}
       </div>
       {!!questions.length && <div className="family-requests">
         <strong>{questions.length} 项等你答复</strong>

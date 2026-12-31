@@ -123,6 +123,7 @@ export function Board({
   const [live] = activeRuns(task)
   const attempts = [...task.runs, ...task.reviews].filter(r => r.cycle === task.cycle)
   const backoff = attempts.filter(r => r.supervision?.state === 'retry' && !task.acceptedAt && !task.canceledAt && r !== live)
+  const stopping = task.canceledAt && attempts.some(r => r.status === 'running')
   const stoppable = live ? [live, ...backoff] : backoff
   const failed = attempts.filter(r => r.status === 'failed')
   const previous = deliveries(task).find(r => !r.rejectedAt)
@@ -235,7 +236,7 @@ export function Board({
               <span>#{task.id}</span>
               {task.priority !== '普通' && <small>{task.priority}优先级</small>}
               <span className="phase" data-phase={phase}>{phase}</span>
-              {!task.acceptedAt && archive}
+              {(!task.acceptedAt || task.canceledAt) && archive}
             </div>
             <h1>{task.goal}</h1>
             {desk.codexFastProviders && <div className="line">
@@ -259,7 +260,8 @@ export function Board({
             {task.candidateStart && <div className="sb-origin">{task.startDetached && '历史'}候选起点 · {task.candidateStart.tree}</div>}
             {task.startFrom && <CodeOrigin desk={desk} start={task.startFrom} detached={task.startDetached}/>}
             {task.workflowStatus && <a href={'#capabilities/workflows/' + task.id}>
-              {task.canceledAt ? '查看工作流记录' : task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试' : '查看工作流进度'}
+              {task.canceledAt ? '查看工作流记录' : task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'failed' ? '工作流失败，查看并重试'
+                : task.workflowStatus === 'paused' ? '工作流已暂停，查看并继续' : '查看工作流进度'}
             </a>}
             {!focused && <>
               {task.context && <p>{task.context}</p>}
@@ -273,7 +275,7 @@ export function Board({
               <button className="discussion-link" onClick={() => blackboard.current?.scrollIntoView()}>
                 <span>讨论<span className="discussion-detail">与决定</span> · {task.board.length}</span><ChevronDown />
               </button>
-              <CancelTask task={task} refresh={refresh} />
+              <CancelTask key={task.id} task={task} refresh={refresh} />
               <button className="move-project" onClick={() => move(true)}><FolderInput />更改所属项目</button>
             </div>
           </header>
@@ -283,11 +285,11 @@ export function Board({
               <strong>已于 {time(task.canceledAt)} 取消</strong>
               <p>重新开启后可继续安排工作，不会自动执行。{task.archivedAt && '这项工作仍会留在归档中。'}</p>
             </div>
-            <button disabled={busy} onClick={() => void send(`/tasks/${task.id}/reopen`, { canceledAt: task.canceledAt })}>
-              重新开启
+            <button disabled={busy || !!stopping} onClick={() => void send(`/tasks/${task.id}/reopen`, { canceledAt: task.canceledAt })}>
+              {stopping ? '正在停止执行…' : '重新开启'}
             </button>
           </div>}
-          {task.acceptedAt && (
+          {task.acceptedAt && !task.canceledAt && (
             <div className="verdict line">
               <div>
                 <div className="line"><CheckCheck />已验收
@@ -306,7 +308,7 @@ export function Board({
           )}
           {reopened(task) && <p className="notice">新周期尚未执行。历史交付仅供参考，请在新交付后重新验收。</p>}
           <AcceptanceHistory task={task} />
-          {stoppable.map(target => {
+          {!task.canceledAt && stoppable.map(target => {
             const retry = target.supervision?.state === 'retry'
             const id = target.parentRunId ?? target.id
             return <div className="line progress" key={target.id}>
@@ -491,7 +493,7 @@ export function Board({
           {task.context && <><h3>工作背景</h3><p>{task.context}</p></>}
         </div>
       </Modal>}
-      {after && <AfterAcceptance desk={desk} task={task} action={after} close={() => selectAfter(undefined)} saved={() => {
+      {after && !task.canceledAt && <AfterAcceptance desk={desk} task={task} action={after} close={() => selectAfter(undefined)} saved={() => {
         selectAfter(undefined)
         if (after === 'note') {
           void refresh().then(() => blackboard.current?.scrollIntoView())

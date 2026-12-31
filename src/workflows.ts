@@ -14,7 +14,7 @@ export type Step = Static<typeof step>
 export type Workflow = Static<typeof schema> & { id: number; revision: number }
 export type Instance = {
   taskId: number; scope: string | null; definition: Workflow; revision: number; cursor: number; previous: string | null
-  status: 'ready' | 'running' | 'approval' | 'question' | 'failed' | 'stopped' | 'completed'
+  status: 'ready' | 'running' | 'paused' | 'approval' | 'question' | 'failed' | 'stopped' | 'completed'
   attempt?: number; retryAt?: string
   runId?: string; origin: string; log: { at: string; index: number; message: string; runId?: string }[]
 }
@@ -145,6 +145,10 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     if (action === 'approve' && item.status === 'approval' && current.kind === 'confirm') {
       note(item, '人工通过')
       advance(item, current.next)
+    } else if (action === 'resume' && item.status === 'paused') {
+      // 取消可能恰好落在执行完成与调度器读取结果之间，已有成功结果不重做。
+      item.status = item.runId && run.get(item.runId)?.status === 'succeeded' ? 'running' : 'ready'
+      note(item, '手动继续流程', item.runId)
     } else if (action === 'retry' && item.status === 'failed') {
       note(item, '人工重试', item.runId)
       delete item.retryAt
@@ -253,6 +257,14 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       item.status = 'running'
       item.runId = job.id
       note(item, '按答复继续', job.id)
+      save(item)
+    },
+    pause(taskId: number) {
+      const item = instance(taskId)
+      if (!item || (item.status !== 'ready' && item.status !== 'running')) return
+      item.status = 'paused'
+      delete item.retryAt
+      note(item, '工作已取消，流程暂停', item.runId)
       save(item)
     },
     withdraw(taskId: number, reason: string) {

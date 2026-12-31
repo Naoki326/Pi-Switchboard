@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, waitRun } from './fixture.ts'
+import { cancellationTarget } from '../src/task-state.ts'
 import type { Task } from '../src/model.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
@@ -57,15 +58,19 @@ test('短暂网络故障后自动接续，不会把失败当交付', async t => 
   assert.equal(calls(app.dir).length, 2)
 })
 
-test('退避期间停止、接回或归档，均不会再次唤醒', async t => {
+test('退避期间停止、接回、取消再重开或归档，均不会再次唤醒', async t => {
   const app = await launch(undefined, { beforeReply: async () => { throw Error('ETIMEDOUT') } })
   t.after(app.close)
   const start = await setup(app)
-  for (const action of ['stop', 'transfer', 'archive']) {
+  for (const action of ['stop', 'transfer', 'cancel', 'archive']) {
     const { id, runId } = await start(action)
     const first = await waitRun(app, runId, r => r.status === 'failed')
     assert.equal(first.supervision?.state, 'retry')
     if (action === 'stop') assert.equal((await app.request('/runs/' + runId + '/stop', {})).requested, true)
+    if (action === 'cancel') {
+      const receipt = await app.request('/tasks/' + id + '/cancel', cancellationTarget(await task(app, id)))
+      await app.request('/tasks/' + id + '/reopen', receipt)
+    }
     if (action === 'archive') await app.request('/tasks/' + id + '/archive', { archived: true })
     if (action === 'transfer') await app.request('/tasks/' + id + '/team', {
       revision: (await task(app, id)).teamChanges.at(-1)!.id, ownerAgentId: null, participantIds: [],
@@ -78,5 +83,5 @@ test('退避期间停止、接回或归档，均不会再次唤醒', async t => 
     assert.equal(item.runs.length, 1)
     assert.equal(item.runs[0].supervision.state, 'blocked')
   }
-  assert.equal(calls(next.dir).length, 3)
+  assert.equal(calls(next.dir).length, 4)
 })

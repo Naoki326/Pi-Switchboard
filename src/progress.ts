@@ -115,10 +115,11 @@ export function progressOf(task: Task) {
     ...steps.map(stepProgress),
   ]
   if (task.workflowStatus === 'approval') lines.push('工作流等待人工确认')
+  if (task.workflowStatus === 'paused') lines.push('工作流已暂停，可手动继续')
   if (task.workflowStatus === 'failed') lines.push('工作流执行失败，可查看原因并重试')
   if (!active.length && (task.workflowStatus === 'ready' || task.workflowStatus === 'running')) lines.push('工作流正在推进')
   if (lines.length) {
-    const blocked = task.workflowStatus === 'failed' || steps.some(p => p.cycle || p.error) ||
+    const blocked = task.workflowStatus === 'failed' || task.workflowStatus === 'paused' || steps.some(p => p.cycle || p.error) ||
       (supervised && last.supervision?.state === 'blocked' && !reviews.length)
     return state(open.length || task.workflowStatus === 'approval' ? '待答复' : blocked && !active.length ? '需跟进' : '进行中', lines.join('；'))
   }

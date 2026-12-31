@@ -18,34 +18,25 @@ type Props = {
 
 const states = { working: '执行中', waiting: '等待中', decision: '等你决定', reported: '已回报', idle: '空闲' }
 
-function queue(desk: Desk, currentId: number) {
+function queue(desk: Desk) {
   const { requests, parents, review } = brief(desk.tasks)
   const reviews = new Set(review.map(item => item.task.id))
   const pending = new Map<number, number>()
   for (const task of requests) pending.set(task.id, (pending.get(task.id) ?? 0) + 1)
   const projects = new Map(desk.projects.map(p => [p.id, p.name]))
-  const rows = prioritized(desk.tasks).map(({ task, phase }) => ({
+  const rows = prioritized(desk.tasks.filter(task => !task.archivedAt)).map(({ task, phase }) => ({
     task, phase, count: pending.get(task.id) ?? 0, review: reviews.has(task.id),
     project: task.projectId === null ? '独立工作' : projects.get(task.projectId) ?? '项目工作',
   }))
-  const byId = new Map(rows.map(row => [row.task.id, row]))
   const children = new Map<number, typeof rows>()
   const roots: typeof rows = []
-  let total = 0
   for (const row of rows) {
-    const { task } = row
-    if (task.archivedAt && task.id !== currentId) continue
-    total++
-    // Today 不收录已归档子任务；从归档直接进入时仍保留当前项的父级。
-    const parent = task.archivedAt && task.parentTaskId ? byId.get(task.parentTaskId)?.task : parents.get(task)
-    if (!parent || parent.projectId !== task.projectId) {
+    const parent = parents.get(row.task)
+    if (!parent || parent.archivedAt) {
       roots.push(row)
       continue
     }
-    if (!children.has(parent.id)) {
-      children.set(parent.id, [])
-      if (parent.archivedAt && parent.id !== currentId) roots.push(byId.get(parent.id)!)
-    }
+    if (!children.has(parent.id)) children.set(parent.id, [])
     children.get(parent.id)!.push(row)
   }
   const groups = roots.map(root => {
@@ -54,7 +45,7 @@ function queue(desk: Desk, currentId: number) {
     return { root, items, pending: !!root.count || items.some(item => item.count) }
   })
   groups.sort((a, b) => Number(b.pending) - Number(a.pending))
-  return { groups, total, count: requests.length }
+  return { groups, total: rows.length, count: requests.length }
 }
 
 type Row = ReturnType<typeof queue>['groups'][number]['root']
@@ -64,7 +55,7 @@ export function WorkQueue({ desk, current, scoped, openChat, onNavigate }: Props
   const [scope, filter] = useState<'pending' | 'project' | 'all'>(scoped ? 'project' : 'all')
   const [query, search] = useState('')
   const [expanded, expand] = useState<number[]>([])
-  const { groups, count, total } = useMemo(() => queue(desk, current.id), [desk, current.id])
+  const { groups, count, total } = useMemo(() => queue(desk), [desk])
   const { members } = useMemo(() => guild(desk), [desk])
   const term = query.trim().toLowerCase()
 
@@ -75,7 +66,7 @@ export function WorkQueue({ desk, current, scoped, openChat, onNavigate }: Props
   }
 
   function link({ task, phase, count, project, review }: Row, child = false) {
-    const status = task.archivedAt ? '已归档' : count > 1 ? `${count} 项待办`
+    const status = count > 1 ? `${count} 项待办`
       : review ? '待复核' : count && task.workflowStatus === 'approval' ? '待确认'
       : child && phase === '待复核' ? '已交回' : phase
     const description = `${prefix}-${task.id}`

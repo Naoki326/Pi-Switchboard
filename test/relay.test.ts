@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
 import { calls, launch, waitRun } from './fixture.ts'
+import { cancellationTarget } from '../src/task-state.ts'
 import type { Task } from '../src/model.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
@@ -124,7 +125,7 @@ test('在定向咨询期间接回，旧回信不能唤醒，未参与本轮的�
   assert.equal(task.owner, '我')
 })
 
-for (const action of ['接回', '停止', '重启']) {
+for (const action of ['接回', '停止', '取消工作', '重启']) {
   test(action + '时已有一份报告，另一份尚未返回', async t => {
     const app = await launch()
     t.after(app.close)
@@ -146,6 +147,7 @@ for (const action of ['接回', '停止', '重启']) {
     if (action === '接回') await app.request('/tasks/1/team', {
       revision: partial.teamChanges.at(-1)!.id, ownerAgentId: null, participantIds: partial.participantIds,
     })
+    else if (action === '取消工作') await app.request('/tasks/1/cancel', cancellationTarget(partial))
     else assert.equal((await app.request('/runs/' + id + '/stop', {})).requested, true)
     const end = await until(app, task => task.reviews.every(r => r.status !== 'running'))
     assert.equal(end.runs.length, 1)

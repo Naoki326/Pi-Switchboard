@@ -11,7 +11,7 @@ import Markdown from 'react-markdown'
 import { subject } from './MailAttachments.tsx'
 import type { Mail } from '../src/mail.ts'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
-import { canCancelTask } from '../src/task-state.ts'
+import { needsFollowUp } from '../src/task-state.ts'
 import { isStage } from '../src/delivery-facts.ts'
 import { pendingSteps, progressOf, recovering, supervisionProgress } from '../src/progress.ts'
 import { CancelTask } from './CancelTask.tsx'
@@ -68,7 +68,7 @@ export function brief(tasks: Task[]) {
     // 只从原黑板收集请求。父任务的进展引用不是另一份待办。
     const pending = waiting(task)
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
-    if (task.workflowStatus === 'approval' || task.workflowStatus === 'failed') {
+    if (task.workflowStatus === 'approval' || task.workflowStatus === 'failed' || task.workflowStatus === 'paused') {
       workflows.push(task)
     } else if (parents.has(task)) {
       const selected = task.separateAcceptance && deliveries(task).find(r => r.cycle === task.cycle && !r.rejectedAt)
@@ -84,7 +84,7 @@ export function brief(tasks: Task[]) {
       else unassigned.push(task)
     } else if (deliveries(task).includes(run) && !run.rejectedAt) {
       review.push({ task, run })
-    } else if (canCancelTask(task)) {
+    } else if (needsFollowUp(task)) {
       followUp.push({ task, run })
     } else if (!grouped && run.status === 'succeeded' && !active.length && !pending.length) {
       ready.push(task)
@@ -246,11 +246,11 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
         待办已清空，{advancing ? `同事仍在推进 ${advancing} 件工作。` : '暂无自行推进的工作。'}可在上方查找全部工作。
       </p>}
       {workflows.map((task, i) => <section className="today-decision" key={task.id} id={i === 0 ? 'workflows' : undefined} tabIndex={-1}>
-        <div className="today-about"><strong>{task.workflowStatus === 'approval' ? '工作流待确认' : '工作流失败'}</strong>
+        <div className="today-about"><strong>{task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'paused' ? '工作流已暂停' : '工作流失败'}</strong>
           <ProjectName task={task} desk={desk}/>
           <h3><a href={'#capabilities/workflows/' + task.id}>{task.goal} <ArrowUpRight/></a></h3>
         </div>
-        {task.workflowStatus === 'failed' && <CancelTask task={task} refresh={refresh} />}
+        <CancelTask task={task} refresh={refresh} />
       </section>)}
       {questions.map(({ task, entry, live }, index) => (
         <section

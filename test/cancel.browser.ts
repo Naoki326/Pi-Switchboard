@@ -76,6 +76,29 @@ for (const width of [1360, 320]) test(`取消工作确认、待办和列表筛�
   assert.deepEqual(errors, [])
 })
 
+test('从工作列表取消执行中的工作，重新开启后只等待安排', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const { id: agentId } = await request('/agents', { name: '北辰', role: '调研', provider: 'lab', model: 'scout' })
+  const { id } = await request('/tasks', { goal: '接续演练：延迟回报' })
+  const run = await request(`/tasks/${id}/runs`, { agentId, requestId: 'running' })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  page.setDefaultTimeout(6000)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto(app.url + '/#desk')
+  await page.locator('.bucket[data-phase="进行中"] button.cancel-task').click()
+  await button('确认取消工作').click()
+  await waitRun(app, run.id, r => r.status === 'stopped')
+  await page.locator('.bucket[data-phase="已取消"] a').click()
+  await button('重新开启').click()
+  await page.locator('.work-meta .phase[data-phase="需跟进"]').waitFor()
+  await button('取消工作').waitFor()
+  assert.equal((await request('/tasks'))[0].runs.length, 1)
+})
+
 test('在项目列表直接取消失败的工作，重开后可以再次委派', async t => {
   const app = await launch()
   t.after(app.close)

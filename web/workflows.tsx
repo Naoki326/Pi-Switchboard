@@ -16,7 +16,7 @@ const types = {
   branch: { name: '条件分支', icon: GitBranch, hint: '根据输入或上次交付选择下一步' },
 }
 const kinds = Object.keys(types) as Step['kind'][]
-const statuses = { ready: '待推进', running: '执行中', approval: '待确认', question: '待答复', failed: '失败', stopped: '已停止', completed: '已完成' }
+const statuses = { ready: '待推进', running: '执行中', paused: '已暂停', approval: '待确认', question: '待答复', failed: '失败', stopped: '已停止', completed: '已完成' }
 function newStep(kind: Step['kind'], id: string = crypto.randomUUID()): Step {
   if (kind === 'program') return { id, kind, agentId: 0, text: '', verify: '', timeoutSeconds: 300, retries: 2 }
   if (kind === 'branch') return { id, kind, field: '', equals: '', yes: '', no: 'end' }
@@ -207,7 +207,7 @@ function EditorForm({ desk, editor, send, close, error, busy, fail }: {
   </Modal>
 }
 
-function needsAction(item: Instance) { return ['approval', 'question', 'failed'].includes(item.status) }
+function needsAction(item: Instance) { return ['approval', 'question', 'failed', 'paused'].includes(item.status) }
 
 export function Workflows({ desk, focus }: { desk: Desk; focus?: string }) {
   const [view, show] = useState<WorkflowView>()
@@ -284,12 +284,14 @@ export function Workflows({ desk, focus }: { desk: Desk; focus?: string }) {
           </div>}
           {canceled.has(taskId) ? <p>工作已取消。要继续处理，请先在工作详情中重新开启。</p> : <>
             {status === 'failed' && <><div role="alert">{log.at(-1)?.message}</div><p>重试只重做此步，可能重复外部操作。</p></>}
+            {status === 'paused' && <p>流程已暂停。继续时，未完成的步骤可能重复外部操作。</p>}
             {status === 'question' && <a href={'#desk/' + taskId}>到工作黑板答复</a>}
             {status === 'completed' && <p>流程已结束，工作验收请到工作页办理。</p>}
             <div className="cap-controls">
               {status === 'approval' ? <><button disabled={busy} onClick={() => act('reject')}>拒绝并停止</button>
                 <button disabled={busy} className="primary" onClick={() => act('approve')}>确认继续</button></> :
                 status !== 'completed' && status !== 'stopped' && <button disabled={busy} onClick={() => act('stop')}>停止流程</button>}
+              {status === 'paused' && <button className="primary" disabled={busy} onClick={() => act('resume')}>继续流程</button>}
               {status === 'failed' && <button className="primary" disabled={busy} onClick={() => act('retry')}>重试此步</button>}
             </div>
           </>}

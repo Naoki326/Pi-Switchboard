@@ -66,7 +66,7 @@ export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction
       }
       const current = db.prepare(`SELECT a.runId,t.projectId,a.revision,r.revision AS sourceRevision FROM tasks t
         JOIN acceptances a ON a.taskId=t.id AND a.cycle=t.cycle LEFT JOIN runs r ON r.id=a.runId AND r.taskId=t.id
-        WHERE t.id=? AND a.id=? AND t.acceptedAt=a.acceptedAt AND t.acceptedRunId IS a.runId`).get(taskId, acceptanceId)
+        WHERE t.id=? AND a.id=? AND t.canceledAt IS NULL AND t.acceptedAt=a.acceptedAt AND t.acceptedRunId IS a.runId`).get(taskId, acceptanceId)
       if (!current) return
       const entryId = Number(db.prepare(`INSERT INTO board(taskId,requestId,kind,author,text,createdAt,runId,acceptanceId)
         VALUES (?,?,?,'我',?,?,?,?)`).run(taskId, requestId, kind, message, new Date().toISOString(), current.runId, acceptanceId).lastInsertRowid)

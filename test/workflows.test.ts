@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
-import { launch, prepare, calls } from './fixture.ts'
+import { launch, prepare, calls, waitRun } from './fixture.ts'
 
 const config = {
   name: '发布核查', enabled: true, goal: '核对变更',
@@ -174,6 +174,31 @@ test('程序与成员混排，成员暂时断线后沿动作回执续作，不�
   assert.equal(task.board.filter((e: {text: string}) => e.text === '已保存第一步').length, 1)
   assert.equal(end.previous, task.runs[0].id)
   assert.match(task.runs[0].output, /核验通过/)
+})
+
+test('取消运行中的工作流，重开后仍需手动继续', async t => {
+  let hold = true
+  const app = await launch(undefined, { beforeReply: async () => { if (hold) await setTimeout(3000) } })
+  t.after(app.close)
+  const { request } = app
+  await prepare(app)
+  const flow = await request('/workflows', { ...config, steps: [config.steps[2], config.steps[1]] })
+  const { taskId } = await request(`/workflows/${flow.id}/start`, { requestId: 'pause', revision: flow.revision })
+  const { runId } = await until(app, taskId, 'running')
+  await t.waitFor(() => assert.equal(calls(app.dir).length, 1), { timeout: 5000 })
+  const receipt = await request(`/tasks/${taskId}/cancel`, { latestRunId: runId, lastEntryId: null })
+  await waitRun(app, runId, r => r.status === 'stopped')
+  hold = false
+  const paused = (await request('/workflows')).instances[0]
+  assert.equal(paused.status, 'paused')
+  const resume = () => request(`/workflows/tasks/${taskId}`, { revision: paused.revision, action: 'resume' })
+  await assert.rejects(resume(), /已取消/)
+  await request(`/tasks/${taskId}/reopen`, receipt)
+  assert.deepEqual((await request('/workflows')).instances[0], paused)
+  assert.equal(calls(app.dir).length, 1)
+  await resume()
+  await until(app, taskId, 'approval')
+  assert.equal((await request('/tasks'))[0].runs[0].retryOf, runId)
 })
 
 test('取消失败的工作流阻止旧页面重试，重新开启后等用户重试原步骤', async t => {

@@ -27,8 +27,8 @@ export function CancelTask({ task, refresh }: { task: Task; refresh: () => Promi
     {target && <Modal title="取消工作？" close={close}>
       <form onSubmit={e => { e.preventDefault(); void confirm() }}>
         <strong>#{task.id} · {task.goal}</strong>
-        <p>不再推进这个目标，工作会从待办中移除。讨论、成果和执行记录都会保留。</p>
-        <p>取消不会改变归档或验收状态。之后可在{task.archivedAt ? '归档页' : '工作列表'}的「已取消」分组重新开启。</p>
+        <p>停止这项工作的执行和自动接续，移出待办。保留讨论、成果和执行记录，不会一并取消其他工作。</p>
+        <p>归档和验收状态不变。之后可从{task.archivedAt ? '归档页' : '工作列表'}打开这项工作，点「重新开启」。重开不会自动执行。</p>
         {error && <div role="alert">{error}</div>}
         <footer className="line">
           <button type="button" data-initial-focus disabled={busy} onClick={close}>保留工作</button>

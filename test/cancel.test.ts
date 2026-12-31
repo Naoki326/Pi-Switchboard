@@ -14,7 +14,10 @@ test('取消退回的工作：重启保留版本、讨论和执行；移出归�
   const path = '/tasks/1'
   const read = async (server: typeof app): Promise<Task> => (await server.request('/desk')).tasks.find((task: Task) => task.id === 1)
   const pending = await read(app)
-  await assert.rejects(app.request(path + '/cancel', cancellationTarget(pending)), /需跟进/)
+  const first = await app.request(path + '/cancel', cancellationTarget(pending))
+  assert.equal(summarize(await read(app)).phase, '已取消')
+  await app.request(path + '/reopen', first)
+  assert.equal(summarize(await read(app)).phase, '待复核')
   await app.request(path + '/reject', { runId: codeId, revision: revision.tree, reason: '仍有空字段' })
   const before = await read(app)
   const report = await app.request(`/runs/${codeId}/report`)
@@ -56,7 +59,7 @@ test('取消退回的工作：重启保留版本、讨论和执行；移出归�
   assert.equal(calls(app.dir).length, 1)
 })
 
-test('运行中不能用取消代替停止；在归档内取消与重新开启都不改归档或执行结果', async t => {
+test('取消运行中的工作会停止执行；重新开启不自动重试，归档位置不变', async t => {
   const app = await launch()
   t.after(app.close)
   const { request } = app
@@ -65,9 +68,10 @@ test('运行中不能用取消代替停止；在归档内取消与重新开启�
   const path = `/tasks/${id}`
   const read = async (): Promise<Task> => (await request('/desk')).tasks[0]
   const run = await request(path + '/runs', { agentId, requestId: 'start' })
-  await assert.rejects(request(path + '/cancel', cancellationTarget(await read())), /需跟进/)
-  await request('/runs/' + run.id + '/stop', {})
+  const first = await request(path + '/cancel', cancellationTarget(await read()))
+  assert.ok(first.canceledAt)
   await waitRun(app, run.id, r => r.status === 'stopped')
+  await request(path + '/reopen', first)
   await request(path + '/archive', { archived: true })
   const stopped = await read()
   assert.ok(stopped.archivedAt)
@@ -80,4 +84,59 @@ test('运行中不能用取消代替停止；在归档内取消与重新开启�
   assert.equal(reopened.archivedAt, stopped.archivedAt)
   assert.deepEqual(reopened.runs, stopped.runs)
   assert.equal(reopened.acceptedAt, null)
+})
+
+test('取消待答复的子任务不取消父任务，重开后仍可答复原问题', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const { id: agentId } = await request('/agents', { name: '北辰', role: '调研', provider: 'lab', model: 'lead' })
+  const parent = await request('/tasks', { goal: '比较方案' })
+  const child = await request(`/tasks/${parent.id}/children`, { goal: '核对范围' })
+  const path = `/tasks/${child.id}`
+  const run = await request(path + '/runs', { agentId, requestId: 'ask', collaborate: true, consultantIds: [] })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  const read = async (id: number): Promise<Task> => (await request('/desk')).tasks.find((task: Task) => task.id === id)
+  const pending = await read(child.id)
+  assert.equal(summarize(pending).phase, '待答复')
+  const question = pending.board.find(e => e.kind === 'question')!
+  const answer = () => request(`/board/${question.id}/answer`, { text: '核对离线条件', resume: false })
+  const receipt = await request(path + '/cancel', cancellationTarget(pending))
+  assert.equal((await read(parent.id)).canceledAt, null)
+  await assert.rejects(answer(), /重新开启/)
+  await request(path + '/reopen', receipt)
+  assert.equal(summarize(await read(child.id)).phase, '待答复')
+  await answer()
+  assert.equal(summarize(await read(child.id)).phase, '可继续')
+  assert.equal((await read(child.id)).runs.length, 1)
+})
+
+test('从建档到已验收都能取消；重开保留验收，旧页面不能越过取消开启新周期', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const { id } = await request('/tasks', { goal: '整理材料' })
+  const read = async (): Promise<Task> => (await request('/desk')).tasks[0]
+  const send = (action: string, input: object) => request(`/tasks/${id}/${action}`, input)
+  const initial = await send('cancel', cancellationTarget(await read()))
+  assert.equal(summarize(await read()).phase, '已取消')
+  await send('reopen', initial)
+  assert.equal(summarize(await read()).phase, '已记录')
+  assert.deepEqual(calls(app.dir), [])
+  const { id: agentId } = await request('/agents', { name: '北辰', role: '调研', provider: 'lab', model: 'scout' })
+  const run = await send('runs', { agentId, requestId: 'deliver' })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  const prior = cancellationTarget(await read())
+  await send('accept', { runId: run.id })
+  await assert.rejects(send('cancel', prior), /已变化/)
+  const accepted = await read()
+  const receipt = await send('cancel', cancellationTarget(accepted))
+  assert.equal(summarize(await read()).phase, '已取消')
+  await assert.rejects(send('after-accept', { action: 'reopen', acceptanceId: accepted.acceptances![0].id, requestId: 'old' }), /已变化/)
+  await send('reopen', receipt)
+  const restored = await read()
+  assert.equal(summarize(restored).phase, '已验收')
+  assert.equal(restored.acceptedRunId, run.id)
+  assert.deepEqual(restored.acceptances, accepted.acceptances)
+  assert.equal(calls(app.dir).length, 1)
 })

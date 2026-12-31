@@ -792,7 +792,7 @@ const flows = mountWorkflows(app, db, transaction, createTask, (item, step, inpu
   const agent = performer(db, memberAgent, step.presetId)
   if (retryOf) {
     const after: Effect[] = []
-    const id = retryRun(retryOf, crypto.randomUUID(), after, agent)
+    const id = retryRun(retryOf, crypto.randomUUID(), after, agent, true)
     return { id, start: () => after.forEach(effect => effect()) }
   }
   const consultants = db.prepare('SELECT id FROM active_agents WHERE id<>? ORDER BY id').all(agentId).map(row => member(Number(row.id)))
@@ -935,12 +935,20 @@ app.post('/api/tasks/:id/cancel', (req, res) => {
     const task = taskSummary(id)
     if (!task) invalid('没有这项工作', 404)
     const target = cancellationTarget(task)
-    if (!canCancelTask(task) || target.latestRunId !== req.body?.latestRunId || target.lastEntryId !== req.body?.lastEntryId) {
-      invalid('工作状态或记录已变化，请刷新后核对需跟进的工作', 409)
+    if (!canCancelTask(task) || target.acceptedAt !== (req.body?.acceptedAt ?? null) ||
+        target.latestRunId !== req.body?.latestRunId || target.lastEntryId !== req.body?.lastEntryId) {
+      invalid('工作状态或记录已变化，请刷新后核对', 409)
     }
+    flows.pause(id)
     dependencies.withdrawFor(id, '已取消', after)
     plans.withdraw(id, '取消工作', after)
-    withdrawProgram(id, after)
+    // 先撤下等待回报的轮次，再于提交后停止本工作内的并行执行和复核。
+    for (const round of db.prepare('SELECT id FROM pending_rounds WHERE taskId=?').all(id)) {
+      cancelRound(String(round.id), after)
+    }
+    for (const run of db.prepare("SELECT id FROM runs WHERE taskId=? AND status='running'").all(id)) {
+      requestStop(String(run.id), after)
+    }
     return recordCancellation(id, true)
   }))
 })
@@ -950,6 +958,9 @@ app.post('/api/tasks/:id/reopen', (req, res) => {
     const task = db.prepare('SELECT canceledAt FROM tasks WHERE id=?').get(id)
     if (!task) invalid('没有这项工作', 404)
     if (!task.canceledAt || task.canceledAt !== req.body?.canceledAt) invalid('取消状态已变化，请刷新后核对', 409)
+    if (db.prepare("SELECT 1 FROM runs WHERE taskId=? AND status='running'").get(id)) {
+      invalid('执行正在停止，请稍后重新开启', 409)
+    }
     return recordCancellation(id, false)
   }))
 })
@@ -1681,7 +1692,8 @@ function requestStop(id: string, after: Effect[]) {
   if (!controller) return supervisor.stop(id) || cancelRound(id, after)
   if (controller.signal.aborted) return false
   const row = db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)
-  if (row && flows.instance(Number(row.taskId))?.runId === id) flows.withdraw(Number(row.taskId), '已手动停止本次执行')
+  const flow = row && flows.instance(Number(row.taskId))
+  if (flow?.status === 'running' && flow.runId === id) flows.withdraw(flow.taskId, '已手动停止本次执行')
   supervisor.mark(id, 'done')
   after.push(() => controller.abort())
   return true
