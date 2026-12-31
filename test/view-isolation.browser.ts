@@ -52,6 +52,12 @@ async function exercise(page: Page, url: string) {
   assert.deepEqual(await start(page, inspect), { tree: ['null', true, ...Array(12).fill('undefined')] })
   assert.equal(await page.locator('iframe').getAttribute('sandbox'), 'allow-scripts')
   await page.evaluate(() => window.view.dispose())
+  const other = await page.evaluateHandle(({ source, context }) => {
+    const replies: (ViewResult | string)[] = []
+    const view = window.bridge.openView({ source, context, targets: [{ sectionId: 'other' }],
+      onResult: result => replies.push(result), onError: error => replies.push(error) })
+    return { view, replies }
+  }, { source: fixture, context: { ...context, version: '2', sections: [{ id: 'other', title: '', blocks: [{ id: 'text', text: shots[1] }] }] } })
   assert.deepEqual(await start(page, fixture), { tree: shots[0] })
   await page.evaluate(() => {
     window.postMessage({ type: 'result', selection: { sectionId: 'here' } }, '*')
@@ -63,6 +69,7 @@ async function exercise(page: Page, url: string) {
   await page.evaluate(() => document.querySelector('button')!.click())
   await page.waitForFunction(() => window.replies.length === 3)
   assert.equal(await page.evaluate(() => window.replies[2]), 'selection')
+  assert.deepEqual(await other.evaluate(({ replies, view }) => { view.dispose(); return replies }), [{ tree: shots[1] }])
   for (const [body, reason] of [
     ['throw Error()', 'compute'], ['return {tree:0,selection:{sectionId:"here"}}', 'selection'],
     ['return {tree:"字".repeat(100000)}', 'limit'], ['return {tree:0,action:"write"}', 'protocol'],
@@ -84,11 +91,20 @@ async function exercise(page: Page, url: string) {
     return window.replies
   })
   await page.locator('article').evaluate((el, text) => { el.textContent = text }, shots[1])
+  await page.waitForFunction(() => !document.querySelector('iframe'))
+  for (let i = 0; i < 20; i++) {
+    const closed = page.waitForEvent('worker').then(w => w.waitForEvent('close'))
+    assert.deepEqual(await start(page, fixture), { tree: shots[0] })
+    await page.evaluate(() => window.view.dispose())
+    await closed
+    await page.waitForFunction(() => !document.querySelector('iframe'))
+    assert.equal(page.workers().length, 0)
+    assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [0, 0])
+  }
   const worker = page.waitForEvent('worker')
   const busy = start(page, 'export function mount(){while(true){}} export function update(){} export function dispose(){}')
   const busyWorker = await worker
-  let stopped = 0
-  busyWorker.on('close', () => { stopped = performance.now() })
+  const stopped = busyWorker.waitForEvent('close', { timeout: 9000 }).then(() => performance.now())
   await page.locator('input').fill('host')
   const input = []
   for (let i = 0; i < 100; i++) {
@@ -101,16 +117,18 @@ async function exercise(page: Page, url: string) {
   await page.waitForFunction(() => scrollY > 0)
   assert.equal(await busy, 'timeout')
   const timeoutAt = performance.now()
-  while (!stopped && performance.now() - timeoutAt < 260) await page.waitForTimeout(5)
-  const cleanup = Math.max(0, (stopped || performance.now()) - timeoutAt)
-  log({ cleanup, input, workers: page.workers().length, frames: page.frames().length })
-  assert.ok(cleanup <= 250)
+  await page.waitForFunction(() => !document.querySelector('iframe'))
+  const frameCleanup = performance.now() - timeoutAt
+  const cleanup = Math.max(0, await stopped - timeoutAt)
+  log({ cleanup, frameCleanup, input, workers: page.workers().length, frames: page.frames().length })
   assert.equal(await previous.evaluate(list => list.length), 1)
   assert.equal(await page.locator('article').textContent(), shots[1])
   assert.equal(await page.locator('input').inputValue(), 'host' + 'x'.repeat(100))
   assert.equal(page.workers().length, 0)
-  await page.waitForFunction(() => !document.querySelector('iframe'))
   assert.equal(page.frames().length, 1)
+  assert.deepEqual(await page.evaluate(() => window.counts().slice(0, 2)), [0, 0])
+  assert.ok(input.sort((a, b) => a - b)[94] <= 150)
+  return cleanup
 }
 
 async function measure(page: Page) {
@@ -179,29 +197,49 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
   const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
   t.after(() => browser.close())
   mkdirSync('.scratch', { recursive: true })
-  if (perf) log({ browser: browser.version(), cpu: cpus()[0].model, load: loadavg(), real: !!process.env.ARTIFACT_SAMPLES,
+  let cleanup: number | undefined
+  log({ browser: browser.version(), cpu: cpus()[0].model, load: loadavg(), perf, real: !!process.env.ARTIFACT_SAMPLES,
     source: rows.map(r => sha(r.output)), host: sha(readFileSync('dist/app.js')), bridge: sha(js) })
-  await Promise.all((perf ? [1440, 390, 320, 1360] : [1440]).map(async width => {
+  for (const width of perf ? [1440, 390, 320, 1360] : [1440]) {
     const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : 844 }, hasTouch: width < 500, isMobile: width < 500 })
     page.setDefaultTimeout(5000)
     page.on('pageerror', e => unexpected.push(e.name))
-    page.on('request', req => { if (req.url().startsWith('http') && req.url() !== url + '/') unexpected.push('network') })
+    let created = 0, revoked = 0
+    page.on('console', message => {
+      if (message.text() === 'create-object-url') created++
+      if (message.text() === 'revoke-object-url') revoked++
+    })
+    let attempts = 0, blocked = 0
+    page.on('request', req => {
+      if (req.url() === url + '/resource.js') attempts++
+      else if (req.url().startsWith('http') && req.url() !== url + '/') unexpected.push('network')
+    })
+    page.on('requestfailed', req => { if (req.url() === url + '/resource.js') blocked++ })
+    page.on('response', res => { if (res.url() === url + '/resource.js') unexpected.push('resource response') })
     await page.addInitScript({ content: `if (self === top) { ${js} window.bridge = bridge }` })
     await page.addInitScript(() => {
-      if (self !== top) return
+      if (self !== top) {
+        const { createObjectURL, revokeObjectURL } = URL
+        URL.createObjectURL = blob => { console.debug('create-object-url'); return createObjectURL(blob) }
+        URL.revokeObjectURL = url => { revokeObjectURL(url); console.debug('revoke-object-url') }
+        return
+      }
       window.tasks = []
       new PerformanceObserver(list => window.tasks.push(...list.getEntries().map(e => e.duration))).observe({ type: 'longtask' })
       const ports = new Set<MessagePort>()
       let messages = 0
       const { postMessage, close } = MessagePort.prototype
       MessagePort.prototype.postMessage = function (data) { messages++; postMessage.call(this, data, {}) }
-      MessagePort.prototype.close = function () { ports.delete(this); close.call(this) }
+      MessagePort.prototype.close = function () {
+        if (!this.onmessage && !this.onmessageerror) ports.delete(this)
+        close.call(this)
+      }
       window.MessageChannel = class extends MessageChannel {
         constructor() { super(); ports.add(this.port1); ports.add(this.port2) }
       }
       window.counts = () => [ports.size, [...ports].filter(p => p.onmessage || p.onmessageerror).length, messages]
     })
-    if (!perf) await exercise(page, url)
+    if (!perf) cleanup = await exercise(page, url)
     if (perf) {
       const session = await page.context().newCDPSession(page)
       for (let round = 0; round < 5; round++) for (const cold of [true, false]) {
@@ -214,10 +252,16 @@ test('isolated computation, failure recovery and teardown', { timeout: 180000 },
           await closed
           assert.equal(page.workers().length, 0)
         }
-        log({ width, round, cold, results, unexpected: unexpected.length })
+        log({ width, round, cold, results, unexpected: unexpected.length, created, revoked, workers: page.workers().length })
+        assert.equal(created, revoked)
       }
     }
+    log({ width, created, revoked, attempts, blocked, unexpected: unexpected.length })
+    assert.equal(attempts, blocked)
+    assert.ok(created > 0)
+    assert.equal(created, revoked)
     await page.close()
-  }))
+  }
   assert.deepEqual(unexpected, [])
+  if (cleanup !== undefined) assert.ok(cleanup <= 250, `Worker exit took ${cleanup.toFixed(1)} ms after timeout (budget 250 ms)`)
 })

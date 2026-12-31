@@ -59,7 +59,7 @@ export function openView({ source, context, targets, onResult, onError }: Option
   port1.onmessage = ({ data }) => {
     if (phase === 'closed') return
     if (phase === 'disposing') {
-      if (data?.id === id && data.api === 1 && data.type === 'stopped' && (data.n === n || data.n === n - 1)) close()
+      if (data?.id === id && data.api === 1 && data.type === 'released' && (data.n === n || data.n === n - 1)) close()
       return
     }
     if (phase === 'idle') return fail('protocol')

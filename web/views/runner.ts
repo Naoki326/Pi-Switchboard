@@ -8,8 +8,6 @@ function compute() {
     const stringify = JSON.stringify
     const encoder = new TextEncoder()
     const encode = encoder.encode.bind(encoder)
-    const create = URL.createObjectURL.bind(URL)
-    const revoke = URL.revokeObjectURL.bind(URL)
     if (self.origin !== 'null') return send({type:'error', data:'unsupported'})
     // The inherited policy permits the bootstrap Blob. Do not expose a second worker or a public output channel.
     for (const name of ['Worker','SharedWorker','importScripts','BroadcastChannel','postMessage','WebTransport','WebSocket','XMLHttpRequest','EventSource','fetch','indexedDB','caches']) {
@@ -30,8 +28,7 @@ function compute() {
         }
         const input = JSON.parse(payload)
         if (type === 'mount') {
-          const url = create(new Blob([source], {type:'text/javascript'}))
-          try { view = await import(url) } finally { revoke(url) }
+          view = await import(source)
           if (typeof view.mount !== 'function' || typeof view.update !== 'function' || typeof view.dispose !== 'function') throw Error()
         }
         const data = stringify(await (type === 'mount' ? view.mount(input) : view.update(input)))
@@ -48,15 +45,22 @@ window.onmessage = event => {
   const {id, api} = event.data
   const [host] = event.ports
   const {port1, port2} = new MessageChannel()
-  let worker, n = 0
+  let worker, moduleURL, deadline, n = 0
+  function releaseModule() {
+    if (moduleURL) URL.revokeObjectURL(moduleURL)
+    moduleURL = undefined
+  }
   function stop() {
-    worker?.terminate()
+    clearTimeout(deadline)
+    window.onpagehide = host.onmessage = port1.onmessage = null
+    if (worker) {
+      worker.onerror = worker.onmessage = null
+      worker.terminate()
+    }
+    releaseModule()
     port1.close()
-    window.onpagehide = null
-    setTimeout(() => {
-      host.postMessage({id, api, n, type:'stopped'})
-      host.close()
-    }, 20)
+    host.postMessage({id, api, n, type:'released'})
+    host.close()
   }
   window.onpagehide = stop
   function fail(data) {
@@ -70,13 +74,18 @@ window.onmessage = event => {
     worker.onerror = e => { e.preventDefault(); fail('compute') }
     worker.onmessage = () => fail('compute')
     port1.onmessage = ({data: {type, data}}) => {
+      releaseModule()
       host.postMessage({id, api, n, type, data})
       if (type === 'disposed' || type === 'error') stop()
     }
     host.onmessage = ({data: msg}) => {
       if (msg.id !== id || msg.api !== api || msg.n !== ++n) return fail('protocol')
       if (msg.type === 'stop') return stop()
-      if (msg.type === 'dispose') setTimeout(stop, 80)
+      if (msg.type === 'dispose') deadline = setTimeout(stop, 80)
+      if (msg.type === 'mount') {
+        moduleURL = URL.createObjectURL(new Blob([msg.source], {type:'text/javascript'}))
+        msg.source = moduleURL
+      }
       port1.postMessage(msg)
     }
     worker.postMessage(null, [port2])
