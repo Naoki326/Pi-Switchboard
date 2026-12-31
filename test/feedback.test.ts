@@ -1,28 +1,15 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { calls, launch, waitRun } from './fixture.ts'
-import type { Task } from '../src/model.ts'
+import { calls } from './fixture.ts'
+import { feedbackFixture } from './feedback-fixture.ts'
 import { deliveries } from '../web/work.ts'
 
 async function setup(t: TestContext, project = false) {
-  const app = await launch()
-  t.after(app.close)
-  const { request } = app
-  const agent = (name: string) => request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })
-  const lead = await agent('林深')
-  const projectId = project ? (await request('/projects', { path: app.project })).id : null
-  const { id } = await request('/tasks', { goal: '核对导出说明', projectId })
-  const root = `/tasks/${id}`
-  const task = async (): Promise<Task> => (await request('/desk')).tasks[0]
-  const team = await request(root + '/team', { revision: 0, ownerAgentId: lead.id, participantIds: [] })
-  const run = async (requestId: string, input = {}) => {
-    const { id } = await request(root + '/runs', { requestId, agentId: lead.id, ...input })
-    return waitRun(app, id, r => r.status === 'succeeded')
-  }
-  const original = await run('source')
-  const submit = (question: string, agentId = lead.id, collaborate = true) => run(question, { question, agentId, collaborate, sourceRunId: original.id,
-    review: { ownerChangeId: team.teamChanges[0].id, projectId, revision: original.revision } })
-  return { app, root, task, run, agent, original, submit }
+  const fixture = await feedbackFixture(t, project, '核对导出说明', '核对范围')
+  const { run, lead, original, review } = fixture
+  const submit = (question: string, agentId = lead.id, collaborate = true) =>
+    run(question, { question, agentId, collaborate, sourceRunId: original.id, review })
+  return { ...fixture, submit }
 }
 
 test('正式意见只安排一次；解释、普通补充和无关新版均不是这条意见的交付', async t => {

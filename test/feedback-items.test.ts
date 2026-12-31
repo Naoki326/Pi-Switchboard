@@ -1,29 +1,17 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { calls, launch, waitRun } from './fixture.ts'
-import type { Task } from '../src/model.ts'
+import { calls } from './fixture.ts'
+import { feedbackFixture } from './feedback-fixture.ts'
 import { deliveries, runLabel, summarize } from '../web/work.ts'
 
 const question = '调大字号\n图片预览\n历史折叠'
 async function setup(t: TestContext, project = false) {
-  const app = await launch()
-  t.after(app.close)
-  const { request } = app
-  const projectId = project ? (await request('/projects', { path: app.project })).id : null
-  const agent = (name: string) => request('/agents', { name, role: '核对阅读体验', provider: 'lab', model: 'scout' })
-  const lead = await agent('林深'), member = await agent('青禾')
-  const { id } = await request('/tasks', { goal: '改善阅读体验', projectId })
-  const root = `/tasks/${id}`
-  const team = await request(root + '/team', { revision: 0, ownerAgentId: lead.id, participantIds: [] })
-  const start = async (body: object) => {
-    const { id } = await request(root + '/runs', { requestId: crypto.randomUUID(), agentId: lead.id, ...body })
-    return waitRun(app, id, r => r.status === 'succeeded')
-  }
-  const original = await start({})
-  const review = { ownerChangeId: team.teamChanges[0].id, projectId, revision: original.revision }
+  const fixture = await feedbackFixture(t, project, '改善阅读体验', '核对阅读体验')
+  const { agent, run, original, review } = fixture
+  const member = await agent('青禾')
+  const start = (body: object) => run(crypto.randomUUID(), body)
   const submit = (text = question) => start({ agentId: member.id, question: text, review, sourceRunId: original.id })
-  const task = async (): Promise<Task> => (await request('/desk')).tasks[0]
-  return { app, original, review, start, submit, task }
+  return { ...fixture, start, submit }
 }
 
 test('同一版代码逐项交回核查证据和下一步，负责人看到分项结果；未验证和受阻仍是缺口', async t => {
