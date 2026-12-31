@@ -131,6 +131,18 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
         return invoke('prepare_artifact', { draft: { formatVersion: 9 } })
       return stop('只补最后说明。')
     }
+    if (prompt.includes('加上鸟鸣')) {
+      const supplement = prompt.includes('补齐剩余项')
+      if (supplement && !prompt.includes('清晨，雨停了。')) return stop('没有找到阶段正文')
+      const text = supplement ? '清晨，雨停了。传来鸟鸣。' : '清晨，雨停了。'
+      if (!calls.length) return invoke('prepare_artifact', { draft: {
+        formatVersion: 1, title: '开篇', assets: [],
+        sections: [{ id: 'opening', title: '第一段', blocks: [{ id: 'sentence', kind: 'text', text }] }],
+      } })
+      if (calls.length === 1) return invoke('deliver_feedback', { kind: 'report', evidence: '已核对', artifact: '修订说明：另交全文。',
+        items: [{ item: supplement ? 2 : 1, status: 'verified', evidence: '已核对本项' }] })
+      return stop('执行结束')
+    }
     const version = prompt.includes('换作清晨') ? '清晨' : '黄昏'
     if (prompt.includes('只换说明')) return result ? stop('没有新稿') : invoke('deliver_feedback', { kind: 'report', evidence: '核对过', artifact: '另写说明' })
     if (!calls.length) return invoke('artifact_help', {})
