@@ -24,6 +24,23 @@ async function conversation(t: TestContext, beforeReply?: () => Promise<void>) {
   return { app, client }
 }
 
+test('普通 task_followup 不成为正式意见，也不调起负责人核对', async t => {
+  const { app, client } = await conversation(t)
+  const { request } = app
+  const member = await request('/agents', { name: '青禾', role: '核对', provider: 'lab', model: 'scout' })
+  await request('/tasks', { goal: '核对导出说明' })
+  await request('/tasks/1/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+  const source = await request('/tasks/1/runs', { agentId: 1, requestId: 'original' })
+  await waitRun(app, source.id, r => r.status === 'succeeded')
+  const { content: [block] } = await client.callTool('task_followup', { taskId: 1, sourceRunId: source.id,
+    agentId: member.id, consultantIds: [], question: '仅解释范围' })
+  assert.equal(block.type, 'text')
+  const run = await waitRun(app, JSON.parse(block.text).id, r => r.status === 'succeeded')
+  assert.equal(run.feedback, undefined)
+  assert.deepEqual(run.consultants, [])
+  assert.deepEqual((await request('/tasks'))[0].reviews, [])
+})
+
 test('并行逆序交回时 task_report 默认与 task_get 同一份，指定另一份仍可读取', async t => {
   const hold = Promise.withResolvers<void>()
   let first = true
