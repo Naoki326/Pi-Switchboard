@@ -80,29 +80,54 @@ for key, source in sources.items():
     else:
         versions[key] = {'sha': git('rev-parse', '--verify', REFS[key] + '^{commit}')}
 
+def check_main():
+    # A checkout SHA alone cannot vouch for copied files or a plain export.
+    versions['current']['product'] = git('rev-parse', '4ea8176^{commit}')
+    source = sources['current']
+    for ref, paths in [('4ea8176', ['src', 'web', 'package.json', 'tsconfig.json']),
+                       ('0ad9b40', ['test/fixture.ts', 'test/artifact-baseline.ts',
+                                    'test/artifact-fixture.ts', 'test/provider.ts'])]:
+        expected = git('ls-tree', '-rz', ref, '--', *paths)
+        if source is None:
+            if expected != git('ls-tree', '-rz', versions['current']['sha'], '--', *paths):
+                parser.error(f'current 与 {ref} 不一致')
+            continue
+        for entry in expected.rstrip('\0').split('\0'):
+            info, name = entry.split('\t', 1)
+            path = source / name
+            if not path.is_file() or path.resolve() != path:
+                parser.error(f'current 缺少独立文件 {name}')
+            data = path.read_bytes()
+            if hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest() != info.split()[-1]:
+                parser.error(f'current 的 {name} 与 {ref} 不一致')
+
+
 if 'current' in needed:
-    main = versions['current']
-    main['product'] = git('rev-parse', '4ea8176^{commit}')
-    if main['sha'] and git('rev-parse', main['sha'] + ':src', main['sha'] + ':web') != git(
-            'rev-parse', '4ea8176:src', '4ea8176:web'):
-        parser.error('current 产品源码不是 4ea8176')
-    if sources['current'] and not (sources['current'] / 'test/artifact-baseline.ts').is_file():
-        parser.error('current 缺少 AR-01 测试入口，请使用 0ad9b40')
+    check_main()
+for key, source in sources.items():
+    paths = ['package.json', 'tsconfig.json', 'web/app.tsx', 'src/server.ts', 'test/fixture.ts']
+    if key in ('pre15', 'pre19'):
+        paths.append('src/artifacts/tools.ts')
+    if key == 'head':
+        for job in jobs:
+            argv = shlex.split(job['command'])
+            paths.append(argv[-1 if '--test' in argv else 1])
+    found = git('ls-tree', '--name-only', versions[key]['sha'], '--', *paths).splitlines() if not source else None
+    for path in paths:
+        if not ((source / path).is_file() if source else path in found):
+            parser.error(f'{key}: 缺少 {path}')
 
 if args.dry_run:
     for job in jobs:
-        if job['command']:
-            argv = shlex.split(job['command'])
-            if not (ROOT / argv[-1 if '--test' in argv else 1]).is_file():
-                parser.error(job['command'])
-            job['status'] = 'planned'
+        job['status'] = 'planned'
     print(json.dumps({'sources': versions, 'build': 'npm run build per copy', 'jobs': jobs}, indent=2))
     raise SystemExit
 
 needs_samples = any(j['name'].startswith(('B1-02', 'B2-05', 'B3-06')) for j in jobs)
 if needs_samples and (not args.samples or not Path(args.samples).is_file()):
     parser.error('需要 ARTIFACT_SAMPLES')
-if not os.access(os.getenv('CHROME', ''), os.X_OK):
+needs_browser = any(j['name'].startswith(('B3-06', 'B6-')) or j['name'] in ('B3-15', 'B3-19-cli') for j in jobs)
+if needs_browser and not os.access(os.getenv('CHROME', ''), os.X_OK):
     parser.error('需要可执行的 CHROME')
 if not (ROOT / 'node_modules/.bin/esbuild').is_file():
     parser.error('需要已安装的只读 node_modules')
@@ -111,10 +136,11 @@ run = Path(tempfile.mkdtemp(dir=scratch, prefix='ar22-'))
 print(run, flush=True)
 head = run / 'head'
 work = head / '.scratch'
-env = dict(PATH=os.environ['PATH'], CHROME=str(Path(os.environ['CHROME']).resolve()),
-           HOME=str(run), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
+env = dict(PATH=os.environ['PATH'], HOME=str(run), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
            npm_config_offline='true', npm_config_cache=str(run / 'npm'), GIT_TERMINAL_PROMPT='0')
-manifest = dict(sources=versions, jobs=jobs, builds={}, chrome=env['CHROME'])
+if needs_browser:
+    env['CHROME'] = str(Path(os.environ['CHROME']).resolve())
+manifest = dict(sources=versions, jobs=jobs, builds={}, chrome=env.get('CHROME'))
 if needs_samples:
     samples = Path(args.samples).resolve()
     env['ARTIFACT_SAMPLES'] = str(samples)
