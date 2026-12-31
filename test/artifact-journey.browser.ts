@@ -146,6 +146,23 @@ test('同一宿主：两项独立交付、原位换包、双稿定位、撤包�
     await feature.waitFor()
     await ui.view.locator('button[aria-pressed="true"]').filter({hasText:focus}).waitFor()
     await ui.shot('v2')
+    for (const [base, expected, upgraded] of [[join(root, '.scratch/v1'), first, false], [root, next, true]] as const) {
+      const active = ui.page.workers()
+      assert.equal(active.length, 1)
+      await owner.publish(base)
+      assert.deepEqual(await record.views(), [expected])
+      await reload.waitFor()
+      assert.equal(await feature.count(), upgraded ? 0 : 1)
+      assert.equal(await selected.getAttribute('aria-pressed'), 'true')
+      const closed = active[0].waitForEvent('close')
+      await ui.press(reload)
+      await closed
+      await ui.view.locator('button[aria-pressed="true"]').filter({ hasText: focus }).waitFor()
+      assert.equal(await feature.count(), upgraded ? 1 : 0)
+      assert.equal(ui.page.workers().length, 1)
+      await ui.shot(upgraded ? 'restored' : 'rollback')
+      console.log('reload', key, expected.version)
+    }
     if (key === 'hall') {
       await ui.choose('手机')
       await ui.view.locator('button[aria-pressed="true"]').filter({hasText:/^手机$/}).waitFor()
