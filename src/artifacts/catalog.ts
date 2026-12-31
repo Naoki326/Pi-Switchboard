@@ -64,7 +64,10 @@ export async function visibleViews(db: DatabaseSync, dir: string, runId: string)
   const origin = scope(db, runId)
   const fixed = origin && revisionFor(db, runId, Number(origin.taskId))
   if (!fixed) return []
-  return (await workspaceViews(dir, fixed)).map(({ id, version, accepts, apiMajor, requiredFeatures }) =>
+  const cached = db.prepare('SELECT views FROM view_catalog WHERE project=? AND path=? AND root=? AND tree=?')
+    .get(origin.project, origin.path, fixed.root, fixed.tree)
+  const views: Entry[] = cached ? JSON.parse(String(cached.views)) : await workspaceViews(dir, fixed)
+  return views.map(({ id, version, accepts, apiMajor, requiredFeatures }) =>
     ({ id, version, accepts, apiMajor, requiredFeatures }))
 }
 
