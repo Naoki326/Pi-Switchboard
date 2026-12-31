@@ -1,12 +1,21 @@
-import { readArtifact } from '../../web/artifact.ts'
-import type { ArtifactDraft, Block, Section } from './contract.ts'
+import { readArtifactSource } from '../../web/artifact.ts'
+import { maxArtifactDepth, type ArtifactDraft, type Block, type Section } from './contract.ts'
+
+// Keep offsets out of the wire format. Only slice the selected subtree, not every ancestor.
+const container = Symbol('JSON container')
+type LegacySection = Section & { [container]?: { source: string; start: number; end: number; endSection: number } }
+
+export function jsonContainer(section: LegacySection) {
+  const span = section[container]
+  if (span) return { text: span.source.slice(span.start, span.end), endSection: span.endSection }
+}
 
 const localId = /^[\p{L}\p{N}_-][\p{L}\p{N}\p{M}_.-]{0,127}$/u
 const breaks = /\r\n?|\n/g
 
 type Topic = NonNullable<ArtifactDraft['map']>
 function nativeMap(value: unknown, ids = new Set<string>(), depth = 1): Topic | undefined {
-  if (!value || typeof value !== 'object' || depth > 32) return
+  if (!value || typeof value !== 'object' || depth > maxArtifactDepth) return
   const { name, id, ref, children = [] } = value as Record<string, unknown>
   if (typeof name !== 'string' || !name.trim() || !name.isWellFormed() || !Array.isArray(children)) return
   const node: Topic = { name, children: [] }
@@ -38,7 +47,7 @@ export function legacyArtifact(runId: string, output: string, title: string, dig
     sections.push(section)
     return section
   }
-  const artifact = readArtifact(output)
+  const { artifact, json } = readArtifactSource(output)
   if (artifact.kind === 'markdown') {
     const { headings } = artifact
     const introEnd = (headings[0]?.line ?? lines.length + 1) - 1
@@ -56,42 +65,40 @@ export function legacyArtifact(runId: string, output: string, title: string, dig
     add(draft.title, 1, lines.length, 'text', output)
   } else if (artifact.kind === 'visual') {
     add(artifact.visual.title, 1, lines.length, 'diagram', output)
-  } else {
-    const trimmed = output.trim()
-    const json = trimmed.startsWith('```') ? trimmed.slice(trimmed.indexOf('\n') + 1, -3).trim() : trimmed
+  } else if (json) {
     if (artifact.kind === 'map') {
-      const map = nativeMap(JSON.parse(json))
+      const map = nativeMap(json.value)
       if (map) draft.map = map
       add(map?.name ?? draft.title, 1, lines.length, 'diagram', output)
     } else {
-      let line = 1 + (output.slice(0, output.indexOf(json)).match(breaks)?.length ?? 0)
-      const stack: { section: Section; index: number }[] = []
+      let line = 1 + (output.slice(0, json.offset).match(breaks)?.length ?? 0)
+      const stack: { section: LegacySection; index: number; start: number }[] = []
       let key: string | undefined
       const tokens = /\r\n?|\n|"(?:[^"\\]|\\.)*"(?=\s*(:)?)|[{}[\]]|[^\s,:{}[\]"]+/g
-      for (const match of json.matchAll(tokens)) {
+      for (const match of json.source.matchAll(tokens)) {
         const token = match[0]
         if (token === '\n' || token.startsWith('\r')) { line++; continue }
         if (token === '}' || token === ']') {
-          const { source } = stack.pop()!.section
-          if (source) source.endLine = line
+          const { section, start } = stack.pop()!
+          if (section.source) section.source.endLine = line
+          section[container] = { source: json.source, start, end: match.index + 1, endSection: sections.length }
           continue
         }
         const parent = stack.at(-1)
         if (match[1]) {
-          const name: string = JSON.parse(token)
+          const name: string = token.includes('\\') ? JSON.parse(token) : token.slice(1, -1)
           key = name.trim() && name.isWellFormed() ? name : token
           continue
         }
-        if (stack.length === 32) {
+        if (stack.length >= maxArtifactDepth) {
           sections.length = 0
           break
         }
         const label = parent ? key ?? `[${parent.index++}]` : artifact.kind === 'team' ? '组队提案' : draft.title
         key = undefined
-        const container = token === '{' || token === '['
-        const text = container ? (token === '{' ? '对象' : '数组') : token
+        const text = token === '{' ? '对象' : token === '[' ? '数组' : token
         const section = add(label, line, line, 'text', text, parent?.section.id)
-        if (container) stack.push({ section, index: 0 })
+        if (token === '{' || token === '[') stack.push({ section, index: 0, start: match.index })
       }
       add('原件', 1, lines.length, 'code', output)
     }

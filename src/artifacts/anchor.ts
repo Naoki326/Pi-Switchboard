@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Anchor, Section } from './contract.ts'
+import type { Anchor } from './contract.ts'
+import { jsonContainer } from './legacy.ts'
 import { artifactFor } from './routes.ts'
 
 function invalid(): never { throw Error('所选片段不属于这份交付或范围已失效，请重新选择。') }
@@ -19,26 +20,17 @@ export function resolveAnchor(db: DatabaseSync, taskId: number, runId: string, v
   const art = artifactFor(db, runId)
   if (!art || art.taskId !== taskId) invalid()
   const { sections, assets } = art.draft
-  const section = sections.find(s => s.id === raw.sectionId)
+  const position = sections.findIndex(s => s.id === raw.sectionId)
+  const section = sections[position]
   if (!section) invalid()
   const base = { runId, sectionId: section.id }
   const block = section.blocks.find(b => b.id === raw.blockId)
   if (raw.blockId !== undefined && !block) invalid()
   let anchor: Anchor = block ? { ...base, blockId: block.id } : base
-  const material = (s: Section) => s.blocks.map(b => 'text' in b ? b.text : b.name).join('\n')
   let excerpt: string
-  if (raw.range !== undefined && !block) invalid()
   if (!block) {
-    excerpt = material(section)
-    // Legacy JSON containers carry a label, not their values. Include the actual nested fields.
-    if (art.kind === 'legacy' && (excerpt === '对象' || excerpt === '数组')) {
-      const parents = new Set([section.id])
-      for (const child of sections.slice(sections.indexOf(section) + 1)) {
-        if (!child.parentId || !parents.has(child.parentId) || excerpt.length >= 4096) break
-        parents.add(child.id)
-        excerpt += `\n${child.title}: ${material(child)}`
-      }
-    }
+    if (raw.range !== undefined) invalid()
+    excerpt = section.blocks.map(b => 'text' in b ? b.text : b.name).join('\n')
   } else if ('assetId' in block) {
     if (raw.range !== undefined) {
       const range = fields(raw.range, ['kind', 'assetId'])
@@ -56,6 +48,8 @@ export function resolveAnchor(db: DatabaseSync, taskId: number, runId: string, v
     anchor = { ...base, blockId: block.id, range: { kind, startLine, endLine } }
     excerpt = lines.slice(startLine - 1, endLine).join('\n')
   }
-  return { anchor, title: clip(section.title, 160), excerpt: clip(excerpt, 4096),
-    index: clip(sections.slice(0, 40).map(s => `${s.id}: ${clip(s.title, 80)}`).join('\n'), 2048) }
+  const container = jsonContainer(section)
+  const index = container ? sections.slice(position, Math.min(position + 40, container.endSection)) : sections.slice(0, 40)
+  return { anchor, title: clip(section.title, 160), excerpt: clip(container?.text ?? excerpt, 4096),
+    index: clip(index.map(s => `${s.id}: ${clip(s.title, 80)}`).join('\n'), 2048) }
 }
