@@ -43,7 +43,7 @@ interface Host {
   transfer: (task: Task, ownerAgentId: number | null, note: string, after: Effect[]) => void
   stop: (runId: string, after: Effect[]) => boolean
   answer: (id: number, body: { text: string; resume: boolean }, after: Effect[]) => string | null
-  accept: (id: number, body: { runId: string; revision: string | null }) => unknown
+  prepareAcceptance: (id: number, body: Extract<WorkCommand, { action: 'accept' }>) => Promise<() => unknown>
   reject: (id: number, body: { runId: string; revision: string | null; reason: string; requestId: string }) => unknown
   run: (task: Task, input: Extract<WorkCommand, { action: 'start' | 'supplement' | 'review' }> |
     ({ action: 'delegate' } & Extract<WorkCommand, { action: 'delegate' }>['assignments'][number]), after: Effect[]) => string
@@ -76,7 +76,7 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
       task.board, requirementVersions(task.requirements ?? []), task.workflowStatus, runs, members])
     return { stamp, task, agents: members.map(a => host.member(Number(a.id))), project: project ? String(project.name) : '独立工作' }
   }
-  function apply(task: Task, cmd: WorkCommand, after: Effect[]): Omit<Receipt, 'signature' | 'taskId'> {
+  function apply(task: Task, cmd: WorkCommand, after: Effect[], accept?: () => unknown): Omit<Receipt, 'signature' | 'taskId'> {
     const id = task.id
     if (cmd.action === 'archive' || cmd.action === 'restore') {
       const archive = cmd.action === 'archive'
@@ -118,7 +118,8 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
     if (!run || run.revision !== cmd.revision) throw Error('请重新核对交付和版本')
     const label = `${run.executor} 的交付 ${cmd.runId.slice(0, 8)}${cmd.revision ? ' · 版本 ' + cmd.revision.slice(0, 12) : ''}`
     if (cmd.action === 'accept') {
-      host.accept(id, cmd)
+      if (!accept) throw Error('请重新核对交付和版本')
+      accept()
       return { message: `已验收${label}，未执行上线。` }
     }
     if (cmd.action === 'reject') {
@@ -133,23 +134,27 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
     source(mailId, taskId)
     res.json(scope(mailId, taskId))
   })
-  app.post(path, (req, res) => {
+  app.post(path, async (req, res) => {
     const mailId = Number(req.params.mailId), taskId = Number(req.params.taskId)
     const input: unknown = req.body
     if (!Value.Check(confirmation, input)) throw Error('请核对工作操作及目标，不接受额外授权')
-    const receipt = host.commit(after => {
+    const signature = digest(input)
+    const lookup = () => {
       const { agentId, work } = source(mailId, taskId)
       if (input.agentId !== agentId) throw Error('请回到原收件人的话题')
-      const signature = digest(input)
       const previous = work.receipts?.find(r => r.taskId === taskId)
-      if (previous) {
-        if (previous.signature !== signature) throw Error('本次操作已提交，请追问后重新核对')
-        return previous
-      }
+      if (previous && previous.signature !== signature) throw Error('本次操作已提交，请追问后重新核对')
+      return { work, previous }
+    }
+    const accept = input.command.action === 'accept' && !lookup().previous
+      ? await host.prepareAcceptance(taskId, input.command) : undefined
+    const receipt = host.commit(after => {
+      const { work, previous } = lookup()
+      if (previous) return previous
       const { task, stamp } = scope(mailId, taskId)
       if (stamp !== input.stamp) throw Error('工作或成员配置已变化，请重新核对')
       if (work.questionId && (input.command.action === 'answer' || input.command.action === 'resume') && work.questionId !== input.command.questionId) throw Error('请核对指定问题编号')
-      const result = { taskId, signature, ...apply(task, input.command, after) }
+      const result = { taskId, signature, ...apply(task, input.command, after, accept) }
       work.receipts = [...work.receipts ?? [], result]
       db.prepare('UPDATE mail SET work=? WHERE id=?').run(JSON.stringify(work), mailId)
       return result
