@@ -13,7 +13,8 @@ const option = (key: string) => {
   return i < 0 ? undefined : process.argv[i + 1]
 }
 const rounds = option('smoke') ? 1 : 5
-const count = option('smoke') ? 2 : 20
+const count = option('smoke') ? 2 : Number(option('samples') ?? 20)
+assert.ok(Number.isInteger(count) && count <= 100 && (option('smoke') || count >= 20))
 const probe = option('case') ?? 'B0'
 assert.ok(['B0','B4'].includes(probe))
 assert.equal(option('dataset') ?? 'T', 'T')
@@ -48,6 +49,9 @@ async function measure(page: Page, sample: string) {
   await row.waitFor()
   await row.evaluate(el => el.scrollIntoView({ block: 'center' }))
   return row.evaluate(async (el, sample) => {
+    await document.fonts.ready
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
     const start = performance.now()
     const frame = async () => {
       if (performance.now() - start > 4500) throw Error('正文或列表未就绪 ' + location.hash)
@@ -92,7 +96,7 @@ try {
   assert.equal(sides[0].row.output, sides[1].row.output)
   if (probe === 'B0') assert.equal(sides[0].product, sides[1].product)
   if (option('ref')) assert.equal(sides[0].product, execFileSync('git', ['rev-parse', option('ref') + ':src', option('ref') + ':web'], { encoding: 'utf8', timeout: 5000 }).trim())
-  for (const width of [1440,390,320,1360]) for (const cold of [true,false]) {
+  for (const width of (option('width') ? [Number(option('width'))] : [1440,390,320,1360])) for (const cold of [true,false]) {
     const results: number[][] = [[],[]]
     for (let round = 0; round < rounds; round++) for (const [side, { app, row }] of sides.entries()) {
       const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : width === 320 ? 568 : 844 }, isMobile: width < 500, hasTouch: width < 500, reducedMotion: 'reduce' })
@@ -105,6 +109,7 @@ try {
       page.on('pageerror', e => { failures++; record({ error: e.name }) })
       const session = await page.context().newCDPSession(page)
       await session.send('Network.setCacheDisabled', { cacheDisabled: cold })
+      if (option('trace')) await session.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,v8', transferMode: 'ReportEvents' })
       const samples = []
       try {
         for (let i = 0; i < count; i++) {
@@ -122,6 +127,14 @@ try {
         throw e
       } finally {
         record({ width, cold, round, side, samples, failures, load: loadavg() })
+        if (option('trace')) {
+          const trace = new Promise<void>(done => session.once('Tracing.tracingComplete', () => done()))
+          session.on('Tracing.dataCollected', ({ value }) => {
+            for (const { name, dur, ts, tid } of value) if (dur > 500) appendFileSync(path + '.trace', JSON.stringify({ name, dur, ts, tid }) + '\n')
+          })
+          await session.send('Tracing.end')
+          await trace
+        }
         await page.close()
       }
       results[side].push(samples.map(s => s.total).sort((a,b) => a-b)[Math.ceil(count * .95)-1])

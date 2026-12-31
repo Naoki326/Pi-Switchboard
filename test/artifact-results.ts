@@ -11,7 +11,7 @@ for (const width of [1440,390,320,1360]) for (const cold of [true,false]) {
     assert.equal(row.round, Math.floor(i / 2))
     assert.equal(row.side, i % 2)
     assert.equal(row.failures, 0)
-    assert.equal(row.samples.length, 20)
+    assert.ok(row.samples.length >= 20)
   }
   for (const metric of ['total','fetch','render','back']) {
     const pair = [0,1].map(side => {
