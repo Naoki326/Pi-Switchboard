@@ -201,6 +201,12 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
   if (history.includes('恢复回环目标')) return !result && !prompt.includes('接续执行')
     ? invoke('post_board', { text: '已保存第一步' }) : stop('已继续')
+  if (brief.startsWith('工作目标：样本 8') && available.has('deliver_feedback')) {
+    if (result) return stop('已交回')
+    const second = prompt.includes('补齐剩余项')
+    return invoke('deliver_feedback', { kind: 'report', artifact: second ? '演练两项均已回应' : '演练回应首项',
+      evidence: '按演练要求核对', items: [{ item: second ? 2 : 1, status: 'verified', evidence: '按演练逐项核对' }] })
+  }
   if (brief.startsWith('工作目标：改善阅读体验')) {
     if (available.has('verify_feedback')) {
       if (result) return stop('已核对')
