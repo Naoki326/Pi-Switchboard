@@ -70,7 +70,12 @@ export function MindMapView({ root, runId, close, target, onLocate }: {
   useLayoutEffect(() => {
     const modal = dialog.current, el = canvas.current!
     modal?.showModal()
-    const observer = new ResizeObserver(() => resize({ x: el.clientWidth, y: el.clientHeight }))
+    function measure() {
+      const x = el.clientWidth, y = el.clientHeight
+      resize(prev => prev.x === x && prev.y === y ? prev : { x, y })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(el)
     function wheel(e: WheelEvent) {
       if (!modal && !e.ctrlKey) return
@@ -157,7 +162,11 @@ export function MindMapView({ root, runId, close, target, onLocate }: {
       return
     }
     const dx = pos.x - action.start.x, dy = pos.y - action.start.y
-    if (!action.moved && Math.hypot(dx, dy) < 4) return
+    if (!action.moved) {
+      if (Math.hypot(dx, dy) < 4) return
+      // 纵滑交给正文，避免浏览器发出 pointercancel 前先挪动导图。
+      if (!close && e.pointerType === 'touch' && e.target === e.currentTarget && Math.abs(dy) > Math.abs(dx)) return
+    }
     action.start = pos; action.moved = true
     const node = action.node
     if (node) {
@@ -233,7 +242,7 @@ export function MindMapView({ root, runId, close, target, onLocate }: {
       <button onClick={() => look(fit(boxes, size))}><Focus/>全景</button>
     </div>
   </>
-  if (!close) return <div className="mindmap mm-inline" role="region" aria-label="成果思维导图">{body}</div>
+  if (!close) return <div className="mindmap mm-inline" inert={!size.x || !size.y} role="region" aria-label="成果思维导图">{body}</div>
   return createPortal(<dialog ref={dialog} className="mindmap" aria-label="成果思维导图" onCancel={e => {
     e.preventDefault(); if (current) inspect(); else close()
   }}>{body}</dialog>, document.body)
