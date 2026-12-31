@@ -215,9 +215,10 @@
   .mail-heading .mail-tag { display: none }
   .mail-heading button { padding-inline: 5px; font-size: 13px }
   .mail-settings { padding: 1px 6px }
-  .mail-composer[data-empty=true]:not(:focus-within) { padding-block: 2px; gap: 2px }
-  .mail-composer[data-empty=true]:not(:focus-within) :is(.mail-hint,.mail-replying) { display: none }
-  .mail-composer[data-empty=true]:not(:focus-within) textarea { height: 42px; min-height: 42px }
+  /* 空输入框失焦时保持高度，避免贴底的消息在触摸结束和 click 之间移位。 */
+  .mail-composer[data-empty=true] { padding-block: 2px; gap: 2px }
+  .mail-composer[data-empty=true] :is(.mail-hint,.mail-replying) { display: none }
+  .mail-composer[data-empty=true] textarea { height: 42px; min-height: 42px }
 }
 @media (max-height: 700px) {
   .mail-composer, .mail-pending { padding-block: 6px; gap: 4px }
