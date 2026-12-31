@@ -69,7 +69,7 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
     const errors: string[] = []
     const requests: string[] = []
     page.on('pageerror', e => errors.push(e.message))
-    page.on('request', r => { if (/view-worker|ProjectView-|artifact\/views\//.test(r.url()) || r.method() !== 'GET') requests.push(r.method()) })
+    page.on('request', r => { if (/view-worker|ProjectView-|artifact\/views\b/.test(r.url()) || r.method() !== 'GET') requests.push(r.method()) })
     let urls = 0
     if (!perf && width === 1440) {
       page.on('console', message => {
@@ -199,12 +199,21 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
       await open()
       await button('first').click()
       await button('可操作').waitFor()
+      const reload = button('重新加载视图')
+      assert.equal(await reload.count(), 0)
       await publish(pack('first', '2.0.0'))
+      await reload.waitFor()
+      await main.getByText('1.0.0', { exact: true }).waitFor()
+      await button('可操作').tap()
+      await reader.locator('.art-actions[data-section="code"]').waitFor()
+      await reload.tap()
+      await main.getByText('2.0.0', { exact: true }).waitFor()
+      await button('聚焦2').waitFor()
+      assert.equal(await reload.count(), 0)
       await button('正文').click()
-      await page.reload()
-      await open()
       await button('first').click()
       await main.getByText('2.0.0', { exact: true }).waitFor()
+      await button('聚焦2').waitFor()
       await publish()
       await main.getByText(/已撤下/).waitFor()
       await publish(pack('second'))
@@ -222,4 +231,81 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
   assert.equal(hash(), before)
   assert.equal(db.prepare('SELECT manifest FROM artifacts WHERE runId=?').get(id)?.manifest, manifest)
   assert.equal(sha(readFileSync(join(dir, asset.digest))), asset.digest)
+})
+
+test('多投影按当前窗重载、退版并释放旧实例', { timeout: 60000, skip: !!process.env.AR18_B7 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { db, start } = await catalogFixture(app)
+  t.after(() => db.close())
+  async function publish(version: string) {
+    const pkg = sample('dual', version)
+    pkg.module = Buffer.from(`let anchor, focused = '';
+      function render(selection) { return {tree:{kind:'button',key:'select',
+        label:'${version} '+anchor.sectionId+focused}, selection} }
+      export function mount(c){ anchor=c.anchors[0]; return render() }
+      export function update(e){
+        if(e.type==='focus')focused=' 聚焦';
+        return render(e.type==='select'?anchor:undefined)
+      }
+      export function dispose(){}`)
+    pkg.pin.digest = pkg.manifest.digest = sha(pkg.module)
+    const { id } = start([pkg])
+    await recordViews(db, app.dir, id, 'project')
+    return id
+  }
+  const id = await publish('1.0.0')
+  const sections = ['a', 'b'].map(id => ({ id, title: id, blocks: [{ id: 'text-' + id, kind: 'text', text: id }] }))
+  const manifest = JSON.stringify({ formatVersion: 1, title: '双投影', assets: [], sections,
+    projections: sections.map(({ id }) => ({ schema: 'sample', schemaVersion: 1, anchors: [{ sectionId: id }],
+      dataRef: { sectionId: id, blockId: 'text-' + id } })) })
+  db.prepare('UPDATE artifacts SET manifest=?,digest=? WHERE runId=?').run(manifest, sha(manifest), id)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  page.setDefaultTimeout(6000)
+  const requests: string[] = []
+  page.on('request', r => { if (r.url().includes('/artifact/views')) requests.push(r.url()) })
+  await page.goto(app.url + '/#desk/1/' + id)
+  await page.locator('.art-site').getByText('打开阅览器').click()
+  const reader = page.locator('.art-reader')
+  const button = (name: string) => reader.getByRole('button', { name, exact: true })
+  const selector = reader.getByRole('combobox', { name: '项目视图' })
+  const actions = reader.locator('.art-actions')
+  await selector.waitFor()
+  assert.deepEqual(requests, [])
+  await selector.selectOption({ label: 'dual · 1' })
+  await button('1.0.0 a').click()
+  await reader.locator('.art-actions[data-section="a"]').waitFor()
+  await selector.selectOption({ label: 'dual · 2' })
+  await button('1.0.0 b').waitFor()
+  assert.equal(await actions.getAttribute('data-section'), null)
+  const reload = button('重新加载视图')
+  for (const [from, to] of [['1.0.0', '2.0.0'], ['2.0.0', '1.0.0']]) {
+    assert.equal(await reload.count(), 0)
+    await publish(to)
+    await reload.waitFor()
+    assert.equal(page.workers().length, 1)
+    const closed = page.workers()[0].waitForEvent('close')
+    if (from === '1.0.0') await button(from + ' b').click()
+    else await button(from + ' b 聚焦').waitFor()
+    await reader.locator('.art-actions[data-section="b"]').waitFor()
+    const loading = page.waitForRequest(r => r.url().includes('/artifact/views/dual?'))
+    await reload.click()
+    await loading
+    assert.equal(await actions.getAttribute('data-section'), 'b')
+    await closed
+    await button(to + ' b 聚焦').waitFor()
+    assert.equal(await actions.getAttribute('data-section'), 'b')
+    assert.equal(page.workers().length, 1)
+    assert.equal(await page.locator('iframe').count(), 1)
+  }
+  const count = requests.length
+  await reader.locator('.art-index').getByText('a', { exact: true }).click()
+  await reader.getByText(/未覆盖这个片段/).waitFor()
+  await reader.locator('[data-section="a"][data-located]').waitFor()
+  await page.waitForFunction(() => !document.querySelector('iframe'))
+  await page.waitForTimeout(2200)
+  assert.equal(requests.length, count)
+  assert.equal(page.workers().length, 0)
 })

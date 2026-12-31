@@ -8,16 +8,17 @@ import { contextFor, covered, eventQueue } from './projection.ts'
 import { Surface } from './Surface.tsx'
 
 type Props = {
-  reading: Reading; choice: Choice; target?: Anchor
+  reading: Reading; choice: Choice; target?: Anchor; openingTarget?: Anchor
+  anchors?: Target[]; coverage: (anchors: Target[]) => void
   select: (anchor: Anchor) => void; fail: (reason: string) => void; ready: () => void
 }
 
-export function ProjectView({ reading, choice, target, select, fail, ready }: Props) {
+export function ProjectView({ reading, choice, target, openingTarget, anchors, coverage, select, fail, ready }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const queue = useRef<ReturnType<typeof eventQueue>>(undefined)
   const own = useRef<Anchor>(undefined)
   const [tree, setTree] = useState<ViewNode>()
-  const [anchors, setAnchors] = useState<Target[]>()
+  const setAnchors = useEffectEvent(coverage)
   const images = reading.assets.filter(a => a.mediaType === 'image/png').map(a => a.id)
   const failed = useEffectEvent(fail)
   const mounted = useEffectEvent(ready)
@@ -84,9 +85,9 @@ export function ProjectView({ reading, choice, target, select, fail, ready }: Pr
   useEffect(() => {
     if (!anchors || !target || target === own.current) return
     const match = covered(anchors, target)
-    if (!match) return failed('coverage')
-    queue.current?.push({ type: 'focus', target: match })
-  }, [target, anchors])
+    if (match) queue.current?.push({ type: 'focus', target: match })
+    else if (target !== openingTarget) failed('coverage')
+  }, [target, anchors, openingTarget])
   return <div ref={root} aria-label={choice.view.name} role="region">
     {tree ? <Surface tree={tree} assetIds={images} assetUrl={reading.assetUrl}
       onEvent={(event, native) => queue.current?.push(event, native)}/> : '正在打开项目视图…'}
