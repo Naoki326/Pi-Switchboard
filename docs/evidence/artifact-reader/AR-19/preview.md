@@ -10,7 +10,9 @@ CHROME=<本机浏览器> node --test test/check-artifact-view.integration.ts tes
 CHROME=<本机浏览器> AR19_B3=1 node --test --test-timeout=240000 --test-name-pattern='B3:' test/check-artifact-view.integration.ts
 ```
 
-## 输入和回执
+## 初版输入和回执
+
+以下为 `c54f6d9` 的历史行为。资源预览和部分匹配的后续结果见[离线投影与资源复验](assets.md)，当前用法见[操作说明](../../../agents/artifact-views.md#在宿主开发仓库离线预览)。
 
 给出已筛选项目副本和其中的 v1 作品 JSON，文件可用绝对路径或项目相对路径。命令按 `artifact-views/index.json` 逐项验证清单、入口和散列。用 `parseArtifact` 严格校验作品，按 `matchViews` 匹配。省略 ID 时按各投影的默认选择预览，指定 ID 时仅预览它兼容的投影。没有可选投影则失败。未匹配的投影保留在 `matches`，不声称该视图覆盖整份作品。
 
