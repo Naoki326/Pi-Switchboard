@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { busyTimeout, isSqliteBusy, finishFailure } from './sqlite-lock.ts'
 import express from 'express'
 import { openWorkspace, type Workspace } from './development.ts'
 import { candidateRevision, codeDelivery, forkHistory, initialRevision, revisionFor } from './versions.ts'
@@ -20,7 +21,8 @@ import { checkStatus, requirementChecks, requirementVersions } from './requireme
 import { currentWork } from './current-work.ts'
 import { selectedRequirement } from './requirement-answers.ts'
 import { decide, pendingApprovals } from './mcp.ts'
-import { mountWorkflows } from './workflows.ts'
+import { mountWorkflows, type Program } from './workflows.ts'
+import { runProgram } from './program.ts'
 import { mountEvents } from './events.ts'
 import { mountCapabilities } from './capabilities.ts'
 import { mountMailControl } from './mail-control.ts'
@@ -64,7 +66,7 @@ try {
   throw e
 }
 process.on('exit', () => writer.close())
-const db = new DatabaseSync(join(dir, 'board.sqlite'))
+const db = new DatabaseSync(join(dir, 'board.sqlite'), { timeout: 5000 })
 // Historical software may read current work, never migrate it backwards.
 const restoring = process.send && process.env.SWITCHBOARD_ROLLBACK === '1'
 delete process.env.SWITCHBOARD_ROLLBACK
@@ -143,12 +145,13 @@ function transaction<T>(write: () => T) {
     db.exec('COMMIT')
     return value
   } catch (e) {
-    db.exec('ROLLBACK')
+    if (db.isTransaction) db.exec('ROLLBACK')
     throw e
   }
 }
 
 interface Job {
+  program?: Program
   items: Requirement[]
   work: WorkContext
   id: string
@@ -170,7 +173,7 @@ function saveIntent(job: Job) {
   const { selected, priorRequest, requestEntry } = work
   db.prepare('UPDATE runs SET intent=? WHERE id=?').run(JSON.stringify({
     prompt, selected, priorRequest, requestEntry, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
-    candidateId: overall?.candidate?.id,
+    candidateId: overall?.candidate?.id, program: job.program,
   }), id)
 }
 
@@ -182,7 +185,7 @@ async function execute(job: Job, parent?: AbortSignal) {
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
   let status: Run['status'] = 'failed'
-  let error = null
+  let error: unknown = null
   let deliveryCommit: string | undefined
   let documentation: Awaited<ReturnType<typeof documents.verify>>
   try {
@@ -199,7 +202,6 @@ async function execute(job: Job, parent?: AbortSignal) {
       })
       signal.throwIfAborted()
     }
-    const { investigate } = await import('./pi.ts')
     let workspace: Workspace | undefined
     function save(result: Revision) {
       // An explanation can deliver the same code again. Keep its Git parent
@@ -221,9 +223,14 @@ async function execute(job: Job, parent?: AbortSignal) {
       }
       workspace = await openWorkspace(dir, id, cwd!, prior)
       try {
-        save(prior ?? { root: id, base: workspace.base, tree: workspace.base, files: [], patch: '' })
+        const input = prior ?? { root: id, base: workspace.base, tree: workspace.base, files: [], patch: '' }
+        if (job.program) {
+          job.prior = input
+          saveIntent(job)
+        }
+        save(input)
         if (prior) work.version = '接续版本：' + prior.tree
-        if (prior?.files.length) {
+        if (!job.program && prior?.files.length) {
           const { truncateHead } = await import('@earendil-works/pi-coding-agent')
           const diff = truncateHead(prior.patch)
           work.patch = '相对初始源码的差异：\n' + diff.content +
@@ -236,12 +243,21 @@ async function execute(job: Job, parent?: AbortSignal) {
       }
     }
     const startingTree = prior?.tree ?? workspace?.base
+    let verified: Revision | undefined
     try {
-      status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control,
-        received: () => needs.received(id, items), progress: () => slots.touch(id),
-        checkpoint: workspace && access === 'develop' ? async () => save(await workspace!.snapshot()) : undefined })
+      if (job.program) {
+        if (!workspace || !cwd) throw Error('本地程序需要独立项目副本')
+        verified = await runProgram(db, dir, id, cwd, workspace, job.program, signal, () => slots.touch(id))
+        status = 'succeeded'
+      } else {
+        const { investigate } = await import('./pi.ts')
+        status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control,
+          received: () => needs.received(id, items), progress: () => slots.touch(id),
+          checkpoint: workspace && access === 'develop' ? async () => save(await workspace!.snapshot()) : undefined })
+      }
     } finally {
-      if (workspace) {
+      if (workspace && job.program && !verified) await workspace.close()
+      else if (workspace) {
         let handback: Workspace | undefined
         try {
           // An owner can choose a verified candidate while already working in another copy.
@@ -252,7 +268,7 @@ async function execute(job: Job, parent?: AbortSignal) {
             handback = await openWorkspace(dir, id, cwd!, prior)
           }
           const output = handback ?? workspace
-          const result = access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot()
+          const result = verified ?? (access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot())
           save(result)
           // Opening the previous attempt's copy isn't a handback. Require a new change or explicit verification.
           if (work.feedback && result.tree !== (work.feedback.originalTree ?? startingTree) &&
@@ -284,9 +300,8 @@ async function execute(job: Job, parent?: AbortSignal) {
     }
   } catch (e) {
     status = 'failed'
-    error = e instanceof Error ? e.message : String(e)
+    error = e
   } finally {
-    active.delete(id)
     if (!parent) slots.release(id)
   }
   if (timedOut) {
@@ -294,6 +309,8 @@ async function execute(job: Job, parent?: AbortSignal) {
     error = '长时间无进展，已停止本次执行'
   } else if (signal.aborted) status = 'stopped'
   try {
+    if (isSqliteBusy(error)) throw error
+    const message = error === null ? null : error instanceof Error ? error.message : String(error)
     const starts = transaction(() => {
       if (status === 'succeeded' && team?.questions.size) {
         const question = post(db, id, 'question', [...team.questions.keys()].join('\n'))
@@ -306,7 +323,7 @@ async function execute(job: Job, parent?: AbortSignal) {
         if (review) review.boardId = Number(boardId)
       }
       db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ?, deliveryCommit = ? WHERE id = ?')
-        .run(status, new Date().toISOString(), error, status === 'succeeded' ? deliveryCommit ?? null : null, id)
+        .run(status, new Date().toISOString(), message, status === 'succeeded' ? deliveryCommit ?? null : null, id)
       const joining = status === 'succeeded' && team?.work && !team.questions.size && supervisor.join(id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
       if (joining) return []
@@ -324,9 +341,10 @@ async function execute(job: Job, parent?: AbortSignal) {
     })
     for (const start of starts) void start()
   } catch (e) {
-    failRun(id, e)
-    return 'failed'
+    const reason = isSqliteBusy(e) ? '数据库锁冲突，执行收尾失败，未重新投递' : e instanceof Error ? e.message : String(e)
+    status = await finishFailure(db, { runId: id }, reason, signal, timedOut)
   } finally {
+    active.delete(id)
     reconcile()
   }
   return status
@@ -712,8 +730,39 @@ app.post(['/api/tasks', '/api/tasks/advance'], async (req, res) => {
     throw error
   }
 })
-const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId, text, previous, scope, presetId, retryOf) => {
-  const agent = performer(db, teams.member(agentId), presetId)
+function scheduleProgram(taskId: number, scope: string | null, program: Program, previous: string | null, retryOf?: string, transferId?: number) {
+  const task = openTask(taskId)
+  if (!scope || task.path !== scope || task.archivedAt) throw Error('程序所属项目或工作状态已变化')
+  const agent = teams.member(program.step.agentId)
+  let prior: Revision | undefined
+  let priorRunId: string | undefined
+  if (retryOf && !previous) {
+    const row = db.prepare('SELECT intent FROM runs WHERE id=? AND taskId=? AND cwd=?').get(retryOf, taskId, scope)
+    if (!row?.intent) throw Error('缺少程序执行依据，未重试')
+    const input = JSON.parse(String(row.intent))
+    priorRunId = input.priorRunId
+    if (priorRunId) {
+      prior = revisionFor(db, priorRunId, taskId)
+      if (!prior || prior.root !== input.root || prior.tree !== input.tree) throw Error('程序起点不匹配，未重试')
+    } else if (input.tree) {
+      prior = { root: input.root, tree: input.tree, base: input.tree, files: [], patch: '' }
+    }
+  }
+  const job = schedule({ task, agent, consultants: [], collaborate: !!transferId, transferId, prior, priorRunId,
+    scope, question: null, requestId: crypto.randomUUID(), source: previous, retryOf })
+  job.program = program
+  db.prepare(`UPDATE runs SET executor=?,sessionFrom=NULL,provider='local',model='program',
+    choice=NULL, promptDeliveryState=NULL WHERE id=?`).run('本地程序 · ' + agent.name, job.id)
+  saveIntent(job)
+  return { id: job.id, start: () => { void execute(job) } }
+}
+
+const flows = mountWorkflows(app, db, transaction, createTask, (item, step, input) => {
+  const { taskId, previous, scope, runId: retryOf } = item
+  if (step.kind === 'program') return scheduleProgram(taskId, scope, { step, input, attempt: item.attempt! }, previous, retryOf)
+  const { agentId, text } = step
+  const memberAgent = teams.member(agentId)
+  const agent = performer(db, memberAgent, step.presetId)
   if (retryOf) {
     const after: Effect[] = []
     const id = retryRun(retryOf, crypto.randomUUID(), after, agent)
@@ -727,6 +776,7 @@ const flows = mountWorkflows(app, db, transaction, createTask, (taskId, agentId,
     job.work.delivery = '上一位成员的交付：' + last.output
   }
   job.prompt += '\n工作流步骤：' + text
+  saveIntent(job)
   return { id: job.id, start: () => { void execute(job) } }
 }, id => active.get(id)?.abort(), maintenance)
 mountEvents(app, db, transaction, createTask, flows, maintenance)
@@ -761,13 +811,34 @@ const dependencies = mountDependencies(app, db, {
 })
 const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: requestStop, transfer: changeTeam,
   create: createTask, withdrawFor: dependencies.withdrawFor,
-  start(taskId, input, after, leader) {
+  start(taskId, input, after, leader, program) {
+    if (program) {
+      const task = openTask(taskId)
+      const transfer = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
+      if (!task.parentTaskId || task.projectId !== input.projectId || transfer?.id !== input.transferId ||
+          transfer.agentId !== input.agentId) throw Error('程序分工已变化')
+      const child = scheduleProgram(taskId, String(task.path), {
+        step: { kind: 'program', id: input.requestId, agentId: input.agentId, ...program },
+        input: JSON.stringify({ taskId, goal: task.goal }), attempt: 1,
+      }, null, undefined, input.transferId)
+      supervisor.track(child.id)
+      supervisor.link(child.id, leader)
+      after.push(child.start)
+      return child
+    }
     const child = startRun(taskId, input, after)
     supervisor.link(child.id, leader)
     return child
   },
 })
-const supervisor = supervision(db, { commit, retry: (id, after) => retryRun(id, 'recover:' + id, after) })
+const supervisor = supervision(db, { commit, retry(id, after) {
+  const row = db.prepare('SELECT taskId,cwd,intent,transferId FROM runs WHERE id=?').get(id)!
+  const program: Program | undefined = row.intent && JSON.parse(String(row.intent)).program
+  if (!program) return retryRun(id, 'recover:' + id, after)
+  const next = scheduleProgram(Number(row.taskId), String(row.cwd), { ...program, attempt: program.attempt + 1 }, null, id, Number(row.transferId))
+  after.push(next.start)
+  return next.id
+} })
 const candidates = mountCandidates(app, db, dir, adoptions.read)
 function invalid(message: string, status = 400): never {
   throw Object.assign(Error(message), { status })
@@ -796,12 +867,20 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
 app.post('/api/tasks/:id/team', (req, res) => {
   res.json(commit(after => changeTeam(Number(req.params.id), req.body ?? {}, after)))
 })
+function withdrawProgram(id: number, after: Effect[]) {
+  const run = flows.withdraw(id, '工作或项目已变化，停止程序工作流')
+  if (run) after.push(() => active.get(run)?.abort())
+  const programs = db.prepare(`SELECT id FROM runs WHERE taskId=? AND status='running'
+    AND json_extract(intent,'$.program') IS NOT NULL`)
+  for (const row of programs.all(id)) requestStop(String(row.id), after)
+}
 function archive(id: number, archived: boolean, after: Effect[]) {
   if (typeof archived !== 'boolean') invalid('参数不完整')
   const { changes } = db.prepare('UPDATE tasks SET archivedAt = CASE WHEN ? THEN coalesce(archivedAt, ?) END WHERE id = ?')
     .run(Number(archived), new Date().toISOString(), id)
   if (!changes) invalid('没有这项任务', 404)
   if (archived) {
+    withdrawProgram(id, after)
     supervisor.withdraw(id)
     plans.withdraw(id, '归档', after)
   }
@@ -834,6 +913,7 @@ app.post('/api/tasks/:id/cancel', (req, res) => {
     }
     dependencies.withdrawFor(id, '已取消', after)
     plans.withdraw(id, '取消工作', after)
+    withdrawProgram(id, after)
     return recordCancellation(id, true)
   }))
 })
@@ -857,6 +937,7 @@ app.post('/api/tasks/:id/project', (req, res) => {
     const id = Number(req.params.id)
     const updated = db.prepare('UPDATE tasks SET projectId=? WHERE id=? AND projectId IS ?').run(projectId, id, fromProjectId)
     if (updated.changes && projectId !== fromProjectId) {
+      withdrawProgram(id, after)
       supervisor.withdraw(id)
       dependencies.withdrawFor(id, '已改变项目', after)
     }
@@ -914,7 +995,11 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
   db.prepare('INSERT INTO acceptance_checks VALUES (?,?)').run(lastInsertRowid, JSON.stringify(checks))
   dependencies.withdraw(p => !p.runId && (p.organizer === id || p.target === id), `#${id} 本轮已验收`, [])
   flows.accepted(id)
-  queueMicrotask(dependencies.reconcile)
+  queueMicrotask(() => {
+    try { dependencies.reconcile() } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+    }
+  })
   return accepted
 }
 app.post('/api/tasks/:id/accept', (req, res) => {
@@ -1245,11 +1330,6 @@ function scheduleDevelopment(origin: Record<string, unknown>, replyTo: number) {
   return schedule({ ...next, agent: current, scope: String(next.task.path), develop: true, replyTo })
 }
 
-function failRun(id: string, error: unknown) {
-  db.prepare("UPDATE runs SET status='failed',error=?,endedAt=? WHERE id=?")
-    .run(error instanceof Error ? error.message : String(error), new Date().toISOString(), id)
-}
-
 function reconcile() {
   if (paused) return
   try {
@@ -1310,7 +1390,9 @@ function resumeRound(id: string) {
     })
     void execute(job)
   } catch (error) {
-    failRun(id, error)
+    if (isSqliteBusy(error)) throw error
+    db.prepare("UPDATE runs SET status='failed',error=?,endedAt=? WHERE id=?")
+      .run(error instanceof Error ? error.message : String(error), new Date().toISOString(), id)
     supervisor.mark(id, 'blocked', '无法安全接续本轮，请核对负责人和原版本')
   }
 }
@@ -1436,6 +1518,7 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     if (previous.retryOf !== id) invalid('本次请求已经提交，接续来源不同', 409)
     return String(previous.id)
   }
+  if (origin.intent && JSON.parse(String(origin.intent)).program) invalid('本地程序只能在工作流中重试', 409)
   if (!workflowAgent && flows.instance(Number(origin.taskId))?.runId === id) invalid('请在工作流中重试当前步骤', 409)
   if (!origin.promptDeliveryState || origin.promptDeliveryState === 'unknown') invalid('送达状态未知，请核对会话与工具结果，不重复投递', 409)
   const opinion: FeedbackWork['attempt'] | undefined = origin.feedback && JSON.parse(String(origin.feedback))
@@ -1570,6 +1653,8 @@ function requestStop(id: string, after: Effect[]) {
   const controller = active.get(id)
   if (!controller) return supervisor.stop(id) || cancelRound(id, after)
   if (controller.signal.aborted) return false
+  const row = db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)
+  if (row && flows.instance(Number(row.taskId))?.runId === id) flows.withdraw(Number(row.taskId), '已手动停止本次执行')
   supervisor.mark(id, 'done')
   after.push(() => controller.abort())
   return true
@@ -1609,9 +1694,11 @@ mountMailControl(app, db, {
   },
 })
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (isSqliteBusy(error)) return res.status(503).type('text').send('工作台数据库繁忙，请稍后核对操作结果')
   res.status('status' in error && typeof error.status === 'number' ? error.status : 400).type('text').send(error.message)
 })
 app.use(express.static(join(runtime,'dist')))
+db.exec(`PRAGMA busy_timeout=${busyTimeout}`)
 const server = app.listen(Number(process.env.PORT ?? 0), '127.0.0.1', () => {
   reconcile()
   const sweep = setInterval(reconcile, 5000)

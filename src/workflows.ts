@@ -6,6 +6,8 @@ import { Value } from 'typebox/value'
 import { performer } from './profiles.ts'
 import type { Agent } from './model.ts'
 import { fieldEquals } from './events.ts'
+import { temporaryFailure } from './supervision.ts'
+import { isSqliteBusy } from './sqlite-lock.ts'
 
 
 export type Step = Static<typeof step>
@@ -13,11 +15,14 @@ export type Workflow = Static<typeof schema> & { id: number; revision: number }
 export type Instance = {
   taskId: number; scope: string | null; definition: Workflow; revision: number; cursor: number; previous: string | null
   status: 'ready' | 'running' | 'approval' | 'question' | 'failed' | 'stopped' | 'completed'
+  attempt?: number; retryAt?: string
   runId?: string; origin: string; log: { at: string; index: number; message: string; runId?: string }[]
 }
 export type WorkflowView = { definitions: Workflow[]; instances: Instance[] }
 
-type DispatchStep = (taskId: number, agentId: number, text: string, previous: string | null, scope: string | null, presetId?: string, retryOf?: string) => { id: string; start: () => void }
+export type Program = { step: Extract<Step, { kind: 'program' }>; input: string; attempt: number }
+type Action = Extract<Step, { kind: 'program' | 'agent' }>
+type DispatchStep = (item: Instance, step: Action, input: string) => { id: string; start: () => void }
 const now = () => new Date().toISOString()
 
 function note(item: Instance, message: string, runId?: string) {
@@ -28,6 +33,8 @@ function advance(item: Instance, target?: string) {
   item.cursor = !target ? item.cursor + 1 : target === 'end' ? steps.length : steps.findIndex(s => s.id === target)
   item.status = item.cursor === steps.length ? 'completed' : 'ready'
   delete item.runId
+  delete item.attempt
+  delete item.retryAt
 }
 
 export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
@@ -46,7 +53,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
   const runnable = db.prepare(`SELECT state,input FROM workflow_tasks
     WHERE json_extract(state,'$.status') IN ('ready','running')
     AND EXISTS (SELECT 1 FROM tasks WHERE id=workflow_tasks.taskId AND canceledAt IS NULL)`)
-  const run = db.prepare(`SELECT status,output,error,executor FROM runs WHERE id=?`)
+  const run = db.prepare(`SELECT status,output,error,executor,promptDeliveryState FROM runs WHERE id=?`)
   function definition(row: Record<string, unknown>): Workflow {
     return { ...JSON.parse(String(row.config)), id: row.id, revision: row.revision }
   }
@@ -65,6 +72,10 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
   }
   function attach(flow: Workflow, taskId: number, input: object, origin: string, requestId: string | null) {
     const project = db.prepare('SELECT path FROM projects JOIN tasks ON tasks.projectId=projects.id WHERE tasks.id=?').get(taskId)
+    if (flow.steps.some(s => s.kind === 'program')) {
+      if (!project) throw Error('本地程序步骤需要选择项目')
+      if (Buffer.byteLength(JSON.stringify(input)) > 32768) throw Error('本地程序输入超过 32 KiB，请将大文件放在项目中')
+    }
     const item: Instance = { taskId, scope: project ? String(project.path) : null, definition: flow, revision: 1, status: 'ready', cursor: 0, previous: null, origin, log: [] }
     note(item, '启动 · ' + origin)
     db.prepare('INSERT INTO workflow_tasks(taskId,requestId,input,state) VALUES (?,?,?,?)')
@@ -85,10 +96,12 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       if (ids.has(s.id)) throw Error('步骤编号重复')
       const targets = s.kind === 'branch' ? [s.yes, s.no] : [s.next]
       if (targets.some(target => target && !ids.has(target))) throw Error('跳转目标必须是后续步骤或结束')
-      if (s.kind === 'agent') {
+      if (s.kind === 'agent' || s.kind === 'program') {
         const agent = db.prepare('SELECT * FROM active_agents WHERE id=?').get(s.agentId)
         if (!agent) throw Error('请选择执行成员')
-        if (s.presetId) performer(db, agent as unknown as Agent, s.presetId)
+        if (s.kind === 'agent' && s.presetId) performer(db, agent as unknown as Agent, s.presetId)
+        if (s.kind === 'program' && [s.text, s.verify].some(command => command.includes('\0') || Buffer.byteLength(command) > 32768))
+          throw Error('程序或核验命令含空字符或超过 32 KiB')
       }
       if (s.kind === 'branch' && !s.field && !s.equals) throw Error('请填写要匹配的输出文本')
       ids.add(s.id)
@@ -134,11 +147,13 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       advance(item, current.next)
     } else if (action === 'retry' && item.status === 'failed') {
       note(item, '人工重试', item.runId)
+      delete item.retryAt
       item.status = 'ready'
     } else if ((action === 'reject' && item.status === 'approval') ||
       (action === 'stop' && item.status !== 'completed' && item.status !== 'stopped')) {
       note(item, action === 'reject' ? '人工拒绝' : '人工停止')
       item.status = 'stopped'
+      delete item.retryAt
     } else throw Error('当前步骤不接受此操作')
     save(item)
     if (item.status === 'stopped' && item.runId) stop(item.runId)
@@ -146,6 +161,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
   })
 
   function evaluate(item: Instance, input: string) {
+    const production = item.definition.steps.some(s => s.kind === 'program')
     const current = item.definition.steps[item.cursor]
     if (current.kind === 'branch') {
       const matched = current.field ? fieldEquals(JSON.parse(input), current.field, current.equals) :
@@ -156,13 +172,33 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       item.status = 'approval'
       note(item, '等待确认 · ' + current.text)
     } else if (item.status === 'ready') {
-      const job = dispatch(item.taskId, current.agentId, current.text, item.previous, item.scope, current.presetId, item.runId)
+      if (production) item.attempt = (item.attempt ?? 0) + 1
+      delete item.retryAt
+      const job = dispatch(item, current, input)
       item.runId = job.id
       item.status = 'running'
-      note(item, '已委派 · ' + current.text, job.id)
+      note(item, current.kind === 'program' ? '本地程序 · 第 ' + item.attempt + ' 次尝试' : '已委派 · ' + current.text, job.id)
       return job.start
     } else {
       const result = run.get(item.runId!)!
+      if (production && result.status !== 'succeeded') {
+        const reason = String(result.error || (result.status === 'interrupted' ? '服务中断' : '执行已停止'))
+        const safeResume = (result.promptDeliveryState === 'received' || result.promptDeliveryState === 'unsent') &&
+          (result.status === 'interrupted' || temporaryFailure(result.error) || result.error === '长时间无进展，已停止本次执行')
+        const retries = current.kind === 'program' ? current.retries : safeResume ? 3 : 0
+        if (result.status === 'stopped') {
+          item.status = 'stopped'
+          note(item, reason, item.runId)
+        } else if ((item.attempt ?? 1) <= retries) {
+          item.status = 'ready'
+          item.retryAt = new Date(Date.now() + 1000 * 2 ** ((item.attempt ?? 1) - 1)).toISOString()
+          note(item, reason + (current.kind === 'program' ? '，将从原始输入自动重试' : '，将核对回执后接续'), item.runId)
+        } else {
+          item.status = 'failed'
+          note(item, retries ? reason + '，自动重试次数已用完' : reason, item.runId)
+        }
+        return
+      }
       if (result.status !== 'succeeded') throw Error(String(result.error || `执行未完成 · ${result.status}`))
       if (db.prepare("SELECT 1 FROM board WHERE kind='question' AND runId=?").get(item.runId!)) {
         item.status = 'question'
@@ -178,6 +214,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     if (paused()) return
     for (const row of runnable.all()) {
       const item: Instance = JSON.parse(String(row.state))
+      if (item.retryAt && Date.parse(item.retryAt) > Date.now()) continue
       if (item.status === 'running' && run.get(item.runId!)?.status === 'running') continue
       try {
         const start = transaction(() => {
@@ -187,6 +224,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
         })
         start?.()
       } catch (error) {
+        if (isSqliteBusy(error)) return
         const failed = instance(item.taskId)!
         failed.status = 'failed'
         note(failed, error instanceof Error ? error.message : String(error), failed.runId)
@@ -194,12 +232,15 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       }
     }
   }
-  setInterval(tick, 500).unref()
+  setInterval(() => {
+    try { tick() } catch (error) { console.error('工作流调度失败，稍后重查', error) }
+  }, 500).unref()
   return {
     get, list, instance,
     trigger(id: number, taskId: number, input: object, origin: string) {
       const flow = get(id)
       if (!flow.enabled) return false
+      if (flow.steps.some(s => s.kind === 'program') && !db.prepare('SELECT projectId FROM tasks WHERE id=?').get(taskId)?.projectId) return false
       attach(flow, taskId, input, origin, null)
       return true
     },
@@ -213,6 +254,16 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       item.runId = job.id
       note(item, '按答复继续', job.id)
       save(item)
+    },
+    withdraw(taskId: number, reason: string) {
+      const item = instance(taskId)
+      if (!item || !item.definition.steps.some(s => s.kind === 'program') ||
+          item.status === 'completed' || item.status === 'stopped') return
+      item.status = 'stopped'
+      delete item.retryAt
+      note(item, reason, item.runId)
+      save(item)
+      return item.runId
     },
     accepted(taskId: number) {
       const item = instance(taskId)

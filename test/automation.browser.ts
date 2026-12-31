@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
-import { calls, launch, waitRun } from './fixture.ts'
+import type { Workflow } from '../src/workflows.ts'
+import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 async function start(t: test.TestContext) {
   const app = await launch()
@@ -294,6 +295,85 @@ test('从第一步开始编排，手机切换步骤保留内容，调整顺序�
   const { steps } = (await app.request('/workflows')).definitions[0]
   assert.equal(steps[1].yes, steps[2].id)
   assert.equal(steps[0].text, '是否已定位原因？')
+  assert.deepEqual(calls(app.dir), [])
+})
+
+test('手机混排本地程序与成员，校验命令和启动输入，查看自动重试和核验日志', async t => {
+  const { app, page, button, field } = await start(t)
+  const { projectId, agentId } = await prepare(app)
+  let definition: Workflow | undefined
+  let started: { projectId: number; input: object } | undefined
+  const retryAt = '2038-01-01T12:00:30.000Z'
+  await page.route('**/api/workflows', route => {
+    if (route.request().method() === 'POST') {
+      definition = { ...route.request().postDataJSON(), id: 7, revision: 1 }
+      return route.fulfill({ json: definition })
+    }
+    return route.fulfill({ json: { definitions: definition ? [definition] : [], instances: started ? [{
+      definition, taskId: 18, status: 'ready', cursor: 0, attempt: 1, retryAt, revision: 3, origin: '手动启动',
+      log: [{ at: '2038-01-01T12:00:00.000Z', index: 0, message: '核验失败：缺少构建文件' }],
+    }] : [] } })
+  })
+  await page.route('**/api/workflows/7/start', route => {
+    started = route.request().postDataJSON()
+    return route.fulfill({ json: { taskId: 18 } })
+  })
+  await page.setViewportSize({ width: 320, height: 690 })
+  await page.reload()
+  await button('工作流').click()
+  await button('从本地程序开始').click()
+  const dialog = page.getByRole('dialog')
+  const alert = dialog.getByRole('alert')
+  const command = 'npm run build\nnode scripts/' + 'x'.repeat(80) + '.js'
+  await field('工作流名称').fill('本地构建')
+  await field('手动启动的工作目标').fill('核对构建')
+  await field('经办成员').selectOption(String(agentId))
+  assert.equal(await field('使用预设').count(), 0)
+  assert.match(await dialog.innerText(), /不调用模型[\s\S]*SWITCHBOARD_INPUT[\s\S]*SWITCHBOARD_ATTEMPT/)
+  await field('运行命令').fill(command)
+  await button('保存工作流').click()
+  await alert.getByText(/请填写独立核验命令/).waitFor()
+  await field('独立核验命令').fill('test -s dist/index.html')
+  await field('超时（秒）').fill('90')
+  await field('重试次数').fill('6')
+  await button('成员执行').click()
+  await field('执行成员').selectOption(String(agentId))
+  await field('执行要求').fill('复查报告')
+  await button('保存工作流').click()
+  await alert.getByText(/重试次数/).waitFor()
+  await field('重试次数').fill('2')
+  await field('完成后').selectOption({ index: 2 })
+  assert.ok(await dialog.locator('fieldset').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await button('保存工作流').click()
+  await page.getByText('查看步骤').click()
+  assert.ok(definition)
+  const [program, member] = definition.steps
+  assert.equal(member.kind, 'agent')
+  assert.deepEqual(program, { id: program.id, kind: 'program', agentId, text: command, verify: 'test -s dist/index.html', timeoutSeconds: 90, retries: 2, next: member.id })
+  await page.getByText(/超时 90 秒 · 最多重试 2 次/).waitFor()
+  await button('编辑').click()
+  assert.equal(await field('运行命令').inputValue(), command)
+  assert.equal(await field('独立核验命令').inputValue(), 'test -s dist/index.html')
+  await button('取消').click()
+  await button('启动').click()
+  await button('确认启动').click()
+  await alert.getByText(/已登记项目/).waitFor()
+  await field('关联项目').selectOption(String(projectId))
+  await field('输入数据').fill('[]')
+  await button('确认启动').click()
+  await alert.getByText(/JSON 对象/).waitFor()
+  assert.equal(started, undefined)
+  await field('输入数据').fill('{"build":21}')
+  assert.ok(await dialog.locator('fieldset').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await button('确认启动').click()
+  await page.getByText('本地构建 · 等待重试').waitFor()
+  assert.partialDeepStrictEqual(started, { projectId, input: { build: 21 } })
+  await page.getByText('第 1 次尝试').waitFor()
+  await page.locator(`time[datetime="${retryAt}"]`).waitFor()
+  assert.equal(await button('重试此步').count(), 0)
+  await page.getByText('步骤记录', { exact: true }).click()
+  await page.getByText(/核验失败：缺少构建文件/).waitFor()
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   assert.deepEqual(calls(app.dir), [])
 })
 

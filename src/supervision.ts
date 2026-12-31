@@ -1,4 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { isSqliteBusy } from './sqlite-lock.ts'
+
+export function temporaryFailure(error: unknown) {
+  return /\b(?:408|429|50[0234]|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|ECONNRESET|ECONNREFUSED|ENOTFOUND)\b|connection (?:error|closed|reset)|network error|fetch failed|timed? ?out|网络连接|会话仍被占用/i.test(String(error))
+}
 
 type State = 'active' | 'retry' | 'blocked' | 'waiting' | 'resumed' | 'done'
 type Effect = () => void
@@ -52,6 +57,11 @@ export function supervision(db: DatabaseSync, host: Host) {
     ORDER BY c.planId`)
   function collect(id: string) {
     const reports = children.all({ id })
+    const moved = db.prepare(`SELECT p.taskId FROM supervised_runs child JOIN work_plans p ON p.runId=child.runId
+      JOIN tasks c ON c.id=p.taskId JOIN runs owner ON owner.id=? JOIN tasks t ON t.id=owner.taskId
+      WHERE child.leader=(SELECT batch FROM supervised_runs WHERE runId=?) AND p.retired IS NULL
+        AND c.parentTaskId=t.id AND c.projectId IS NOT t.projectId`)
+    for (const row of moved.all(id, id)) reports.push({ taskId: row.taskId, status: '项目已变化', pending: 0, delivered: 0 })
     if (!reports.length) return
     const pending = reports.filter(r => r.pending)
     const remaining = pending.length ? '，等待 ' + pending.map(r => '#' + r.taskId).join('、') : ''
@@ -88,6 +98,7 @@ export function supervision(db: DatabaseSync, host: Host) {
     }
   }
   const pending = db.prepare(`SELECT r.id,r.status,r.taskId,r.error,r.promptDeliveryState,s.attempt,s.state,s.dueAt,
+      json_extract(r.intent,'$.program.step.retries') programRetries,
       EXISTS(SELECT 1 FROM supervised_runs first WHERE first.runId=s.batch AND first.leader IS NOT NULL) child,
       t.archivedAt,t.canceledAt,t.acceptedAt,t.cycle<>r.cycle OR r.ownerChangeId IS NOT
         (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer') AS invalidated,
@@ -110,28 +121,30 @@ export function supervision(db: DatabaseSync, host: Host) {
       const attempt = Number(row.attempt)
       const interrupted = row.status === 'interrupted'
       const idle = row.error === '长时间无进展，已停止本次执行'
-      const transient = /\b(?:408|429|50[0234]|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|ECONNRESET|ECONNREFUSED|ENOTFOUND)\b|connection (?:error|closed|reset)|network error|fetch failed|timed? ?out|网络连接|会话仍被占用/i.test(String(row.error))
-      if (!interrupted && !idle && !transient) {
+      const transient = temporaryFailure(row.error)
+      const program = row.programRetries !== null
+      if (!program && !interrupted && !idle && !transient) {
         mark(id, 'blocked', '执行失败，请核对执行记录和操作回执')
         continue
       }
-      if (attempt >= (transient && !row.child ? 48 : 3)) {
+      if (attempt >= (program ? Number(row.programRetries) : transient && !row.child ? 48 : 3)) {
         mark(id, 'blocked', '连续恢复未完成，已停止重复尝试')
         continue
       }
       if (!row.dueAt) {
-        const wait = interrupted && !attempt && row.promptDeliveryState !== 'unknown' ? 0 : Math.min(1800000, 5000 * 2 ** attempt)
-        const reason = interrupted ? '服务中断' : idle ? '长时间无进展' : '请求暂时失败'
+        const wait = program ? 1000 * 2 ** attempt : interrupted && !attempt && row.promptDeliveryState !== 'unknown' ? 0 : Math.min(1800000, 5000 * 2 ** attempt)
+        const reason = program ? '程序未交付' : interrupted ? '服务中断' : idle ? '长时间无进展' : '请求暂时失败'
         mark(id, 'retry', `${reason}，等待第 ${attempt + 1} 次自动接续`, new Date(now + wait).toISOString())
         if (wait) continue
       } else if (Date.parse(String(row.dueAt)) > now) continue
-      if (row.promptDeliveryState !== 'received' && row.promptDeliveryState !== 'unsent') {
+      if (!program && row.promptDeliveryState !== 'received' && row.promptDeliveryState !== 'unsent') {
         mark(id, 'blocked', '原请求送达状态未知，不重复投递')
         continue
       }
       try {
         host.commit(after => host.retry(id, after))
-      } catch {
+      } catch (error) {
+        if (isSqliteBusy(error)) return
         mark(id, 'blocked', '原安排或版本无法安全接续，请核对执行记录')
       }
     }

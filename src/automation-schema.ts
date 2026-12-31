@@ -2,8 +2,13 @@ import { Type } from 'typebox'
 
 const text = Type.String({ pattern: '\\S' })
 const action = { id: text, text, next: Type.Optional(Type.String()) }
+export const program = Type.Object({
+  text, verify: text, timeoutSeconds: Type.Integer({ minimum: 1, maximum: 86400 }),
+  retries: Type.Integer({ minimum: 0, maximum: 5 }),
+}, { additionalProperties: false, description: '项目隔离程序。text 制作命令，verify 在产物新副本核验。超时按秒。只用可从原快照安全重做的本地命令。' })
 export const step = Type.Union([
   Type.Object({ ...action, kind: Type.Literal('agent'), agentId: Type.Integer(), presetId: Type.Optional(text) }, { additionalProperties: false }),
+  Type.Object({ ...action, ...program.properties, kind: Type.Literal('program'), agentId: Type.Integer() }, { additionalProperties: false }),
   Type.Object({ ...action, kind: Type.Literal('confirm') }, { additionalProperties: false }),
   Type.Object({ id: text, kind: Type.Literal('branch'), field: Type.String(), equals: Type.String(), yes: Type.String(), no: Type.String() }, { additionalProperties: false }),
 ])

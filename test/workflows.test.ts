@@ -154,6 +154,28 @@ test('单次定时事件自动启动两位成员，工作流接续项目版本�
   assert.equal((await app.request('/events')).history[0].taskId, task.id)
 })
 
+test('程序与成员混排，成员暂时断线后沿动作回执续作，不重做上步', { timeout: 35000 }, async t => {
+  let responses = 0
+  const app = await launch(undefined, { async beforeReply() {
+    if (++responses === 2) throw Error('ECONNRESET')
+  } })
+  t.after(app.close)
+  const { projectId, agentId } = await prepare(app)
+  const flow = await app.request('/workflows', { ...config, goal: '恢复回环目标 混合制作', steps: [
+    { id: 'build', kind: 'program', agentId, text: 'printf ready > first', verify: 'test -s first', timeoutSeconds: 8, retries: 1 },
+    { id: 'review', kind: 'agent', agentId, text: '核对输入' },
+    { id: 'pack', kind: 'program', agentId, text: 'cp first final', verify: 'test "$(cat final)" = ready', timeoutSeconds: 8, retries: 1 },
+  ] })
+  const { taskId } = await app.request('/workflows/' + flow.id + '/start', { requestId: 'mixed', projectId, revision: flow.revision })
+  const end = await until(app, taskId, 'completed')
+  const [task] = await app.request('/tasks')
+  assert.deepEqual(task.runs.map((r: {status: string}) => r.status), ['succeeded','succeeded','failed','succeeded'])
+  assert.equal(task.runs[1].retryOf, task.runs[2].id)
+  assert.equal(task.board.filter((e: {text: string}) => e.text === '已保存第一步').length, 1)
+  assert.equal(end.previous, task.runs[0].id)
+  assert.match(task.runs[0].output, /核验通过/)
+})
+
 test('取消失败的工作流阻止旧页面重试，重新开启后等用户重试原步骤', async t => {
   const app = await launch()
   t.after(app.close)

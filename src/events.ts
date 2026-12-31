@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { isSqliteBusy } from './sqlite-lock.ts'
 import type { Express } from 'express'
 import type { mountWorkflows } from './workflows.ts'
 import type { Static } from 'typebox'
@@ -56,7 +57,8 @@ export function mountEvents(app: Express, db: DatabaseSync, transaction: <T>(wri
     const input = { name, enabled, goal, projectId, trigger, workflowId: req.body?.workflowId ?? null }
     if (!Value.Check(sourceSchema, input)) throw Error('请填写事件名称、触发条件和工作目标')
     if (projectId !== null && !db.prepare('SELECT id FROM projects WHERE id=?').get(projectId)) throw Error('项目不存在')
-    if (input.workflowId !== null) workflows.get(input.workflowId)
+    if (input.workflowId !== null && workflows.get(input.workflowId).steps.some(s => s.kind === 'program') && projectId === null)
+      throw Error('绑定本地程序工作流需要选择项目')
     const row = req.params.id && get.get(Number(req.params.id))
     if (req.params.id && (!row || row.revision !== revision)) return res.status(409).send('事件已更新，请刷新页面')
     const previous = row ? source(row) : undefined
@@ -137,6 +139,11 @@ export function mountEvents(app: Express, db: DatabaseSync, transaction: <T>(wri
       })
     }
   }
-  tick()
-  setInterval(tick, 1000).unref()
+  function checkDue() {
+    try { tick() } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+    }
+  }
+  checkDue()
+  setInterval(checkDue, 1000).unref()
 }

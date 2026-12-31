@@ -52,6 +52,49 @@ test('只交代一次，子任务并行调用本地程序，负责人自动返�
   assert.equal(existsSync(join(app.project, 'part0')), false)
 })
 
+test('负责人分派程序和成员，程序失败重试后再汇合，返工采用并联调指定版本', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { id: projectId } = await app.request('/projects', { path: app.project })
+  for (const name of ['统筹', '甲', '乙']) await app.request('/agents', { name, role: '制作', provider: 'lab', model: 'scout' })
+  await app.request('/tasks/advance', { goal: '无人值守合成程序分工', projectId, agentId: 1, requestId: 'machine' })
+  const done = await until(app, task => !!task.runs[0].overall?.candidateId, 45000)
+  const tasks: Task[] = await app.request('/tasks')
+  const runs = tasks.find(task => task.id === 3)!.runs
+  assert.deepEqual(runs.map(r => r.status), ['succeeded', 'failed'])
+  assert.equal(runs[0].retryOf, runs[1].id)
+  assert.match(runs[0].output, /核验通过/)
+  assert.equal(done.runs.length, 2)
+  assert.equal(done.candidates![0].verification?.code, 0)
+  assert.ok(done.candidates![0].inputs.some(input => input.runId === runs[0].id))
+  assert.deepEqual(done.runs[0].overall?.gaps, [])
+})
+
+for (const change of ['transfer', 'move']) {
+  test('程序分工撤回后不再重试或交付：' + change, { timeout: 30000 }, async t => {
+    const app = await launch()
+    t.after(app.close)
+    const { id: projectId } = await app.request('/projects', { path: app.project })
+    for (const name of ['统筹', '甲', '乙']) await app.request('/agents', { name, role: '制作', provider: 'lab', model: 'scout' })
+    await app.request('/tasks/advance', { goal: '无人值守合成程序分工撤回', projectId, agentId: 1, requestId: change })
+    await until(app, task => task.runs[0].supervision?.state === 'waiting')
+    const child = async () => (await app.request('/tasks') as Task[]).find(t => t.id === 3)!
+    const current = await child()
+    const run = current.runs[0].id
+    await waitRun(app, run, r => r.output.includes('preparing'))
+    if (change === 'transfer') await app.request('/tasks/3/team', {
+      revision: current.teamChanges.at(-1)!.id, ownerAgentId: null, participantIds: [],
+    })
+    else await app.request('/tasks/3/project', { fromProjectId: projectId, projectId: null })
+    const stopped = await waitRun(app, run, r => r.status !== 'running')
+    assert.equal(stopped.status, 'stopped')
+    assert.ok(!stopped.deliveryCommit)
+    assert.equal((await child()).runs.length, 1)
+    const done = await until(app, task => task.runs.length >= 2)
+    assert.match(done.runs.at(-1)!.supervision!.detail, /#3 未交付/)
+  })
+}
+
 test('负责人已离开工位，服务在子任务快照落盘后退出，重启接原树完成联调', async t => {
   let checkpoint = false
   const app = await launch(undefined, { async beforeReply() {

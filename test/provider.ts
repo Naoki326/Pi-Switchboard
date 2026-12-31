@@ -92,6 +92,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       const index = Math.floor(calls.length / 3)
       if (index >= 2) return stop('分派完毕')
       if (calls.length % 3 === 0) return invoke('plan_work', { key: 'unit-' + index, ownerAgentId: index + 2,
+        ...(brief.includes('程序分工') && index === 1 ? {
+          program: { text: brief.includes('撤回') ? 'echo preparing; sleep 8; printf B > part1' : 'test "$SWITCHBOARD_ATTEMPT" = 2 && printf B > part1',
+            verify: 'test "$(cat part1)" = B', timeoutSeconds: 12, retries: 1 }
+        } : {}),
         goal: blocked ? ['核查输入', '可独立检查'][index] : '制作独立素材 ' + index, criteria: '交回可验证文件', requirementKeys: [] })
       return invoke('manage_work', { action: calls.length % 3 === 1 ? 'file' : 'start', planId: index + 1 })
     }

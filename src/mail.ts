@@ -2,6 +2,7 @@ import { attachmentContext, mailAttachments, unpackMail, uploadBody, type Attach
 import { join } from 'node:path'
 import { Type } from 'typebox'
 import type { DatabaseSync } from 'node:sqlite'
+import { finishFailure } from './sqlite-lock.ts'
 import type { Express } from 'express'
 import {
   createAgentSession, defineTool, SessionManager,
@@ -240,8 +241,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
         .run(answer, JSON.stringify(handoff?.proposal()) ?? null, JSON.stringify(work) ?? null, mail.id)
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
-      db.prepare('UPDATE mail SET status=?, error=? WHERE id=?')
-        .run(signal.aborted && !timedOut ? 'stopped' : 'failed', timedOut ? '咨询长时间无进展' : signal.aborted ? null : error, mail.id)
+      await finishFailure(db, { mailId: mail.id }, timedOut ? '咨询长时间无进展' : error, signal, timedOut)
     } finally {
       if (round && slot) slots?.release(slot)
       jobs.delete(mail.id)

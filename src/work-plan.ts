@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { Type, type Static } from 'typebox'
+import { program } from './automation-schema.ts'
 import type { taskTeam } from './team.ts'
 import type { CodeStart } from './model.ts'
 import { codeDelivery, forkHistory } from './versions.ts'
@@ -11,6 +12,7 @@ export const briefSchema = Type.Object({
   key: Type.String({ pattern: '\\S', description: '本工作内稳定的分工标识，同一安排重试沿用' }),
   goal: text, ownerAgentId: Type.Integer(), criteria: text,
   requirementKeys: Type.Array(Type.String(), { description: '从 read_plan 明确选择与本分工相关的现行要求编号，必须包含适用的用户限制；没有相关项时传 []。' }),
+  program: Type.Optional(program),
   materials: Type.Optional(Type.String({ description: '明确选用的可共享材料、摘录或缺口，不转发私信和整块黑板' })),
   startFrom: Type.Optional(Type.Object({ taskId: Type.Integer(), runId: text, tree: text }, { description: '同项目指定交付的完整代码起点，独立复制，不传递原工作上下文' })),
   promotion: Type.Optional(Type.Object({ runId: text, quote: text }, { description: '提升 read_plan 中本工作的调查，摘录实际证据，goal 只写剩余目标' })),
@@ -35,7 +37,7 @@ interface Host {
   transfer(id: number, input: Parameters<Host['teams']['update']>[1], after: Effect[]): ReturnType<Host['teams']['read']>
   commit<T>(write: (after: Effect[]) => T): T
   create(input: { goal: string; criteria: string; projectId: number | null; context: string }, creator: string, start?: CodeStart & { root: string }): number
-  start(id: number, input: { agentId: number; requestId: string; transferId: number; projectId: number | null; consultantIds: number[] }, after: Effect[], leader: string): { id: string }
+  start(id: number, input: { agentId: number; requestId: string; transferId: number; projectId: number | null; consultantIds: number[] }, after: Effect[], leader: string, program?: Brief['program']): { id: string }
 }
 interface Plan {
   planId: number; sourceId: number; taskId: number | null; brief: string; runId: string | null; transferId: number | null
@@ -115,11 +117,14 @@ export function workPlans(db: DatabaseSync, host: Host) {
         history.push('原交接已结束，未分派')
       }
       const conditions = taskId ? requirements.read(taskId) : []
+      const latest = brief.program && row.runId ? db.prepare(`WITH RECURSIVE chain(id) AS (
+        VALUES(?) UNION SELECT r.id FROM runs r JOIN chain ON r.retryOf=chain.id)
+        SELECT status FROM runs JOIN chain USING(id) ORDER BY runs.rowid DESC LIMIT 1`).get(row.runId) : row
       return { planId: Number(row.planId), taskId, goal: conditions[0]?.text ?? brief.goal, history,
         requirements: conditions.filter(i => i.sourceId !== taskId),
         owner: taskId ? teams.read(taskId).owner : String(db.prepare('SELECT name FROM agents WHERE id=?').get(brief.ownerAgentId)!.name),
-        execution: row.status ? (row.sessionId ? '已执行 · ' : '未进入会话 · ') + ({ running: '进行中', succeeded: '正常结束',
-          failed: '失败', stopped: '停止', interrupted: '中断' }[String(row.status)]) : undefined }
+        execution: latest?.status ? (brief.program ? '本地程序 · ' : row.sessionId ? '已执行 · ' : '未进入会话 · ') + ({ running: '进行中', succeeded: '正常结束',
+          failed: '失败', stopped: '停止', interrupted: '中断' }[String(latest.status)]) : undefined }
     })
   }
   function owner(sourceId: number, run: string, transfer: number, projectId: number | null, members: number[]) {
@@ -139,6 +144,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
           if (prior.brief !== JSON.stringify(brief)) throw Error('已有同名计划，请核对原安排')
           return { planId: Number(prior.planId) }
         }
+        if (brief.program && (!projectId || brief.related || current().parentTaskId)) throw Error('程序分工只用于本项目直属子任务')
         if (brief.startFrom) codeDelivery(db, projectId!, brief.startFrom)
         const { promotion } = brief
         if (promotion) {
@@ -245,7 +251,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
           throw Error('原调查仍在停止中，尚未派发剩余工作')
         }
         const { id } = host.start(taskId, { agentId: ownerAgentId, transferId, requestId: `plan:${planId}:${row.revision}`,
-          projectId, consultantIds: members.filter(id => id !== ownerAgentId) }, after, run)
+          projectId, consultantIds: members.filter(id => id !== ownerAgentId) }, after, run, brief.program)
         db.prepare('UPDATE work_plans SET runId=? WHERE planId=?').run(id, planId)
         log(planId, run, `已分派 · ${teams.read(taskId).owner}`)
         return { planId, taskId, runId: id }
