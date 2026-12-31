@@ -81,15 +81,25 @@ export function MindMapView({ root, runId, close, target, onLocate }: {
     el.addEventListener('wheel', wheel, { passive: false })
     return () => { observer.disconnect(); el.removeEventListener('wheel', wheel); modal?.close() }
   }, [])
+  const applied = useRef<{ target?: Target; root: Topic; size: Point }>(null)
   useLayoutEffect(() => {
     if (!size.x || !size.y) return
-    const node = target && branchAt(all, target)
-    if (node) {
-      trail.current = []
-      focusNode(node)
-    } else if (view === origin) reset()
-    else look(fit(boxes, size))
-  }, [size, target, all])
+    const prior = applied.current
+    applied.current = { target, root, size }
+    if (!prior || prior.root !== root || prior.target !== target) {
+      const node = target && branchAt(all, target)
+      if (node) {
+        trail.current = []
+        focusNode(node)
+      } else if (!prior || prior.root !== root) reset()
+      return
+    }
+    const chosen = boxes.find(box => box.node === current)
+    if (chosen) {
+      look({ scale: view.scale, x: (narrow ? middle.x : size.x * .28) - chosen.x * view.scale,
+        y: (narrow ? size.y / 5 : middle.y) - chosen.y * view.scale })
+    } else if (prior.size !== size) look(fit(boxes, size))
+  }, [size, target, root])
 
   function toggle(node: Branch) {
     const next = new Set(open)
