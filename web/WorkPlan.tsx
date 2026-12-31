@@ -27,7 +27,7 @@ function RequirementRow({ task, item, run, check, edit }: {
   const history = task.board.filter(entry => entry.requirementKey === item.key)
   const status = check?.proof ? '成果已证明' : check?.received ? '待核对' : '未确认收到'
   const toggle = (value: 'history' | 'proof') => show(panel === value ? undefined : value)
-  return <li className="req-row">
+  return <li className="req-row" data-context-section="requirements" data-context-label={`现行要求 · ${item.key}${item.decision ? ` · 决定 #${item.decision}` : ''}`}>
     <button className="req-title" aria-expanded={panel === 'history'} onClick={() => toggle('history')}>
       <ChevronDown />{item.text || <del>{item.original}</del>}
     </button>
@@ -86,7 +86,7 @@ export function WorkPlan({ task, run, delivery, refresh }: {
         {p.taskId && p.requirements.map(i => <Evidence key={i.key} taskId={p.taskId!} item={i} />)}
       </div>)}
     </section>}
-    {!!items.length && <section className="task-family req-list" aria-label="要求与验收">
+    {!!items.length && <section className="task-family req-list" aria-label="要求与验收" data-context-section="requirements" data-context-label="现行要求与验收标准">
       <header>
         <h2>要求与验收</h2>
         {run && <small>{attempt(task, run.id)}{delivery ? '交付' : '执行'} · {run.executor}</small>}

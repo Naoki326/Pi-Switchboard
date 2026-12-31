@@ -1,5 +1,7 @@
 import { createRoot } from 'react-dom/client'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { MailContext } from '../src/mail.ts'
+import { PageSelection, pageContext, workContext } from './MailContext.tsx'
 import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks, Trash2 } from 'lucide-react'
 import type { Desk } from '../src/model.ts'
 import { ApprovalRequest } from './ApprovalRequest.tsx'
@@ -19,7 +21,7 @@ import type { Envelope } from './guild.ts'
 import { GuildHall } from './guild-hall.tsx'
 import { PixelHall } from './pixel-hall.tsx'
 import { WorkLibrary, type Shelf, shelfLink } from './projects.tsx'
-import { prioritized, runLabel, taskLink, time } from './work.ts'
+import { deliveries, prioritized, runLabel, taskLink, time } from './work.ts'
 import { queued } from '../src/progress.ts'
 
 type Props = { desk: Desk; edit: (editor: Editor) => void }
@@ -40,6 +42,40 @@ function chatLink([, key, agent]: string[]): Chat {
   return Number(key) ? { kind: 'thread', id: Number(key) } : { kind: 'people' }
 }
 
+function mailLink(chat: Chat) {
+  return chat.kind === 'people' ? '#mail' : chat.kind === 'person' ? `#mail/new/${chat.id}` : `#mail/${chat.id}`
+}
+
+type SourceLocation = { postId?: string; section?: string; label?: string; excerpt?: string }
+type ChatVisit = { chat: Chat; full: boolean; target: string; source: SourceLocation }
+
+function locateSource({ postId, section, label, excerpt }: SourceLocation) {
+  const root = document.querySelector<HTMLElement>('.workspace')
+  if (!root || (!section && !postId)) return
+  const find = () => {
+    if (postId) return root.querySelector<HTMLElement>(`.blackboard .post[data-post-id="${CSS.escape(postId)}"]`)
+    const nodes = root.querySelectorAll<HTMLElement>('[data-context-section], .reading .art-site, .delivery-code, [data-source-line], .art-excerpts button')
+    const visible = Array.from(nodes).filter(node => node.getClientRects().length)
+    return visible.findLast(node => excerpt && node.textContent?.includes(excerpt)) ??
+      visible.find(node => label && node.dataset.contextLabel === label) ??
+      visible.find(node => node.dataset.contextSection === section) ??
+      root.querySelector<HTMLElement>(section === 'code' ? '.delivery-code' : '.reading .art-site')
+  }
+  function reveal(node: HTMLElement) {
+    node.scrollIntoView({ block: 'center' })
+    node.animate([{ backgroundColor: 'var(--amber-bg)' }, { backgroundColor: 'transparent' }], 2400)
+  }
+  const immediate = find()
+  if (immediate) return reveal(immediate)
+  const observer = new MutationObserver(() => {
+    const node = find()
+    if (node) { observer.disconnect(); reveal(node) }
+  })
+  observer.observe(root, { childList: true, subtree: true })
+  const stop = window.setTimeout(() => observer.disconnect(), 5000)
+  return () => { observer.disconnect(); window.clearTimeout(stop) }
+}
+
 function App() {
   const [desk, update] = useState<Desk>()
   const [route, navigate] = useState(readRoute)
@@ -52,7 +88,10 @@ function App() {
   const mail = useMail()
   const [chat, select] = useState<Chat>(() => (view === 'mail' ? chatLink(readRoute()) : { kind: 'people' }))
   const [narrow, resize] = useState(compact.matches)
-  const [workFolded, foldWork] = useState(view !== 'mail')
+  const mailbox = view === 'mail'
+  const [context, attach] = useState<MailContext>()
+  const [visit, setVisit] = useState<ChatVisit>()
+  const [workFolded, foldWork] = useState(true)
   const [settingsFolded, foldSettings] = useState(true)
   const [boardFolded, foldBoard] = useState(true)
   const scoped = isScoped(view)
@@ -61,19 +100,34 @@ function App() {
   const isWork = !!id
   const [folded, fold] = view === 'capabilities' ? [settingsFolded, foldSettings]
     : isWork ? [boardFolded, foldBoard] : [workFolded, foldWork]
-  const [overlay, cover] = useState(view === 'mail')
-  const shown = narrow ? overlay : !folded
+  const [overlay, cover] = useState(false)
+  const shown = mailbox || (narrow ? overlay : !folded)
+  const modalChat = narrow && shown && (!mailbox || chat.kind !== 'people')
   const panel = useRef<HTMLElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
-  const scrollToBoard = useRef(false)
-  function openChat(next: Chat, expand = fold) {
+  function chooseChat(next: Chat) {
+    if (next.kind === 'thread' && mail.letters?.find(m => m.id === next.id)?.taskId !== null) attach(undefined)
+    else if (current && (next.kind === 'person' || chat.kind === 'people') && !context) attach(workContext(current))
+    select(next)
+    if (mailbox && readRoute()[0] === 'mail') history.replaceState(history.state, '', mailLink(next))
+  }
+  function showChat(next: Chat, reference: MailContext | undefined) {
     if (next.kind === 'thread' && !mail.letters?.some((m) => m.id === next.id)) mail.reload()
     select(next)
-    expand(false)
+    attach(reference)
+    fold(false)
     cover(compact.matches)
   }
+  function openChat(next: Chat) {
+    showChat(next, next.kind === 'thread' ? undefined : pageContext(current))
+  }
+  function openSelection(reference: MailContext) {
+    const direct = chat.kind === 'person' || (chat.kind === 'thread' && mail.letters?.some(m => m.id === chat.id && m.taskId === null && m.answer))
+    showChat(direct ? chat : { kind: 'people' }, reference)
+  }
   function hideChat() {
-    if (!compact.matches || isWork) fold(true)
+    if (mailbox) location.hash = 'home'
+    fold(true)
     cover(false)
     toggle.current?.focus({ preventScroll: true })
   }
@@ -88,8 +142,8 @@ function App() {
     return () => compact.removeEventListener('change', change)
   }, [])
   useEffect(() => {
-    if (narrow && overlay) panel.current?.focus({ preventScroll: true })
-  }, [narrow, overlay, !!desk])
+    if (modalChat && !panel.current?.contains(document.activeElement)) panel.current?.focus({ preventScroll: true })
+  }, [modalChat, !!desk])
   const revision = useRef(0)
   async function refresh() {
     const seq = ++revision.current
@@ -126,12 +180,15 @@ function App() {
           history.replaceState(history.state, '', '#' + route.join('/'))
         }
       }
+      cover(false)
+      setVisit(active => active?.target === location.hash ? active : undefined)
+      attach(undefined)
       if (route[0] === 'mail') {
-        openChat(chatLink(route), foldWork)
-      } else {
-        cover(false)
-        if (!scrollToBoard.current) window.scrollTo(0, 0)
+        select(chatLink(route))
+        mail.reload()
+        foldWork(true)
       }
+      window.scrollTo(0, 0)
       navigate(route)
       edit(undefined)
     }
@@ -167,27 +224,32 @@ function App() {
   const projectTasks = tasks.filter((t) => t.projectId === projectId)
   const list = prioritized(projectTasks.filter((t) => !t.archivedAt))
   const index = projectView && !isWork
-  function openSharedWork(taskId: number, created: boolean) {
+  function visitFromChat(target: string, source: SourceLocation) {
+    setVisit({ chat, full: mailbox, target, source })
     cover(false)
-    foldBoard(false)
-    const target = '#desk/' + taskId
-    if (!created && current?.id === taskId) {
-      document.querySelector('.blackboard')?.scrollIntoView()
-      return
-    }
-    scrollToBoard.current = !created
+    if (target.startsWith('#desk/')) foldBoard(false)
+    else foldWork(true)
     location.hash = target
   }
-  useEffect(() => {
-    if (current && scrollToBoard.current) {
-      scrollToBoard.current = false
-      document.querySelector('.blackboard')?.scrollIntoView()
-    }
-  }, [current?.id])
+  function openSharedWork(taskId: number, created: boolean, postId?: number) {
+    const target = !created && taskId === current?.id ? location.hash : '#desk/' + taskId
+    visitFromChat(target, { postId: postId?.toString() })
+  }
+  const returning = visit && location.hash === visit.target ? visit : undefined
+  function returnToChat() {
+    if (!returning) return
+    setVisit(undefined)
+    if (returning.full) location.hash = mailLink(returning.chat)
+    else showChat(returning.chat, undefined)
+  }
+  useLayoutEffect(() => {
+    if (!returning || !current || current.id !== workId(readRoute())) return
+    return locateSource(returning.source)
+  }, [returning, current?.id, view, version])
   useEffect(() => {
     function move(e: KeyboardEvent) {
       if (
-        (narrow && overlay) ||
+        modalChat ||
         e.isComposing ||
         e.ctrlKey ||
         e.metaKey ||
@@ -213,7 +275,7 @@ function App() {
     }
     window.addEventListener('keydown', move)
     return () => window.removeEventListener('keydown', move)
-  }, [current, list, index, narrow, overlay, mode, origin, shown, projectId])
+  }, [current, list, index, modalChat, mode, origin, shown, projectId])
   if (!desk)
     return (
       <main className="loading" role="status">
@@ -226,16 +288,19 @@ function App() {
   const next = list.find((r) => r.task !== current && r.rank < 4)
   const count = attentionCount(tasks)
   const carbon = active === 'home' || index
+  const readingId = context?.taskId === current?.id ? context?.runId : undefined
+  const editions = current && readingId ? deliveries(current) : []
+  const edition = editions.findIndex(r => r.id === readingId)
   const back = origin ?? shelfLink(view === 'events' ? 'events' : current?.archivedAt ? 'archive' : 'work', current?.projectId ?? null)
   return (
     <>
-      <header className="mast" data-carbon={carbon} inert={narrow && overlay}>
+      <header className="mast" data-carbon={carbon} inert={modalChat}>
         <div className="wrap">
           <a aria-label="Switchboard" className="brand" href="#home">
             {carbon ? <b className="folio-mark" aria-hidden="true">S</b> : <img className="brand-mark" src="./favicon.svg" alt="" />}
             <span>Switchboard</span>
           </a>
-          <nav className="dock" aria-label="个人工作栏" inert={narrow && overlay}>
+          <nav className="dock" aria-label="个人工作栏">
             {nav.map(([path, name, Icon]) => (
               <a
                 key={path}
@@ -243,14 +308,19 @@ function App() {
                 onClick={(event) => {
                   if (location.hash === event.currentTarget.hash) window.scrollTo(0, 0)
                 }}
-                aria-current={path === active ? 'page' : undefined}
+                aria-current={!mailbox && path === active ? 'page' : undefined}
               >
                 <Icon />
                 {name}
                 {path === 'home' && count > 0 && <b title={count + ' 项请求需要关注'}>{count}</b>}
               </a>
             ))}
-            <button ref={toggle} aria-expanded={shown} onClick={() => (shown ? hideChat() : openChat(chat))}>
+            <button ref={toggle} aria-expanded={shown} aria-current={mailbox ? 'page' : undefined} onClick={() => {
+              if (shown) return hideChat()
+              const reference = pageContext(current)
+              if (reference) openSelection(reference)
+              else location.hash = mailLink(chat)
+            }}>
               <MessageCircle />
               对话
             </button>
@@ -273,13 +343,15 @@ function App() {
           </div>
         </div>
       </header>
-      <div className="wrap office" data-carbon={carbon} data-side={shown} data-task={!!current}>
-        <main inert={narrow && overlay}>
+      <PageSelection task={current} onChat={openSelection} onInquiry={id => openChat({ kind: 'thread', id })} />
+      <div className="wrap office" data-carbon={carbon} data-side={shown} data-task={!!current} data-mailbox={mailbox}>
+        <main hidden={mailbox} inert={modalChat}>
+          {returning && active === 'agents' && <button className="quiet chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button>}
           {error && <div role="alert">{error}</div>}
           {desk.approvals?.map(item => shown && chat.kind === 'thread' && item.mailId === chat.id
             ? null : <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
           {practice ? <Practice desk={desk} refresh={refresh} /> : desk.lab && <p className="notice">隔离环境 · 模拟模型</p>}
-          {active === 'home' ? (
+          {mailbox ? null : active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask}
               findWork={query => { search(query); location.hash = 'desk' }} />
           ) : active === 'capabilities' ? (
@@ -305,6 +377,8 @@ function App() {
               scoped={scoped}
               letters={shown ? [] : mail.letters ?? []}
               onNavigate={() => foldBoard(true)}
+              returnToChat={returning ? returnToChat : undefined}
+              postTarget={returning?.source}
               desk={desk}
               task={current}
               runId={version}
@@ -328,25 +402,34 @@ function App() {
           ref={panel}
           tabIndex={-1}
           className="companion"
+          data-carbon="true"
+          data-directory={mailbox && chat.kind === 'people'}
           aria-label="同事与对话"
           hidden={!shown}
           onKeyDown={(e) => {
             if (e.key === 'Escape' && !document.querySelector('dialog[open]')) hideChat()
           }}
           onClick={(e) => {
-            if ((e.target as HTMLElement).closest('a[href^="#"]')) cover(false)
+            const link = (e.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
+            if (!link || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+            if (/^#(desk|agents)\//.test(link.hash)) {
+              e.preventDefault()
+              const { postId, contextSection, contextLabel, contextExcerpt } = link.dataset
+              visitFromChat(link.hash, { postId, section: contextSection, label: contextLabel, excerpt: contextExcerpt })
+            } else cover(false)
           }}
         >
           <header>
-            <h2>
-              <MessageCircle /> 对话
-            </h2>
+            {current && narrow ? <button className="quiet mail-to-work" onClick={hideChat}>
+              ← 返回工作 #{current.id}{edition >= 0 && `（第 ${editions.length - edition} 版）`}
+            </button> : <h2><MessageCircle /> {mailbox ? '对话与信箱' : '对话'}</h2>}
             <button className="quiet" aria-label="收起对话" onClick={hideChat}>
               {narrow ? <X /> : <PanelRightClose />}
             </button>
           </header>
           <OpenSharedWork.Provider value={openSharedWork}>
-            <Conversations desk={desk} refresh={refresh} mail={mail} chat={chat} select={select} visible={shown} />
+            <Conversations desk={desk} refresh={refresh} mail={mail} chat={chat} select={chooseChat} visible={shown} close={hideChat}
+              full={mailbox && !narrow} context={context} currentTaskId={current?.id} />
           </OpenSharedWork.Provider>
         </aside>
       </div>

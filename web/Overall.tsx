@@ -8,31 +8,43 @@ import './overall.css'
 
 const labels = { full: '全部采用', part: '部分采用', supplement: '要求补充', replace: '另作安排' }
 
-export function Inquiry({ run, anchor, open }: { run: RunSummary; anchor?: Anchor; open: (id: number) => void }) {
-  const [draft, show] = useState<{ requestId: string; anchor?: Anchor }>()
+type InquiryProps = { run: RunSummary; open: (id: number) => void }
+
+export function Inquiry({ run, open, anchor }: InquiryProps & { anchor?: Anchor }) {
+  const [asking, show] = useState<{ anchor?: Anchor }>()
+  if (run.agentDeleted && !asking) return <span>原交付人已删除，无法追问。</span>
+  return <>
+    <button onClick={() => show({ anchor })}>{run.overall ? '追问这份整体成果' : '追问这份成果'}</button>
+    {asking && <InquiryForm run={run} open={open} anchor={asking.anchor} close={() => show(undefined)} />}
+  </>
+}
+
+export function InquiryForm({ run, open, close, excerpt, anchor }: InquiryProps & { close: () => void; excerpt?: string; anchor?: Anchor }) {
+  const [requestId] = useState(() => crypto.randomUUID())
   const [busy, saving] = useState(false)
   const [error, fail] = useState('')
-  async function ask(question: FormDataEntryValue | null) {
-    if (!draft) return
+  async function ask(form: HTMLFormElement) {
+    if (busy) return
+    const text = String(new FormData(form).get('question') ?? '')
+    const question = excerpt && text.trim() ? `“${excerpt}”\n\n${text}` : text
     saving(true)
     try {
-      const { id } = await api(`/tasks/${run.taskId}/inquiry`, { runId: run.id, question, ...draft })
-      show(undefined)
+      const { id } = await api(`/tasks/${run.taskId}/inquiry`, { runId: run.id, requestId, question, anchor })
+      if (!form.isConnected) return
+      close()
       open(id)
     } catch (e) { fail(String(e)) } finally { saving(false) }
   }
-  if (run.agentDeleted && !draft) return <span>原交付人已删除，无法追问。</span>
-  return <>
-    <button onClick={() => { fail(''); show({ requestId: crypto.randomUUID(), anchor }) }}>{run.overall ? '追问这份整体成果' : '追问这份成果'}</button>
-    {draft && <Modal title={`向${run.executor}追问`} close={() => show(undefined)}>
-      <form className="sb-editor" onSubmit={e => { e.preventDefault(); void ask(new FormData(e.currentTarget).get('question')) }}>
-        <small>只讨论这份交付，不安排修改。{draft.anchor && '将附上所选片段的原文。'}</small>
-        <label>追问内容<textarea name="question" required data-initial-focus /></label>
-        {error && <div role="alert">{error}</div>}
-        <button disabled={busy}>发送追问</button>
-      </form>
-    </Modal>}
-  </>
+  return <Modal title={`向${run.executor}追问`} close={close}>
+    <form className="sb-editor" onSubmit={e => { e.preventDefault(); void ask(e.currentTarget) }}>
+      <small>只讨论这份交付，不安排修改。{anchor && '将附上所选片段的原文。'}</small>
+      {excerpt && <div className="ctx-quote">{excerpt}</div>}
+      <label>追问内容<textarea name="question" required data-initial-focus /></label>
+      {error && <div role="alert">{error}</div>}
+      {run.agentDeleted && <span>原交付人已删除，无法追问。</span>}
+      <button disabled={busy || run.agentDeleted}>发送追问</button>
+    </form>
+  </Modal>
 }
 
 function ReviewEntry({ child, review: r }: { child: Task; review: ChildReview }) {
