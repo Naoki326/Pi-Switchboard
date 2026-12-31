@@ -120,8 +120,13 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
       await page.close()
       continue
     }
+    const actions = reader.locator('.art-actions')
+    await main.locator('[data-block="other"]').getByText('选中此段').click()
+    assert.equal(await actions.getAttribute('data-section'), 'extra')
     await button('first').click()
-    await button('可操作').waitFor()
+    await button('可操作').or(main.getByText(/未覆盖这个片段/)).waitFor()
+    assert.equal(await main.getByText(/未覆盖这个片段/).count(), 0, '显式打开不应重放未覆盖的旧选段')
+    assert.equal(await actions.getAttribute('data-section'), null)
     await button('副窗').click()
     if (width < 500) await button('主窗 · 项目视图').click()
     await main.getByText('可操作').click()
