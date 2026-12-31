@@ -97,7 +97,7 @@ a.cite-plate:hover { outline: 1px solid var(--accent); text-decoration: none; }
   .ctx-top, .ctx-top > span:last-child { flex-wrap: nowrap; align-items: center; gap: 0; }
   .ctx-top span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ctx-top > span:last-child { flex-shrink: 0; }
-  .mail-panel .ctx-top button { min-height: 30px; padding: 1px 4px; }
+  .mail-panel .ctx-anchor .ctx-top button { min-height: 30px; padding: 1px 4px; }
   .ctx-anchor > div:not([class]) { order: 1; }
   .ctx-quote { padding-block: 3px; }
   .ctx-bound { order: 2; }

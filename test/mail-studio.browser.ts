@@ -13,8 +13,8 @@ async function setup(t: TestContext, width: number) {
   t.after(app.close)
   const browser = await chromium.launch({ channel: 'chrome', executablePath: process.env.CHROME })
   t.after(() => browser.close())
-  const phone = width === 390
-  const page = await browser.newPage({ viewport: { width, height: phone ? 844 : 900 }, isMobile: phone, hasTouch: phone })
+  const phone = width <= 390
+  const page = await browser.newPage({ viewport: { width, height: width === 320 ? 568 : phone ? 844 : 900 }, isMobile: phone, hasTouch: phone })
   page.setDefaultTimeout(10000)
   const press = (control: Locator) => phone ? control.tap() : control.click()
   const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -77,7 +77,7 @@ test('空草稿跟随所读版本；移除工作后重开不再附带，换工�
   assert.equal((await app.request('/tasks')).length, 2)
 })
 
-for (const width of [1440, 390]) {
+for (const width of [1440, 390, 320]) {
   test(`从旧交付选字私聊其他成员，可移除选区和工作，也可从原信返回旧版 · ${width}px`, async t => {
     const { app, page, press, button, editor, send, tasks } = await setup(t, width)
     await seed(app)
@@ -102,6 +102,9 @@ for (const width of [1440, 390]) {
       assert.match(preview, /选择导出格式/)
       assert.match(preview, /历史旧版/)
       assert.ok(preview.includes(quotedHandoffRequest))
+      const quoteBox = await composer.locator('.ctx-quote').boundingBox()
+      const anchorBox = await composer.locator('.ctx-anchor').boundingBox()
+      assert.ok(quoteBox && anchorBox && quoteBox.y + quoteBox.height <= anchorBox.y + anchorBox.height + 1)
     }
     await page.goto(old)
     await selectText(paragraph, quotedHandoffRequest)
