@@ -237,7 +237,7 @@ export function summaryExcerpt(text: string) {
   const parsed = markdown(text, true)
   if (parsed.kind !== 'markdown') return
   return parsed.excerpts.find(item => item.label !== '原文标题' &&
-    !/^(?:拟稿|原拟|原稿|草稿|弃稿|旧稿|反例|错误示例|验收结果|命令|执行命令|npm |git |\$ )/.test(item.text))
+    !/^(?:拟稿|原拟|原稿|草稿|弃稿|旧稿|反例|错误示例|验收结果|命令|执行命令)(?:\s*[:：]|\s*$)|^(?:npm |git |\$ )/.test(item.text))
 }
 
 export function readArtifact(text: string): Artifact {

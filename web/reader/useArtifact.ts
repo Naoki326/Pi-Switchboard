@@ -5,6 +5,8 @@ import { embeddedMap, type Topic } from '../mindmap.ts'
 
 type Entry = Omit<Section, 'blocks' | 'order'> & { line?: number; path?: string }
 type Hints = Pick<ArtifactDraft, 'map' | 'summary' | 'projections' | 'basis'>
+type Version = { runId: string; digest: string }
+type BoundHints = Version & Omit<Hints, 'summary'> & { summary?: (NonNullable<Hints['summary']>[number] & Version)[] }
 type IndexPage = {
   runId: string; taskId: number; kind: 'snapshot' | 'legacy'; digest: string; title: string
   sections: Entry[]; assets: Asset[]; nextOffset?: number
@@ -53,7 +55,12 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal): Pro
   return {
     ...index, kind: 'snapshot', exportUrl: base + '/export' + query,
     assetUrl: id => `${base}/assets/${encodeURIComponent(id)}${query}`,
-    readHints: () => get<Hints>(base + '/hints' + query, signal),
+    async readHints() {
+      const hints = await get<BoundHints>(base + '/hints' + query, signal)
+      const sameVersion = (value: Version) => value?.runId === runId && value.digest === index.digest
+      if (!sameVersion(hints)) throw Error('阅读线索与所读版本不匹配。')
+      return { ...hints, summary: hints.summary?.filter(sameVersion) }
+    },
     readSection(id) {
       const pending = cache.get(id)
       if (pending) return pending

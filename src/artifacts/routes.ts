@@ -132,8 +132,8 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
     if (!section) return res.sendStatus(404)
     res.json(section)
   })
-  get('/hints', ({ draft: { map, summary, projections, basis } }, _req, res) => {
-    res.json({ map, summary, projections, basis })
+  get('/hints', ({ runId, digest, draft: { map, summary, projections, basis } }, _req, res) => {
+    res.json({ runId, digest, map, summary: summary?.map(item => ({ ...item, runId, digest })), projections, basis })
   })
   get('/assets/:assetId', async ({ runId, taskId, draft }, req, res) => {
     const asset = draft.assets.find(a => a.id === req.params.assetId)

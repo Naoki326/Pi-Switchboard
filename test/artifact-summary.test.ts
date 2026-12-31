@@ -38,6 +38,12 @@ test('没有明确结论也能读短文，否定和截断标记保留，拟稿�
   assert.equal(items[5].text, '甲：冰 · 乙：雪')
 })
 
+test('正文以命令或原稿起头并不等于命令记录或旧版示例', async () => {
+  const lines = ['命令行工具已经发布。', '原稿中的引用未经过核实。']
+  const items = await summaryItems(book(lines.map((text, i) => ({ id: String(i), kind: 'markdown', text })), []))
+  assert.deepEqual(items.map(i => i.text), lines)
+})
+
 test('源码、图片和丢失资源各自定位，不摘录源码', async () => {
   const reading = book([{ id: 'code', kind: 'code', text: 'npm test' },
     { id: 'pic', kind: 'media', name: '封面', assetId: 'a' }, { id: 'file', kind: 'file', name: '附件', assetId: 'b' }])
