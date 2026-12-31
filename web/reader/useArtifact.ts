@@ -20,6 +20,7 @@ export type Reading = {
   digest?: string
   fields?: boolean
   standaloneMap?: () => Topic | undefined
+  recovered?: ReadonlyMap<string, Section>
   readSection: (id: string) => Promise<Section>
   readHints: () => Promise<Hints>
   assetUrl: (id: string) => string
@@ -60,6 +61,7 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal, repo
   }
   const cache = new Map<string, Promise<Section>>()
   const failed = new Set<string>()
+  const recovered = new Map<string, Section>()
   let pending = 0
   function reportStatus() {
     if (signal.aborted) return
@@ -67,7 +69,7 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal, repo
     report(id !== undefined ? { id, retrying: cache.has(id) } : pending ? 'pending' : 'ready')
   }
   return {
-    ...index, kind: 'snapshot', exportUrl: base + '/export' + query,
+    ...index, recovered, kind: 'snapshot', exportUrl: base + '/export' + query,
     viewsUrl: id => base + '/views' + (id ? '/' + encodeURIComponent(id) : '') + query,
     assetUrl: id => `${base}/assets/${encodeURIComponent(id)}${query}`,
     async readHints() {
@@ -81,7 +83,7 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal, repo
       if (cached) return cached
       const request = get<Section>(`${base}/sections/${encodeURIComponent(id)}${query}`, signal).then(section => {
         if (section.id !== id || !Array.isArray(section.blocks) || !section.blocks.length) throw Error('区块已失效。')
-        failed.delete(id)
+        if (failed.delete(id)) recovered.set(id, section)
         return section
       }).catch(error => {
         cache.delete(id)
@@ -136,16 +138,14 @@ export function useArtifact(runId: string, taskId: number, text: string, sealed 
   const [attempt, retry] = useState(0)
   const local = useMemo(() => sealed ? undefined : legacy(runId, taskId, text, delivery), [sealed, runId, taskId, text, delivery])
   const key = `${taskId}:${runId}:${attempt}`
-  const [result, set] = useState<{ key: string; reading?: Reading; error?: string; status?: SectionStatus; recovered?: Reading }>()
+  const [result, set] = useState<{ key: string; reading?: Reading; error?: string; status?: SectionStatus }>()
   useEffect(() => {
     if (!sealed) return
     const controller = new AbortController()
     snapshot(runId, taskId, controller.signal, status => {
       set(value => {
         if (value?.key !== key || value.status === status) return value
-        const restored = typeof value.status === 'object' && typeof status === 'string'
-        const recovered = restored && value.reading ? { ...value.reading } : value.recovered
-        return { ...value, status, recovered }
+        return { ...value, status }
       })
     }).then(reading => {
       if (!controller.signal.aborted) set({ key, reading })
@@ -161,6 +161,6 @@ export function useArtifact(runId: string, taskId: number, text: string, sealed 
     if (!source || !failure || failure.retrying) return
     void source.readSection(failure.id).catch(() => {})
   }
-  return { source, reading: current?.recovered ?? source, error: current?.error, reload: () => retry(n => n + 1), failure, retrySection,
+  return { reading: source, error: current?.error, reload: () => retry(n => n + 1), failure, retrySection,
     readable: sealed ? current?.status === 'ready' : !!local }
 }

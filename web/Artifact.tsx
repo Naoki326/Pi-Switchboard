@@ -241,10 +241,10 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
-  const { reading, source, error, reload, readable, failure, retrySection } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
+  const { reading, error, reload, readable, failure, retrySection } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
   const canAccept = task && onAccept && close && delivery && run.cycle === task.cycle && !run.rejectedAt
   const failedSection = failure && reading?.sections.find(s => s.id === failure.id)
-  const project = useProject(source, pane, dispatch)
+  const project = useProject(reading, pane, dispatch)
   const body = useRef<BodyHandle>(null)
   const structured = data.hasArtifact || artifact.kind === 'json'
   const label = secondary ? '对照' : '正在阅读'
@@ -289,7 +289,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
     if (start === 'top') return
     const frame = requestAnimationFrame(() => navigate(start))
     return () => cancelAnimationFrame(frame)
-  }, [start, source])
+  }, [start, reading])
   const links: { title: string; key: string | number; nested?: boolean }[] = [{ title: '完整正文', key: 'body' }]
   if (structured && reading) {
     reading.sections.forEach(s => links.push({ title: s.title, key: 'section:' + s.id, nested: !!s.parentId }))
