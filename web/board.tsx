@@ -32,6 +32,7 @@ import { Dependencies } from './Dependencies.tsx'
 import { TaskFamily } from './TaskFamily.tsx'
 import { WorkPlan } from './WorkPlan.tsx'
 import { RunChecks } from './RequirementChecks.tsx'
+import { requirementVersions } from '../src/requirement-checks.ts'
 import { DeliveryBasis, Inquiry } from './Overall.tsx'
 import { Avatar } from './avatar.tsx'
 import {
@@ -746,7 +747,8 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         if (more) ask('')
         void refresh()
       } else if (accept) {
-        await api(`/tasks/${task.id}/accept`, { runId: run!.id, revision: run!.revision, latestRunId })
+        await api(`/tasks/${task.id}/accept`, { runId: run!.id, revision: run!.revision, latestRunId,
+          versions: requirementVersions(task.requirements ?? []) })
         await refresh()
       } else {
         request.current ||= crypto.randomUUID()

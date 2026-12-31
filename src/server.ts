@@ -14,7 +14,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { workPlans } from './work-plan.ts'
 import { requirements, type Requirement } from './requirements.ts'
-import { checkStatus, requirementChecks } from './requirement-checks.ts'
+import { checkStatus, requirementChecks, requirementVersions } from './requirement-checks.ts'
 import { currentWork } from './current-work.ts'
 import { selectedRequirement } from './requirement-answers.ts'
 import { decide, pendingApprovals } from './mcp.ts'
@@ -792,7 +792,7 @@ app.post('/api/tasks/:id/reject', (req, res) => {
   res.json({ rejectedAt: transaction(() => rejectDelivery(Number(req.params.id), req.body)) })
 })
 // Work page and mail confirmations both call this inside their own transaction.
-function acceptDelivery(id: number, body: { runId: string; revision?: string | null; latestRunId?: string }) {
+function acceptDelivery(id: number, body: { runId: string; revision?: string | null; latestRunId?: string; versions?: string }) {
   const { runId, revision = null, latestRunId } = body ?? {}
   if (typeof runId !== 'string' || (revision !== null && typeof revision !== 'string')) invalid('请选择交付成果')
   const task = db.prepare('SELECT acceptedAt, acceptedRunId, cycle FROM tasks WHERE id=?').get(id)
@@ -803,6 +803,8 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
     }
     invalid('该任务已验收，不能更换成果', 409)
   }
+  const items = needs.read(id)
+  if (body.versions !== undefined && body.versions !== requirementVersions(items)) invalid('现行要求已变化，请重新核对指定交付', 409)
   const stale = latestRunId !== undefined && latestRunId !== db.prepare(`SELECT id FROM runs
     WHERE taskId=? AND parentRunId IS NULL ORDER BY rowid DESC LIMIT 1`).get(id)?.id
   const accepted = !stale && canReview(db, id) && db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
@@ -812,7 +814,7 @@ function acceptDelivery(id: number, body: { runId: string; revision?: string | n
   if (!accepted) invalid('请选择本轮成功交付的成果，请刷新后核对工作状态')
   const { lastInsertRowid } = db.prepare(`INSERT INTO acceptances(taskId,cycle,runId,revision,actor,acceptedAt,conclusion)
     VALUES (?,?,?,?,'我',?,'通过')`).run(id, task.cycle, runId, revision, accepted.acceptedAt)
-  const checks = requirementChecks(needs.read(id), needs.receipts(runId))
+  const checks = requirementChecks(items, needs.receipts(runId))
   db.prepare('INSERT INTO acceptance_checks VALUES (?,?)').run(lastInsertRowid, JSON.stringify(checks))
   dependencies.withdraw(p => !p.runId && (p.organizer === id || p.target === id), `#${id} 本轮已验收`, [])
   flows.accepted(id)

@@ -1,5 +1,9 @@
 import type { Requirement, RequirementReceipt } from './requirements.ts'
 
+export function requirementVersions(items: Requirement[]) {
+  return items.filter(i => i.text).map(i => `${i.key}@${i.decision}`).sort().join(',')
+}
+
 // Only compare the selected attempt's receipts. Task-level evidence may refer
 // to a different delivery, even one with identical output and the same tree.
 export function requirementChecks(items: Requirement[], receipts: RequirementReceipt[]) {

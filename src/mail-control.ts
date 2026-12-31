@@ -7,6 +7,7 @@ import type { Agent, Task } from './model.ts'
 import type { Mail } from './mail.ts'
 import type { Receipt } from './mail-work.ts'
 import { canReview } from './board.ts'
+import { requirementVersions } from './requirement-checks.ts'
 
 const id = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
 const text = Type.String({ pattern: '\\S' })
@@ -72,7 +73,7 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
     // runs and editions. Streaming progress alone must not prevent a stop.
     const runs = [...task.runs, ...task.reviews].map(r => [r.id, r.status, r.revision, r.rejectedAt, r.nextStep, r.release])
     const stamp = digest([mailId, taskId, task.projectId, project, task.acceptedAt, task.canceledAt, task.archivedAt, task.teamChanges,
-      task.board, task.workflowStatus, runs, members])
+      task.board, requirementVersions(task.requirements ?? []), task.workflowStatus, runs, members])
     return { stamp, task, agents: members.map(a => host.member(Number(a.id))), project: project ? String(project.name) : '独立工作' }
   }
   function apply(task: Task, cmd: WorkCommand, after: Effect[]): Omit<Receipt, 'signature' | 'taskId'> {

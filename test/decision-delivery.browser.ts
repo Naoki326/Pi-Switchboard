@@ -86,3 +86,27 @@ test('独立复核只能证明指定交付收到的版本，改回同名也不�
   assert.doesNotMatch(archived, /格式 XML/)
   assert.deepEqual((await task()).acceptances, [record])
 })
+
+test('验收提交途中决定变化，不能把没展示过的版本写成人的验收依据', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  await request('/agents', { name: '甲', provider: 'lab', model: 'scout', role: '核查' })
+  await request('/tasks', { goal: '核对导出样本', criteria: '格式 CSV' })
+  const run = await request('/tasks/1/runs', { agentId: 1, requestId: 'sample' })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto(`${app.url}/#desk/1`)
+  await page.getByRole('button', { name: '验收任务' }).click()
+  await page.route('**/api/tasks/1/accept', async route => {
+    await request('/tasks/1/requirements', { key: '1:1', decision: 0, text: '格式 XML' })
+    await route.continue()
+  })
+  const pending = page.waitForResponse(r => r.url().endsWith('/accept'))
+  await page.getByRole('button', { name: '确认验收' }).click()
+  assert.equal((await pending).status(), 409)
+  assert.deepEqual((await request('/tasks'))[0].acceptances, [])
+})
