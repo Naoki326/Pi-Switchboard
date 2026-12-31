@@ -522,7 +522,12 @@ for (const width of [1360, 390, 320]) test(`长材料首屏复核、取消、验
   assert.match(await author.locator('small').innerText(), /复核/)
   assert.ok(await author.evaluate(el => [...el.children].every(child => child.scrollWidth <= child.clientWidth)))
   const points = []
-  for (const name of ['打开阅览器', '提出意见', '验收任务', '归档工作', '背景与验收要求']) {
+  assert.equal(await button('取消工作').count(), 1)
+  assert.equal(await desk.locator('.art-accept + .cancel-task').count(), 1)
+  const acceptPoint = await hitPoint(button('验收任务'))
+  const cancelPoint = await hitPoint(button('取消工作'))
+  assert.ok(cancelPoint.x > acceptPoint.x && Math.abs(cancelPoint.y - acceptPoint.y) < 2)
+  for (const name of ['打开阅览器', '提出意见', '验收任务', '取消工作', '归档工作', '背景与验收要求']) {
     const point = await hitPoint(button(name))
     assert.ok(point.height >= 40)
     points.push(`${name} (${Math.round(point.x)},${Math.round(point.y)})`)
@@ -530,6 +535,9 @@ for (const width of [1360, 390, 320]) test(`长材料首屏复核、取消、验
   console.log(`${width}×${height}：${points.join('，')}`)
   await hitPoint(conclusion)
   await snapshot('first')
+  await tap('取消工作')
+  await dialog.getByRole('button', { name: '确认取消工作' }).waitFor()
+  await close('保留工作')
   await tap('打开阅览器')
   await dialog.locator('.art-body').getByText('正文末段保留。').waitFor()
   await close('关闭阅览器')
@@ -570,6 +578,7 @@ for (const width of [1360, 390, 320]) test(`长材料首屏复核、取消、验
   await verdict.getByText('第 4 次成果').waitFor()
   assert.match(await verdict.innerText(), /尚未归档.*独立工作.*已验收/)
   assert.equal(await button('验收任务').count(), 0)
+  await desk.locator('.brief-links .cancel-task').waitFor()
   if (!mobile) await page.mouse.move(0, 0)
   await snapshot('accepted')
   await tap('归档工作')

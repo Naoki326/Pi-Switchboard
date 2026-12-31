@@ -4,10 +4,10 @@
   gap: 10px;
 }
 .art-entry { margin-bottom: 14px; justify-content: space-between; flex-wrap: wrap; }
-.art-entry button { font-size: 14px; min-height: 44px; }
+.art-entry > .line > button { font-size: 14px; min-height: 44px; }
 .art-entry .art-accept { color: var(--green); border-color: currentColor; font-weight: 600; }
 .art-entry .art-accept:hover:not(:disabled) { background: var(--green-bg); border-color: currentColor; }
-.art-entry button:first-child:not(.primary) { font-weight: 600; color: var(--blue); background: var(--tint); border-color: transparent; }
+.art-entry > .line > button:first-child:not(.primary) { font-weight: 600; color: var(--blue); background: var(--tint); border-color: transparent; }
 .art-site .art-excerpts { font-size: 16px; }
 .art-links { gap: 4px 18px; margin-block: 12px 18px; flex-wrap: wrap; }
 .art-links a, .art-links button {
@@ -187,8 +187,8 @@ dialog.art-reader.art-full[open] { width: 100%; height: 100dvh; border-radius: 0
   .art-compare { grid-template-columns: minmax(0,1fr); }
   .art-compare .art-page + .art-page { border: none; border-top: 2px solid var(--control); }
   .art-actions { gap: 5px; padding: 8px 10px max(8px,env(safe-area-inset-bottom)); }
-  .art-entry .line { gap: 6px; }
-  .art-entry button { padding-inline: 8px; gap: 5px; }
+  .art-entry > .line { gap: 6px; }
+  .art-entry > .line > button { padding-inline: 8px; gap: 5px; }
   .art-actions button { font-size: 14px; padding-inline: 8px; }
   .art-actions small { font-size: 13px; }
   .art-meta { font-size: 13px; }
@@ -198,9 +198,12 @@ dialog.art-reader.art-full[open] { width: 100%; height: 100dvh; border-radius: 0
 
 @media (max-width: 760px) {
   .art-entry[data-review=true] { gap: 6px; margin-bottom: 10px; }
-  .art-entry[data-review=true] .line { width: 100%; display: grid; grid-template-columns: 1.16fr 1fr 1fr; }
-  .art-entry[data-review=true] button { padding-inline: 2px; gap: 4px; }
 }
-@media (max-width: 385px) {
-  .art-entry[data-review=true] svg { display: none; }
+.art-entry[data-review=true] { container-type: inline-size; }
+@container (max-width: 540px) {
+  .art-entry[data-review=true] > .line { width: 100%; display: grid; grid-template-columns: 1.2fr repeat(3, 1fr); gap: 6px; }
+  .art-entry[data-review=true] > .line > button { padding-inline: 2px; gap: 4px; }
+}
+@container (max-width: 380px) {
+  .art-entry[data-review=true] > .line > button svg { display: none; }
 }
