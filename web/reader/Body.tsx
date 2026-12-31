@@ -47,7 +47,8 @@ function Part({ reading, index, target, locate, selectable, selected }: Selectio
   reading: Reading; index: number; target?: Anchor; locate: (anchor: Anchor) => void
 }) {
   const entry = reading.sections[index]
-  const [section, set] = useState<Section>()
+  const [loaded, set] = useState<Section>()
+  const section = loaded ?? reading.recovered?.get(entry.id)
   const [retry, reload] = useState(0)
   const [failed, fail] = useState(false)
   const root = useRef<HTMLElement>(null)
