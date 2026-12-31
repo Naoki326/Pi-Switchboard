@@ -582,6 +582,9 @@ app.post('/api/agents/:id/delete', (req, res) => {
   res.json({ deleted: true })
 })
 
+// 只关联实际改写要求的决定，不从自由格式的黑板文字猜测归属。
+const requirementDecisions = db.prepare(`SELECT c.decision, c.item FROM requirement_changes c
+  JOIN board b ON b.id=c.decision WHERE b.taskId=?`)
 function listTasks(summary: boolean, only?: number) {
   const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
   const tasks = db.prepare(`SELECT t.*, root.codexFast AS taskFast, json_extract(w.state,'$.status') AS workflowStatus,
@@ -620,7 +623,9 @@ function listTasks(summary: boolean, only?: number) {
     })
     const refs = dependencies.questions.all(task.id)
     const entries = board(Number(task.id))
+    const keys = new Map(requirementDecisions.all(task.id).map(c => [Number(c.decision), String(c.item)]))
     for (const entry of entries) {
+      if (keys.has(entry.id)) entry.requirementKey = keys.get(entry.id)
       if (entry.kind !== 'question' || !entry.runId || entry.continuationId || entry.environmentResolvedAt) continue
       const project = answerProject(db, entry.runId)
       if (project !== undefined) entry.developmentProjectId = project?.id ?? null

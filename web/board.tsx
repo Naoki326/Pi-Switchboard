@@ -264,7 +264,7 @@ export function Board({
             {!focused && <>
               {task.context && <p>{task.context}</p>}
               <div className="line owner">{task.creator} 提出于 {time(task.createdAt)}</div>
-              {task.criteria && <div className="criteria"><CheckCheck /><span>验收要求</span><div>{task.criteria}</div></div>}
+              {!task.requirements?.length && task.criteria && <div className="criteria"><CheckCheck /><span>验收要求</span><div>{task.criteria}</div></div>}
             </>}
             <div className="line brief-links">
               {focused && <button onClick={() => showMaterials(true)}>
@@ -339,7 +339,7 @@ export function Board({
             </div>
           )}
           <div className="work-detail">
-            <WorkPlan {...props} key={`plan:${task.id}`} />
+            <WorkPlan {...props} run={run} delivery={delivery} />
             {!task.parentTaskId && <TaskFamily {...props} />}
             <Dependencies key={task.id} {...props} />
           </div>
@@ -446,7 +446,6 @@ export function Board({
               ) : (
                 <small>正在读取本次调查…</small>
               )}
-              <RunChecks task={task} run={run} delivery={delivery} />
               {run.overall && <>
                 <DeliveryBasis task={task} desk={desk} basis={run.overall} />
                 {delivery && <Inquiry key={run.id} run={run} open={id => openChat({ kind: 'thread', id })} />}
@@ -474,7 +473,7 @@ export function Board({
           {responsibility}
           {correspondence}
           <TaskInquiries task={task} letters={letters} openChat={openChat} />
-          {!delivery && focused && task.criteria && <section className="task-family work-criteria">
+          {!task.requirements?.length && !delivery && focused && task.criteria && <section className="task-family work-criteria">
             <h2>验收要求</h2>
             <p>{task.criteria}</p>
           </section>}

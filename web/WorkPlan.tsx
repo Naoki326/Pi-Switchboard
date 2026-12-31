@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import type { Task } from '../src/model.ts'
+import { ChevronDown } from 'lucide-react'
+import type { RunSummary, Task } from '../src/model.ts'
+import { checkStatus, requirementChecks, type RequirementCheck } from '../src/requirement-checks.ts'
+import { attempt, taskLink } from './work.ts'
+import './requirements.css'
 import type { Requirement } from '../src/requirements.ts'
 import { api, Modal } from './forms.tsx'
 
@@ -15,7 +19,51 @@ function Evidence({ item, taskId }: { item: Requirement; taskId: number }) {
   </>
 }
 
-export function WorkPlan({ task, refresh }: { task: Task; refresh: () => Promise<void> }) {
+function RequirementRow({ task, item, run, check, edit }: {
+  task: Task; item: Requirement; run?: RunSummary; check?: RequirementCheck; edit: () => void
+}) {
+  const [panel, show] = useState<'history' | 'proof'>()
+  const owned = item.sourceId === task.id
+  const history = task.board.filter(entry => entry.requirementKey === item.key)
+  const status = check?.proof ? '成果已证明' : check?.received ? '待核对' : '未确认收到'
+  const toggle = (value: 'history' | 'proof') => show(panel === value ? undefined : value)
+  return <li className="req-row">
+    <button className="req-title" aria-expanded={panel === 'history'} onClick={() => toggle('history')}>
+      <ChevronDown />{item.text || <del>{item.original}</del>}
+    </button>
+    {check ? <button className="req-status" data-verified={!!check.proof} aria-expanded={panel === 'proof'}
+      onClick={() => toggle('proof')}>{status}<ChevronDown /></button>
+      : <small className="req-status">{item.text ? '已记录' : '已取消'}</small>}
+    {owned && !task.acceptedAt && !task.canceledAt &&
+      <button className="req-edit" aria-label={'修改 ' + item.text} onClick={edit}>修改</button>}
+    {panel === 'history' && <div className="req-more">
+      <strong>原始交代 · 工作 #{item.sourceId}</strong>
+      <p>{item.original}</p>
+      {history.map(change => {
+        const question = task.board.find(q => q.requirementDecision === change.id)
+        return <div key={change.id}>
+          <p>决定 #{change.id} · {change.text}</p>
+          {question && <p>问题 #{question.id}：{question.text}<br />你的答复：{question.answer}</p>}
+        </div>
+      })}
+      {!owned && <a href={`#desk/${item.sourceId}`}>查看来源工作{item.decision ? ` · 决定 #${item.decision}` : ''}</a>}
+      {item.proof && item.proof.runId !== run?.id &&
+        <a href={taskLink(task, item.proof.runId)}>另有交付证据 · {attempt(task, item.proof.runId)}执行</a>}
+    </div>}
+    {panel === 'proof' && check && run && <div className="req-more">
+      <strong>{attempt(task, run.id)}执行 · {checkStatus(check)}</strong>
+      {check.proof && <p>{check.proof.reviewer} 复核：{check.proof.reason} · 「{check.proof.quote}」</p>}
+      {check.previous && <p>旧版依据（不证明新要求）：{check.previous.reviewer} · {check.previous.reason} · 「{check.previous.quote}」</p>}
+      {check.received && !check.proof && <p>本次执行已收到要求，尚无复核证据。</p>}
+    </div>}
+  </li>
+}
+
+export function WorkPlan({ task, run, delivery, refresh }: {
+  task: Task; run?: RunSummary; delivery?: boolean; refresh: () => Promise<void>
+}) {
+  const items = task.requirements ?? []
+  const checks = new Map(run ? requirementChecks(items, run.requirementReceipts ?? []).map(c => [c.key, c]) : [])
   const [editing, edit] = useState<Requirement>()
   const [error, fail] = useState('')
   async function change(item: Requirement, text: string) {
@@ -38,17 +86,14 @@ export function WorkPlan({ task, refresh }: { task: Task; refresh: () => Promise
         {p.taskId && p.requirements.map(i => <Evidence key={i.key} taskId={p.taskId!} item={i} />)}
       </div>)}
     </section>}
-    <section className="task-family" aria-label="现行要求">
-      <h2>现行要求</h2>
-      {task.runs.length > 1 && <small>汇总本工作的执行和交付。证据只适用于链接所指的交付。</small>}
-      {task.requirements?.map(item => <div key={item.key}>
-        <Evidence item={item} taskId={task.id} />
-        {task.board.filter(q => q.requirementDecision === item.decision).map(q =>
-          <p key={q.id}>问题 #{q.id}：{q.text}<br />你的答复：{q.answer}</p>)}
-        {item.sourceId === task.id && !task.acceptedAt && !task.canceledAt && <button aria-label={'修改 ' + item.text}
-          onClick={() => { fail(''); edit(item) }}>修改</button>}
-      </div>)}
-    </section>
+    {!!items.length && <section className="task-family req-list" aria-label="要求与验收">
+      <header>
+        <h2>要求与验收</h2>
+        {run && <small>{attempt(task, run.id)}{delivery ? '交付' : '执行'} · {run.executor}</small>}
+      </header>
+      <ul>{items.map(item => <RequirementRow key={`${item.key}:${item.decision}:${run?.id}`}
+        task={task} item={item} run={run} check={checks.get(item.key)} edit={() => { fail(''); edit(item) }} />)}</ul>
+    </section>}
     {editing && <Modal title="改变要求" close={() => edit(undefined)}>
       <form className="sb-editor" onSubmit={e => { e.preventDefault(); void change(editing, String(new FormData(e.currentTarget).get('text'))) }}>
         <small>替换本条要求，相关工作同步更新。不会自动启动执行。</small>
