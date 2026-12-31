@@ -27,3 +27,11 @@ node --test test/view-lifecycle.test.ts test/artifact-accept.test.ts test/accept
 静态检查和构建通过。浏览器 7 项通过，专项 18 项通过，均无失败或跳过。专项包括服务端拒收损坏封存件、重检现行要求和按指定交付验收。新用例在 1440×960、1360×844、390×844 和 320×844 验证，后两种使用触控模拟。截图仅留工作树 `.scratch/screens/view-retry-{1440,1360,390,320}.png`。
 
 本轮不运行 B7 大基准，无冷热对照数据，不作性能结论。未做回退演练、手机真机及横屏软键盘检查。桌面、手机和退化路径待用户复看，不据此关闭 AR-18 整体验收。
+
+## 多节失败时逐节恢复
+
+独立复核发现：同页两节失败，在页首重试其中一节成功后，提示已换到另一节，正文却仍显示两节失败。旧用例只检查最后全部恢复。增加四宽中间状态断言，`9bc7c99` 等待第一个恢复的段落超时。
+
+`7884ed0` 按所读版本记录从失败中恢复的章节，复用同一份已核实对象，不重建整个阅读对象，不自动重试其他失败节。第一次重试时两节合计请求数必须是三次，正文仅剩一处失败，验收仍阻断。第二次成功后两节均可读并重新提供整份交付验收。
+
+`artifact/retry-many`：`npm run check && npm run build`；`node --test --test-concurrency=1 test/{view-retry,view-lifecycle,artifact-line-text,artifact-summary,artifact-map}.browser.ts`，16 项通过，0 跳过；再单跑重试四宽 1/1。异常挂载恢复 3138.3 ms，关闭后 Worker 和对象 URL 均为零。这是单次故障检查，不是完整性能分布。记录：`retry-many/.scratch/{red,green,many}.log`。
