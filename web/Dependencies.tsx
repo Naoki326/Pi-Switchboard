@@ -4,25 +4,28 @@ import type { Dependency, Input } from '../src/dependencies.ts'
 import { api, Modal } from './forms.tsx'
 import { activeRuns, attempt, deliveries, runLabel, taskLink, time } from './work.ts'
 
-const kinds = { delivery: '成果交付', version: '代码版本交付（作为起点）', acceptance: '用户验收通过' }
+const kinds = { delivery: '成果交付', version: '代码版本交付（作为起点）', acceptance: '用户验收通过', verification: '修复上线且原阻塞核查通过' }
 const label = (t: Task) => `#${t.id} ${t.goal} · ${t.owner}`
 
 function InputEditor({ sources }: { sources: Task[] }) {
   const [source, choose] = useState(sources[0].id)
   const [kind, setKind] = useState<Input['kind']>('delivery')
   const task = sources.find(t => t.id === source)!
-  const runs = deliveries(task).filter(r => r.cycle === task.cycle && !r.rejectedAt && (kind !== 'version' || r.revision))
+  const verify = kind === 'verification'
+  const runs = deliveries(task).filter(r => r.cycle === task.cycle && !r.rejectedAt && (!(kind === 'version' || verify) || r.revision))
   return <fieldset className="sb-origin">
     <label>前置工作<select name="source" value={source} onChange={e => choose(Number(e.target.value))}>
       {sources.map(t => <option key={t.id} value={t.id}>{label(t)}</option>)}
     </select></label>
     <label>等待条件<select name="kind" value={kind} onChange={e => setKind(e.target.value as Input['kind'])}>
-      {Object.entries(kinds).map(([k, text]) => (k !== 'version' || task.projectId) && <option key={k} value={k}>{text}</option>)}
+      {Object.entries(kinds).map(([k, text]) => (!['version','verification'].includes(k) || task.projectId) && <option key={k} value={k}>{text}</option>)}
     </select></label>
-    <label>指定交付<select key={source + kind} name="runId">
-      <option value="">{kind === 'acceptance' ? '本周期选定的交付' : '下一份符合条件的交付'}</option>
+    <label>指定交付<select key={source + kind} name="runId" required={verify}>
+      <option value="">{verify ? '选择修复交付' : kind === 'acceptance' ? '本周期选定的交付' : '下一份符合条件的交付'}</option>
       {runs.map(r => <option key={r.id} value={r.id}>{attempt(task,r.id)} · {r.executor} · {r.revision?.slice(0,12) || time(r.endedAt!)}</option>)}
     </select></label>
+    {verify ? <label>原阻塞条件<input required name="condition" key={source} placeholder="例如：能够检出原交付" /></label>
+      : <input type="hidden" name="condition" />}
     <label>只等指定接续步骤（可选）<input name="sourceStep" key={source} placeholder="填写前置步骤名称" /></label>
   </fieldset>
 }
@@ -38,7 +41,7 @@ function Arrange({ task, desk, family, busy, submit }: { task: Task; desk: Desk;
   if (!sources.length) return <p>没有可等待的其他工作。</p>
   function save(data: FormData) {
     const inputs = data.getAll('source').map((value,i) => ({ source: Number(value), kind: data.getAll('kind')[i],
-      runId: data.getAll('runId')[i] || undefined, sourceStep: data.getAll('sourceStep')[i] || undefined }))
+      condition: data.getAll('condition')[i] || undefined, runId: data.getAll('runId')[i] || undefined, sourceStep: data.getAll('sourceStep')[i] || undefined }))
     submit({ target, agentId: Number(data.get('agentId')), requestId, inputs, action: data.get('action'), step: data.get('step') })
   }
   return <form className="sb-editor" onSubmit={e => { e.preventDefault(); save(new FormData(e.currentTarget)) }}>
@@ -103,6 +106,18 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
           const report = source?.runs.find(r => r.id === fact?.id)
           return <div key={i}>
             {input.matched ? '已取得' : plan.withdrawn ? '原等' : '等'} {source ? <a href={taskLink(source)}>{label(source)}</a> : `#${input.source}`} {input.sourceStep} · {kinds[input.kind]}
+            {input.condition && <div>原阻塞：{input.condition} · {input.matched ? '核查通过' : input.releaseId ? '已上线，待现场核查通过' : '等待指定修复上线'}</div>}
+            {input.checks?.map((check,index) => <div key={index}>{time(check.at)} · {check.origin ? '执行 ' + check.origin.slice(0,8) : '我'} · 上线记录 {check.releaseId.slice(0,8)} · {check.passed ? '核查通过' : '仍受阻'}：{check.evidence}{check.next && ` · 下一步：${check.next}`}</div>)}
+            {input.releaseId && canChange && !plan.runId && !plan.error && !input.matched && <form className="sb-editor" key={input.checks?.length ?? 0} onSubmit={e => {
+              e.preventDefault()
+              const data = new FormData(e.currentTarget)
+              submit({ op: 'verify', planId: plan.id, inputIndex: i, releaseId: input.releaseId,
+                passed: (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'passed', evidence: data.get('evidence'), next: data.get('next') })
+            }}>
+              <label>核查依据<input name="evidence" required /></label>
+              <label>仍受阻时的下一步<input name="next" /></label>
+              <div className="line"><button disabled={busy}>仍受阻</button><button disabled={busy} value="passed">核查通过</button></div>
+            </form>}
             {source && report && fact && <div><a href={taskLink(source,fact.id)}>{time(fact.endedAt)} · {fact.executor} {runLabel(source,report)} {fact.revision?.slice(0,12)}</a>
               {!input.matched && ' · 尚不满足'}{fact.error && ` · ${fact.error}`}</div>}
           </div>

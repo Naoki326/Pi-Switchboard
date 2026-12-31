@@ -17,10 +17,11 @@ import type { Mail } from '../src/mail.ts'
 import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { Avatar } from './avatar.tsx'
 import { canCancelTask } from '../src/task-state.ts'
+import { pendingSteps, progressOf } from '../src/progress.ts'
 import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
-import { activeRuns, attempt, deliveries, familyProgress, reopened, statuses, taskLink, time, waiting, waitingForTeam } from './work.ts'
+import { activeRuns, attempt, deliveries, familyProgress, reopened, statuses, taskLink, time, waiting } from './work.ts'
 import './today.css'
 
 type Props = {
@@ -36,7 +37,7 @@ type Execution = { task: Task; run: RunSummary }
 function brief(tasks: Task[]) {
   const questions: { task: Task; entry: BoardEntry; live: boolean }[] = []
   const review: Execution[] = []
-  const running: { task: Task; run?: RunSummary }[] = []
+  const running: Task[] = []
   const followUp: Execution[] = []
   const workflows: Task[] = []
   const unassigned: Task[] = []
@@ -60,13 +61,10 @@ function brief(tasks: Task[]) {
   for (const task of tasks) {
     if (task.archivedAt || task.acceptedAt || task.canceledAt) continue
     const grouped = families.has(task) || parents.has(task)
-    if (reopened(task)) {
-      if (!grouped) running.push({ task })
-      continue
-    }
     const [run] = task.runs
     const active = activeRuns(task)
-    if (!grouped) for (const current of active) running.push({ task, run: current })
+    const underway = active.length > 0 || pendingSteps(task).length > 0 || task.reviews.some(r => r.status === 'running')
+    if (!grouped && (underway || reopened(task))) running.push(task)
     // 只从原黑板收集请求。父任务的进展引用不是另一份待办。
     const pending = waiting(task)
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
@@ -75,6 +73,9 @@ function brief(tasks: Task[]) {
     } else if (parents.has(task)) {
       const selected = task.separateAcceptance && deliveries(task).find(r => r.cycle === task.cycle && !r.rejectedAt)
       if (selected) review.push({ task, run: selected })
+      continue
+    } else if (underway || reopened(task)) {
+      // An internal attempt is not a request for the user to take over.
       continue
     } else if (!run || (run.status === 'succeeded' && !run.agentId)) {
       if (grouped) continue
@@ -90,8 +91,8 @@ function brief(tasks: Task[]) {
     }
   }
   const requests = [
-    ...questions.filter(q => !q.entry.answer).map(q => q.task), ...workflows,
-    ...review.map(r => r.task), ...followUp.map(r => r.task),
+    ...questions.filter(q => !q.entry.answer).map(q => q.task), ...workflows.filter(task => task.workflowStatus === 'approval'),
+    ...review.map(r => r.task), ...followUp.filter(r => r.run.rejectedAt).map(r => r.task),
   ]
   const workCount = new Set(requests.map(task => parents.get(task) ?? task)).size
   return { questions, workflows, review, running, followUp, unassigned, independent, ready, count: requests.length,
@@ -115,28 +116,6 @@ function ProjectName({ desk, task }: { desk: Desk; task: Task }) {
       {project ? <Folder /> : <NotebookPen />}
       {project?.name ?? '独立工作'}{task.ownerAgentId && ` · ${task.owner} 负责`}
     </small>
-  )
-}
-
-function Progress({ desk, task, run }: Execution & { desk: Desk }) {
-  const waitingFor = task.consultations.filter((m) => m.runId === run.id && m.status === 'running')
-  return (
-    <a className="today-entry" href={taskLink(task, run.autonomous ? undefined : run.id)}>
-      <strong>{task.goal}</strong>
-      <ProjectName desk={desk} task={task} />
-      {run.nextStep ? <span>{waitingForTeam(task, run)}。随后{run.nextStep}</span> : waitingFor.length ? (
-        waitingFor.map((m) => (
-          <span key={m.id}>
-            {m.fromName} 正在等 {m.toName} 回信
-          </span>
-        ))
-      ) : (
-        <span>
-          {run.executor} 正在调查{run.lastActivity && ` · ${run.lastActivity}`}
-        </span>
-      )}
-      <ArrowUpRight />
-    </a>
   )
 }
 
@@ -177,7 +156,7 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
   const { questions, workflows, review, running, followUp, unassigned, independent, ready, count, workCount, families, parents } = brief(desk.tasks)
   questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
   review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
-  const empty = !count && !questions.length && !families.size && !running.length && !unassigned.length && !independent.length && !ready.length
+  const empty = !count && !followUp.length && !workflows.length && !questions.length && !families.size && !running.length && !unassigned.length && !independent.length && !ready.length
   const pending = questions.filter(({ entry }) => !entry.answer).length
   const shortcuts = [
     ['workflows', '工作流', workflows.length],
@@ -211,7 +190,9 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
           ) : questions.length ? (
             '已记录答复，可按需继续'
           ) : running.length || families.size ? (
-            '工作进行中，暂无待复核或待答复事项'
+            '暂无待复核或待答复事项'
+          ) : followUp.length || workflows.length ? (
+            '有工作需跟进，暂无待复核或待答复事项'
           ) : ready.length ? (
             `有 ${ready.length} 件工作待推进`
           ) : unassigned.length ? (
@@ -350,10 +331,10 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
             <Hourglass />
             进行中
           </h2>
-          {running.map(({ task, run }) => run ? <Progress key={run.id} desk={desk} task={task} run={run} /> : (
+          {running.map(task => (
             <a className="today-entry" key={task.id} href={taskLink(task)}>
               <strong>{task.goal}</strong><ProjectName desk={desk} task={task} />
-              <span>已重新打开，尚未启动执行</span><ArrowUpRight />
+              <span>{progressOf(task).description}</span><ArrowUpRight />
             </a>
           ))}
         </section>
@@ -391,16 +372,11 @@ export function Today({ desk, refresh, letters, openChat, create }: Props) {
               {title}
             </h2>
             {tasks.map((task) => {
-              const post = task.board.at(-1)
               return (
                 <a key={task.id} className="today-entry" href={taskLink(task)}>
                   <strong>{task.goal}</strong>
-                  {task.projectId !== null && <ProjectName desk={desk} task={task} />}
-                  <span className="today-preview">
-                    {id === 'ready' ? `${task.owner} 负责 · 打开工作安排下一步` : post
-                      ? `${post.author}：${post.text}`
-                      : task.context || (task.projectId === null ? '打开黑板，记录进展和决定' : '打开工作，讨论或安排调查')}
-                  </span>
+                  <ProjectName desk={desk} task={task} />
+                  <span className="today-preview">{progressOf(task).description}</span>
                   <ArrowUpRight />
                 </a>
               )
