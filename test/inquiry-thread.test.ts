@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
+import { contentDigest } from '../src/artifacts/store.ts'
 import type { Mail } from '../src/mail.ts'
 import type { Task } from '../src/model.ts'
 import { assignOwner, codeId, revision, seed } from './artifact-fixture.ts'
@@ -25,6 +27,36 @@ async function setup(t: TestContext) {
   const work = async () => (await request('/tasks') as Task[]).map(({ consultations, ...task }) => task)
   return { ...app, ask, answered, owner, work }
 }
+
+test('按交付核验选段，重放不换段，分支继承原文而非交付说明', async t => {
+  const { request, dir, answered, ask } = await setup(t)
+  const db = new DatabaseSync(join(dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const manifest = JSON.stringify({ formatVersion: 1, title: '稿件', assets: [], sections: [
+    { id: 'last', title: '末段', blocks: [{ id: 'rule', kind: 'code', text: '首行\r\n末行原文' }] },
+  ] })
+  db.prepare(`INSERT INTO artifacts SELECT id,taskId,cycle,executor,NULL,revision,?,? FROM runs WHERE id='report'`)
+    .run(manifest, contentDigest(manifest))
+  const range = { kind: 'code', startLine: 2, endLine: 2 }
+  const anchor = { runId: 'report', sectionId: 'last', blockId: 'rule', range }
+  const send = (anchor: unknown, requestId = 'fixed') => request('/tasks/1/inquiry', { question: '解释', runId: 'report', requestId, anchor })
+  for (const bad of [null, { runId: codeId }, { sectionId: 'missing' }, { blockId: 'other' }, { range: { ...range, kind: 'text' } },
+    { range: { ...range, endLine: 3 } }, { range: { ...range, startLine: 0 } }, { excerpt: '伪造' }]) {
+    await assert.rejects(send(bad && { ...anchor, ...bad }), /片段/)
+  }
+  const first = await send(anchor)
+  assert.deepEqual((await answered(first.id)).anchor, anchor)
+  assert.deepEqual(await send({ range, blockId: 'rule', sectionId: 'last', runId: 'report' }), first)
+  const other = { ...anchor, range: { ...range, startLine: 1, endLine: 1 } }
+  await assert.rejects(send(other), /已提交/)
+  await answered((await send(other, 'different')).id)
+  assert.match(calls(dir).at(-1)!.input, /首行/)
+  assert.deepEqual((await ask('report', '接着解释', first.id)).anchor, anchor)
+  assert.match(calls(dir).at(-1)!.input, /末行原文/)
+  assert.doesNotMatch(calls(dir).at(-1)!.input, /首行|两种导出格式/)
+  assert.equal(calls(dir).length, 3)
+  assert.equal((await request('/mail')).length, 3)
+})
 
 test('验收后只沿原追问分支解释，另一话题、同人其他交付与私聊互不带入', async t => {
   const { ask, answered, dir, request, work } = await setup(t)
