@@ -15,6 +15,7 @@ const option = (key: string) => {
 const rounds = option('smoke') ? 1 : 5
 const count = option('smoke') ? 2 : Number(option('samples') ?? 20)
 assert.ok(Number.isInteger(count) && count <= 100 && (option('smoke') || count >= 20))
+const serial = process.argv.includes('--serial')
 const probe = option('case') ?? 'B0'
 assert.ok(['B0','B4'].includes(probe))
 assert.equal(option('dataset') ?? 'T', 'T')
@@ -90,7 +91,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME, chan
 const sides: Awaited<ReturnType<typeof target>>[] = []
 let failures = 0
 try {
-  record({ probe, rounds, count, paired: true, runtime: process.version, browser: browser.version(), cpu: cpus()[0].model, cores: cpus().length, load: loadavg() })
+  record({ probe, rounds, count, paired: true, serial, runtime: process.version, browser: browser.version(), cpu: cpus()[0].model, cores: cpus().length, load: loadavg() })
   sides.push(await target(option('baseline') ?? '.'))
   sides.push(await target('.'))
   assert.equal(sides[0].row.output, sides[1].row.output)
@@ -143,8 +144,16 @@ try {
       try {
         for (let i = 0; i < count; i++) {
           const order = (i + round) % 2 ? [pages[1], pages[0]] : pages
-          await Promise.all(order.map(p => p.prepare(i)))
-          await Promise.all(order.map(p => p.run()))
+          if (serial) {
+            for (const p of order) {
+              await p.page.bringToFront()
+              await p.prepare(i)
+              await p.run()
+            }
+          } else {
+            await Promise.all(order.map(p => p.prepare(i)))
+            await Promise.all(order.map(p => p.run()))
+          }
         }
       } catch (e) {
         failures++
