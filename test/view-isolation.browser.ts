@@ -195,7 +195,6 @@ async function auditExit(page: Page, url: string) {
   const session = await page.context().newCDPSession(page)
   await session.send('Performance.enable')
   async function resources() {
-    await page.evaluate(() => { if (!document.querySelector('iframe')) Reflect.deleteProperty(window, 'view') })
     await session.send('HeapProfiler.collectGarbage')
     const objectGroup = 'audit'
     const { result } = await session.send('Runtime.evaluate', { expression: 'MessagePort.prototype', objectGroup })
@@ -245,6 +244,7 @@ async function auditExit(page: Page, url: string) {
     assert.equal(urls.size, 0)
     assert.equal(framePorts.length, created)
     assert.equal(framePorts.at(-1), 0, 'unclosed runner ports at pagehide')
+    await page.evaluate(() => { Reflect.deleteProperty(window, 'view') })
   }
   const normalExit = []
   for (let i = 0; i < 20; i++) {
@@ -275,7 +275,10 @@ async function auditExit(page: Page, url: string) {
   await released()
   assert.equal(created, 20)
   assert.deepEqual(await page.evaluate(() => window.replies), ['timeout'])
-  log({ stage: 'download', elapsed: Date.now() - started })
+  const timedOut = await page.evaluate(() => window.failedAt)
+  const downloadCleanup = Date.now() - timedOut
+  log({ stage: 'download', elapsed: timedOut - started, cleanup: downloadCleanup })
+  assert.ok(downloadCleanup <= 250)
 
   for (const [stage, body, reason] of [
     ['load', `self.onmessage = () => console.debug('load')`, 'timeout'],
@@ -302,8 +305,11 @@ async function auditExit(page: Page, url: string) {
   })
   assert.equal(await start(page, fixture), 'unsupported')
   await released()
+  const constructorCleanup = Date.now() - await page.evaluate(() => window.failedAt)
+  assert.ok(constructorCleanup <= 250)
+  assert.equal(created, 24)
   const afterFailures = await resources()
-  log({ afterFailures, created, framePorts: framePorts.slice(20) })
+  log({ constructorCleanup, afterFailures, created, framePorts: framePorts.slice(20) })
   assert.deepEqual(afterFailures, before)
 }
 
