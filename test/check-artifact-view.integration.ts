@@ -22,7 +22,9 @@ export function update(e) { if (e.type !== 'resize') throw Error(); return { tre
 export function dispose() {}`
 
 async function fixture() {
-  const root = await mkdtemp(join(process.cwd(), 'preview-test-'))
+  const scratch = join(process.cwd(), '.scratch')
+  await mkdir(scratch, { recursive: true })
+  const root = await mkdtemp(join(scratch, 'preview-test-'))
   const folder = join(root, 'artifact-views', 'demo')
   await mkdir(folder, { recursive: true })
   await writeFile(join(root, 'draft.json'), JSON.stringify(draft))
@@ -35,7 +37,8 @@ async function fixture() {
   }
   await install()
   function run(status: number, ...args: string[]) {
-    const result = spawnSync(process.execPath, ['scripts/check-artifact-view.ts', root, ...args], { encoding: 'utf8', timeout: 35000 })
+    const env = status === 3 ? { ...process.env, CHROME: join(root, 'missing-browser') } : process.env
+    const result = spawnSync(process.execPath, ['scripts/check-artifact-view.ts', root, ...args], { encoding: 'utf8', timeout: 35000, env })
     assert.equal(result.status, status, result.stdout + result.stderr)
     const report = JSON.parse(result.stdout)
     assert.equal(report.ok, status === 0)
@@ -57,6 +60,25 @@ test('offline command loads the pinned module only in the sandbox and renders ea
   assert.deepEqual(bad.previews.map((p: { error?: string }) => p.error), ['tree', undefined, 'tree', undefined])
   await install(source.replace('return { tree }', 'return { tree, selection: c.anchors[0] }'))
   assert.equal(run(1, 'draft.json').previews[0].error, 'selection')
+  await install(source.replace('return { tree }', 'while (true) {}'))
+  assert.equal(run(1, 'draft.json').previews[0].error, 'timeout')
+})
+
+test('ambiguous matches require an explicit choice; never mount the other module', async t => {
+  const { root, run } = await fixture()
+  t.after(() => rm(root, { recursive: true }))
+  const code = source.replace('return { tree }', 'throw Error()')
+  const pin = { id: 'other', version: '1.0.0', digest: createHash('sha256').update(code).digest('hex') }
+  const dir = join(root, 'artifact-views/other')
+  await mkdir(dir)
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ ...pin, name: 'Other', apiMajor: 1, requiredFeatures: [],
+    accepts: [{ schema: 'sample', min: 1, max: 1 }], entry: 'main.js' }))
+  await writeFile(join(dir, 'main.js'), code)
+  const demo = { id: 'demo', version: '1.0.0', digest: createHash('sha256').update(source).digest('hex') }
+  await writeFile(join(root, 'artifact-views/index.json'), JSON.stringify({ views: [pin, demo] }))
+  assert.equal(run(1, 'draft.json').matches[0].selected, null)
+  assert.equal(run(0, './draft.json', 'demo').coverage[0].id, 'demo')
+  assert.equal(run(3, 'draft.json', 'demo').stage, 'preview')
 })
 
 test('invalid, incompatible, ignored or linked inputs never start the browser', async t => {
@@ -66,6 +88,8 @@ test('invalid, incompatible, ignored or linked inputs never start the browser', 
   assert.equal(run(1, 'draft.json', 'absent').previewMs, null)
   await install(source, 2)
   assert.deepEqual(run(1, 'draft.json').matches[0].ids, [])
+  await install(source.replace('export function update', 'function update'))
+  assert.match(run(1, 'draft.json').error, /export update/)
   await install()
   await writeFile(join(folder, 'main.js'), source + ' ')
   assert.match(run(1, 'draft.json').error, /digest/)
@@ -75,6 +99,11 @@ test('invalid, incompatible, ignored or linked inputs never start the browser', 
   await symlink('draft.json', join(root, 'link.json'))
   run(1, 'link.json')
   run(1, '../package.json')
+  await writeFile(join(root, 'auth.json'), JSON.stringify(draft))
+  run(1, 'auth.json')
+  await mkdir(join(root, 'secret.key'))
+  await writeFile(join(root, 'secret.key/draft.json'), JSON.stringify(draft))
+  assert.equal(run(1, 'secret.key/draft.json').previewMs, null)
   await writeFile(join(root, '.gitignore'), 'artifact-views/demo/main.js\n')
   assert.equal(run(1, 'draft.json').previewMs, null)
 })
