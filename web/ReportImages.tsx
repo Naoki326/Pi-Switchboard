@@ -47,11 +47,14 @@ export function reportPictures(paths: string[] = []) {
 }
 
 export function ReportImage({ runId, file, alt }: { runId: string; file: string; alt: string }) {
+  const url = `./api/runs/${encodeURIComponent(runId)}/image?path=${encodeURIComponent(file)}`
+  return <ReaderImage url={url} label={alt || file.split('/').at(-1)!} file={file}/>
+}
+
+export function ReaderImage({ url, label, file = label }: { url: string; label: string; file?: string }) {
   const [failed, fail] = useState(false)
   const [open, show] = useState(false)
-  const url = `./api/runs/${encodeURIComponent(runId)}/image?path=${encodeURIComponent(file)}`
-  const label = alt || file.split('/').at(-1)!
-  if (failed) return <span>{label}（图片不可用：{file}）</span>
+  if (failed) return <span>{label}（图片不可用：{file}）<button onClick={() => fail(false)}>重试图片</button></span>
   return <>
     <button className="report-thumb" type="button" aria-label={'放大图片：' + label} onClick={() => show(true)}>
       <img src={url} alt={label} loading="lazy" decoding="async" onError={() => fail(true)}/>
