@@ -63,6 +63,8 @@ test('已有代码差异的交付只补说明：保留版本，不生成空交�
   assert.ok(job.deliveryCommit)
   const before = history('for-each-ref', 'refs/deliveries')
   const explanation = await run(job, '只补说明')
+  assert.equal(explanation.job.feedback?.response?.kind, 'report')
+  assert.match(explanation.job.output, /补充说明：沿用原代码版本/)
   assert.equal(explanation.job.revision, job.revision)
   assert.equal(explanation.job.deliveryCommit, undefined)
   assert.equal(history('for-each-ref', 'refs/deliveries'), before)

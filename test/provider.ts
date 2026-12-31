@@ -804,6 +804,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   if (history.includes('工作目标：交付树回环')) {
+    if (result && lastTool === 'bash' && prompt.includes('补充要求：只补说明')) {
+      return invoke('deliver_feedback', { kind: 'report', evidence: '只读核对原代码起点和文件内容',
+        artifact: '补充说明：沿用原代码版本，未另行修改文件。\n' + text(result.content) })
+    }
     if (result) return stop(text(result.content))
     const change = prompt.includes('补充要求：另版') ? 'printf later > title && touch later.txt'
       : prompt.includes('补充要求：补注') ? 'printf note > note.txt'
