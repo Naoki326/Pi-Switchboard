@@ -35,7 +35,7 @@ export function artifactFor(db: DatabaseSync, runId: string): Artifact | undefin
     author: String(row.executor), revision: row.revision as string | null, projectId: row.projectId as number | null, digest, draft }
 }
 
-function indexPage({ runId, taskId, digest, kind, draft }: Artifact, offset: number) {
+function indexPage({ runId, taskId, digest, kind, draft }: Artifact, offset: number, single = false) {
   const { title, sections, assets } = draft
   const total = sections.length + assets.length
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= total) return
@@ -48,9 +48,13 @@ function indexPage({ runId, taskId, digest, kind, draft }: Artifact, offset: num
     const item = section ? { id: section.id, title: section.title, parentId: section.parentId, source: section.source }
       : assets[i - sections.length]
     left -= Buffer.byteLength(JSON.stringify(item)) + 1
-    if (left < 0) return i === offset ? null : { ...page, nextOffset: i }
+    if (!single && left < 0) {
+      if (i > offset) return { ...page, nextOffset: i }
+      return { runId, taskId, digest, kind, entryOffset: offset, nextOffset: i + 1 < total ? i + 1 : undefined }
+    }
     if ('mediaType' in item) page.assets.push(item)
     else page.sections.push(item)
+    if (single) return { ...page, nextOffset: i + 1 < total ? i + 1 : undefined }
   }
   return page
 }
@@ -73,8 +77,14 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
     if (typeof offset !== 'string' || !/^\d+$/.test(offset)) return res.sendStatus(400)
     const page = indexPage(art, Number(offset))
     if (page === undefined) return res.sendStatus(400)
-    if (!page) return res.status(413).json({ error: '单条目录信息超过 128 KiB，请查看原件' })
     res.json(page)
+  })
+  get('/entries/:offset', (art, req, res) => {
+    const offset = req.params.offset
+    if (typeof offset !== 'string' || !/^\d+$/.test(offset)) return res.sendStatus(400)
+    const item = indexPage(art, Number(offset), true)
+    if (!item) return res.sendStatus(404)
+    res.json(item)
   })
   get('/export', async (art, _req, res) => {
     const original = art.kind === 'legacy'

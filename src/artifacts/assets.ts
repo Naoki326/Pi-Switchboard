@@ -23,6 +23,10 @@ async function checkPng(data: Buffer) {
       data.readUIntBE(26, 3) !== 0) throw Error('请使用不超过 1600 万像素的非交错静态 PNG')
   const chunks: Buffer[] = []
   let offset = 8
+  let palette = 0
+  let ended = false
+  let transparency = false
+  const color = data[25]
   for (let count = 0; offset < data.length && count < 16384; count++) {
     const length = data.readUInt32BE(offset)
     const type = data.toString('latin1', offset + 4, offset + 8)
@@ -30,7 +34,23 @@ async function checkPng(data: Buffer) {
     if (crc32(data.subarray(offset + 4, end)) !== data.readUInt32BE(end) ||
         (offset === 8 ? type !== 'IHDR' || length !== 13 : type === 'IHDR') ||
         ['acTL', 'fcTL', 'fdAT', 'iCCP', 'zTXt', 'iTXt'].includes(type)) throw Error('PNG 数据无效或含动画、压缩元数据')
-    if (type === 'IDAT') chunks.push(data.subarray(offset + 8, end))
+    if (!/^[a-zA-Z]{2}[A-Z][a-zA-Z]$/.test(type) ||
+        (/^[A-Z]/.test(type) && !['IHDR', 'PLTE', 'IDAT', 'IEND'].includes(type))) throw Error('PNG 块类型无效')
+    if (type === 'PLTE') {
+      if (chunks.length || transparency || palette || color === 0 || color === 4 || !length || length % 3 ||
+          length > 768 || (color === 3 && length / 3 > 2 ** depth)) throw Error('PNG 调色板无效')
+      palette = length / 3
+    }
+    if (type === 'tRNS') {
+      if (transparency || chunks.length || !length || (color === 3 ? length > palette :
+          color === 0 ? length !== 2 : color !== 2 || length !== 6)) throw Error('PNG 透明度数据无效')
+      transparency = true
+    }
+    if (type === 'IDAT') {
+      if (ended || (color === 3 && !palette)) throw Error('PNG 缺少调色板或图像数据不连续')
+      chunks.push(data.subarray(offset + 8, end))
+    } else if (chunks.length) ended = true
+    if (type === 'IEND' && (length || end + 4 !== data.length || !chunks.length)) throw Error('PNG 结尾损坏')
     offset = end + 4
     if (type === 'IEND' && !length && offset === data.length) {
       const stride = 1 + Math.ceil(width * depth * channels / 8)
