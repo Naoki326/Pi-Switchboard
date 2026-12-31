@@ -131,7 +131,8 @@ test('断网打开旧原件和 S，逐块核对正文，逐件下载并校验', 
     assert.equal(sha(await page.locator('footer pre').innerText()), sha(source.replace(/\r\n?/g, '\n')))
     const downloaded = new Map<string, Buffer>()
     for (const link of await page.locator('a[download]').all()) {
-      const [download] = await Promise.all([page.waitForEvent('download'), link.click()])
+      // 同一标签页瞬间连发十几次下载会触发 Chromium 限流；按正常点按时长逐件验证。
+      const [download] = await Promise.all([page.waitForEvent('download'), link.click({ delay: 120 })])
       downloaded.set(download.suggestedFilename(), await readFile(await download.path()))
     }
     assert.equal(downloaded.size, 3 + draft.assets.length)
