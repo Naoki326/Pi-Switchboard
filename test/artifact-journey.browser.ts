@@ -137,7 +137,23 @@ test('同一宿主：两项独立交付、原位换包、双稿定位、撤包�
     assert.equal(next.id, first.id)
     assert.notEqual(next.version, first.version)
     assert.notEqual(next.digest, first.digest)
+    const reload = button(ui.main, '重新加载视图')
+    const feature = button(ui.view, key === 'hall' ? '双端对照' : '下一格')
+    await reload.waitFor()
     assert.equal(await selected.getAttribute('aria-pressed'), 'true')
+    assert.equal(await feature.count(), 0)
+    await ui.press(reload)
+    await feature.waitFor()
+    await ui.view.locator('button[aria-pressed="true"]').filter({hasText:focus}).waitFor()
+    await ui.shot('v2')
+    if (key === 'hall') {
+      await ui.choose('手机')
+      await ui.view.locator('button[aria-pressed="true"]').filter({hasText:/^手机$/}).waitFor()
+      await decoded(ui.view,1)
+    } else {
+      await ui.choose('下一格')
+      await ui.view.locator('button[aria-pressed="true"]').filter({hasText:/^第 2 格$/}).waitFor()
+    }
     await ui.close()
   }
   for (const width of [1440,390,320,1360]) {
@@ -155,10 +171,33 @@ test('同一宿主：两项独立交付、原位换包、双稿定位、撤包�
     }
     for (const file of ['源码','测试文件']) {
       await dev.choose(file)
-      const symbol = dev.view.getByRole('button', { name: / · L\d+$/ }).first()
+      const sectionId = file === '源码' ? 'source' : 'tests'
+      await dev.dialog.locator('.art-actions[data-section="' + sectionId + '"]').waitFor()
+      const symbol = dev.view.getByRole('button', { name: / · L(?:[2-9]|\d{2,})$/ }).first()
+      const line = Number((await symbol.innerText()).split(' · L').at(-1))
+      assert.ok(line > 1)
       await dev.press(symbol)
-      await dev.view.locator('.vs-code').waitFor()
-      await dev.shot(file === '源码' ? 'source' : 'tests')
+      const selected = dev.view.locator('.vs-code [aria-current]').getByRole('button', {name:'第 ' + line + ' 行',exact:true})
+      await selected.waitFor()
+      assert.ok(await selected.evaluate(el => {
+        const area = el.closest('.vs-code')!.getBoundingClientRect()
+        const box = el.getBoundingClientRect()
+        return box.top >= area.top && box.bottom <= area.bottom
+      }), '代码区未显示目标行')
+      await selected.scrollIntoViewIfNeeded()
+      await dev.shot(sectionId)
+      if (width === 390 && sectionId === 'tests') {
+        await dev.press(dev.dialog.getByRole('button',{name:/追问这份/}))
+        const form = dev.page.getByRole('dialog',{name:'向核对员追问'})
+        await form.getByLabel('追问内容').fill('这项测试对应什么行为？')
+        await dev.press(button(form,'发送追问'))
+        await dev.page.locator('.mail-question').filter({hasText:'这项测试对应什么行为？'}).waitFor()
+        const [mail] = await app.request('/mail')
+        assert.equal(mail.anchor.runId,hall.id)
+        assert.equal(mail.anchor.sectionId,sectionId)
+        assert.equal(mail.anchor.blockId,'body')
+        assert.deepEqual(mail.anchor.range,{kind:'code',startLine:line,endLine:line})
+      }
     }
     await dev.close()
     const cut = await reader(browser, width, latest, 'director')
@@ -189,7 +228,7 @@ test('同一宿主：两项独立交付、原位换包、双稿定位、撤包�
       const form = cut.page.getByRole('dialog',{name:'向核对员追问'})
       await form.getByLabel('追问内容').fill('末镜依据是什么？')
       await cut.press(button(form,'发送追问'))
-      await cut.page.locator('.mail-answer').waitFor()
+      await cut.page.locator('.mail-question').filter({hasText:'末镜依据是什么？'}).waitFor()
       const [mail] = await app.request('/mail')
       assert.equal(mail.anchor.runId, latest.id)
       assert.equal(mail.anchor.sectionId, 'shot13')
