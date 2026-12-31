@@ -1,0 +1,364 @@
+[
+  {
+    "info": {
+      "probe": "B4",
+      "rounds": 1,
+      "count": 2,
+      "runtime": "v26.15.1",
+      "browser": "145.0.7632.6",
+      "cpu": "Apple M4",
+      "cores": 10,
+      "load": [
+        6.458984375,
+        6.48046875,
+        4.7861328125
+      ]
+    },
+    "revision": "7294d9d48a35d37a1be6cfc252113824fc8b9071",
+    "build": "9330391f1726b4b792ede3dd24d0a0bd2aba3eaf88e91e84cc74dd0f35c4e979",
+    "gzip": 261832,
+    "samples": [
+      {
+        "width": 1440,
+        "cold": true,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          133.80000001192093,
+          204.5
+        ]
+      },
+      {
+        "width": 1440,
+        "cold": true,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          219.19999998807907,
+          115.89999997615814
+        ]
+      },
+      {
+        "width": 1440,
+        "cold": false,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          119.89999997615814,
+          272.5
+        ]
+      },
+      {
+        "width": 1440,
+        "cold": false,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          223.80000001192093,
+          123.39999997615814
+        ]
+      },
+      {
+        "width": 390,
+        "cold": true,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          108.5,
+          122.09999996423721
+        ]
+      },
+      {
+        "width": 390,
+        "cold": true,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          147.39999997615814,
+          346.69999998807907
+        ]
+      },
+      {
+        "width": 390,
+        "cold": false,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          197.89999997615814,
+          355.69999998807907
+        ]
+      },
+      {
+        "width": 390,
+        "cold": false,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          327.10000002384186,
+          230.10000002384186
+        ]
+      },
+      {
+        "width": 320,
+        "cold": true,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          217,
+          400.30000001192093
+        ]
+      },
+      {
+        "width": 320,
+        "cold": true,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          120.69999998807907,
+          450.0999999642372
+        ]
+      },
+      {
+        "width": 320,
+        "cold": false,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          316.10000002384186,
+          183.69999998807907
+        ]
+      },
+      {
+        "width": 320,
+        "cold": false,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          168.20000004768372,
+          317.30000001192093
+        ]
+      },
+      {
+        "width": 1360,
+        "cold": true,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          76.10000002384186,
+          235.39999997615814
+        ]
+      },
+      {
+        "width": 1360,
+        "cold": true,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          67.10000002384186,
+          367.0999999642372
+        ]
+      },
+      {
+        "width": 1360,
+        "cold": false,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          107.59999996423721,
+          286.7000000476837
+        ]
+      },
+      {
+        "width": 1360,
+        "cold": false,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          181.30000001192093,
+          157.5999999642372
+        ]
+      }
+    ]
+  },
+  {
+    "info": {
+      "probe": "B4",
+      "rounds": 1,
+      "count": 2,
+      "runtime": "v26.15.1",
+      "browser": "145.0.7632.6",
+      "cpu": "Apple M4",
+      "cores": 10,
+      "load": [
+        7.09130859375,
+        6.3916015625,
+        5.06298828125
+      ]
+    },
+    "revision": "d6268a1431f4d321c504cd243e3fbf2eeb345f6a",
+    "build": "767b0c1dfae5d5f9658ea754f6d90a7de1a7457ad56d395dc432ff6f78332b17",
+    "gzip": 261878,
+    "samples": [
+      {
+        "width": 1440,
+        "cold": true,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          151.19999998807907,
+          200.69999998807907
+        ]
+      },
+      {
+        "width": 1440,
+        "cold": true,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          110.80000001192093,
+          283.4000000357628
+        ]
+      },
+      {
+        "width": 1440,
+        "cold": false,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          171.39999997615814,
+          250.30000001192093
+        ]
+      },
+      {
+        "width": 1440,
+        "cold": false,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          95.39999997615814,
+          249.4000000357628
+        ]
+      },
+      {
+        "width": 390,
+        "cold": true,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          77.30000001192093,
+          168
+        ]
+      },
+      {
+        "width": 390,
+        "cold": true,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          175.29999995231628,
+          109.59999996423721
+        ]
+      },
+      {
+        "width": 390,
+        "cold": false,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          204,
+          199.19999998807907
+        ]
+      },
+      {
+        "width": 390,
+        "cold": false,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          179.20000004768372,
+          200.19999998807907
+        ]
+      },
+      {
+        "width": 320,
+        "cold": true,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          252.5,
+          223.20000004768372
+        ]
+      },
+      {
+        "width": 320,
+        "cold": true,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          93.5,
+          197.0999999642372
+        ]
+      },
+      {
+        "width": 320,
+        "cold": false,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          250.0999999642372,
+          94.70000004768372
+        ]
+      },
+      {
+        "width": 320,
+        "cold": false,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          127.5,
+          233.5
+        ]
+      },
+      {
+        "width": 1360,
+        "cold": true,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          127.89999997615814,
+          184.89999997615814
+        ]
+      },
+      {
+        "width": 1360,
+        "cold": true,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          140.30000001192093,
+          188.5999999642372
+        ]
+      },
+      {
+        "width": 1360,
+        "cold": false,
+        "side": 0,
+        "failures": 0,
+        "totalMs": [
+          172,
+          293.60000002384186
+        ]
+      },
+      {
+        "width": 1360,
+        "cold": false,
+        "side": 1,
+        "failures": 0,
+        "totalMs": [
+          127,
+          159.19999998807907
+        ]
+      }
+    ]
+  }
+]
