@@ -27,6 +27,11 @@ async function* history(cwd: string, args: string[], signal?: AbortSignal): Asyn
   }
 }
 
+function imagePath(file: string) {
+  return /\.(png|jpe?g|gif|webp)$/i.test(file) && !/[:\\\0]/.test(file) &&
+    !file.split('/').some(part => !part || part === '.' || part === '..')
+}
+
 export type ReportImage = { file: string; read(signal?: AbortSignal): AsyncGenerator<Buffer> }
 
 export async function reportImages(db: DatabaseSync, dir: string, runId: string,
@@ -44,18 +49,25 @@ export async function reportImages(db: DatabaseSync, dir: string, runId: string,
   for (const file of paths) {
     if (typeof file !== 'string' || !file) throw Error('历史文件清单损坏')
     if ('path' in request && request.path !== file) continue
-    if (!/\.(png|jpe?g|gif|webp)$/i.test(file) || /[:\\\0]/.test(file) ||
-      file.split('/').some(part => !part || part === '.' || part === '..')) continue
-    files.add(file)
+    if (imagePath(file)) files.add(file)
   }
-  if (!files.size) return []
-  const cwd = await historyPath(dir, root)
-  // The change list includes both sides of a rename. Only proven deletions can be omitted.
+  if (!files.size && ('path' in request || base === null)) return []
+  const cwd = await historyPath(dir, root).catch(() => null)
+  if (!cwd) {
+    if (!files.size) return []
+    throw Error('历史图片库缺失')
+  }
+  // A diff can disprove completeness or confirm a deletion, never grant access to a path.
   if ('revision' in request && base !== null) {
     if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base)) throw Error('历史起点无效')
-    const diff = ['diff-tree', '-r', '--no-renames', '--diff-filter=D', '--name-only', '-z', base, tree]
-    const deleted = await buffer(history(cwd, diff, request.signal))
-    for (const file of deleted.toString().split('\0')) files.delete(file)
+    const diff = ['diff-tree', '-r', '--no-renames', '--name-status', '-z', base, tree]
+    const changes = (await buffer(history(cwd, diff, request.signal))).toString().split('\0')
+    if (changes.pop() !== '' || changes.length % 2) throw Error('历史差异不完整')
+    for (let i = 0; i < changes.length; i += 2) {
+      const file = changes[i + 1]
+      if (changes[i] === 'D') files.delete(file)
+      else if (imagePath(file) && !files.has(file)) throw Error('历史文件清单漏列图片')
+    }
   }
   return Array.from(files, file => ({ file, read: signal => history(cwd, ['cat-file', 'blob', `${tree}:${file}`], signal) }))
 }
