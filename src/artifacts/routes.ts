@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { pipeline } from 'node:stream/promises'
 import type { Express, Request, Response } from 'express'
 import { isStage } from '../delivery-facts.ts'
-import { imageType } from '../report-image.ts'
+import { imageType, reportImages } from '../report-image.ts'
 import { isSqliteBusy } from '../sqlite-lock.ts'
 import { exportArtifact } from './export.ts'
 import { readAsset } from './assets.ts'
@@ -84,13 +85,20 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
       .all(art.runId).map(row => [row.assetId, row.digest]))
     if (art.draft.assets.some(asset => refs.get(asset.id) !== asset.digest))
       return res.status(409).json({ error: '作品的资源清单不完整，无法导出' })
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    res.once('close', cancel)
     try {
-      const html = await exportArtifact(dir, art, original)
+      const images = art.kind === 'legacy' ? reportImages(db, dir, art.runId) : []
+      const html = await exportArtifact(dir, art, original, images, controller.signal)
       res.set({ 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
-        'Content-Disposition': 'attachment; filename="artifact-' + art.digest.slice(0, 12) + '.html"' }).send(html)
+        'Content-Disposition': 'attachment; filename="artifact-' + art.digest.slice(0, 12) + '.html"' })
+      await pipeline(html, res, { signal: controller.signal })
     } catch {
+      if (res.destroyed) return
+      if (res.headersSent) return res.destroy()
       res.status(409).json({ error: '资源无法核实，未生成不完整的导出件' })
-    }
+    } finally { res.off('close', cancel) }
   })
   get('/sections/:sectionId', ({ draft }, req, res) => {
     const section = draft.sections.find(s => s.id === req.params.sectionId)

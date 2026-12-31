@@ -164,6 +164,37 @@ test('大目录按 UTF-8 字节分页，取消后能重试，不下发正文或�
   for (const offset of ['-1','1.2','1500']) assert.equal((await fetch(url + '?offset=' + offset)).status, 400)
 })
 
+test('分段导出可中途取消和重试，最后一件缺失时先返回错误', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const folder = join(app.dir, 'artifacts', '1')
+  mkdirSync(folder, { recursive: true })
+  const data = Buffer.alloc(4 * 1024 * 1024, 42)
+  const tail = Buffer.from('末件')
+  const assets = [data, tail].map((bytes, i) => ({ id: 'a' + i, caption: '附件', relation: 'attachment',
+    mediaType: 'application/octet-stream', byteLength: bytes.length, digest: sha(bytes) }))
+  const blocks = assets.map(a => ({ id: a.id, kind: 'file', assetId: a.id, name: a.caption }))
+  seal(db, 'report', { formatVersion: 1, title: '导出', sections: [{ id: 's', title: '文档', blocks }], assets })
+  for (const a of assets) db.prepare('INSERT INTO artifact_assets VALUES(?,?,?)').run('report', a.id, a.digest)
+  const url = app.url + '/api/runs/report/artifact/export'
+  writeFileSync(join(folder, assets[0].digest), data)
+  assert.equal((await fetch(url)).status, 409)
+  writeFileSync(join(folder, assets[1].digest), tail)
+  const first = await fetch(url)
+  assert.equal(first.headers.get('transfer-encoding'), 'chunked')
+  const reader = first.body!.getReader()
+  assert.equal((await reader.read()).done, false)
+  await reader.cancel()
+  const retry = await fetch(url)
+  assert.equal(retry.status, 200)
+  const html = await retry.text()
+  for (const bytes of [data, tail]) assert.ok(html.includes(bytes.toString('base64')))
+  assert.ok(html.endsWith('</html>'))
+})
+
 test('大厅固定材料重启后逐件下载，比对原件且旧图仍按交付清单读取', async t => {
   if (spawnSync('git', ['cat-file', '-e', hallCommit], { timeout: 5000 }).status !== 0) return t.skip('缺历史树')
   const files = hallFiles()
