@@ -39,19 +39,19 @@ function suggestion(mail: Mail, task: Task) {
   return action
 }
 
-function Delivery({ run, task }: { run: RunSummary; task: Task }) {
+function Delivery({ run, task, onInquiry }: { run: RunSummary; task: Task; onInquiry: (id: number) => void }) {
   const [open, setOpen] = useState(false)
   const report = useReport(open ? run : undefined)
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>{attempt(task, run.id)} · {run.executor} · {run.revision?.slice(0, 12) ?? '报告'}
       {run.rejectedAt ? ' · 已退回' : task.acceptances?.some(a => a.runId === run.id) ? ' · 已验收' : ''}</summary>
-    {report.data ? <Report run={run} data={report.data} asked={false}/> : report.error ?
+    {report.data ? <Report run={run} data={report.data} asked={false} task={task} onInquiry={onInquiry}/> : report.error ?
       <button type="button" onClick={report.reload}>重新读取交付</button> : <small>正在读取…</small>}
   </details>
 }
 
-export function MailWork({ task, mail, desk, sync, active, focus }: {
-  task: Task; mail: Mail; desk: Desk; sync: () => void; active: boolean; focus?: () => void
+export function MailWork({ task, mail, desk, sync, active, focus, onInquiry }: {
+  task: Task; mail: Mail; desk: Desk; sync: () => void; active: boolean; focus?: () => void; onInquiry: (id: number) => void
 }) {
   const [scope, show] = useState<Scope>()
   const [loading, load] = useState(false)
@@ -86,7 +86,7 @@ export function MailWork({ task, mail, desk, sync, active, focus }: {
       {progress && <details><summary>最近进展 · {progress.author}</summary><p>{progress.text}</p></details>}
       {waiting(task).map(q => <span key={q.id}>问题 #{q.id} · {q.author}：{q.text}{q.answer && `（已答复：${q.answer}，可继续）`}</span>)}
       {deliveries(task).length > 0 && <details><summary>查看交付 · {deliveries(task).length} 份</summary>
-        {deliveries(task).map(r => <Delivery key={r.id} run={r} task={task}/>)}
+        {deliveries(task).map(r => <Delivery key={r.id} run={r} task={task} onInquiry={onInquiry}/>)}
       </details>}
     </>}
     {active && !receipt && mail.work && <div className="line">
