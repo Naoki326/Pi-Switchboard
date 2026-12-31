@@ -187,6 +187,10 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close: fin
       }
     }
   }, [])
+  const panels = useMemo(() => {
+    const slots = main.slot === 0 ? [main, side] : [side, main]
+    return slots.map(pane => pane && page(pane))
+  }, [main, side, task, run, data, start, onReview, finish, reports[0].data, reports[0].error, reports[1].data, reports[1].error])
   return createPortal(<dialog aria-label="成果阅览器" className={'art-reader delivery' + (full ? ' art-full' : '')} ref={dialog}
     onCancel={e => { if (e.target === e.currentTarget) { e.preventDefault(); close() } }}>
     <div className="art-toolbar">
@@ -195,7 +199,7 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close: fin
       <button className="quiet" aria-label={full ? '退出全屏' : '全屏阅读'} title={full ? '退出全屏' : '全屏阅读'} onClick={() => expand(!full)}>{full ? <Minimize/> : <Maximize/>}</button>
       <button className="quiet" aria-label="关闭阅览器" onClick={close}><X/></button>
     </div>
-    <Panes session={session} dispatch={dispatch}>{page(main)}{side && page(side)}</Panes>
+    <Panes session={session} dispatch={dispatch}>{panels}</Panes>
     {task && (onInquiry || onReview) && primary && loaded(main) && <div className="art-actions" data-section={primaryAnchor(session)?.sectionId}>
       <small>正在阅读 · {attempt(task, primary.id)} · {primary.executor}</small>
       {onInquiry && <Inquiry key={primary.id} run={primary} open={id => { close(); onInquiry(id) }}/>}
