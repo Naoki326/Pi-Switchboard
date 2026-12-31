@@ -11,7 +11,7 @@ import {
 const projectTools = ['read', 'ls', 'grep', 'edit', 'write', 'bash']
 export const switches = ['codemode', 'image_gen', ...projectTools]
 const hostTools = [...projectTools, 'powershell', 'find']
-const reserved = new Set([...hostTools, 'codemode', 'image_gen', 'load_skill', 'mcp_list', 'mcp_call', 'read_work_brief', 'prepare_handoff', 'artifact_help', 'prepare_artifact',
+const reserved = new Set([...hostTools, 'codemode', 'image_gen', 'load_skill', 'mcp_list', 'mcp_call', 'read_work_brief', 'prepare_handoff', 'artifact_help', 'prepare_artifact', 'check_artifact_view',
   'read_board', 'post_board', 'record_documentation', 'deliver_feedback', 'verify_feedback', 'ask_human', 'dispatch_team', 'consult', 'request_review'])
 
 export type LocalExtension = { name: string; source: 'Pi' | '工作台' | 'Pi 包'; digest: string; version?: string; managed?: boolean }
@@ -179,7 +179,7 @@ export async function inspectExtension(dir: string, item: InstalledExtension): P
 }
 
 export function toolSelection(custom: ToolDefinition[], disabled: string[]) {
-  const customTools = custom.filter(t => !disabled.includes(t.name))
+  const customTools = custom.filter(t => !disabled.includes(t.name) && !(t.name === 'check_artifact_view' && disabled.includes('read')))
   // noTools 只取消激活。没有副本实现时，也要从 Pi 的工具目录排除宿主版本。
   const excludeTools = hostTools.filter(name => !customTools.some(t => t.name === name))
   return { customTools, excludeTools, noTools: 'builtin' as const, tools: disabled.includes('codemode') ? undefined : ['+codemode'] }

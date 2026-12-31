@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { historyPath, revisionFor } from '../versions.ts'
 import type { Snapshot } from './store.ts'
-import { matchViews, moduleDigest, packageLimit, parseViewIndex, parseViewManifest, validateViewPackage, type View } from './view-package.ts'
+import { matchViews, moduleDigest, packageLimit, parseViewIndex, parseViewManifest, validateViewPackage, ViewPackageError, type View } from './view-package.ts'
 
 type Tree = { root: string; tree: string }
 type Entry = View & { manifestDigest: string }
@@ -37,9 +37,9 @@ async function workspaceViews(dir: string, fixed: Tree, ref?: string): Promise<E
   for (const pin of parseViewIndex(index)) {
     const folder = `artifact-views/${pin.id}/`
     const manifest = await read(folder + 'manifest.json')
-    if (!manifest) throw Error('缺少 manifest.json')
+    if (!manifest) throw new ViewPackageError(`${pin.id} 缺少 manifest.json`)
     const module = await read(folder + parseViewManifest(pin, manifest).entry)
-    if (!module) throw Error('缺少视图模块')
+    if (!module) throw new ViewPackageError(`${pin.id} 缺少视图模块`)
     views.push({ ...await validateViewPackage(pin, manifest, module), manifestDigest: moduleDigest(manifest) })
   }
   return views
@@ -60,6 +60,19 @@ function scope(db: DatabaseSync, runId: string) {
     JOIN projects p ON p.id=t.projectId AND p.path=r.cwd WHERE r.id=?`).get(runId)
 }
 
+export async function checkedViews(db: DatabaseSync, dir: string, runId: string) {
+  const origin = scope(db, runId)
+  const fixed = origin && revisionFor(db, runId, Number(origin.taskId))
+  if (!origin || !fixed) throw new ViewPackageError('无法核实本次项目版本')
+  const views = await workspaceViews(dir, fixed)
+  const known = db.prepare('SELECT hash FROM view_versions WHERE project=? AND path=? AND id=? AND version=?')
+  for (const view of views) {
+    const row = known.get(origin.project, origin.path, view.id, view.version)
+    if (row && row.hash !== view.manifestDigest) throw new ViewPackageError(`${view.id} 同版本视图内容不同，请同步提升清单和索引版本`)
+  }
+  return { tree: fixed.tree, views }
+}
+
 export async function visibleViews(db: DatabaseSync, dir: string, runId: string) {
   const origin = scope(db, runId)
   const fixed = origin && revisionFor(db, runId, Number(origin.taskId))
@@ -67,8 +80,8 @@ export async function visibleViews(db: DatabaseSync, dir: string, runId: string)
   const cached = db.prepare('SELECT views FROM view_catalog WHERE project=? AND path=? AND root=? AND tree=?')
     .get(origin.project, origin.path, fixed.root, fixed.tree)
   const views: Entry[] = cached ? JSON.parse(String(cached.views)) : await workspaceViews(dir, fixed)
-  return views.map(({ id, version, accepts, apiMajor, requiredFeatures }) =>
-    ({ id, version, accepts, apiMajor, requiredFeatures }))
+  return views.map(({ id, version, accepts, apiMajor, requiredFeatures, default: preferred }) =>
+    ({ id, version, accepts, apiMajor, requiredFeatures, default: preferred }))
 }
 
 // Only the caller that opened without a prior revision may publish a project start.
