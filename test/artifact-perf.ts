@@ -90,7 +90,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME, chan
 const sides: Awaited<ReturnType<typeof target>>[] = []
 let failures = 0
 try {
-  record({ probe, rounds, count, runtime: process.version, browser: browser.version(), cpu: cpus()[0].model, cores: cpus().length, load: loadavg() })
+  record({ probe, rounds, count, paired: true, runtime: process.version, browser: browser.version(), cpu: cpus()[0].model, cores: cpus().length, load: loadavg() })
   sides.push(await target(option('baseline') ?? '.'))
   sides.push(await target('.'))
   assert.equal(sides[0].row.output, sides[1].row.output)
@@ -98,46 +98,60 @@ try {
   if (option('ref')) assert.equal(sides[0].product, execFileSync('git', ['rev-parse', option('ref') + ':src', option('ref') + ':web'], { encoding: 'utf8', timeout: 5000 }).trim())
   for (const width of (option('width') ? [Number(option('width'))] : [1440,390,320,1360])) for (const cold of [true,false]) {
     const results: number[][] = [[],[]]
-    for (let round = 0; round < rounds; round++) for (const [side, { app, row }] of sides.entries()) {
-      const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : width === 320 ? 568 : 844 }, isMobile: width < 500, hasTouch: width < 500, reducedMotion: 'reduce' })
-      page.setDefaultTimeout(5000)
-      const network: string[] = []
-      page.on('response', res => {
-        if (res.status() >= 400) failures++
-        network.push(res.status() + ' ' + new URL(res.url()).pathname)
-      })
-      page.on('pageerror', e => { failures++; record({ error: e.name }) })
-      const session = await page.context().newCDPSession(page)
-      await session.send('Network.setCacheDisabled', { cacheDisabled: cold })
-      if (option('trace')) await session.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,v8', transferMode: 'ReportEvents' })
-      const samples = []
-      try {
-        for (let i = 0; i < count; i++) {
+    for (let round = 0; round < rounds; round++) {
+      const pages = await Promise.all(sides.map(async ({ app, row }) => {
+        const page = await browser.newPage({ viewport: { width, height: width === 1440 ? 960 : width === 320 ? 568 : 844 }, isMobile: width < 500, hasTouch: width < 500, reducedMotion: 'reduce' })
+        page.setDefaultTimeout(5000)
+        const network: string[] = []
+        page.on('response', res => {
+          if (res.status() >= 400) failures++
+          network.push(res.status() + ' ' + new URL(res.url()).pathname)
+        })
+        page.on('pageerror', e => { failures++; record({ error: e.name }) })
+        const session = await page.context().newCDPSession(page)
+        await session.send('Network.setCacheDisabled', { cacheDisabled: cold })
+        if (option('trace')) await session.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,v8', transferMode: 'ReportEvents' })
+        const samples: Awaited<ReturnType<typeof measure>>[] = []
+        const prepare = async (i: number) => {
           if (!i) await page.goto(app.url + '/#desk')
           else if (cold) await page.reload()
+          await page.getByRole('link').filter({ hasText: '样本 5' }).waitFor()
+        }
+        const run = async () => {
           network.length = 0
           const first = row.output.split('\n').find(line => line && !line.startsWith('#'))!.replaceAll('*','').slice(0,12)
           const result = await measure(page, first)
           assert.ok(network.includes('200 /api/runs/' + row.id + '/report'), network.join(','))
-          samples.push({ ...result, network: network.splice(0) })
+          const measured = { ...result, network: network.splice(0) }
+          samples.push(measured)
+        }
+        return { page, session, prepare, run, samples }
+      }))
+      try {
+        for (let i = 0; i < count; i++) {
+          const order = (i + round) % 2 ? [pages[1], pages[0]] : pages
+          await Promise.all(order.map(p => p.prepare(i)))
+          await Promise.all(order.map(p => p.run()))
         }
       } catch (e) {
         failures++
-        await page.screenshot({ path: directory + '/failure.png' })
+        await Promise.allSettled(pages.map(({ page }, i) => page.screenshot({ path: directory + '/failure-' + i + '.png' })))
         throw e
       } finally {
-        record({ width, cold, round, side, samples, failures, load: loadavg() })
-        if (option('trace')) {
-          const trace = new Promise<void>(done => session.once('Tracing.tracingComplete', () => done()))
-          session.on('Tracing.dataCollected', ({ value }) => {
-            for (const { name, dur, ts, tid } of value) if (Number(dur) > 500) appendFileSync(path + '.trace', JSON.stringify({ name, dur, ts, tid }) + '\n')
-          })
-          await session.send('Tracing.end')
-          await trace
+        for (const [side, { page, session, samples }] of pages.entries()) {
+          record({ width, cold, round, side, samples, failures, load: loadavg() })
+          if (option('trace')) {
+            const trace = new Promise<void>(done => session.once('Tracing.tracingComplete', () => done()))
+            session.on('Tracing.dataCollected', ({ value }) => {
+              for (const { name, dur, ts, tid } of value) if (Number(dur) > 500) appendFileSync(path + '.trace', JSON.stringify({ name, dur, ts, tid }) + '\n')
+            })
+            await session.send('Tracing.end')
+            await trace
+          }
+          await page.close()
+          results[side].push(samples.map(s => s.total).sort((a,b) => a-b)[Math.ceil(count * .95)-1])
         }
-        await page.close()
       }
-      results[side].push(samples.map(s => s.total).sort((a,b) => a-b)[Math.ceil(count * .95)-1])
     }
     const [a,b] = results.map(values => [...values].sort((x,y) => x-y)[Math.floor(rounds/2)])
     const unstable = probe === 'B0' ? Math.abs(b-a) > 20 && Math.abs(b-a) > .1*a : b > 1500 || b-a > 30 && b > 1.15*a
