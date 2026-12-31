@@ -80,6 +80,27 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (brief.startsWith('工作目标：核对导出说明')) {
+    if (available.has('verify_feedback')) {
+      if (result) return stop('核对完毕')
+      const gap = !prompt.includes('针对意见交回：修订版：仅导出状态为已付款的两笔订单。')
+      return invoke('verify_feedback', { matches: !gap, evidence: gap ? '仍缺筛选条件' : '已逐句核对状态条件' })
+    }
+    if (!result && prompt.includes('补充要求：修订说明')) return invoke('deliver_feedback', {
+      kind: 'report', evidence: '复查导出清单', artifact: prompt.endsWith('未通过') ? '修订版：导出两笔。' : '修订版：仅导出状态为已付款的两笔订单。',
+    })
+    if (available.has('write') && (!prompt.includes('补充要求：') || prompt.includes('修改导出范围'))) {
+      const content = prompt.includes('修改导出范围') ? '仅筛选结果' : '全部记录'
+      if (!result) return invoke('write', { path: 'export.txt', content })
+      return stop('已写入：' + content)
+    }
+    if (!prompt.includes('补充要求：')) return stop('原说明：按当前筛选导出。')
+    if (!result && /评估是否保留筛选|缺少影响的建议/.test(prompt)) return invoke('deliver_feedback', {
+      kind: 'unchanged', evidence: '样本中只有两笔符合条件', recommendation: '保留筛选',
+      impact: prompt.includes('缺少影响') ? ' ' : '清空筛选会带出其他订单',
+    })
+    return stop('不建议改。')
+  }
   if (brief.startsWith('工作目标：分配指定快照')) {
     if (!result) return invoke('plan_work', { key: 'snapshot', requirementKeys: [], goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
       criteria: '读出功能模块', materials: 'https://example.invalid/spec', startFrom: JSON.parse(brief.split('\n')[1].slice(3)) })
@@ -835,12 +856,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const file = basis !== undefined ? 'src/start.ts' :
     prompt.replaceAll('\\', '/').match(/(?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.[a-zA-Z][\w-]*/g)?.at(-1)
   const path = file ?? 'README.md'
-  if (lastTool !== 'read') {
+  const supplement = available.has('deliver_feedback') && prompt.includes('补充核对启动目标')
+  if (lastTool !== 'read' && !(supplement && lastTool === 'deliver_feedback')) {
     if (!file && !result) return invoke('ls', { path: '.' })
     return invoke('read', { path })
   }
 
-  const lines = text(result?.content).trimEnd().split(/\r?\n/)
+  const excerpt = supplement ? turn.find(m => m.role === 'tool') : result
+  const lines = text(excerpt?.content).trimEnd().split(/\r?\n/)
   const points = new Map<string, number[]>()
   lines.forEach((line, index) => {
     for (const [, name] of line.matchAll(/\bawait\s+(\w+)\s*\(/g)) {
@@ -852,10 +875,13 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const facts = Array.from(points, ([name, positions]) =>
     `\`${name}()\` 在源码中被 await 调用 ${positions.length} 次，位于第 ${positions.join('、')} 行。`).join('\n')
   const citation = basis === undefined ? '' : `依据人工答复「${basis}」继续核对。\n\n`
-  send({ role: 'assistant', content: `${citation}${facts || lines.find(line => line && !line.startsWith('#')) || path}\n\n` })
+  const summary = `${citation}${facts || lines.find(line => line && !line.startsWith('#')) || path}\n\n`
+  const body = `**模拟摘录** · \`${path}\` · 仅按文本统计，未运行代码。\n\n` +
+    '```\n' + lines.slice(0, 8).join('\n') + '\n```'
+  if (supplement && lastTool === 'read') return invoke('deliver_feedback', { kind: 'report', evidence: path, artifact: summary + body })
+  send({ role: 'assistant', content: summary })
   const timer = setTimeout(() => {
-    send({ content: `**模拟摘录** · \`${path}\` · 仅按文本统计，未运行代码。\n\n` +
-      '```\n' + lines.slice(0, 8).join('\n') + '\n```' })
+    send({ content: body })
     finish('stop')
   }, model === 'review' ? 8000 : 1500)
   res.once('close', () => clearTimeout(timer))

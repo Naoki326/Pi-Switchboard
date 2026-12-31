@@ -1,5 +1,6 @@
 import { isContextOverflow } from '@earendil-works/pi-ai'
 import { extname } from 'node:path'
+import { feedbackTool, feedbackCheckTool } from './feedback-tools.ts'
 import { actionJournal } from './run-actions.ts'
 import { openRunSession } from './run-session.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
@@ -108,8 +109,11 @@ export async function investigate({ received, db, dir, id, prompt, work, agent, 
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
     const preferences = sessionPreferences(dir, agent.choice?.options)
     const collaboration = team && coordination(db, id, agent, project, signal, team, journal)
-    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${collaboration?.instructions ?? ''}${mcp.instructions}`
+    const feedbackInstructions = work.feedback ? '本次处理针对所读交付的正式意见。请核对交回成果，实际代码修改以最终副本为准；修订文字成果或建议维持原状须用 deliver_feedback 交回完整报告。已有整体交付按 conclude_overall 核对。仅解释或收到子任务回报不算交付。\n' : ''
+    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${feedbackInstructions}${collaboration?.instructions ?? ''}${mcp.instructions}`
     const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
+    if (work.feedback) fileTools.push(feedbackTool(work.feedback))
+    if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))
     const options = await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, workReader(db, id, work), ...collaboration?.tools ?? []], journal.observe(checkpoint))
     if (signal.aborted) return 'stopped'
     const { manager, mode } = await openRunSession(db, dir, cwd, id, signal)

@@ -6,6 +6,8 @@ import type { BoardEntry } from './model.ts'
 import { boardRecord, sharedContext } from './board.ts'
 
 export interface WorkContext {
+  feedback?: import('./feedback.ts').FeedbackWork
+  feedbackCheck?: import('./feedback.ts').FeedbackCheck
   brief: string
   team: string
   handovers: string

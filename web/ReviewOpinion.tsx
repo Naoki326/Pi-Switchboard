@@ -91,7 +91,7 @@ export function ReviewOpinion({ task, desk, run, refresh, close }: Props) {
   const submitLabel = verifyReturn ? '核对退回结果' : mode === 'reject' ? '确认退回' : '确认启动补充'
   const options = [
     { id: 'modify', title: agent ? `交给${agent.name}修改` : '选择执行者修改',
-      hint: `${agent && agent.id === task.ownerAgentId ? '负责人接收' : task.ownerAgentId ? `负责人仍为${task.owner}` : '当前由你负责'}，提交后从此版启动一次补充执行。` },
+      hint: `${agent && agent.id === task.ownerAgentId ? '负责人接收' : task.ownerAgentId ? `负责人仍为${task.owner}，交回后由负责人核对` : '当前由你负责'}，提交后从此版启动一次补充执行。` },
     { id: 'reject', title: '退回重新交付', hint: cannotReject || '仅标记退回并记录原因，不自动执行。之后可从此版再交给负责人修改。' },
   ] as const
 

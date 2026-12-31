@@ -1,0 +1,103 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { calls, launch, waitRun } from './fixture.ts'
+import type { Task } from '../src/model.ts'
+import { deliveries } from '../web/work.ts'
+
+async function setup(t: TestContext, project = false) {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const agent = (name: string) => request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })
+  const lead = await agent('林深')
+  const projectId = project ? (await request('/projects', { path: app.project })).id : null
+  const { id } = await request('/tasks', { goal: '核对导出说明', projectId })
+  const root = `/tasks/${id}`
+  const task = async (): Promise<Task> => (await request('/desk')).tasks[0]
+  const team = await request(root + '/team', { revision: 0, ownerAgentId: lead.id, participantIds: [] })
+  const run = async (requestId: string, input = {}) => {
+    const { id } = await request(root + '/runs', { requestId, agentId: lead.id, ...input })
+    return waitRun(app, id, r => r.status === 'succeeded')
+  }
+  const original = await run('source')
+  const submit = (question: string, agentId = lead.id) => run(question, { question, agentId, sourceRunId: original.id,
+    review: { ownerChangeId: team.teamChanges[0].id, projectId, revision: original.revision } })
+  return { app, root, task, run, agent, original, submit }
+}
+
+test('正式意见只安排一次；解释、普通补充和无关新版均不是这条意见的交付', async t => {
+  const { app, root, task, run, original, submit } = await setup(t)
+  const [a, b] = await Promise.all([submit('仅解释范围'), submit('仅解释范围')])
+  assert.equal(a.id, b.id)
+  assert.equal(a.sourceRunId, original.id)
+  assert.equal(a.feedback?.owner, '林深')
+  assert.equal(a.feedback?.ownerAgentId, original.agentId)
+  assert.equal(a.feedback?.id, a.id)
+  assert.equal(a.feedback?.response, undefined)
+  assert.deepEqual(deliveries(await task()).map(r => r.id), [original.id])
+  await assert.rejects(app.request(root + '/accept', { runId: a.id }), /交付/)
+  const other = await run('other', { sourceRunId: original.id, question: '仅解释范围' })
+  assert.equal(other.feedback, undefined)
+  assert.deepEqual(deliveries(await task()).map(r => r.id), [other.id, original.id])
+  assert.equal((await task()).runs.find(r => r.id === a.id)?.feedback?.response, undefined)
+})
+
+test('维持原状需要核查依据、影响和建议，报告本身不是验收；重开保留原验收', async t => {
+  const { app, root, task, submit } = await setup(t)
+  const incomplete = await submit('缺少影响的建议')
+  assert.equal(incomplete.feedback?.response, undefined)
+  const report = await submit('评估是否保留筛选')
+  assert.equal(report.feedback?.response?.kind, 'unchanged')
+  assert.match(report.output, /核查依据：样本中只有两笔符合条件[\s\S]*影响：清空筛选会带出其他订单[\s\S]*建议：保留筛选/)
+  assert.equal(report.revision, null)
+  assert.equal((await task()).acceptedAt, null)
+  await app.request(root + '/accept', { runId: report.id })
+  const [accepted] = (await task()).acceptances
+  assert.equal(accepted.runId, report.id)
+  await assert.rejects(submit('继续修订'), /已验收/)
+  await app.request(root + '/after-accept', { action: 'reopen', acceptanceId: accepted.id, requestId: 'reopen' })
+  const reopened = await task()
+  assert.deepEqual(reopened.acceptances, [accepted])
+  assert.equal(reopened.cycle, report.cycle + 1)
+  assert.equal(reopened.acceptedAt, null)
+  assert.deepEqual(reopened.runs[0].feedback, report.feedback)
+})
+
+test('按所读树核实实际改动，不拿继承的差异冒充修改；仅退回不派发', async t => {
+  const { app, root, original, submit, task } = await setup(t, true)
+  assert.ok(original.revision)
+  await app.request(root + '/reject', { runId: original.id, revision: original.revision, reason: '范围错误' })
+  assert.equal((await task()).runs.length, 1)
+  const explanation = await submit('仅解释范围')
+  assert.equal(explanation.revision, original.revision)
+  assert.equal(explanation.feedback?.response, undefined)
+  const revised = await submit('修改导出范围')
+  assert.notEqual(revised.revision, original.revision)
+  assert.equal(revised.feedback?.response?.kind, 'revision')
+  assert.ok(revised.feedback.response.evidence.includes(revised.revision!))
+  const report = await app.request(`/runs/${revised.id}/report`)
+  assert.match(report.changes.patch, /仅筛选结果/)
+  assert.deepEqual(deliveries(await task()).map(r => r.id), [revised.id, original.id])
+})
+
+test('指定成员修订报告，负责人必须核对对应成果，核对不代用户验收', async t => {
+  const { app, task, submit, original, agent } = await setup(t)
+  const member = await agent('青禾')
+  const pending = await submit('修订说明，核对未通过', member.id)
+  assert.equal(pending.feedback?.response, undefined)
+  assert.equal(pending.feedback?.gap, '仍缺筛选条件')
+  const revised = await submit('修订说明并补上条件', member.id)
+  assert.equal(revised.executor, '青禾')
+  assert.equal(revised.feedback?.response?.kind, 'report')
+  assert.equal(revised.feedback?.checked, '已逐句核对状态条件')
+  assert.match(revised.output, /仅导出状态为已付款的两笔订单/)
+  const desk = await task()
+  assert.equal(desk.owner, '林深')
+  assert.equal(desk.acceptedAt, null)
+  assert.deepEqual(deliveries(desk).map(r => r.id), [revised.id, original.id])
+  const check = desk.reviews.find(r => r.id === revised.feedback?.checkRunId)!
+  assert.equal(check.parentRunId, revised.id)
+  assert.equal(check.executor, '林深')
+  const input = calls(app.dir).at(-1)!.input
+  for (const expected of [original.id, revised.id, revised.question!, revised.output]) assert.ok(input.includes(expected))
+})
