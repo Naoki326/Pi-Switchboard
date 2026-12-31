@@ -90,6 +90,11 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return invoke('verify_feedback', { matches, evidence: matches ? '两版时间已核对' : '未见两版正文' })
   }
   if (history.includes('分开交回稿件与说明') && available.has('prepare_artifact')) {
+    if (prompt.includes('接续执行')) {
+      if (history.includes('撤销旧稿') && !calls.length && history.split('接续执行').length === 2)
+        return invoke('prepare_artifact', { draft: { formatVersion: 9 } })
+      return stop('只补最后说明。')
+    }
     const version = prompt.includes('换作清晨') ? '清晨' : '黄昏'
     if (prompt.includes('只换说明')) return result ? stop('没有新稿') : invoke('deliver_feedback', { kind: 'report', evidence: '核对过', artifact: '另写说明' })
     if (!calls.length) return invoke('artifact_help', {})

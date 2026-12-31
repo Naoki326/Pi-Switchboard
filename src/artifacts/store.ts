@@ -12,6 +12,9 @@ export function installArtifacts(db: DatabaseSync) {
       cycle INTEGER NOT NULL, author TEXT NOT NULL, projectId INTEGER, revision TEXT,
       manifest TEXT NOT NULL, digest TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS artifact_deliveries (
+      runId TEXT PRIMARY KEY REFERENCES runs
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS artifact_assets (
       runId TEXT NOT NULL REFERENCES artifacts, assetId TEXT NOT NULL, digest TEXT NOT NULL,
       PRIMARY KEY(runId,assetId)
@@ -26,9 +29,17 @@ export type Snapshot = {
   projectId: number | null; revision: string | null; digest: string; draft: ArtifactDraft
 }
 
+export function hasArtifact(db: DatabaseSync, runId: string) {
+  return !!db.prepare(`SELECT 1 FROM artifact_deliveries WHERE runId=:id
+    UNION ALL SELECT 1 FROM artifacts WHERE runId=:id`).get({ id: runId })
+}
+
 export function snapshot(db: DatabaseSync, runId: string): Snapshot | undefined {
   const row = db.prepare('SELECT * FROM artifacts WHERE runId=?').get(runId)
-  if (!row) return
+  if (!row) {
+    if (hasArtifact(db, runId)) throw Error('作品清单缺失')
+    return
+  }
   const { manifest, ...identity } = row
   if (typeof manifest !== 'string' || contentDigest(manifest) !== row.digest) throw Error('作品清单校验失败')
   return { ...identity, draft: parseArtifact(JSON.parse(manifest)) } as Snapshot

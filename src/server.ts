@@ -42,8 +42,8 @@ import { reconcileMessages } from './run-session.ts'
 import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
-import { installArtifacts } from './artifacts/store.ts'
-import { finalizeArtifact, verifyDraft } from './artifacts/finalize.ts'
+import { hasArtifact, installArtifacts } from './artifacts/store.ts'
+import { finalizeArtifact, retryArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
 import { mountArtifacts } from './artifacts/routes.ts'
 import { installCatalog, recordViews } from './artifacts/catalog.ts'
@@ -1625,6 +1625,7 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     agent: handover ? performer(db, teams.member(handover.agentId!), handover.presetId) : workflowAgent ?? next.agent,
     transferId: handover ? (next.transferId ? handover.id : null) : next.transferId,
     consultants: handover ? [] : next.consultants.filter((a: Agent) => teams.active(a.id)) })
+  retryArtifact(db, job.id)
   if (beforeOpen) job.relocateFrom = intent.relocateFrom
   // A successor gets the selected delivery and full shared board from schedule(), not
   // the old private request or its marker suppressing an answer already sent to that session.
@@ -1709,7 +1710,7 @@ app.get('/api/runs/:id/report', (req, res) => {
   if (!run) return res.sendStatus(404)
   res.json({
     changes: run.revision ? revisionFor(db, req.params.id, Number(run.taskId)) : undefined, output: run.output, evidence: run.evidence, available: typeof run.file === 'string' && existsSync(run.file),
-    hasArtifact: !!db.prepare('SELECT 1 FROM artifacts WHERE runId=?').get(req.params.id),
+    hasArtifact: hasArtifact(db, req.params.id),
     events: db.prepare('SELECT * FROM activity WHERE runId=? ORDER BY id').all(req.params.id),
   })
 })
