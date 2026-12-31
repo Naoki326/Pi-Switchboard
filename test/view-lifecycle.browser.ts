@@ -59,6 +59,41 @@ async function fixture(t: TestContext, boot = launch) {
 }
 
 const perf = process.env.AR18_B7
+
+test('缺少 Symbol.dispose 的浏览器仍可挂载、选择和释放视图', { timeout: 30000, skip: !!perf }, async t => {
+  const { app, id } = await fixture(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  page.setDefaultTimeout(5000)
+  const legacy = `{
+    const Native = self.Symbol
+    self.Symbol = Native.bind(null)
+    for (const key of Object.getOwnPropertyNames(Native)) {
+      if (key !== 'dispose' && !(key in self.Symbol)) Object.defineProperty(self.Symbol, key, Object.getOwnPropertyDescriptor(Native, key))
+    }
+    if (Symbol.dispose) throw Error('requires missing Symbol.dispose')
+  }\n`
+  let runtimes = 0
+  await page.route('**/view-worker.js', async route => {
+    const response = await route.fetch()
+    runtimes++
+    await route.fulfill({ response, body: legacy + await response.text() })
+  })
+  await page.goto(app.url + '/#desk/1/' + id)
+  await page.locator('.art-site').getByText('打开阅览器').tap()
+  await page.locator('.reader-views').getByText('first', { exact: true }).tap()
+  await page.locator('.view-surface').getByText('可操作').tap()
+  await page.locator('.art-actions[data-section=code]').waitFor()
+  assert.equal(runtimes, 1)
+  assert.equal(page.workers().length, 1)
+  const closed = page.workers()[0].waitForEvent('close')
+  await page.getByRole('button', { name: '关闭阅览器', exact: true }).tap()
+  await closed
+  await page.locator('iframe').waitFor({ state: 'detached' })
+  assert.equal(page.workers().length, 0)
+})
+
 test('真实目录、分页投影、主副窗定位、故障与撤除', { timeout: perf ? 900000 : 180000 }, async t => {
   const { app, db, id, text, publish, manifest, dir, asset } = await fixture(t)
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
