@@ -341,7 +341,7 @@ function Library({
               {task.archivedAt && !archived && '父任务已归档 · '}
               {!task.archivedAt && archived && '父任务未归档 · '}
               {task.parentTaskId && `${parent ? '' : '子任务 · '}${phase} · `}
-              {phase !== '待推进' && `${task.owner} 负责 · `}
+              {task.owner} 负责 ·{' '}
               {items.length ? `整体下一步：${familyProgress(task)}` : parent ? familyProgress(task, parent) : description}
             </span>
           </span>

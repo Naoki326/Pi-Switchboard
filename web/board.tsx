@@ -115,6 +115,8 @@ export function Board({
     )
   const questions = waiting(task)
   const [live] = activeRuns(task)
+  const failed = [...task.runs, ...task.reviews].filter(r => r.cycle === task.cycle && r.status === 'failed')
+  const previous = deliveries(task).find(r => !r.rejectedAt)
   const canAct = !live && !task.acceptedAt && !task.canceledAt && !questions.some((q) => !q.answer)
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
@@ -250,6 +252,15 @@ export function Board({
               {!task.acceptedAt && archive}
             </div>
             <h1>{task.goal}</h1>
+            {!task.acceptedAt && !task.canceledAt && <section className="sb-origin" aria-label="当前推进">
+              <strong>负责人：{task.owner}</strong> · {description}
+              <div className="line">
+                {failed.map(r => <a key={r.id} href={taskLink(task, r.parentRunId ?? r.id)}>
+                  {r.executor} · {attempt(task,r.parentRunId ?? r.id)}{r.parentRunId ? '协作' : '执行'}失败
+                </a>)}
+                {previous && previous !== run && <a href={taskLink(task, previous.id)}>已有成果 · {attempt(task,previous.id)} · {previous.executor}</a>}
+              </div>
+            </section>}
             {task.candidateStart && <div className="sb-origin">{task.startDetached && '历史'}候选起点 · {task.candidateStart.tree}</div>}
             {task.startFrom && <CodeOrigin desk={desk} start={task.startFrom} detached={task.startDetached}/>}
             {task.workflowStatus && <a href={'#capabilities/workflows/' + task.id}>
@@ -299,11 +310,11 @@ export function Board({
               </div>}
             </div>
           )}
-          {reopened(task) && <p className="notice">{description}。历史交付仅供参考，请在新交付后重新验收。</p>}
+          {reopened(task) && <p className="notice">历史交付仅供参考，请在新交付后重新验收。</p>}
           <AcceptanceHistory task={task} />
           {live && (
             <div className="line progress">
-              <strong className="flex">{description}</strong>
+              <strong className="flex">{live.executor} · {attempt(task,live.id)}{live.nextStep ? '分工' : '执行'}</strong>
               {live !== run && <a href={taskLink(task, live.id)}>查看进度</a>}
               <button className="danger" disabled={busy} onClick={() => void send(`/runs/${live.id}/stop`, {})}>
                 <Square />
