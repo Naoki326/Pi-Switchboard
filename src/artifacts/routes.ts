@@ -131,12 +131,14 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
     const cancel = () => controller.abort()
     res.once('close', cancel)
     try {
-      const images = art.kind === 'legacy' ? reportImages(db, dir, art.runId) : []
+      const images = art.kind === 'legacy' && art.revision !== null
+        ? await reportImages(db, dir, art.runId, { revision: art.revision, signal: controller.signal }) : []
       const html = await exportArtifact(dir, art, original, images, controller.signal)
       res.set({ 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff',
         'Content-Disposition': 'attachment; filename="artifact-' + art.digest.slice(0, 12) + '.html"' })
       await pipeline(html, res, { signal: controller.signal })
-    } catch {
+    } catch (error) {
+      if (isSqliteBusy(error)) throw error
       if (res.destroyed) return
       if (res.headersSent) return res.destroy()
       res.status(409).json({ error: '资源无法核实，未生成不完整的导出件' })

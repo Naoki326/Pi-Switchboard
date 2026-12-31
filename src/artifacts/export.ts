@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
-import { imageType, type reportImages } from '../report-image.ts'
+import { imageType, type ReportImage } from '../report-image.ts'
 import { assetChunks } from './assets.ts'
 import type { Asset } from './contract.ts'
 import { contentDigest, type Snapshot } from './store.ts'
@@ -26,7 +26,7 @@ async function inspect(read: Source) {
 
 // Verify before HTTP headers, then verify each replay before closing its data URL.
 export async function exportArtifact(dir: string, snapshot: Artifact, original: string,
-  images: ReturnType<typeof reportImages> = [], signal?: AbortSignal) {
+  images: ReportImage[] = [], signal?: AbortSignal) {
   const { taskId, draft } = snapshot
   const sources = new Map<string, Source>()
   const assets: File[] = []

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
@@ -82,6 +82,93 @@ test('旧图只取本版清单和历史树，断网核对图片、原报告和�
   downloads.delete('SHA256SUMS')
   assert.deepEqual(sums.sort(), [...downloads].map(([name, data]) => `${sha(data)}  ${name}`).sort())
   assert.deepEqual(requests, [])
+})
+
+test('历史导出区分损坏的清单、已删除的路径和缺失的图片', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const url = `${app.url}/api/runs/${codeId}`
+  const download = () => fetch(url + '/artifact/export')
+  const cwd = join(app.dir, 'development', codeId)
+  await mkdir(cwd, { recursive: true })
+  const git = (...args: string[]) => execFileSync('git', ['--git-dir=.', '--work-tree=.', ...args],
+    { cwd, timeout: 5000, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  await writeFile(join(cwd, '旧 图.png'), Buffer.from(png.split(',')[1], 'base64'))
+  git('add', '旧 图.png')
+  const base = git('write-tree')
+  git('rm', '--cached', '旧 图.png')
+  const deleted = git('write-tree')
+  await writeFile(join(cwd, 'new.png'), Buffer.from(png.split(',')[1], 'base64'))
+  git('add', 'new.png')
+  const renamed = git('write-tree')
+  function record(tree: string, override?: unknown) {
+    const files = override ?? git('diff', '--no-renames', '--name-only', '-z', base, tree).split('\0').filter(Boolean)
+    const patch = git('diff', '--no-renames', '--binary', base, tree)
+    db.prepare('UPDATE runs SET revision=? WHERE id=?').run(tree, codeId)
+    db.prepare('INSERT OR REPLACE INTO revisions VALUES(?,?)').run(codeId, JSON.stringify({ root: codeId, base, tree, files, patch }))
+  }
+  async function rejectIncomplete() {
+    const res = await download()
+    if (res.ok) t.diagnostic(`HTTP ${res.status}, ${(await res.text()).match(/<img /g)?.length ?? 0} images`)
+    assert.equal(res.status, 409)
+  }
+  await t.test('无修订或仅改非图片仍可导出，不需要历史库', async () => {
+    assert.equal((await fetch(app.url + '/api/runs/report/artifact/export')).status, 200)
+    assert.equal((await download()).status, 200)
+  })
+  await t.test('有修订但缺失清单', async () => {
+    record(renamed)
+    db.prepare('DELETE FROM revisions WHERE runId=?').run(codeId)
+    await rejectIncomplete()
+  })
+  await t.test('清单指向另一棵树', async () => {
+    record(renamed)
+    db.prepare('UPDATE runs SET revision=? WHERE id=?').run(base, codeId)
+    assert.equal((await fetch(url + '/image?path=new.png')).status, 404)
+    await rejectIncomplete()
+  })
+  for (const files of [[], 'new.png', [null]]) {
+    await t.test(`有修订但文件列表无效 ${JSON.stringify(files)}`, async () => {
+      record(renamed, files)
+      await rejectIncomplete()
+    })
+  }
+  await t.test('删图不导出旧图，即使工作区仍有同名文件', async () => {
+    record(deleted)
+    const res = await download()
+    assert.equal(res.status, 200)
+    assert.doesNotMatch(await res.text(), /<img /)
+  })
+  await t.test('改名只导出新路径和本版字节', async () => {
+    record(renamed)
+    const res = await download()
+    assert.equal(res.status, 200)
+    const html = await res.text()
+    assert.equal(html.match(/<img /g)?.length, 1)
+    assert.ok(html.includes(`<img alt="new.png" src="${png}">`))
+    assert.equal((await fetch(url + '/image?path=' + encodeURIComponent('旧 图.png'))).status, 404)
+  })
+  await t.test('树差异不能补入清单外的图片', async () => {
+    record(renamed, ['旧 图.png'])
+    assert.equal((await fetch(url + '/image?path=new.png')).status, 404)
+    const res = await download()
+    assert.equal(res.status, 200)
+    assert.doesNotMatch(await res.text(), /<img /)
+  })
+  await t.test('真实删除不能掩盖另一张缺图', async () => {
+    record(renamed, ['旧 图.png', 'new.png', 'missing.png'])
+    await rejectIncomplete()
+  })
+  await t.test('树中仍有路径但图片对象丢失', async () => {
+    record(renamed)
+    const blob = git('rev-parse', `${renamed}:new.png`)
+    await rename(join(cwd, 'objects', blob.slice(0, 2), blob.slice(2)), join(cwd, 'lost'))
+    await rejectIncomplete()
+  })
 })
 
 test('通过交付接口下载两次修订，只提供相应原件', { timeout: 20000 }, async t => {
