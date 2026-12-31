@@ -1,11 +1,8 @@
 import type { RunSummary, Task } from './model.ts'
 import type { Dependency } from './dependencies.ts'
 import { awaitingTeam } from './task-state.ts'
+import { deliveries } from './delivery-facts.ts'
 
-export const questionFor = (task: Task, run: RunSummary) =>
-  task.board.find(e => e.kind === 'question' && e.runId === run.id)
-export const deliveries = (task: Task) =>
-  task.runs.filter(r => r.status === 'succeeded' && r.agentId && !r.nextStep && !questionFor(task, r) && (!r.feedback || r.feedback.response))
 export const activeRuns = (task: Task) =>
   task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
 

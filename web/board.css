@@ -320,6 +320,14 @@ dialog:has(.brief-materials) > header {
   padding: 12px 16px;
   font-size: 14px;
 }
+.delivery-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.delivery-facts a { display: inline-block; padding-block: 4px; }
 .connection a,
 .latest {
   font-size: 13px;
