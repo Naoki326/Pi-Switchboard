@@ -5,6 +5,36 @@ import { progress } from './delivery-fixture.ts'
 import { feedbackFixture } from './feedback-fixture.ts'
 import { deliveries } from '../web/work.ts'
 
+test('片段按原版取文，重放不能改段，执行和负责人核对不带私聊', async t => {
+  const { app, original, review, agent, run, task, root } = await feedbackFixture(t, false, '分开交回稿件与说明', '编辑')
+  const member = await agent('青禾')
+  const newer = await run('other', { sourceRunId: original.id, question: '换作清晨' })
+  await app.request(root + '/inquiry', { runId: original.id, requestId: 'private', question: '只在独立对话出现的标记' })
+  const anchor = { runId: original.id, sectionId: 'opening', blockId: 'sentence',
+    range: { kind: 'text', startLine: 1, endLine: 1 } }
+  const question = ' 换作清晨，沿用说明\n保留标点  '
+  const input = { sourceRunId: original.id, question, agentId: member.id, review: { ...review, anchor } }
+  const send = (value: unknown) => app.request(root + '/runs', { ...input, requestId: 'once', review: { ...review, anchor: value } })
+  await assert.rejects(send({ ...anchor, runId: newer.id }), /所选片段/)
+  await assert.rejects(send({ ...anchor, range: { ...anchor.range, endLine: 2 } }), /所选片段/)
+  const result = await run('once', input)
+  assert.equal(result.question, question)
+  assert.deepEqual(result.feedback?.anchor, anchor)
+  assert.equal(result.feedback.checked, '两版时间已核对')
+  assert.deepEqual(result.feedback.response?.items?.map(i => i.issue), ['换作清晨，沿用说明', '保留标点'])
+  assert.equal((await send(anchor)).id, result.id)
+  await assert.rejects(send({ ...anchor, range: undefined }), /片段不同/)
+  await assert.rejects(send(undefined), /片段不同/)
+  assert.equal((await task()).runs.length, 3)
+  const prompts = calls(app.dir).filter(c => c.input.includes('原意见所选片段'))
+  assert.equal(prompts.length, 2)
+  for (const { input } of prompts) {
+    assert.ok(input.includes('"excerpt":"黄昏，雨停了。"'))
+    assert.ok(input.includes(original.id) && !input.includes(newer.id))
+    assert.ok(!input.includes('只在独立对话出现的标记'))
+  }
+})
+
 async function setup(t: TestContext, project = false) {
   const fixture = await feedbackFixture(t, project, '核对导出说明', '核对范围')
   const { run, lead, original, review } = fixture

@@ -10,9 +10,9 @@ import './review-opinion.css'
 
 type Mode = 'modify' | 'reject'
 type Receipt = { message: string; id?: string }
-type Props = { task: Task; desk: Desk; run: RunSummary; remaining?: boolean; refresh: () => Promise<void>; close: () => void }
+type Props = { task: Task; desk: Desk; run: RunSummary; remaining?: boolean; anchor?: import('../src/artifacts/contract.ts').Anchor; refresh: () => Promise<void>; close: () => void }
 
-export function ReviewOpinion({ task, desk, run, remaining, refresh, close }: Props) {
+export function ReviewOpinion({ task, desk, run, remaining, anchor, refresh, close }: Props) {
   const targetRef = useRef<HTMLDivElement>(null)
   // Some phone keyboards shrink only the visual viewport, not the layout viewport.
   useLayoutEffect(() => {
@@ -36,7 +36,19 @@ export function ReviewOpinion({ task, desk, run, remaining, refresh, close }: Pr
   const focusText = typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches
   // The parent holds the exact edition selected on open. Never follow the latest run or owner on poll.
   const transfer = transferFor(task)
-  const [scope] = useState(() => ({ ownerChangeId: transfer?.id ?? null, projectId: task.projectId, revision: run.revision, remaining }))
+  const [scope] = useState(() => ({ ownerChangeId: transfer?.id ?? null, projectId: task.projectId, revision: run.revision, remaining, anchor }))
+  const selectedAnchor = remaining ? run.feedback?.anchor : scope.anchor
+  const [sectionTitle, setSectionTitle] = useState(remaining ? run.feedback?.anchorTitle : undefined)
+  useEffect(() => {
+    if (!scope.anchor) return
+    const { runId, sectionId } = scope.anchor
+    let closed = false
+    api(`/runs/${runId}/artifact/sections/${encodeURIComponent(sectionId)}?taskId=${task.id}`).then(
+      section => { if (!closed) setSectionTitle(section.title) },
+      () => { if (!closed) setSectionTitle('暂时无法读取片段标题') },
+    )
+    return () => { closed = true }
+  }, [scope, task.id])
   const [assignment, assign] = useState(() => initialAssignment(task.ownerAgentId, transfer?.presetId))
   const [mode, choose] = useState<Mode>('modify')
   const [text, write] = useState(remaining ? '补齐剩余项' : '')
@@ -70,7 +82,7 @@ export function ReviewOpinion({ task, desk, run, remaining, refresh, close }: Pr
     : activeRuns(task).length || task.reviews.some(r => r.status === 'running') ? '工作正在执行或等待协作，请结束后再提交。'
     : waiting(task).some(q => !q.answer) ? '工作还有待答复的问题，请先答复。'
     : !current ? '所选交付已变化，请重新打开成果。' : ''
-  const key = JSON.stringify([mode, text.trim(), mode === 'modify' && assignment])
+  const key = JSON.stringify([mode, text, mode === 'modify' && assignment])
   // The desk may observe a successful return before the POST receipt reaches the browser.
   const verifyReturn = mode === 'reject' && current?.rejectedAt && requests.current.has(key)
   const cannotReject = run.cycle !== task.cycle ? '历史交付不能退回，可另行发起补充。'
@@ -97,8 +109,7 @@ export function ReviewOpinion({ task, desk, run, remaining, refresh, close }: Pr
   ] as const
 
   async function submit() {
-    const opinion = text.trim()
-    if (!opinion || unavailable || sending.current) return
+    if (!text.trim() || unavailable || sending.current) return
     sending.current = true
     setBusy(true)
     fail('')
@@ -108,10 +119,10 @@ export function ReviewOpinion({ task, desk, run, remaining, refresh, close }: Pr
     const path = `/tasks/${task.id}`
     try {
       if (mode === 'reject') {
-        await api(path + '/reject', { requestId, runId: run.id, revision: run.revision, reason: opinion })
+        await api(path + '/reject', { requestId, runId: run.id, revision: run.revision, reason: text.trim() })
         saved({ message: '此版已退回，原因已记入黑板。未启动执行，可再次提出意见并交给成员修改。' })
       } else {
-        const { id } = await api(path + '/runs', { ...assignment, question: opinion, sourceRunId: run.id, requestId, review: scope })
+        const { id } = await api(path + '/runs', { ...assignment, question: text, sourceRunId: run.id, requestId, review: scope })
         saved({ id, message: `已将意见交给${agent!.name}，已启动一次补充执行。` })
       }
       void refresh()
@@ -124,6 +135,8 @@ export function ReviewOpinion({ task, desk, run, remaining, refresh, close }: Pr
   return <Modal title="提出意见" close={busy ? () => {} : close}>
     <div className="opinion-target" ref={targetRef}>
       <strong>{target}</strong><span className="cut" title={task.goal}>#{task.id} · {task.goal}</span>
+      {mode === 'modify' && selectedAnchor && <small className="cut">{remaining ? '原意见片段' : '所选片段'} · {attempt(task, selectedAnchor.runId)} · {sectionTitle ?? '读取中…'}
+        {selectedAnchor.range && selectedAnchor.range.kind !== 'asset' && ` · 第 ${selectedAnchor.range.startLine}–${selectedAnchor.range.endLine} 行`}</small>}
       {run.revision && <small>代码版本 <code>{run.revision}</code></small>}
     </div>
     {receipt ? <div className="opinion-receipt">

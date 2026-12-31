@@ -283,6 +283,8 @@ export type FeedbackItem = { issue: string } & (
 
 export interface FeedbackAttempt {
   id: string
+  anchor?: import('./artifacts/contract.ts').Anchor
+  anchorTitle?: string
   ownerChangeId?: number | null
   confirmedActions?: string | null
   owner: string

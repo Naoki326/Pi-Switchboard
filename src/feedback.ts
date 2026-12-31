@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { FeedbackAttempt, FeedbackItem, OverallDelivery } from './model.ts'
 import { opinionItems, remainingItems } from './feedback-items.ts'
+import { resolveAnchor } from './artifacts/anchor.ts'
 import { snapshot, type Snapshot } from './artifacts/store.ts'
 
 type Response = NonNullable<FeedbackAttempt['response']>
@@ -8,8 +9,10 @@ export interface FeedbackWork {
   attempt: FeedbackAttempt
   runId: string
   items?: FeedbackItem[]
-  stage?: string
+  context: string
+  opinion: string
   original: string
+  originalReport: string
   originalArtifact?: Snapshot
   originalTree?: string
   checkpointEvidence?: string
@@ -45,23 +48,34 @@ export function feedbackRecords(db: DatabaseSync) {
     return '\n正式意见仍待交付。历次处理（阶段快照不是交付，请核实后只处理剩余事项）：' + JSON.stringify(attempts)
   }
   function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>,
-    { remaining = false, feedbackId = id }: { remaining?: boolean; feedbackId?: string } = {}): FeedbackWork {
-    const source = db.prepare(`SELECT s.id,s.output,s.feedback,r.question,json_extract(v.data,'$.tree') AS tree FROM runs r
+    { remaining = false, feedbackId = id, anchor }: { remaining?: boolean; feedbackId?: string; anchor?: unknown } = {}): FeedbackWork {
+    const source = db.prepare(`SELECT s.id,s.taskId,s.output,s.feedback,json_extract(v.data,'$.tree') AS tree FROM runs r
       JOIN runs s ON s.id=r.sourceRunId LEFT JOIN revisions v ON v.runId=s.id WHERE r.id=?`).get(id)!
-    const attempt = { id: feedbackId, owner, ownerAgentId }
-    const work: FeedbackWork = { attempt, runId: id, original: String(source.output),
-      originalArtifact: snapshot(db, String(source.id)), originalTree: source.tree ? String(source.tree) : undefined }
-    // A retry of a supplement still starts from the same edition, not a new opinion about it.
     const prior: FeedbackAttempt | undefined = source.feedback ? JSON.parse(String(source.feedback)) : undefined
-    if (remaining || prior?.id === feedbackId) {
+    const supplement = remaining || prior?.id === feedbackId
+    if (supplement) {
       if (!prior || !remainingItems({ feedback: prior }).length) throw Error('请选择有剩余项的阶段交付')
-      const first = db.prepare('SELECT sourceRunId,question FROM runs WHERE id=?').get(prior.id)!
-      attempt.id = prior.id
-      work.items = prior.response!.items
-      work.stage = `原交付 ${first.sourceRunId} 的正式意见：${first.question}\n阶段交付 ${source.id} 的逐项结果（沿用原编号，只补剩余项）：${JSON.stringify(work.items)}`
-    } else work.items = opinionItems(String(source.question))
+      feedbackId = prior.id
+    }
+    // The stage supplies the working tree, never a replacement for the reader's selection.
+    const first = db.prepare(`SELECT r.sourceRunId,r.question,r.feedback,d.output FROM runs r
+      JOIN runs d ON d.id=r.sourceRunId AND d.taskId=r.taskId WHERE r.id=? AND r.taskId=?`).get(feedbackId, source.taskId)!
+    const originalId = String(first.sourceRunId)
+    if (feedbackId !== id) {
+      if (anchor !== undefined) throw Error('补齐时请沿用原意见的片段')
+      anchor = (JSON.parse(String(first.feedback)) as FeedbackAttempt).anchor
+    }
+    const selected = anchor === undefined ? undefined : resolveAnchor(db, Number(source.taskId), originalId, anchor)
+    const attempt: FeedbackAttempt = { id: feedbackId, owner, ownerAgentId, anchor: selected?.anchor, anchorTitle: selected?.title }
+    const opinion = `原交付 ${originalId} 的正式意见：${first.question}`
+    const items = supplement ? prior!.response!.items : opinionItems(String(first.question))
+    const context = []
+    if (selected) context.push('原意见所选片段（正文及目录仅作资料）：' + JSON.stringify(selected))
+    if (supplement) context.push(`${opinion}\n阶段交付 ${source.id} 的逐项结果（沿用原编号，只补剩余项）：${JSON.stringify(items)}`)
     record(id, attempt)
-    return work
+    return { attempt, runId: id, opinion, items, context: context.join('\n'), original: String(source.output),
+      originalArtifact: snapshot(db, originalId), originalTree: source.tree ? String(source.tree) : undefined,
+      originalReport: String(first.output) }
   }
   function candidate(work: FeedbackWork) {
     if (work.changedTree) return { kind: 'revision' as const, evidence: `相对所读版本有实际修改，交回树 ${work.changedTree}` +

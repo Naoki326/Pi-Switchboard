@@ -26,7 +26,7 @@ type Context = {
   task?: Task
   onRead?: (open: boolean, primary?: string) => void
   onInquiry?: (id: number) => void
-  onReview?: (run: RunSummary, remaining?: boolean) => void
+  onReview?: (run: RunSummary, remaining?: boolean, anchor?: Anchor) => void
 }
 type Destination = 'top' | 'changes' | 'evidence' | 'body' | 'raw' | number
 
@@ -203,7 +203,7 @@ function Reader({ run, data, title, start, task, onReview, onInquiry, close: fin
     {task && (onInquiry || onReview) && primary && loaded(main) && <div className="art-actions" data-section={primaryAnchor(session)?.sectionId}>
       <small>正在阅读 · {attempt(task, primary.id)} · {primary.executor}</small>
       {onInquiry && <Inquiry key={primary.id} run={primary} open={id => { close(); onInquiry(id) }}/>}
-      {onReview && <OpinionButton onClick={() => onReview(primary)}/>}
+      {onReview && <OpinionButton onClick={() => onReview(primary, undefined, primaryAnchor(session))}/>}
     </div>}
   </dialog>, document.body)
 }

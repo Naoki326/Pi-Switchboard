@@ -24,8 +24,8 @@ async function setup(t: TestContext, beforeReply: () => Promise<void>, project =
   const ownerChangeId = await transfer(lead.id)
   const start = await request(root + '/runs', { agentId: lead.id, requestId: 'source' })
   const source = await waitRun(app, start.id, r => r.status === 'succeeded')
-  const submit = (question: string, agentId = lead.id) => request(root + '/runs', { agentId, question, requestId: 'once',
-    sourceRunId: source.id, review: { ownerChangeId, projectId, revision: source.revision } })
+  const submit = (question: string, agentId = lead.id, anchor?: object) => request(root + '/runs', { agentId, question, requestId: 'once',
+    sourceRunId: source.id, review: { ownerChangeId, projectId, revision: source.revision, anchor } })
   return { app, task, submit, transfer, lead, member, source, ownerChangeId }
 }
 
@@ -165,8 +165,10 @@ test('补齐阶段交付时失败，接手人仍获得原版问题、已核实�
     if (fail) throw Error('补充中断')
   }, false, '改善阅读体验')
   const question = '调大字号\n图片预览\n历史折叠'
-  const first = await submit(question)
+  const anchor = { runId: source.id, sectionId: `legacy-${source.id}-L1-0` }
+  const first = await submit(question, lead.id, anchor)
   const stage = await waitRun(app, first.id, r => r.status === 'succeeded')
+  assert.deepEqual(stage.feedback?.anchor, anchor)
   fail = true
   const pending = await app.request(`/tasks/${stage.taskId}/runs`, { sourceRunId: stage.id, requestId: 'remaining',
     agentId: lead.id, question: '补齐剩余项', review: { ownerChangeId, projectId: null, revision: null, remaining: true } })
@@ -178,6 +180,8 @@ test('补齐阶段交付时失败，接手人仍获得原版问题、已核实�
   const { input } = calls(app.dir).at(-1)!
   for (const text of [source.id, question, stage.id, '实测正文 18px', '补齐长列表样本']) assert.ok(input.includes(text), text)
   assert.equal(done.feedback?.id, first.id)
+  assert.deepEqual(done.feedback?.anchor, anchor)
+  assert.ok(input.includes('"excerpt":"阅读页初稿"'))
   assert.equal(done.sourceRunId, stage.id)
   assert.deepEqual(done.feedback?.response?.items?.[0], stage.feedback?.response?.items?.[0])
   assert.equal(done.feedback?.response?.items?.[2].status, 'unchanged')

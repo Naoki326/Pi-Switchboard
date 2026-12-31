@@ -37,6 +37,7 @@ export function Feedback({ task, source, read, close, onReview }: {
     <FeedbackItems task={task} run={source} onReview={onReview}/>
     {!!originals.length && <h3>意见跟进</h3>}
     {originals.map(original => <article key={original.id}>
+      {original.feedback?.anchor && <small>所选片段 · {original.feedback.anchorTitle}</small>}
       <p>{original.question}</p>
       {task.runs.filter(r => r.feedback?.id === original.id).map((run, index) => {
         const { response, owner, ownerChangeId, checked, confirmedActions } = run.feedback!

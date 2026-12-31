@@ -96,7 +96,7 @@ export function Board({
   const [after, selectAfter] = useState<AfterAction>()
   const [receipts, record] = useState<Record<string, Receipt>>({})
   const [selection, selectRelease] = useState<{ runId: string; id: string }>()
-  const [review, evaluateRun] = useState<{ run: RunSummary; remaining?: boolean }>()
+  const [review, evaluateRun] = useState<{ run: RunSummary; remaining?: boolean; anchor?: import('../src/artifacts/contract.ts').Anchor }>()
   const [moving, move] = useState(false)
   const [materials, showMaterials] = useState(false)
   const blackboard = useRef<HTMLElement>(null)
@@ -449,9 +449,9 @@ export function Board({
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
                   }}
                   onInquiry={delivery ? id => openChat({ kind: 'thread', id }) : undefined}
-                  onReview={delivery && !task.acceptedAt && !task.canceledAt ? (target, remaining) => {
+                  onReview={delivery && !task.acceptedAt && !task.canceledAt ? (target, remaining, anchor) => {
                     if (!runId) pin(run.id)
-                    evaluateRun({ run: target, remaining })
+                    evaluateRun({ run: target, remaining, anchor })
                   } : undefined} />
               ) : (
                 <small>正在读取本次调查…</small>
