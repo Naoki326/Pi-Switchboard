@@ -52,10 +52,10 @@ test('按交付预览、并发换代、回退、重启、迁移和撤除均不�
   const incomplete = sample('broken')
   incomplete.manifest.entry = 'absent.js'
   await assert.rejects(publish(start([second, incomplete]).id), /缺少视图模块/)
-  assert.equal((await read()).views.length, 2)
+  assert.deepEqual((await read()).matches[0].ids, ['second'])
   const bad = start([sample('first', '1.0.0', 'bad')])
   await assert.rejects(publish(bad.id), /同版本/)
-  assert.equal((await read()).views.length, 2)
+  assert.deepEqual((await read()).views, [])
   const older = start([first, second]), newer = start([sample('first', '2.0.0')])
   await Promise.all([publish(older.id), publish(newer.id)])
   await app.close()
@@ -76,6 +76,34 @@ test('按交付预览、并发换代、回退、重启、迁移和撤除均不�
   assert.deepEqual((await read(preview.id)).views, [])
   assert.equal((await fetch(app.url + '/api' + path() + '/first')).status, 404)
   assert.equal((await app.request(`/runs/${old.id}/artifact`)).digest, digest)
+})
+
+test('固定索引撤下 first 时，second 摘要错误不能让旧模块或预览复活', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { db, start } = await catalogFixture(app)
+  t.after(() => db.close())
+  const publish = (id: string) => recordViews(db, app.dir, id, 'project')
+  const old = start([first, second])
+  await publish(old.id)
+  const preview = start([sample('first', '2.0.0')], true)
+  await recordViews(db, app.dir, preview.id, { startingTree: preview.base })
+  const path = (id: string) => `/runs/${id}/artifact/views`
+  assert.equal((await app.request(path(old.id) + '/first')).module, first.module.toString())
+  assert.equal((await app.request(path(preview.id) + '/first')).version, '2.0.0')
+
+  const broken = start([{ ...second, module: first.module }])
+  await assert.rejects(publish(broken.id), /digest/)
+  for (const id of [old.id, preview.id]) {
+    assert.equal((await fetch(app.url + '/api' + path(id) + '/first')).status, 404)
+    assert.deepEqual((await app.request(path(id))).matches[0].ids, ['second'])
+    assert.equal((await app.request(path(id) + '/second')).module, second.module.toString())
+  }
+  await assert.rejects(publish(broken.id), /digest/)
+  await publish(old.id)
+  await recordViews(db, app.dir, preview.id, { startingTree: preview.base })
+  assert.deepEqual((await app.request(path(preview.id))).matches[0].ids, ['second'])
+  assert.deepEqual((await visibleViews(db, app.dir, old.id)).map(v => v.id), ['first', 'second'])
 })
 
 test('固定树暂时不可读时保留旧目录，同代可重试但不能越过撤除', { timeout: 30000 }, async t => {
