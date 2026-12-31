@@ -71,18 +71,20 @@ test('项目视图读取页外区块失败，回正文重试核对成功后才�
     await accept.waitFor()
     assert.equal(await warning.count(), 0)
     assert.ok(await reader.getByText('段落 1', { exact: true }).isVisible())
-    if (width === 1440) {
-      await page.route(/\/sections\/s1[01]\?/, route => route.fulfill({ status: 409 }), { times: 2 })
-    }
+    let reads = 0
+    await page.route(/\/sections\/s1[01]\?/, route => ++reads <= 2 ? route.fulfill({ status: 409 }) : route.continue())
     await button('下一页').click()
     await reader.getByText('段落 9', { exact: true }).waitFor()
     assert.equal(attempts, 3)
-    if (width === 1440) {
+    {
       await button('重试区块').nth(1).waitFor()
       const failures = reader.getByRole('alert').filter({ hasText: '暂不能验收' })
       const first = await failures.innerText()
       await retry.click()
       await failures.filter({ hasText: first.includes('章节 10') ? '章节 11' : '章节 10' }).waitFor()
+      await reader.getByText(first.includes('章节 10') ? '段落 10' : '段落 11', { exact: true }).waitFor()
+      assert.equal(await button('重试区块').count(), 1)
+      assert.equal(reads, 3, '不自动重试其他失败章节')
       assert.equal(await accept.count(), 0, '还有其他区块失败时不能验收')
       await retry.click()
       await accept.waitFor()
