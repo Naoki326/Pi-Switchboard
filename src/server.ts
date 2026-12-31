@@ -46,6 +46,7 @@ import { installArtifacts } from './artifacts/store.ts'
 import { finalizeArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
 import { mountArtifacts } from './artifacts/routes.ts'
+import { installCatalog, recordViews } from './artifacts/catalog.ts'
 import { answerProject, attachDevelopment, developmentProject, environmentBlock, noRestart, remainingQuestion, repairPlan, type Repair } from './environment.ts'
 import { independentChoice, otherProject } from './workbench-project.ts'
 import { browse, projectRoot } from './project.ts'
@@ -236,6 +237,7 @@ async function execute(job: Job, parent?: AbortSignal) {
           saveIntent(job)
         }
         save(input)
+        if (!prior) await recordViews(db, dir, id, 'project').catch(() => console.warn('artifact-views: project index rejected'))
         if (prior) work.version = '接续版本：' + prior.tree
         if (!job.program && prior?.files.length) {
           const { truncateHead } = await import('@earendil-works/pi-coding-agent')
@@ -307,6 +309,9 @@ async function execute(job: Job, parent?: AbortSignal) {
     }
     if (status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment)
       artifact = await verifyDraft(db, dir, id)
+    if (artifact?.draft.projections?.length && startingTree && access === 'develop') {
+      await recordViews(db, dir, id, { startingTree }).catch(() => console.warn('artifact-views: preview rejected'))
+    }
   } catch (e) {
     status = 'failed'
     error = e
@@ -499,6 +504,7 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='recovery'")
 }
 const feedback = feedbackRecords(db)
 installArtifacts(db)
+installCatalog(db)
 reconcileMessages(db, dir)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
