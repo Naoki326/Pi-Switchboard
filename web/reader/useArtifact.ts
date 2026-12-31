@@ -32,7 +32,9 @@ async function get<T>(url: string, signal: AbortSignal): Promise<T> {
   return response.json()
 }
 
-async function snapshot(runId: string, taskId: number, signal: AbortSignal, ready: (value: boolean) => void): Promise<Reading> {
+type SectionStatus = 'pending' | 'ready' | { id: string; retrying: boolean }
+
+async function snapshot(runId: string, taskId: number, signal: AbortSignal, report: (status: SectionStatus) => void): Promise<Reading> {
   const base = `./api/runs/${encodeURIComponent(runId)}/artifact`
   let query = `?taskId=${taskId}`
   async function directory(offset: number): Promise<IndexPage> {
@@ -57,7 +59,13 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal, read
     cursor = page.nextOffset
   }
   const cache = new Map<string, Promise<Section>>()
-  const unresolved = new Set<string>()
+  const failed = new Set<string>()
+  let pending = 0
+  function reportStatus() {
+    if (signal.aborted) return
+    const id = failed.values().next().value
+    report(id !== undefined ? { id, retrying: cache.has(id) } : pending ? 'pending' : 'ready')
+  }
   return {
     ...index, kind: 'snapshot', exportUrl: base + '/export' + query,
     viewsUrl: id => base + '/views' + (id ? '/' + encodeURIComponent(id) : '') + query,
@@ -69,17 +77,23 @@ async function snapshot(runId: string, taskId: number, signal: AbortSignal, read
       return { ...hints, summary: hints.summary?.filter(sameVersion) }
     },
     readSection(id) {
-      const pending = cache.get(id)
-      if (pending) return pending
-      unresolved.add(id)
-      ready(false)
+      const cached = cache.get(id)
+      if (cached) return cached
       const request = get<Section>(`${base}/sections/${encodeURIComponent(id)}${query}`, signal).then(section => {
-        if (section.id !== id || !section.blocks?.length) throw Error('区块已失效。')
-        unresolved.delete(id)
-        if (!unresolved.size && !signal.aborted) ready(true)
+        if (section.id !== id || !Array.isArray(section.blocks) || !section.blocks.length) throw Error('区块已失效。')
+        failed.delete(id)
         return section
-      }).catch(error => { cache.delete(id); throw error })
+      }).catch(error => {
+        cache.delete(id)
+        failed.add(id)
+        throw error
+      }).finally(() => {
+        pending--
+        reportStatus()
+      })
       cache.set(id, request)
+      pending++
+      reportStatus()
       return request
     },
   }
@@ -122,12 +136,18 @@ export function useArtifact(runId: string, taskId: number, text: string, sealed 
   const [attempt, retry] = useState(0)
   const local = useMemo(() => sealed ? undefined : legacy(runId, taskId, text, delivery), [sealed, runId, taskId, text, delivery])
   const key = `${taskId}:${runId}:${attempt}`
-  const [result, set] = useState<{ key: string; reading?: Reading; error?: string }>()
-  const [readyKey, setReady] = useState<string>()
+  const [result, set] = useState<{ key: string; reading?: Reading; error?: string; status?: SectionStatus; recovered?: Reading }>()
   useEffect(() => {
     if (!sealed) return
     const controller = new AbortController()
-    snapshot(runId, taskId, controller.signal, ready => setReady(ready ? key : undefined)).then(reading => {
+    snapshot(runId, taskId, controller.signal, status => {
+      set(value => {
+        if (value?.key !== key || value.status === status) return value
+        const restored = typeof value.status === 'object' && typeof status === 'string'
+        const recovered = restored && value.reading ? { ...value.reading } : value.recovered
+        return { ...value, status, recovered }
+      })
+    }).then(reading => {
       if (!controller.signal.aborted) set({ key, reading })
     }, error => {
       if (!controller.signal.aborted) set({ key, error: error.message })
@@ -135,6 +155,12 @@ export function useArtifact(runId: string, taskId: number, text: string, sealed 
     return () => controller.abort()
   }, [key, sealed, runId, taskId])
   const current = sealed && result?.key === key ? result : undefined
-  return { reading: local ?? current?.reading, error: current?.error, reload: () => retry(n => n + 1),
-    readable: sealed ? !!current?.reading && readyKey === key : !!local }
+  const source = local ?? current?.reading
+  const failure = typeof current?.status === 'object' ? current.status : undefined
+  function retrySection() {
+    if (!source || !failure || failure.retrying) return
+    void source.readSection(failure.id).catch(() => {})
+  }
+  return { source, reading: current?.recovered ?? source, error: current?.error, reload: () => retry(n => n + 1), failure, retrySection,
+    readable: sealed ? current?.status === 'ready' : !!local }
 }

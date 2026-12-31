@@ -241,8 +241,10 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const { artifact, text } = useSource({ run, data })
   const long = artifact.kind === 'markdown' && !artifact.short
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
-  const { reading, error, reload, readable } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
-  const project = useProject(reading, pane, dispatch)
+  const { reading, source, error, reload, readable, failure, retrySection } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery)
+  const canAccept = task && onAccept && close && delivery && run.cycle === task.cycle && !run.rejectedAt
+  const failedSection = failure && reading?.sections.find(s => s.id === failure.id)
+  const project = useProject(source, pane, dispatch)
   const body = useRef<BodyHandle>(null)
   const structured = data.hasArtifact || artifact.kind === 'json'
   const label = secondary ? '对照' : '正在阅读'
@@ -287,7 +289,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
     if (start === 'top') return
     const frame = requestAnimationFrame(() => navigate(start))
     return () => cancelAnimationFrame(frame)
-  }, [start, reading])
+  }, [start, source])
   const links: { title: string; key: string | number; nested?: boolean }[] = [{ title: '完整正文', key: 'body' }]
   if (structured && reading) {
     reading.sections.forEach(s => links.push({ title: s.title, key: 'section:' + s.id, nested: !!s.parentId }))
@@ -322,8 +324,10 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
       </div>
       {reading?.kind === 'snapshot' ? <h2>{reading.title}</h2> : task && !compare && <h2 title={task.goal}>{clip(task.goal, 72)}</h2>}
       {run.revision && <small>代码版本 {run.revision}</small>}
-      {task && onAccept && close && delivery && readable && run.cycle === task.cycle && !run.rejectedAt &&
-        <button className="art-accept" onClick={() => onAccept(run, close)}>验收主读整份交付</button>}
+      {canAccept && readable && <button className="art-accept" onClick={() => onAccept(run, close)}>验收主读整份交付</button>}
+      {failure && <p role="alert">「{clip(failedSection?.title ?? failure.id, 40)}」读取失败，{canAccept ? '暂不能验收整份交付。' : '可继续阅读其他章节。'}
+        <button disabled={failure.retrying} onClick={retrySection}>{failure.retrying ? '正在重试…' : '重试读取此节'}</button>
+      </p>}
       <div className="art-views reader-views" ref={tabs} role="group" aria-label="阅读视图">
         <button aria-pressed={view === 'body'} onClick={() => show('body')}><BookOpen/>正文</button>
         <button aria-pressed={view === 'summary'} onClick={() => show('summary')}><NotebookText/>摘要</button>
