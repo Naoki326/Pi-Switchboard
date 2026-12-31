@@ -16,7 +16,7 @@
 
 每端分别查甲、乙、丙、关闭咨询和从历史或管理页后退。这五次操作后，旧版详情都已消失，新版五次都回到 `#agents/3`。不是把换页、点击次数和耗时混成一个指标。脚本还检查 Tab、Enter、结果正文、独立信件标记、页面宽度和请求。只允许模拟域名上的 GET。独立信件标记在信箱中可读，不在团队、名录、详情、台账或工作中出现。
 
-记录含操作顺序、目标、焦点、可视文字和请求。旧版 [1440](baseline/before/1440/trace.json) · [390](baseline/before/390/trace.json)。上线构建 [1440](baseline/shipped/1440/trace.json) · [390](baseline/shipped/390/trace.json) · [320](baseline/shipped/320/trace.json)。[动画、帧间隔与资源对照](perf/bench.md)另列，不用截图推断流畅度。
+记录含操作顺序、目标、焦点、可视文字和请求。旧版 [1440](baseline/before/1440/trace.json) · [390](baseline/before/390/trace.json)。上线构建 [1440](baseline/shipped/1440/trace.json) · [390](baseline/shipped/390/trace.json) · [320](baseline/shipped/320/trace.json)。另见[软件渲染下的动画和资源对照](perf/bench.md)与[合入 master 后的 Metal 复验](perf/metal.md)。两版均有长帧，空白页也有。
 
 ## 复跑和上线核验
 

@@ -10,6 +10,7 @@ import { cpus, loadavg } from 'node:os'
 
 const [a,b,flag] = process.argv.slice(2)
 const smoke = flag === '--smoke'
+const metal = process.env.HALL_METAL === '1'
 assert(a && b && (!flag || smoke), 'compare.mjs BASE APP [--smoke]')
 const roots = [resolve(a),resolve(b)]
 const require = createRequire(join(roots[0],'package.json'))
@@ -88,12 +89,14 @@ async function settled(page,state) {
 function measure({moving,ms}) {
   return new Promise((resolve,reject)=>{
     const watchdog = setTimeout(()=>reject(Error('rAF timeout')),ms+4000)
-    const intervals=[], points=[]
+    const intervals=[], points=[], steps=[]
+    const sprite=moving && document.querySelector('.spot[data-id="3"] .actor')
     let start,last,next=0
     function frame(t) {
       start ??= t
       if(last!==undefined) intervals.push(t-last)
       last=t
+      if(sprite) steps.push(getComputedStyle(sprite).backgroundPositionX)
       if(t>=next || t-start>=ms) {
         const members = Array.from(document.querySelectorAll('.spot'),el=>{
           const button=el.querySelector('button')
@@ -108,7 +111,7 @@ function measure({moving,ms}) {
       }
       if(t-start<ms) return requestAnimationFrame(frame)
       clearTimeout(watchdog)
-      resolve({moving,elapsed:t-start,intervals,points})
+      resolve({moving,elapsed:t-start,intervals,points,steps})
     }
     requestAnimationFrame(frame)
   })
@@ -136,7 +139,8 @@ function verify(s) {
   })
   if(s.moving) {
     assert(positions[2].every(p=>p.moving==='true'),'白榆 stopped early')
-    assert.equal(new Set(positions[2].map(p=>p.step)).size,4,'白榆 sprite frames')
+    assert.equal(s.steps.length,s.intervals.length+1)
+    assert.equal(new Set(s.steps).size,4,'白榆 sprite frames')
   }
 }
 async function windowSample(page,cdp,moving,row) {
@@ -266,8 +270,19 @@ try {
   assert.equal(report.builds[0].head,'f0edc09a751ca02633f8d0ceff0d60d056ef5d28')
   assert.equal(report.builds[0].changes,'','base modified')
   if(smoke) assert.deepEqual(report.builds[0],report.builds[1])
-  browser=await chromium.launch({executablePath,headless:true,timeout:15000})
+  browser=await chromium.launch({executablePath,headless:true,timeout:15000,
+    args:metal?['--enable-gpu','--use-angle=metal']:[]})
   report.chromium=browser.version()
+  if(metal) {
+    const cdp=await browser.newBrowserCDPSession()
+    const {gpu}=await cdp.send('SystemInfo.getInfo')
+    await cdp.detach()
+    report.metal={renderer:gpu.auxAttributes?.glRenderer,compositing:gpu.featureStatus?.gpu_compositing,
+      rasterization:gpu.featureStatus?.rasterization}
+    assert.match(report.metal.renderer,/\bANGLE Metal Renderer\b/i)
+    assert.equal(report.metal.compositing,'enabled')
+    assert.equal(report.metal.rasterization,'enabled')
+  }
   for(const device in devices) for(let i=1;i<=report.rounds;i++) for(const [j,side] of ['A','B'].entries()) {
     await trial(browser,builds[j],device,side,i)
   }
