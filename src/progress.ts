@@ -32,7 +32,9 @@ function executing(task: Task, run: RunSummary) {
 export const reopened = (task: Task) => !task.canceledAt && !task.acceptedAt && task.cycle > 0 && task.runs[0]?.cycle !== task.cycle
 export const transferFor = (task: Task) => task.teamChanges.findLast(c => c.kind === 'transfer')
 export function mayResume(task: Task, run: RunSummary) {
-  return run.cycle === task.cycle && !run.agentDeleted && (!run.transferId || run.transferId === transferFor(task)?.id) &&
+  const transferId = transferFor(task)?.id ?? null
+  return run.cycle === task.cycle && !run.agentDeleted && (!run.transferId || run.transferId === transferId) &&
+    (!run.feedback || run.feedback.ownerChangeId === transferId) &&
     !task.dependencies?.some(p => p.withdrawn && p.attempts?.includes(run.id))
 }
 export const waiting = (task: Task) =>

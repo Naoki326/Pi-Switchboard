@@ -1,0 +1,206 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { calls, launch, waitRun } from './fixture.ts'
+import type { Task } from '../src/model.ts'
+import { deliveries } from '../web/work.ts'
+
+async function setup(t: TestContext, beforeReply: () => Promise<void>, project = false, goal = '核对导出说明') {
+  const app = await launch(undefined, { beforeReply })
+  t.after(app.close)
+  const { request } = app
+  const agent = (name: string) => request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })
+  const lead = await agent('林深'), member = await agent('青禾')
+  const projectId = project ? (await request('/projects', { path: app.project })).id : null
+  const root = '/tasks/' + (await request('/tasks', { goal, projectId })).id
+  const task = async (): Promise<Task> => (await request('/desk')).tasks[0]
+  const transfer = async (ownerAgentId: number) => {
+    const revision = (await task()).teamChanges.at(-1)?.id ?? 0
+    const team = await request(root + '/team', { revision, ownerAgentId, participantIds: [] })
+    return team.teamChanges.at(-1).id as number
+  }
+  const ownerChangeId = await transfer(lead.id)
+  const start = await request(root + '/runs', { agentId: lead.id, requestId: 'source' })
+  const source = await waitRun(app, start.id, r => r.status === 'succeeded')
+  const submit = (question: string, agentId = lead.id) => request(root + '/runs', { agentId, question, requestId: 'once',
+    sourceRunId: source.id, review: { ownerChangeId, projectId, revision: source.revision } })
+  return { app, task, submit, transfer, lead, member, source, ownerChangeId }
+}
+
+test('成员处理失败后按已接收的意见继续，不能靠恢复会话交付，修订仍须负责人核对', async t => {
+  let fail = false
+  const { app, submit, member, task, source } = await setup(t, async () => {
+    if (fail) throw Error('导出服务中断')
+  })
+  fail = true
+  const { id } = await submit('修订说明并补上条件，先恢复会话', member.id)
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  assert.equal(failed.promptDeliveryState, 'received')
+  fail = false
+  const retry = (key: string) => app.request(`/runs/${key}/retry`, { requestId: 'continue:' + key })
+  const next = await retry(id)
+  const resumed = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.equal(resumed.feedback?.id, id)
+  assert.equal(resumed.feedback?.response, undefined)
+  assert.deepEqual(deliveries(await task()).map(r => r.id), [source.id])
+  assert.doesNotMatch(calls(app.dir).at(-1)!.input, /补充要求：/)
+  const last = await retry(resumed.id)
+  const done = await waitRun(app, last.id, r => r.status === 'succeeded')
+  assert.equal(done.feedback?.id, id)
+  assert.equal(done.sourceRunId, source.id)
+  assert.equal(done.feedback?.checked, '已逐句核对状态条件')
+  assert.equal(done.feedback?.response?.kind, 'report')
+  assert.deepEqual(deliveries(await task()).map(r => r.id), [done.id, source.id])
+  await assert.rejects(app.request(`/runs/${done.id}/retry`, { requestId: 'again' }))
+})
+
+test('主动停止后只按明确安排继续；处理中转交，新负责人按共享依据核对，不接手旧会话', async t => {
+  const hold = Promise.withResolvers<void>()
+  let turn = 0
+  const { app, task, submit, member, source, transfer, ownerChangeId } = await setup(t, async () => {
+    if ([3, 5].includes(++turn)) await hold.promise
+  })
+  const { id } = await submit('修订说明并补上条件')
+  const received = await waitRun(app, id, () => turn === 3)
+  await app.request(`/runs/${id}/stop`, {})
+  await waitRun(app, id, r => r.status === 'stopped')
+  const pending = await app.request(`/runs/${id}/retry`, { requestId: 'explicit' })
+  await waitRun(app, pending.id, () => turn === 5)
+  const current = await transfer(member.id)
+  hold.resolve()
+  const old = await waitRun(app, pending.id, r => r.status !== 'running')
+  assert.equal(old.status, 'stopped')
+  assert.equal(old.feedback?.response, undefined)
+  const path = `/runs/${pending.id}/retry`
+  await assert.rejects(app.request(path, { requestId: 'old', ownerChangeId }), /责任/)
+  await assert.rejects(app.request(path, { requestId: 'stale' }), /责任/)
+  const request = { requestId: 'new', ownerChangeId: current }
+  const [a, b] = await Promise.all([app.request(path, request), app.request(path, request)])
+  assert.equal(a.id, b.id)
+  const done = await waitRun(app, a.id, r => r.status === 'succeeded')
+  assert.equal(done.feedback?.id, id)
+  assert.equal(done.feedback?.owner, '青禾')
+  assert.equal(done.executor, '青禾')
+  assert.equal(done.sessionMode, 'separate')
+  assert.notEqual(done.sessionId, received.sessionId)
+  const { input, messages } = calls(app.dir).at(-1)!
+  for (const evidence of [source.id, source.output, received.question!, id, pending.id, 'stopped']) assert.ok(input.includes(evidence), evidence)
+  assert.equal(messages.filter((m: { role: string }) => m.role === 'user').length, 1)
+  assert.equal(done.feedback?.response?.kind, 'report')
+  assert.deepEqual((await task()).runs.map(r => r.executor), ['青禾', '林深', '林深', '林深'])
+})
+
+for (const change of [false, true]) test(`按答复接续同一意见，不重发已发布进度 · ${change ? '转回也不能唤醒旧安排' : '原负责人'}`, async t => {
+  const { app, submit, task, member, lead, transfer } = await setup(t, async () => {})
+  const { id } = await submit('核查条件再修订')
+  const asked = await waitRun(app, id, r => r.status === 'succeeded')
+  const question = (await task()).board.find(e => e.kind === 'question')!
+  const answer = (resume: boolean) => app.request(`/board/${question.id}/answer`, { text: '只看已付款', resume })
+  let next
+  if (change) {
+    const earlier = await transfer(member.id)
+    const current = await transfer(lead.id)
+    await assert.rejects(answer(true), /负责人|责任/)
+    await answer(false)
+    await assert.rejects(app.request(`/runs/${id}/retry`, { requestId: 'stale', ownerChangeId: earlier }), /责任/)
+    assert.equal((await task()).runs.length, 2)
+    next = await app.request(`/runs/${id}/retry`, { requestId: 'fresh', ownerChangeId: current })
+  } else next = await answer(true)
+  const done = await waitRun(app, next.id, r => r.status === 'succeeded')
+  if (change) assert.notEqual(done.sessionId, asked.sessionId)
+  assert.match(calls(app.dir).at(-1)!.input, /只看已付款/)
+  assert.equal(done.feedback?.id, id)
+  assert.equal(done.feedback?.response?.kind, 'report')
+  assert.equal((await task()).board.filter(e => e.kind === 'note').length, 1)
+})
+
+test('按答复处理到一半转交：接手人获得已记录的答复，不能丢在前任的接续请求里', async t => {
+  let fail = false
+  const { app, submit, task, member, transfer } = await setup(t, async () => {
+    if (fail) throw Error('处理答复时中断')
+  })
+  const { id } = await submit('核查条件再修订')
+  await waitRun(app, id, r => r.status === 'succeeded')
+  const question = (await task()).board.find(e => e.kind === 'question')!
+  fail = true
+  const attempt = await app.request(`/board/${question.id}/answer`, { text: '只看已付款', resume: true })
+  await waitRun(app, attempt.id, r => r.status === 'failed')
+  fail = false
+  const ownerChangeId = await transfer(member.id)
+  const next = await app.request(`/runs/${attempt.id}/retry`, { requestId: 'current', ownerChangeId })
+  const done = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.match(calls(app.dir).at(-1)!.input, /只看已付款/)
+  assert.equal(done.feedback?.id, id)
+})
+
+test('补齐阶段交付时失败，接手人仍获得原版问题、已核实项和剩余项', async t => {
+  let fail = false
+  const { app, submit, lead, member, ownerChangeId, transfer, source } = await setup(t, async () => {
+    if (fail) throw Error('补充中断')
+  }, false, '改善阅读体验')
+  const question = '调大字号\n图片预览\n历史折叠'
+  const first = await submit(question)
+  const stage = await waitRun(app, first.id, r => r.status === 'succeeded')
+  fail = true
+  const pending = await app.request(`/tasks/${stage.taskId}/runs`, { sourceRunId: stage.id, requestId: 'remaining',
+    agentId: lead.id, question: '补齐剩余项', review: { ownerChangeId, projectId: null, revision: null, remaining: true } })
+  await waitRun(app, pending.id, r => r.status === 'failed')
+  fail = false
+  const current = await transfer(member.id)
+  const retry = await app.request(`/runs/${pending.id}/retry`, { requestId: 'recover', ownerChangeId: current })
+  const done = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  const { input } = calls(app.dir).at(-1)!
+  for (const text of [source.id, question, stage.id, '实测正文 18px', '补齐长列表样本']) assert.ok(input.includes(text), text)
+  assert.equal(done.feedback?.id, first.id)
+  assert.equal(done.sourceRunId, stage.id)
+  assert.deepEqual(done.feedback?.response?.items?.[0], stage.feedback?.response?.items?.[0])
+  assert.equal(done.feedback?.response?.items?.[2].status, 'unchanged')
+})
+
+test('中断重启后先查回执；接手人复核实际阶段快照再交回，不重复写入、不转发私聊', async t => {
+  const { app, submit, source, member } = await setup(t, async () => {}, true)
+  const { dir } = app
+  writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
+    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs'), 'recovery'], readOnly: ['operation_status'],
+  } } }))
+  const log = join(dir, 'calls.jsonl')
+  const { id } = await submit('核实已写入的范围')
+  const deadline = Date.now() + 40000
+  while (!existsSync(log)) {
+    assert.ok(Date.now() < deadline, '未收到发布操作')
+    for (const approval of (await app.request('/desk')).approvals ?? []) await app.request(`/approvals/${approval.id}`, { approved: true })
+    await delay(80)
+  }
+  const waiting = await waitRun(app, id, r => r.status === 'running')
+  assert.ok(waiting.revision && waiting.revision !== source.revision)
+  await app.close()
+  const next = await launch(dir)
+  t.after(next.close)
+  const lost = await waitRun(next, id, r => r.status === 'interrupted')
+  assert.equal(lost.feedback?.response, undefined)
+  assert.match(lost.recovery!, /publish.*待核对/)
+  const [task]: Task[] = await next.request('/tasks')
+  const team = await next.request(`/tasks/${task.id}/team`, { ownerAgentId: member.id, participantIds: [], revision: task.teamChanges.at(-1)!.id })
+  const count = calls(dir).length
+  writeFileSync(join(dir, 'status'), 'unknown')
+  const retry = await next.request(`/runs/${id}/retry`, { requestId: 'probe', ownerChangeId: team.teamChanges.at(-1).id })
+  const blocked = await waitRun(next, retry.id, r => r.status === 'failed')
+  assert.equal(blocked.feedback?.id, id)
+  assert.match(blocked.error!, /publish.*待核对/)
+  assert.equal(calls(dir).length, count)
+  writeFileSync(join(dir, 'status'), 'completed')
+  const last = await next.request(`/runs/${blocked.id}/retry`, { requestId: 'verified' })
+  const done = await waitRun(next, last.id, r => r.status === 'succeeded', 40000)
+  const { input, messages } = calls(dir).at(-1)!
+  assert.doesNotMatch(JSON.stringify(messages), /咨询原文仅林深可见/)
+  for (const expected of [source.id, lost.question!, '清单已核实两笔，等发布回执', 'publish 已核实完成', 'write 已在当时的副本完成']) assert.ok(input.includes(expected), expected)
+  assert.equal(done.revision, lost.revision)
+  assert.equal(done.feedback?.id, id)
+  assert.equal(done.feedback?.response?.kind, 'revision')
+  const { changes, events } = await next.request(`/runs/${done.id}/report`)
+  assert.match(changes.patch, /已付款的两笔/)
+  assert.ok(!events.some((e: { tool: string }) => e.tool === 'write'))
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l).name), ['publish', 'operation_status', 'operation_status'])
+})

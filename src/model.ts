@@ -275,6 +275,8 @@ export type FeedbackItem = { issue: string } & (
 
 export interface FeedbackAttempt {
   id: string
+  ownerChangeId?: number | null
+  confirmedActions?: string | null
   owner: string
   ownerAgentId: number | null
   checkRunId?: string

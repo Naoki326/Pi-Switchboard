@@ -9,6 +9,8 @@ export interface FeedbackWork {
   items?: FeedbackItem[]
   stage?: string
   original: string
+  originalTree?: string
+  checkpointEvidence?: string
   changedTree?: string
   report?: { response: Response; output: string }
 }
@@ -31,14 +33,22 @@ export function feedbackRecords(db: DatabaseSync) {
   function record(runId: string, attempt: FeedbackAttempt) {
     save.run(JSON.stringify(attempt), runId)
   }
-  function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>, remaining = false): FeedbackWork {
-    const source = db.prepare(`SELECT s.id,s.output,s.feedback,r.question FROM runs r
-      JOIN runs s ON s.id=r.sourceRunId WHERE r.id=?`).get(id)!
-    const attempt = { id, owner, ownerAgentId }
-    const work: FeedbackWork = { attempt, runId: id, original: String(source.output) }
-    if (remaining) {
-      // sourceRunId pins the working copy; feedback.id keeps the original submission across editions.
-      const prior: FeedbackAttempt | undefined = source.feedback ? JSON.parse(String(source.feedback)) : undefined
+  // Only shared facts cross an ownership boundary. Never forward a Session, private prompt or mail.
+  function history(taskId: number, feedbackId: string) {
+    const attempts = db.prepare(`SELECT id,executor,status,promptDeliveryState,revision,
+      json_extract(feedback,'$.owner') AS owner,json_extract(feedback,'$.gap') AS gap
+      FROM runs WHERE taskId=? AND json_extract(feedback,'$.id')=? ORDER BY rowid`).all(taskId, feedbackId)
+    return '\n正式意见仍待交付。历次处理（阶段快照不是交付，请核实后只处理剩余事项）：' + JSON.stringify(attempts)
+  }
+  function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>,
+    { remaining = false, feedbackId = id }: { remaining?: boolean; feedbackId?: string } = {}): FeedbackWork {
+    const source = db.prepare(`SELECT s.id,s.output,s.feedback,r.question,json_extract(v.data,'$.tree') AS tree FROM runs r
+      JOIN runs s ON s.id=r.sourceRunId LEFT JOIN revisions v ON v.runId=s.id WHERE r.id=?`).get(id)!
+    const attempt = { id: feedbackId, owner, ownerAgentId }
+    const work: FeedbackWork = { attempt, runId: id, original: String(source.output), originalTree: source.tree ? String(source.tree) : undefined }
+    // A retry of a supplement still starts from the same edition, not a new opinion about it.
+    const prior: FeedbackAttempt | undefined = source.feedback ? JSON.parse(String(source.feedback)) : undefined
+    if (remaining || prior?.id === feedbackId) {
       if (!prior || !remainingItems({ feedback: prior }).length) throw Error('请选择有剩余项的阶段交付')
       const first = db.prepare('SELECT sourceRunId,question FROM runs WHERE id=?').get(prior.id)!
       attempt.id = prior.id
@@ -49,7 +59,8 @@ export function feedbackRecords(db: DatabaseSync) {
     return work
   }
   function candidate(work: FeedbackWork) {
-    if (work.changedTree) return { kind: 'revision' as const, evidence: `相对所读版本有实际修改，交回树 ${work.changedTree}` }
+    if (work.changedTree) return { kind: 'revision' as const, evidence: `相对所读版本有实际修改，交回树 ${work.changedTree}` +
+      (work.checkpointEvidence && work.attempt.id !== work.runId ? `；复核：${work.checkpointEvidence}` : '') }
     return work.report?.response
   }
   function finish(id: string, work: FeedbackWork, overall?: OverallDelivery) {
@@ -66,5 +77,5 @@ export function feedbackRecords(db: DatabaseSync) {
     if (response && !attempt.gap) attempt.response = { ...response, items: work.items }
     record(id, attempt)
   }
-  return { start, record, candidate, finish }
+  return { start, record, candidate, finish, history }
 }

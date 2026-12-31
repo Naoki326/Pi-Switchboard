@@ -7,7 +7,7 @@ const prepared = () => ({ content: [{ type: 'text' as const, text: '已准备，
 export function feedbackTool(work: FeedbackWork) {
   return defineTool({
     name: 'deliver_feedback', label: '交回意见报告',
-    description: '交回正式意见的修改（revision：以最终代码快照为准）、完整修订稿（report：artifact）或维持原状报告（unchanged：impact、recommendation）。多项时用 items 一次交回各项，item 为原意见编号，从 1 起。verified 写验证依据，modified 仅修改未验证，blocked 写阻塞及 next，unchanged 写依据、impact 和 recommendation。',
+    description: '交回正式意见的修改（revision：以最终代码快照为准）、完整修订稿（report：artifact）或维持原状报告（unchanged：impact、recommendation）。接续时若只需核实并交回已有阶段修改，用 revision 并写明核实依据 evidence。多项时用 items 一次交回各项，item 为原意见编号，从 1 起。verified 写验证依据，modified 仅修改未验证，blocked 写阻塞及 next，unchanged 写依据、impact 和 recommendation。',
     parameters: Type.Object({ kind: Type.Enum(['revision', 'report', 'unchanged']), evidence: Type.String(),
       artifact: Type.Optional(Type.String()), impact: Type.Optional(Type.String()), recommendation: Type.Optional(Type.String()),
       items: Type.Optional(Type.Array(Type.Object({ item: Type.Integer(), status: Type.Enum(['verified', 'modified', 'blocked', 'unchanged']),
@@ -36,6 +36,7 @@ export function feedbackTool(work: FeedbackWork) {
         if (!impact?.trim() || !recommendation?.trim()) throw Error('请补全影响和建议')
         work.report = { response: { kind, evidence, impact, recommendation }, output: `## 维持原状报告（未改代码）\n\n核查依据：${evidence}\n\n影响：${impact}\n\n建议：${recommendation}` }
       } else work.report = undefined
+      work.checkpointEvidence = kind === 'revision' ? evidence : undefined
       work.items = results
       return prepared()
     },
