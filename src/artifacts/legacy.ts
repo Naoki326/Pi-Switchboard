@@ -1,4 +1,4 @@
-import { artifactFence, readArtifact } from '../../web/artifact.ts'
+import { readArtifact } from '../../web/artifact.ts'
 import type { ArtifactDraft, Block, Section } from './contract.ts'
 
 const localId = /^[\p{L}\p{N}_-][\p{L}\p{N}\p{M}_.-]{0,127}$/u
@@ -58,8 +58,8 @@ export function legacyArtifact(runId: string, output: string, title: string, dig
     add(artifact.visual.title, 1, lines.length, 'diagram', output)
   } else {
     const trimmed = output.trim()
-    const fence = artifactFence(trimmed)
-    const json = fence?.[2] ?? trimmed
+    // Only a complete, recognized fence reaches this branch of readArtifact.
+    const json = trimmed.startsWith('```') ? trimmed.slice(trimmed.indexOf('\n') + 1, -3).trim() : trimmed
     if (artifact.kind === 'map') {
       const map = nativeMap(JSON.parse(json))
       if (map) draft.map = map
