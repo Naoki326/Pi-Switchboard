@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,67 +9,107 @@ import type { Task } from '../src/model.ts'
 import { workReference } from '../src/mail-work.ts'
 
 const key = () => crypto.randomUUID()
-async function setup(model = 'scout') {
+const pendingQuestions = (reply: Mail) => JSON.parse(JSON.parse(reply.answer!).content[0].text).questions
+
+async function setup(t: TestContext, model = 'scout') {
   const app = await launch()
+  t.after(app.close)
   const { request } = app
   const { agentId } = await prepare(app, app.project, model)
   const contact = (await request('/agents', { name: '青禾', role: '复核', provider: 'lab', model: 'scout' })).id
   for (const goal of ['订单优化','登录改造','订单优化']) await request('/tasks', { goal })
   await request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [contact] })
-  const ask = async (question: string, prior?: Mail, agent = contact): Promise<Mail> => {
-    const m = await request('/mail', { requestId: key(), agentId: agent, question, replyTo: prior?.id })
-    return request(`/mail/${m.id}/wake`, {})
+  const send = async (question: string, prior?: Mail, agent = contact): Promise<Mail> => {
+    const { id } = await request('/mail', { requestId: key(), agentId: agent, question, replyTo: prior?.id })
+    let mail: Mail = await request(`/mail/${id}/wake`, {})
+    for (let i = 0; mail.status === 'running' && i < 400; i++) {
+      await delay(50)
+      mail = (await request('/mail')).find((m: Mail) => m.id === id)
+    }
+    assert.equal(mail.status, 'succeeded', mail.error ?? question)
+    return mail
   }
+  // The lab follow-up calls task_get without introducing a new work reference.
+  const ask = async (question: string, prior?: Mail, id = 1, agent = contact) => {
+    const original = await send(question, prior, agent)
+    assert.equal(original.work, undefined)
+    const reply = await send(`核对现行工作 task_get ${id}`, original, agent)
+    assert.deepEqual(reply.work?.ids, [id], reply.answer ?? question)
+    return reply
+  }
+  const search = async (question: string, keyword: string, prior?: Mail) =>
+    send(`核对现行工作 task_search ${keyword}`, await send(question, prior))
   const task = async (id = 1): Promise<Task> => (await request('/tasks')).find((t: Task) => t.id === id)
   const card = async (m: Mail, id = 1) => {
     const path = `/mail/${m.id}/work/${id}`
     const { stamp } = await request(path)
     return (command: object, extra?: object) => request(path, { stamp, agentId: m.agentId, command, ...extra })
   }
-  return { ...app, contact, agentId, task, ask, card }
+  return { ...app, contact, agentId, task, send, ask, search, card }
 }
 
 test('限定原分支、按名消歧、多工作与后置工单限定；答复正文不是工作目标', async t => {
-  const app = await setup(); t.after(app.close)
-  const { ask, card, task, request } = app
-  const search = await ask('请查工作：订单')
-  assert.deepEqual(search.work?.ids, [3,1]); assert.ok(search.work?.candidates)
-  assert.deepEqual(workReference('请解释交办背景', search, () => undefined).ids, [])
-  await assert.rejects(card(search, 2))
-  const only = await ask('登录改造的进度怎么样？', search)
-  assert.deepEqual(only.work?.ids, [2])
-  assert.deepEqual((await ask('归档支付改造', only)).work?.ids, [])
-  assert.deepEqual((await ask('查 #1 和登录改造的状态')).work?.ids, [1,2])
-  const answer = await ask('答复问题 #1：先做“订单优化”，#3 也别动', only)
-  assert.deepEqual(answer.work?.ids, [2]); assert.equal(answer.work?.questionId, 1)
-  assert.deepEqual((await ask('工作编号 ２')).work?.ids, [2])
-  assert.deepEqual((await ask('刚才那项工作进度如何', only)).work?.ids, [2])
-  assert.deepEqual((await ask('把登录改造转交给青禾', search)).work?.ids, [2])
-  const multi = await ask('把 #1 和 #2 都归档')
+  const app = await setup(t, 'lead')
+  const { ask, send, search, card, task, request } = app
+  const run = await request('/tasks/2/runs', { agentId: app.agentId, requestId: key(), consultantIds: [] })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  const matches = await search('请查工作：订单', '订单')
+  assert.deepEqual(matches.work?.ids, [3,1]); assert.ok(matches.work?.candidates)
+  assert.deepEqual(workReference('请解释交办背景', matches, () => undefined).ids, [])
+  await assert.rejects(card(matches, 2))
+  const login = await search('登录改造的进度怎么样？', '登录改造', matches)
+  assert.deepEqual(login.work?.ids, [2])
+  assert.deepEqual((await search('归档支付改造', '支付改造', login)).work?.ids, [])
+  const numbered = await ask('查 #1 和登录改造的状态')
+  const named = await send('核对现行工作 task_search 登录改造', numbered)
+  assert.deepEqual([numbered.work?.ids, named.work?.ids], [[1], [2]])
+  const only = await send('工作编号 ２', login)
+  assert.deepEqual((await send('核对现行工作 task_get 2', only)).work?.ids, [2])
+  const text = '先做“订单优化”，#3 也别动'
+  const question = `答复问题 #1：${text}`
+  assert.deepEqual(workReference(question, only, () => undefined).ids, [2])
+  const answer = await ask(question, only, 2)
+  assert.deepEqual(pendingQuestions(answer), [{ id: 1, runId: run.id }])
+  await assert.rejects(card(answer, 1)); await assert.rejects(card(answer, 3))
+  await (await card(answer, 2))({ action: 'answer', questionId: 1, text, resume: false })
+  assert.equal((await task(2)).board.find(b => b.id === 1)?.answer, text)
+  await ask('刚才那项工作进度如何', only, 2)
+  assert.deepEqual((await search('把登录改造转交给青禾', '登录改造', matches)).work?.ids, [2])
+  for (const id of [1, 2]) await request(`/tasks/${id}/requirements`, {
+    key: `${id}:0`, decision: 0, text: `本期${(await task(id)).goal}`,
+  })
+  const multi = await search('把 #1 和 #2 都归档', '本期')
+  assert.deepEqual(multi.work?.ids, [2,1])
+  const before = calls(app.dir)
   const first = await card(multi), second = await card(multi, 2)
   await first({ action: 'archive' }); assert.ok((await task()).archivedAt); assert.equal((await task(2)).archivedAt, null)
-  await second({ action: 'archive' })
-  assert.deepEqual((await ask('进度', multi)).work?.ids, [1,2])
-  assert.deepEqual(calls(app.dir), [])
+  await second({ action: 'archive' }); assert.ok((await task(2)).archivedAt)
+  assert.deepEqual(calls(app.dir), before)
+  const receipt = (await request('/mail')).find((m: Mail) => m.id === multi.id)
+  assert.deepEqual(workReference('进度', receipt, () => undefined).ids, [1,2])
+  const progress = await send('进度', receipt)
+  for (const id of [1, 2]) assert.deepEqual((await send(`核对现行工作 task_get ${id}`, progress)).work?.ids, [id])
   for (const q of ['查 #2（GitHub Issue）的进度', '查一下 #2 在 GitHub 上的原始要求是什么','GitHub 上的 #1、#2','工单 #2']) {
     assert.deepEqual(workReference(q, undefined, () => undefined).ids, [])
   }
-  await ask('查一下 #2 在 GitHub 上的原始要求是什么')
-  for (let i = 0; !calls(app.dir).length && i < 100; i++) await delay(40)
+  const external = await send('查一下 #2 在 GitHub 上的原始要求是什么')
+  assert.equal(external.work, undefined)
   assert.doesNotMatch(calls(app.dir).at(-1)!.input, /登录改造|负责人：/)
   assert.equal((await request('/tasks')).length, 3)
 })
 
 test('非负责人话题：跨卡并发与同卡重放、答复与继续只启动一次；验收后归档恢复', async t => {
-  const app = await setup(); t.after(app.close)
+  const app = await setup(t)
   const { ask, task, card, contact, agentId } = app
   const m = await ask('请启动工作 #1，私下备注不要转发')
-  const run = await card(m), other = await card(await ask('启动 #1', undefined, agentId))
+  assert.match(calls(app.dir).at(-1)!.input, /私下备注/)
+  const run = await card(m), other = await card(await ask('启动 #1', undefined, 1, agentId))
   const cmd = { action: 'start', agentId, presetId: null, consultantIds: [] }
   await assert.rejects(run({ ...cmd, agentId: contact }))
   await assert.rejects(run(cmd, { agentId }))
   await assert.rejects(run({ ...cmd, repairTransferId: 1 }))
   await assert.rejects(run({ action: 'release' }))
+  const beforeRun = calls(app.dir).length
   const [a,b] = await Promise.all([run(cmd), run(cmd)])
   assert.deepEqual(a,b)
   await assert.rejects(other(cmd), /变化/)
@@ -78,17 +118,22 @@ test('非负责人话题：跨卡并发与同卡重放、答复与继续只启�
   assert.equal(first.agentId, agentId); assert.equal((await task()).ownerAgentId, agentId)
   assert.equal((await task()).runs.length, 1)
   const q = (await task()).board.find(b => b.kind === 'question')!
+  const firstCalls = calls(app.dir).slice(beforeRun)
   const answer = await ask(`答复问题 #${q.id}：仅内网`, m)
+  assert.deepEqual(pendingQuestions(answer), [{ id: q.id, runId: first.id }])
   const record = await card(answer)
   await assert.rejects(record({ action: 'answer', questionId: q.id+1, text: '不应提交', resume: true }))
   await record({ action: 'answer', questionId: q.id, text: '仅内网', resume: false })
   assert.equal((await task()).runs.length, 1)
   const resume = await card(await ask('按答复继续', answer))
+  const beforeResume = calls(app.dir).length
   const [r,s] = await Promise.all([resume({ action: 'resume', questionId: q.id }), resume({ action: 'resume', questionId: q.id })])
   assert.deepEqual(r,s)
   const done = await waitRun(app, r.runs[0], row => row.status === 'succeeded')
   assert.equal(done.replyTo, q.id); assert.equal((await task()).runs.length, 2)
-  assert.doesNotMatch(JSON.stringify([calls(app.dir), (await task()).board]), /私下备注/)
+  const resumedCalls = calls(app.dir).slice(beforeResume)
+  assert.ok(firstCalls.length && resumedCalls.length)
+  assert.doesNotMatch(JSON.stringify([firstCalls, resumedCalls, (await task()).board]), /私下备注/)
   const accept = await card(await ask('验收 #1'))
   await assert.rejects(accept({ action: 'accept', runId: first.id, revision: null }))
   await accept({ action: 'accept', runId: done.id, revision: null })
@@ -108,37 +153,44 @@ test('非负责人话题：跨卡并发与同卡重放、答复与继续只启�
 })
 
 test('分工范围在按答复继续时保留；并行委派整笔失败无执行；转交后不能凭旧卡启动', async t => {
-  const app = await setup('lead'); t.after(app.close)
+  const app = await setup(t, 'lead')
   const { card, ask, agentId, contact, task } = app
   const send = await card(await ask('分工 #1'))
   const item = { agentId, presetId: null, text: '只查订单加载，不检查登录' }
   const stale = await card(await ask('启动 #1'))
+  const before = calls(app.dir)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite')); t.after(() => db.close())
   await assert.rejects(send({ action: 'delegate', assignments: [item, { ...item, agentId: 999 }] }))
   db.exec(`CREATE TRIGGER fail_receipt BEFORE UPDATE OF work ON mail BEGIN SELECT RAISE(ABORT,'回执故障'); END`)
   await assert.rejects(send({ action: 'delegate', assignments: [item] }), /回执故障/)
   db.exec('DROP TRIGGER fail_receipt')
-  assert.deepEqual((await task()).runs, []); assert.deepEqual(calls(app.dir), [])
+  assert.deepEqual((await task()).runs, []); assert.deepEqual(calls(app.dir), before)
   const result = await send({ action: 'delegate', assignments: [item] })
   await waitRun(app, result.runs[0], r => r.status === 'succeeded')
   const q = (await task()).board.find(b => b.kind === 'question')!
   const resume = await card(await ask('答复 #1'))
   const r = await resume({ action: 'answer', questionId: q.id, text: '只读', resume: true })
-  await waitRun(app, r.runs[0], r => r.status === 'succeeded')
-  assert.ok(calls(app.dir).at(-1)!.input.includes(item.text))
+  const resumed = await waitRun(app, r.runs[0], r => r.status === 'succeeded')
+  assert.equal(resumed.sessionFrom, result.runs[0])
+  assert.equal(resumed.assignment, item.text)
+  const continuation = calls(app.dir).at(-1)!
+  assert.ok(JSON.stringify(continuation.messages).includes(`本次具体委派：${item.text}`))
+  assert.match(continuation.input, /本次继续依据：只读/)
   const change = await card(await ask('转交 #1 给青禾'))
   await change({ action: 'transfer', ownerAgentId: contact, note: '选定的交接' })
   assert.equal((await task()).ownerAgentId, contact); assert.deepEqual((await task()).participantIds, [])
   await assert.rejects(stale({ action: 'start', agentId, presetId: null, consultantIds: [] }), /变化/)
-  const direct = await ask('上线 #1 abcdef12，冲突交给你处理', undefined, agentId)
+  const letter = await app.request('/mail', { requestId: key(), agentId, question: '上线 #1 abcdef12，冲突交给你处理' })
+  const direct = await app.request(`/mail/${letter.id}/wake`, {})
   assert.equal(direct.status, 'failed'); assert.match(direct.error!, /当前负责人/)
   assert.equal(db.prepare('SELECT count(*) n FROM releases').get()?.n, 0)
 })
 
 test('实版退回：跨工作、错版、过期版拒绝，重启重试只记一条决定；停止只针对选定执行', async t => {
-  const app = await setup()
+  const app = await setup(t)
   const { card, ask, task, agentId } = app
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => { if (db.isOpen) db.close() })
   const runId = key(), revision = 'ab12'.repeat(10)
   const insert = db.prepare(`INSERT INTO runs(id,taskId,requestId,executor,startedAt,status,agentId,revision) VALUES(?,?,?,'北辰','now',?,?,?)`)
   insert.run(runId,1,key(),'succeeded',agentId,revision)
@@ -148,7 +200,8 @@ test('实版退回：跨工作、错版、过期版拒绝，重启重试只记�
   const cmd = { action: 'reject', runId, revision, text: '需要补充手机验证' }
   const reject = await card(letter)
   await assert.rejects(reject({ ...cmd, revision: 'wrong' }))
-  await assert.rejects((await card(await ask('退回 #2'),2))(cmd))
+  const crossTask = await card(await ask('退回 #2', undefined, 2), 2)
+  await assert.rejects(crossTask(cmd), /交付和版本/)
   const stale = await card(await ask('验收 #1'))
   const [a,b] = await Promise.all([reject(cmd),reject(cmd)]); assert.deepEqual(a,b)
   await assert.rejects(stale({ action: 'accept', runId, revision }), /变化/)
@@ -171,7 +224,7 @@ test('实版退回：跨工作、错版、过期版拒绝，重启重试只记�
 })
 
 test('真实委派、独立复核及停止：停止复核不撤销交付，补充绑定原成果', async t => {
-  const app = await setup(); t.after(app.close)
+  const app = await setup(t)
   const { request, ask, card, agentId, contact, task } = app
   const slow = (await request('/agents', { name: '星河', role: '独立验证', provider: 'lab', model: 'review' })).id
   const start = await card(await ask('分工 #1'))
@@ -199,29 +252,41 @@ test('真实委派、独立复核及停止：停止复核不撤销交付，补�
 })
 
 test('旧授权、迟到卡和过期预设：免费查询不降级为模型；越权操作无副作用', async t => {
-  const app = await setup(); t.after(app.close)
+  const app = await setup(t)
   const { ask, card, request, task, agentId, contact } = app
-  const queued = await request('/mail', { requestId: key(), agentId: contact, question:'查工作：登录改造', presetId:'missing', localOnly:true })
-  const search = await request(`/mail/${queued.id}/wake`, {})
-  assert.deepEqual(search.work.ids, [2]); assert.equal(search.sessionId, null)
+  const lookup = { agentId: contact, question: '查工作：登录改造', presetId: 'missing' }
+  await assert.rejects(request('/mail', { ...lookup, requestId: key(), localOnly: true }), /旧版本地查询已停用/)
+  await assert.rejects(request('/mail', { ...lookup, requestId: key() }), /预设/)
   for (const question of ['请解释数据库原理', '上线 #1 abcdef12，冲突交给你处理']) {
-    await assert.rejects(request('/mail', { agentId, requestId:key(), question, localOnly:true }))
+    await assert.rejects(request('/mail', { agentId, requestId:key(), question, localOnly:true }), /旧版本地查询已停用/)
   }
+  const queued = await request('/mail', { requestId: key(), agentId: contact, question: lookup.question })
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  db.prepare('UPDATE mail SET work=? WHERE id=?').run(JSON.stringify({ ids: [2] }), queued.id)
+  const search = await request(`/mail/${queued.id}/wake`, {})
+  assert.equal(search.status, 'failed'); assert.match(search.error, /旧版本地查询已停用/)
+  assert.deepEqual(search.work.ids, [2]); assert.equal(search.sessionId, null)
+  assert.deepEqual(calls(app.dir), [])
   const first = await ask('启动 #1')
   const retired = await card(first)
   const next = await ask('现在呢？',first)
+  const before = calls(app.dir)
   const cmd = { action:'start', agentId, presetId:null, consultantIds:[] }
   await assert.rejects(retired(cmd), /追问/)
   const current = await card(next)
   await request(`/agents/${agentId}`, { name:'北辰', role:'职责变更', provider:'lab', model:'lead' })
   await assert.rejects(current(cmd), /变化/)
-  assert.deepEqual(calls(app.dir), [])
+  assert.deepEqual(calls(app.dir), before)
+  assert.deepEqual((await task()).runs, [])
   const start = await card(await ask('启动 #1'))
   const r = await start(cmd)
   await waitRun(app,r.runs[0], r => r.status === 'succeeded')
   const q = (await task()).board.find(b => b.kind === 'question')!
   const read = await ask('工作 #1 有哪些待决问题？')
-  assert.ok(read.answer?.includes(q.text))
+  assert.deepEqual(pendingQuestions(read), [{ id: q.id, runId: r.runs[0] }])
+  const { task: selected }: { task: Task } = await request(`/mail/${read.id}/work/1`)
+  assert.equal(selected.board.find(b => b.id === q.id)?.text, q.text)
   await (await card(read))({ action:'transfer', ownerAgentId:contact, note:'' })
   const answer = await card(await ask('答复 #1'))
   await assert.rejects(answer({ action:'answer', questionId:q.id, text:'读源码', resume:true }), /授权/)
