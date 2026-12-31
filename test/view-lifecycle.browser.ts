@@ -113,7 +113,7 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
     await open()
     await button('first').waitFor()
     assert.deepEqual(requests, [])
-    assert.equal(await main.locator('[data-block="body"]').textContent(), text)
+    assert.equal(await main.locator('[data-block="body"] .art-text').textContent(), text)
     if (perf) {
       const { measure } = await import('./view-lifecycle-b7.ts')
       await measure(page, width, before)
@@ -204,7 +204,7 @@ test('真实目录、分页投影、主副窗定位、故障与撤除', { timeou
       await button('second').click()
       await button('可操作').waitFor()
       await button('正文').click()
-      assert.equal(await main.locator('[data-block="body"]').textContent(), text)
+      assert.equal(await main.locator('[data-block="body"] .art-text').textContent(), text)
     }
     assert.deepEqual(errors, [])
     assert.ok(!requests.some(m => m !== 'GET'))
