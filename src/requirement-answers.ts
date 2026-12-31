@@ -14,9 +14,11 @@ export interface RequirementChoice {
 // Only an actual, unambiguous pair in the visible question gives 前者/后者 meaning.
 function visiblePair(question: string, labels: string[]) {
   if (labels.length !== 2 || /[？?\n]/.test(question.trim().replace(/[？?]$/, ''))) return
-  const sides = question.split(/[」”】]?\s*(?:还是|或者?|、|\/)\s*[「“【]?/)
-  if (sides.length !== 2) return
-  const pairs = [labels, labels.toReversed()].filter(([a, b]) => sides[0].endsWith(a) && sides[1].startsWith(b))
+  const pairs = question.split(/[，,。；;]/).flatMap(clause => {
+    const sides = clause.split(/[」”】]?\s*(?:还是|或者?|、|\/)\s*[「“【]?/)
+    if (sides.length !== 2) return []
+    return [labels, labels.toReversed()].filter(([a, b]) => sides[0].endsWith(a) && sides[1].startsWith(b))
+  })
   if (pairs.length === 1) return pairs[0]
 }
 
@@ -40,19 +42,14 @@ export function selectedRequirement(choices: RequirementChoice[], answer: string
   const labels = [...new Set(choices.map(c => c.answer))]
   const plain = answer.replace(/[。！!]+$/, '').trim()
   const short = labels.includes(plain) ? plain : plain.replace(/^(?:我)?选(?:择)?\s*/, '')
+  const impacts = (options: RequirementChoice[]) => options.map(c => `「${c.key}：${c.answer}」将采用「${c.text}」`).join('；')
   let label = short
   if (!labels.includes(short) && (short === '前者' || short === '后者')) {
     const pair = visiblePair(question, labels)
-    if (!pair) {
-      const impact = choices.map(c => `「${c.key}：${c.answer}」将采用「${c.text}」`).join('；')
-      throw Error(`无法确定选项顺序，请明确选择：${impact}。未更改要求或启动执行`)
-    }
+    if (!pair) throw Error(`无法确定选项顺序，请明确选择：${impacts(choices)}。未更改要求或启动执行`)
     label = pair[short === '前者' ? 0 : 1]
   }
   const matches = choices.filter(c => c.answer === label || `${c.key}：${c.answer}` === short)
-  if (matches.length > 1) {
-    const impact = matches.map(c => `「${c.key}：${c.answer}」将采用「${c.text}」`).join('；')
-    throw Error(`请区分要改的要求：${impact}。未更改要求或启动执行`)
-  }
+  if (matches.length > 1) throw Error(`请区分要改的要求：${impacts(matches)}。未更改要求或启动执行`)
   return matches[0]
 }

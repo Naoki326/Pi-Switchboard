@@ -116,10 +116,9 @@ const scope = { quote: '全部', options: [
   { answer: '全部', replacement: '全部' }, { answer: '仅筛选结果', replacement: '仅筛选结果' },
 ] }
 
-test('原要求只是背景，前者按实际二选一的顺序解释', async t => {
-  const { answer, read } = await ask(t, '导出全部', '', {
-    question: '原来是全部，现在选仅筛选结果还是全部？', requirement: scope,
-  })
+for (const question of ['原来是全部，现在选仅筛选结果还是全部？', '原来是全部、保留列顺序，现在选「仅筛选结果」还是「全部」？'])
+test(`原要求只是背景，前者按实际二选一的顺序解释：${question}`, async t => {
+  const { answer, read } = await ask(t, '导出全部', '', { question, requirement: scope })
   await answer('前者')
   assert.equal((await read()).goal, '导出仅筛选结果')
 })
