@@ -7,6 +7,7 @@ import { exportArtifact } from './export.ts'
 import { readAsset } from './assets.ts'
 import type { Asset, Section } from './contract.ts'
 import { legacyArtifact } from './legacy.ts'
+import { deliveryViews, viewModule } from './catalog.ts'
 import { contentDigest, snapshot, type Snapshot } from './store.ts'
 
 type Artifact = Snapshot & { kind: 'legacy' | 'snapshot' }
@@ -75,6 +76,22 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
     if (page === undefined) return res.sendStatus(400)
     if (!page) return res.status(413).json({ error: '单条目录信息超过 128 KiB，请查看原件' })
     res.json(page)
+  })
+  get('/views', (art, _req, res) => {
+    const { views, matches } = deliveryViews(db, art)
+    res.set('Cache-Control', 'no-store').json({ runId: art.runId, digest: art.digest, matches,
+      views: views.map(({ root, ...view }) => view) })
+  })
+  get('/views/:viewId', async (art, req, res) => {
+    const find = () => deliveryViews(db, art).views.find(v => v.id === req.params.viewId)
+    const view = find()
+    if (!view) return res.sendStatus(404)
+    if (req.query.viewDigest !== undefined && req.query.viewDigest !== view.digest) return res.sendStatus(412)
+    const module = await viewModule(dir, view).catch(() => null)
+    if (!module) return res.sendStatus(409)
+    if (find()?.manifestDigest !== view.manifestDigest) return res.sendStatus(412)
+    res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" })
+      .json({ id: view.id, version: view.version, digest: view.digest, module })
   })
   get('/export', async (art, _req, res) => {
     const original = art.kind === 'legacy'
