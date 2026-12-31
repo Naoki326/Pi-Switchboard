@@ -36,7 +36,9 @@ export function feedbackRecords(db: DatabaseSync) {
   // Only shared facts cross an ownership boundary. Never forward a Session, private prompt or mail.
   function history(taskId: number, feedbackId: string) {
     const attempts = db.prepare(`SELECT id,executor,status,promptDeliveryState,revision,
-      json_extract(feedback,'$.owner') AS owner,json_extract(feedback,'$.gap') AS gap
+      json_extract(feedback,'$.owner') AS owner,json_extract(feedback,'$.gap') AS gap,
+      CASE WHEN json_extract(feedback,'$.pending') IS NOT NULL THEN output END AS memberResult,
+      json_extract(feedback,'$.pending') AS pending
       FROM runs WHERE taskId=? AND json_extract(feedback,'$.id')=? ORDER BY rowid`).all(taskId, feedbackId)
     return '\n正式意见仍待交付。历次处理（阶段快照不是交付，请核实后只处理剩余事项）：' + JSON.stringify(attempts)
   }
@@ -75,6 +77,7 @@ export function feedbackRecords(db: DatabaseSync) {
     }
     if (report && !changedTree) db.prepare('UPDATE runs SET output=? WHERE id=?').run(report.output, id)
     if (response && !attempt.gap) attempt.response = { ...response, items: work.items }
+    else if (response && attempt.ownerAgentId && !attempt.checked) attempt.pending = { ...response, items: work.items }
     record(id, attempt)
   }
   return { start, record, candidate, finish, history }

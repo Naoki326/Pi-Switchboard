@@ -280,6 +280,7 @@ export interface FeedbackAttempt {
   owner: string
   ownerAgentId: number | null
   checkRunId?: string
+  pending?: FeedbackAttempt['response']
   checked?: string
   gap?: string
   response?: { items?: FeedbackItem[] } & (

@@ -714,9 +714,13 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
       `#${id} 已交接给${transfer.name}`, after)
     const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
     for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id), after)
-    const earlier = db.prepare(`SELECT id FROM runs WHERE taskId=? AND status='running' AND parentRunId IS NULL
-      AND (transferId<>? OR (feedback IS NOT NULL AND ownerChangeId IS NOT ?))`)
-    for (const run of earlier.all(id, transfer.id, transfer.id)) after.push(() => active.get(String(run.id))?.abort())
+    // A separately assigned member keeps working. Only their old owner's check expires.
+    const earlier = db.prepare(`SELECT CASE WHEN transferId<>? OR agentId=json_extract(feedback,'$.ownerAgentId')
+        THEN id ELSE json_extract(feedback,'$.checkRunId') END AS stopId
+      FROM runs WHERE taskId=? AND status='running' AND parentRunId IS NULL AND ownerChangeId IS NOT ?`)
+    for (const run of earlier.all(transfer.id, id, transfer.id)) {
+      if (run.stopId) after.push(() => active.get(String(run.stopId))?.abort())
+    }
   }
   return team
 }

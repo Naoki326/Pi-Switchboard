@@ -56,6 +56,30 @@ test('成员处理失败后按已接收的意见继续，不能靠恢复会话�
   await assert.rejects(app.request(`/runs/${done.id}/retry`, { requestId: 'again' }))
 })
 
+for (const duringCheck of [false, true]) test(`转交保留单独指定成员的交回，${duringCheck ? '中止在途旧核对' : '不唤醒前任'}，接手人可核对原稿`, async t => {
+  const hold = Promise.withResolvers<void>()
+  let turn = 0
+  const { app, task, submit, member, transfer } = await setup(t, async () => {
+    if (++turn === (duringCheck ? 4 : 2)) await hold.promise
+  })
+  const successor = await app.request('/agents', { name: '北辰', role: '核对范围', provider: 'lab', model: 'scout' })
+  const { id } = await submit('修订说明并补上条件', member.id)
+  await waitRun(app, id, () => turn === (duringCheck ? 4 : 2))
+  const ownerChangeId = await transfer(successor.id)
+  hold.resolve()
+  const returned = await waitRun(app, id, r => r.status !== 'running')
+  assert.equal(returned.status, 'succeeded')
+  assert.equal(returned.feedback?.response, undefined)
+  assert.match(returned.output, /仅导出状态为已付款的两笔订单/)
+  assert.deepEqual((await task()).reviews.map(r => r.status), duringCheck ? ['stopped'] : [])
+  const next = await app.request(`/runs/${id}/retry`, { requestId: 'check', ownerChangeId })
+  const done = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.equal(done.executor, '北辰')
+  assert.equal(done.feedback?.id, id)
+  assert.equal(done.feedback?.response?.kind, 'report')
+  assert.match(calls(app.dir).at(-1)!.input, /仅导出状态为已付款的两笔订单/)
+})
+
 test('主动停止后只按明确安排继续；处理中转交，新负责人按共享依据核对，不接手旧会话', async t => {
   const hold = Promise.withResolvers<void>()
   let turn = 0
