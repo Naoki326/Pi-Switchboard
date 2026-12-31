@@ -45,6 +45,7 @@ import { releaseOrigin } from './release-origin.ts'
 import { installArtifacts } from './artifacts/store.ts'
 import { finalizeArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
+import { mountArtifacts } from './artifacts/routes.ts'
 import { answerProject, attachDevelopment, developmentProject, environmentBlock, noRestart, remainingQuestion, repairPlan, type Repair } from './environment.ts'
 import { independentChoice, otherProject } from './workbench-project.ts'
 import { browse, projectRoot } from './project.ts'
@@ -1683,6 +1684,7 @@ app.post('/api/board/:id/answer', (req, res) => {
   res.json({ id: commit(after => answerQuestion(Number(req.params.id), req.body, after)) })
 })
 mountReportImages(app, db, dir)
+mountArtifacts(app, db, dir)
 app.get('/api/tasks/:id/release-origin/:runId', (req, res) => {
   res.json(releaseOrigin(db, Number(req.params.id), req.params.runId))
 })
@@ -1691,6 +1693,7 @@ app.get('/api/runs/:id/report', (req, res) => {
   if (!run) return res.sendStatus(404)
   res.json({
     changes: run.revision ? revisionFor(db, req.params.id, Number(run.taskId)) : undefined, output: run.output, evidence: run.evidence, available: typeof run.file === 'string' && existsSync(run.file),
+    hasArtifact: !!db.prepare('SELECT 1 FROM artifacts WHERE runId=?').get(req.params.id),
     events: db.prepare('SELECT * FROM activity WHERE runId=? ORDER BY id').all(req.params.id),
   })
 })

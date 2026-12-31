@@ -1,0 +1,97 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Express, Request, Response } from 'express'
+import { isStage } from '../delivery-facts.ts'
+import { imageType } from '../report-image.ts'
+import { isSqliteBusy } from '../sqlite-lock.ts'
+import { readAsset } from './assets.ts'
+import type { Asset, Section } from './contract.ts'
+import { legacyArtifact } from './legacy.ts'
+import { contentDigest, snapshot, type Snapshot } from './store.ts'
+
+type Artifact = Snapshot & { kind: 'legacy' | 'snapshot' }
+
+export function artifactFor(db: DatabaseSync, runId: string): Artifact | undefined {
+  const row = db.prepare(`SELECT d.taskId,d.cycle,d.executor,d.revision,p.id AS projectId,
+    d.feedback,o.basis,g.gaps,CASE WHEN a.runId IS NULL THEN d.output END AS output
+    FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN projects p ON p.path=d.cwd
+    LEFT JOIN overall_deliveries o ON o.runId=d.id LEFT JOIN delivery_documentation g ON g.runId=d.id
+    LEFT JOIN artifacts a ON a.runId=d.id WHERE d.id=? AND d.agentId IS NOT NULL`).get(runId)
+  if (!row || isStage({
+    feedback: row.feedback ? JSON.parse(String(row.feedback)) : undefined,
+    overall: row.basis ? JSON.parse(String(row.basis)) : undefined,
+    documentGaps: Number(row.gaps),
+  })) return
+  const saved = snapshot(db, runId)
+  if (saved) {
+    if (saved.taskId !== row.taskId || saved.cycle !== row.cycle || saved.author !== row.executor ||
+        saved.revision !== row.revision) throw Error('作品与交付不匹配')
+    return { ...saved, kind: 'snapshot' }
+  }
+  if (typeof row.output !== 'string') throw Error('作品清单缺失')
+  const digest = contentDigest(row.output)
+  const draft = legacyArtifact(runId, row.output, '原报告', digest)
+  if (draft) return { kind: 'legacy', runId, taskId: Number(row.taskId), cycle: Number(row.cycle),
+    author: String(row.executor), revision: row.revision as string | null, projectId: row.projectId as number | null, digest, draft }
+}
+
+function indexPage({ runId, taskId, digest, kind, draft }: Artifact, offset: number) {
+  const { title, sections, assets } = draft
+  const total = sections.length + assets.length
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= total) return
+  const page = { runId, taskId, digest, kind, title,
+    sections: [] as Omit<Section, 'blocks' | 'order'>[], assets: [] as Asset[] }
+  // Reserve the longest possible cursor and count encoded JSON bytes, not UTF-16 units.
+  let left = 128 * 1024 - Buffer.byteLength(JSON.stringify({ ...page, nextOffset: total }))
+  for (let i = offset; i < total; i++) {
+    const section = sections[i]
+    const item = section ? { id: section.id, title: section.title, parentId: section.parentId, source: section.source }
+      : assets[i - sections.length]
+    left -= Buffer.byteLength(JSON.stringify(item)) + 1
+    if (left < 0) return i === offset ? null : { ...page, nextOffset: i }
+    if ('mediaType' in item) page.assets.push(item)
+    else page.sections.push(item)
+  }
+  return page
+}
+
+export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
+  function get(path: string, send: (art: Artifact, req: Request, res: Response) => unknown) {
+    app.get<{ id: string }>('/api/runs/:id/artifact' + path, async (req, res) => {
+      let art: Artifact | undefined
+      try { art = artifactFor(db, req.params.id) } catch (error) {
+        if (isSqliteBusy(error)) throw error
+        return res.status(409).json({ error: '作品清单损坏或与交付不匹配' })
+      }
+      if (!art || (req.query.taskId !== undefined && req.query.taskId !== String(art.taskId))) return res.sendStatus(404)
+      if (req.query.digest !== undefined && req.query.digest !== art.digest) return res.sendStatus(412)
+      await send(art, req, res)
+    })
+  }
+  get('', (art, req, res) => {
+    const offset = req.query.offset ?? '0'
+    if (typeof offset !== 'string' || !/^\d+$/.test(offset)) return res.sendStatus(400)
+    const page = indexPage(art, Number(offset))
+    if (page === undefined) return res.sendStatus(400)
+    if (!page) return res.status(413).json({ error: '单条目录信息超过 128 KiB，请查看原件' })
+    res.json(page)
+  })
+  get('/sections/:sectionId', ({ draft }, req, res) => {
+    const section = draft.sections.find(s => s.id === req.params.sectionId)
+    if (!section) return res.sendStatus(404)
+    res.json(section)
+  })
+  get('/hints', ({ draft: { map, summary, projections, basis } }, _req, res) => {
+    res.json({ map, summary, projections, basis })
+  })
+  get('/assets/:assetId', async ({ runId, taskId, draft }, req, res) => {
+    const asset = draft.assets.find(a => a.id === req.params.assetId)
+    if (!asset) return res.sendStatus(404)
+    const ref = db.prepare('SELECT digest FROM artifact_assets WHERE runId=? AND assetId=?').get(runId, asset.id)
+    const data = ref?.digest === asset.digest ? await readAsset(dir, taskId, asset).catch(() => null) : null
+    const png = asset.mediaType === 'image/png'
+    if (!data || (png && imageType(data) !== 'image/png')) return res.status(409).json({ error: '资源缺失或损坏' })
+    res.set({ 'Content-Type': png ? 'image/png' : 'application/octet-stream',
+      'Content-Disposition': png ? 'inline' : 'attachment', 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox", 'Cross-Origin-Resource-Policy': 'same-origin' }).send(data)
+  })
+}
