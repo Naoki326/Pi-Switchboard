@@ -26,6 +26,7 @@ import { AcceptanceHistory, AfterAcceptance, type AfterAction } from './AfterAcc
 import { CancelTask } from './CancelTask.tsx'
 import { ReviewOpinion } from './ReviewOpinion.tsx'
 import { Report } from './Artifact.tsx'
+import { FeedbackContinuation } from './FeedbackContinuation.tsx'
 import type { Chat } from './mail.tsx'
 import { Responsibility } from './responsibility.tsx'
 import { Dependencies } from './Dependencies.tsx'
@@ -119,7 +120,7 @@ export function Board({
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
   const canReview = delivery && canAct && report.data
-  const incomplete = run && ['failed', 'interrupted'].includes(run.status)
+  const incomplete = run && (['failed', 'interrupted'].includes(run.status) || (run.feedback && run.status === 'stopped'))
   const continued = run && task.runs.find(r => r.retryOf === run.id)
   const scopeChanged = run && run.cwd !== (project?.path ?? null)
   const changedCode = scopeChanged && run.access
@@ -394,11 +395,15 @@ export function Board({
                 {run.lastActivity && <p>最后活动：{run.lastActivity}（不代表完成）</p>}
                 {run.access && <p>{run.revision ? `阶段快照：${run.revision.slice(0, 12)}，不是交付。` : '没有已确认的代码变更，请核对原版快照。'}</p>}
                 {task.workflowRunId === run.id && <p>请在工作流中重试当前步骤。</p>}
-                {canAct && task.workflowRunId !== run.id && !continued && !scopeChanged && run.cycle === task.cycle && !run.agentDeleted &&
+                {canAct && !run.feedback && task.workflowRunId !== run.id && !continued && !scopeChanged && run.cycle === task.cycle && !run.agentDeleted &&
                   (run.promptDeliveryState === 'unsent' || run.promptDeliveryState === 'received') &&
                   <button disabled={busy} onClick={() => void send(`/runs/${run.id}/retry`, { requestId: `continue:${run.id}` },
                     result => { location.hash = taskLink(task, result.id) })}>核对并继续</button>}
               </div>}
+              {canAct && run.feedback && <FeedbackContinuation task={task} run={run} started={id => {
+                location.hash = taskLink(task, id)
+                void refresh()
+              }}/>}
               <ReleaseStatus run={viewing!} receipt={receipts[run.id]} select={id => selectRelease({ runId: run.id, id })} />
               {report.error ? (
                 <div className="line" role="alert">

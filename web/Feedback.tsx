@@ -1,5 +1,6 @@
 import type { RunSummary, Task } from '../src/model.ts'
 import { attempt, questionFor, statuses, taskLink } from './work.ts'
+import { FeedbackContinuation, FeedbackHistory } from './FeedbackContinuation.tsx'
 import './feedback.css'
 
 function progress(task: Task, run: RunSummary) {
@@ -26,7 +27,8 @@ export function Feedback({ task, source, read, close }: {
   if (!attempts.length) return null
   return <section className="feedback" aria-label="意见跟进" data-target="feedback">
     <h3>意见跟进</h3>
-    {attempts.map(run => {
+    {Array.from(Map.groupBy(attempts, r => r.feedback!.id).values(), runs => {
+      const [run] = runs
       const { response, owner, checked } = run.feedback!
       const { status, block, next } = progress(task, run)
       const label = `${response ? '打开回应交付' : '查看处理记录'} · ${attempt(task, run.id)}`
@@ -40,6 +42,8 @@ export function Feedback({ task, source, read, close }: {
         {checked && <p>负责人核对：{checked}</p>}
         {block && <p>阻塞：{block}</p>}
         <p>下一步：{next}</p>
+        <FeedbackContinuation task={task} run={run}/>
+        <FeedbackHistory task={task} runs={runs} close={close}/>
         {response && read ? <button onClick={() => read(run.id)}>{label}</button> : <a href={taskLink(task, run.id)} onClick={close}>{label}</a>}
       </article>
     })}

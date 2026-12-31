@@ -84,12 +84,33 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
   if (brief.startsWith('工作目标：核对导出说明')) {
+    if (history.includes('核查条件再修订')) {
+      if (!result) return invoke('post_board', { text: '两笔订单符合范围，尚待明确条件' })
+      if (lastTool === 'post_board' && !prompt.includes('本次继续依据：') && !prompt.includes('接续执行')) return invoke('ask_human', { question: '需要核实什么条件？' })
+      if (lastTool === 'post_board') return invoke('deliver_feedback', { kind: 'report', artifact: '新条件：已付款', evidence: '按答复核对两笔' })
+      return stop('核对记录')
+    }
+    if (history.includes('核实已写入的范围')) {
+      const publish = () => invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'export-90' } })
+      if (prompt.includes('接续执行')) {
+        if (!result) return publish()
+        if (lastTool === 'mcp_call') return invoke('read', { path: 'export.txt' })
+        if (lastTool === 'read') return invoke('deliver_feedback', { kind: 'revision', evidence: text(result.content) })
+        return stop('已复核阶段快照')
+      }
+      if (!result) return invoke('consult', { agentId: 2, question: '检查工具名单，咨询原文仅林深可见' })
+      if (lastTool === 'consult') return invoke('post_board', { text: '清单已核实两笔，等发布回执' })
+      if (lastTool === 'post_board') return invoke('write', { path: 'export.txt', content: '已付款的两笔' })
+      if (lastTool === 'write') return publish()
+      return stop('尚待核查')
+    }
     if (available.has('verify_feedback')) {
       if (result) return stop('核对完毕')
       const gap = !prompt.includes('针对意见交回：修订版：仅导出状态为已付款的两笔订单。')
       return invoke('verify_feedback', { matches: !gap, evidence: gap ? '仍缺筛选条件' : '已逐句核对状态条件' })
     }
-    if (!result && prompt.includes('补充要求：修订说明')) return invoke('deliver_feedback', {
+    if (prompt.includes('接续执行') && history.includes('先恢复会话') && history.split('接续执行').length === 2) return stop('只恢复了会话')
+    if (!result && (prompt.includes('补充要求：修订说明') || (prompt.includes('接续执行') && history.includes('修订说明并补上条件')))) return invoke('deliver_feedback', {
       kind: 'report', evidence: '复查导出清单', artifact: prompt.endsWith('未通过') ? '修订版：导出两笔。' : '修订版：仅导出状态为已付款的两笔订单。',
     })
     if (available.has('write') && (!prompt.includes('补充要求：') || prompt.includes('修改导出范围'))) {

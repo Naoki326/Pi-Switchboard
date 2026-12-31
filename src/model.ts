@@ -268,6 +268,8 @@ export interface Release {
 
 export interface FeedbackAttempt {
   id: string
+  ownerChangeId?: number | null
+  confirmedActions?: string | null
   owner: string
   ownerAgentId: number | null
   checkRunId?: string

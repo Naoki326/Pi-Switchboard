@@ -5,6 +5,8 @@ type Response = NonNullable<FeedbackAttempt['response']>
 export interface FeedbackWork {
   attempt: FeedbackAttempt
   original: string
+  originalTree?: string
+  checkpointEvidence?: string
   changedTree?: string
   report?: { response: Response; output: string }
 }
@@ -27,14 +29,23 @@ export function feedbackRecords(db: DatabaseSync) {
   function record(runId: string, attempt: FeedbackAttempt) {
     save.run(JSON.stringify(attempt), runId)
   }
-  function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>): FeedbackWork {
-    const attempt = { id, owner, ownerAgentId }
+  function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>, feedbackId = id): FeedbackWork {
+    const attempt = { id: feedbackId, owner, ownerAgentId }
     record(id, attempt)
-    const original = db.prepare('SELECT output FROM runs WHERE id=(SELECT sourceRunId FROM runs WHERE id=?)').get(id)!
-    return { attempt, original: String(original.output) }
+    const original = db.prepare(`SELECT s.output,json_extract(v.data,'$.tree') AS tree FROM runs r
+      JOIN runs s ON s.id=r.sourceRunId LEFT JOIN revisions v ON v.runId=s.id WHERE r.id=?`).get(id)!
+    return { attempt, original: String(original.output), originalTree: original.tree ? String(original.tree) : undefined }
+  }
+  // Only shared facts cross an ownership boundary. Never forward a Session, private prompt or mail.
+  function history(taskId: number, feedbackId: string) {
+    const attempts = db.prepare(`SELECT id,executor,status,promptDeliveryState,revision,
+      json_extract(feedback,'$.owner') AS owner,json_extract(feedback,'$.gap') AS gap
+      FROM runs WHERE taskId=? AND json_extract(feedback,'$.id')=? ORDER BY rowid`).all(taskId, feedbackId)
+    return '\n正式意见仍待交付。历次处理（阶段快照不是交付，请核实后只处理剩余事项）：' + JSON.stringify(attempts)
   }
   function candidate(work: FeedbackWork) {
-    if (work.changedTree) return { kind: 'revision' as const, evidence: `相对所读版本有实际修改，交回树 ${work.changedTree}` }
+    if (work.changedTree) return { kind: 'revision' as const, evidence: `相对所读版本有实际修改，交回树 ${work.changedTree}` +
+      (work.checkpointEvidence ? `；阶段快照复核：${work.checkpointEvidence}` : '') }
     return work.report?.response
   }
   function finish(id: string, work: FeedbackWork, overall?: OverallDelivery) {
@@ -51,5 +62,5 @@ export function feedbackRecords(db: DatabaseSync) {
     if (response && !attempt.gap) attempt.response = response
     record(id, attempt)
   }
-  return { start, record, candidate, finish }
+  return { start, record, candidate, finish, history }
 }

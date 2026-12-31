@@ -42,6 +42,7 @@ export function waitingForTeam(task: Task, run: RunSummary) {
 export const transferFor = (task: Task) => task.teamChanges.findLast(c => c.kind === 'transfer')
 export function mayResume(task: Task, run: RunSummary) {
   return run.cycle === task.cycle && !run.agentDeleted && (!run.transferId || run.transferId === transferFor(task)?.id) &&
+    (!run.feedback || run.feedback.ownerChangeId === (transferFor(task)?.id ?? null)) &&
     !task.dependencies?.some(p => p.withdrawn && p.attempts?.includes(run.id))
 }
 export const waiting = (task: Task) =>
