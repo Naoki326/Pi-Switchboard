@@ -222,7 +222,7 @@ export function changes(task: Task) {
         kind: '决定',
         at: entry.answeredAt,
         who: '我',
-        action: `答复了 ${entry.author}`,
+        action: `答复了 ${entry.author}` + (entry.requirementDecision ? ` · 问题 #${entry.id} · 决定 #${entry.requirementDecision}` : ''),
         text: entry.answer,
         runId,
       })

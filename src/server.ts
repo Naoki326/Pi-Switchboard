@@ -13,6 +13,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { workPlans } from './work-plan.ts'
 import { requirements, type Requirement } from './requirements.ts'
+import { selectedRequirement } from './requirement-answers.ts'
 import { decide, pendingApprovals } from './mcp.ts'
 import { mountWorkflows } from './workflows.ts'
 import { mountEvents } from './events.ts'
@@ -252,7 +253,11 @@ async function execute({ id, items, prompt, work, agent, cwd, team, overall, rev
   if (signal.aborted) status = 'stopped'
   try {
     const starts = transaction(() => {
-      if (status === 'succeeded' && team?.questions.size) post(db, id, 'question', [...team.questions].join('\n'))
+      if (status === 'succeeded' && team?.questions.size) {
+        const question = post(db, id, 'question', [...team.questions.keys()].join('\n'))
+        const choices = [...team.questions.values()].flat()
+        if (choices.length) db.prepare('UPDATE board SET requirementChoices=? WHERE id=?').run(JSON.stringify(choices), question)
+      }
       if (status === 'succeeded' && (review || assignment)) {
         const output = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
         const boardId = post(db, id, 'note', `${access === 'develop' ? '开发' : assignment ? '调查' : '复核'}「${assignment ?? review?.question}」\n${output}`)
@@ -935,7 +940,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null),
       transfer?.id ?? null, sessionFrom)
   const team: Collaboration | undefined = collaborate
-    ? { taskId, board, consultants, consult: mail.consult, questions: new Set(),
+    ? { taskId, board, consultants, consult: mail.consult, items, questions: new Map(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
   if (team?.mode === 'owner' && transferId && cwd === task.path) {
     team.work = plans.owner(taskId, id, transferId, task.projectId as number | null, [agent.id, ...consultants.map(a => a.id)])
@@ -1258,7 +1263,7 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
     invalid('请填写答复，并选择是否继续')
   }
   const answer = text.trim()
-  const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
+  const entry = db.prepare(`SELECT b.id, b.taskId, b.answer, b.requirementChoices, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
     b.runId, r.intent, r.cycle, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN tasks t ON t.id=b.taskId JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.environmentResolvedAt IS NULL AND b.id=?`).get(id)
@@ -1268,8 +1273,10 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
   if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
   if (resume && entry.cycle !== openTask(Number(entry.taskId)).cycle) invalid('历史问题不能再次启动，请安排本轮执行')
   if (!entry.answer) {
-    db.prepare('UPDATE board SET answer=?, answeredAt=? WHERE id=?')
-      .run(answer, new Date().toISOString(), entry.id)
+    const choice = entry.requirementChoices && selectedRequirement(JSON.parse(String(entry.requirementChoices)), answer)
+    const decision = choice ? needs.change(Number(entry.taskId), choice, id).decision : null
+    db.prepare('UPDATE board SET answer=?, answeredAt=?, requirementDecision=? WHERE id=?')
+      .run(answer, new Date().toISOString(), decision, entry.id)
   }
   if (!resume) return null
   // Undefined is an ordinary answer that keeps the old scope. A verified

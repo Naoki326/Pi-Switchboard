@@ -599,6 +599,16 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
       {!answerFirst && references}
       {entry.remainingQuestion && <small>工作台已核对项目，以下问题仍需要你答复。</small>}
       <p>{entry.remainingQuestion ?? entry.text}</p>
+      {!entry.answer && entry.requirementChoices && <div>
+        <small>选定下列答复，提交时同步更新所列要求。其他留言只作答复。</small>
+        {entry.requirementChoices.map((choice, i, all) => {
+          const label = all.some(c => c !== choice && c.answer === choice.answer) ? `${choice.key}：${choice.answer}` : choice.answer
+          return <p key={i}>
+            <button disabled={busy} onClick={() => write(label)}>{label}</button>{' '}
+            要求 {choice.key}：{choice.before === choice.text ? '维持 ' : ''}{choice.text}
+          </p>
+        })}
+      </div>}
       {entry.answer ? (
         <p>你的答复：{entry.answer}</p>
       ) : (
