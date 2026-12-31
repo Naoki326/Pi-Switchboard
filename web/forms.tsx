@@ -5,12 +5,19 @@ import type { Agent, CodeStart, Desk, Model, Project } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import './forms.css'
 
-export async function api(path: string, body?: object) {
+export async function api(path: string, body?: object, options?: Pick<RequestInit, 'keepalive'>) {
   const response = await fetch('./api' + path, body && {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
   if (!response.ok) throw Error(await response.text())
   return response.json()
+}
+
+export function FastButton({ enabled, disabled, toggle }: { enabled: boolean; disabled?: boolean; toggle: () => void }) {
+  return <button type="button" className="codex-fast" aria-label="Codex Fast" aria-pressed={enabled}
+    title="支持 Fast 的模型从下次请求起生效" disabled={disabled} onClick={toggle}>
+    ⚡ Fast {enabled ? '开' : '关'}
+  </button>
 }
 
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
@@ -116,6 +123,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
     }))) : []
   const missing = startFrom && !versions.some(({ start }) => start.runId === startFrom.runId && start.tree === startFrom.tree)
   const [assignment, assign] = useState(() => initialAssignment(null))
+  const [codexFast, setCodexFast] = useState(false)
   const [submission, setSubmission] = useState<Submission>({ state: 'editing' })
   const busy = submission.state === 'saving'
   const agent = editor.kind === 'agent' ? editor.agent : undefined
@@ -146,7 +154,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         if (editor.kind === 'project') route = 'project/' + projectId
         else {
           const { goal, context, criteria, priority } = data
-          const input = { goal, context, criteria, priority, projectId, independent: projectId === null || undefined, startFrom, ...assignment }
+          const input = { goal, context, criteria, priority, projectId, independent: projectId === null || undefined, startFrom, codexFast, ...assignment }
           const advance = action === 'advance'
           if (advance && lead) input.agentId = lead.id
           const key = JSON.stringify(input)
@@ -212,6 +220,10 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
             <small>只沿用代码。新工作有自己的负责人、讨论和验收，原工作不变。</small>
           </>}
           {chosen === 'new' && <Folders/>}
+          {desk.codexFastProviders && <div className="line">
+            <FastButton enabled={codexFast} toggle={() => setCodexFast(!codexFast)}/>
+            <small>用于整项工作及其子任务</small>
+          </div>}
           <Assignment revision={startFrom?.tree} project={!!chosen} agents={desk.agents} value={assignment} onChange={assign} lab={desk.lab}/>
           <small>仅记录不调用模型。直接委派时你仍是负责人。</small>
           {lead && <small>自主推进由{lead.name}负责，可更换上方执行者。系统会分工、复核并在中断后接续。{!canDelegate && !desk.lab && '工作材料会发给参与成员的模型，可能多次计费。'}</small>}

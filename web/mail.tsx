@@ -14,7 +14,8 @@ import { PresetPicker } from './selection.tsx'
 import { selected } from '../src/choices.ts'
 import { Avatar } from './avatar.tsx'
 import { ApprovalRequest } from './ApprovalRequest.tsx'
-import { api } from './forms.tsx'
+import { api, FastButton } from './forms.tsx'
+import { ExtensionCommands, type DraftOperation, type ExtensionResult } from './ExtensionCommands.tsx'
 import { Formatted } from './history.tsx'
 import { Share } from './share.tsx'
 import { deliveries, mailStatus, taskLink, time } from './work.ts'
@@ -195,7 +196,18 @@ function Envelope() {
   )
 }
 
-type Draft = { text: string; files?: File[]; handoffRevision?: string; confirmTools?: boolean; presetId?: string; requestId?: string; sending?: boolean; error?: string }
+type Draft = {
+  text: string
+  files?: File[]
+  handoffRevision?: string
+  confirmTools?: boolean
+  codexFast?: boolean
+  extension?: { id?: string; status?: string[]; flags?: ExtensionResult['flags']; running?: boolean }
+  presetId?: string
+  requestId?: string
+  sending?: boolean
+  error?: string
+}
 
 function Inbox({ desk, mail, select, index, drafts }: Pick<Props, 'desk' | 'mail' | 'select'> & {
   index: ReturnType<typeof indexMail>
@@ -316,6 +328,7 @@ function Composer({
   agent,
   prior,
   lab,
+  fast,
   draft,
   write,
   send,
@@ -323,6 +336,7 @@ function Composer({
   agent: Agent
   prior?: Mail
   lab: boolean
+  fast?: { enabled: boolean; toggle: () => void }
   draft: Draft
   write: (draft: Draft) => void
   send: () => void
@@ -340,7 +354,7 @@ function Composer({
     ? '交办卡已变更，请清空这条消息并重新核对。'
     : confirm === 'start' && card.brief.mode === 'record' ? '此卡仅建档，请回复「仅建档」或先修改交办方式。' : '')
   const separate = !!(files.length && (command || confirm))
-  const disabled = !!(draft.sending || (!draft.text.trim() && !files.length) || blocked || separate)
+  const disabled = !!(draft.sending || draft.extension?.running || (!draft.text.trim() && !files.length) || blocked || separate)
   const confirmationHint = blocked || (confirm === 'cancel' ? '取消交办，未建档。'
     : confirm === 'record' ? '仅建档，不启动。'
     : `发送即授权${card?.owner}按「${card?.preset}」自主推进，${lab ? '模拟演练，不计费' : '可能多次计费'}。`)
@@ -403,6 +417,7 @@ function Composer({
       {draft.error && <div role="alert">{draft.error}</div>}
       <div className="mail-send-row">
         <AttachButton disabled={!!draft.sending} add={add}/>
+        {fast && <FastButton {...fast} disabled={draft.sending}/>}
         <button className="primary mail-send" type="submit" disabled={disabled}>
           <Send /> {draft.sending && files.length ? '发送中…' : command ? '确认上线' : '发送'}
         </button>
@@ -579,14 +594,14 @@ function Thread({
   )
 }
 
-export function Conversations({ desk, refresh, mail, chat, select }: Props) {
+export function Conversations({ desk, refresh, mail, chat, select, visible }: Props & { visible: boolean }) {
   const { letters, offline, reload } = mail
   const index = useMemo(() => indexMail(letters ?? []), [letters])
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [actions, setActions] = useState<Record<number, Action | undefined>>({})
   const [receipt, setReceipt] = useState<Mail>()
-  const [savingTools, setSavingTools] = useState(false)
-  const [toolsError, setToolsError] = useState<{ topic: number; message: string }>()
+  const [savingTopic, setSavingTopic] = useState(false)
+  const [topicError, setTopicError] = useState<{ topic: number; message: string }>()
   const key = chat.kind === 'people' ? 'people' : `${chat.kind}:${chat.id}`
   const view = useRef(0)
   const panel = useRef<HTMLDivElement>(null)
@@ -613,6 +628,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
     href: taskLink(task, delivery?.id ?? task.reviews.find(r => r.id === current.runId)?.parentRunId ?? current.runId ?? undefined),
   } : undefined
   const draft = drafts[key] ?? { text: '', presetId: current?.presetId ?? undefined }
+  const canFast = agent && desk.codexFastProviders?.includes((selected(agent, draft.presetId)?.model ?? agent).provider)
   const write = (value: Draft) => setDrafts((all) => ({ ...all, [key]: value }))
 
   function reply(m: Mail) {
@@ -650,6 +666,8 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
         return
       }
       sent = await sendMail({ requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: current?.id,
+        codexFast: !current && canFast ? draft.codexFast : undefined,
+        extensionDraft: current ? undefined : draft.extension?.id,
         handoffRevision: handoffCommand(draft.text) ? draft.handoffRevision : undefined,
         confirmTools: current ? undefined : draft.confirmTools }, draft.files)
     } catch (e) {
@@ -672,18 +690,47 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
     </button>
   )
   const topic = current && (index.roots.get(current.replyTo ?? current.id) ?? current)
-  async function chooseTools(confirmTools: boolean) {
-    if (!topic) return write({ ...draft, confirmTools })
-    setSavingTools(true)
-    setToolsError(undefined)
+  const fastEnabled = !!(topic ? topic.codexFast : draft.codexFast)
+  const extensionPath = topic ? `/mail/${current!.id}/extensions` : `/agents/${agent?.id}/extensions`
+  async function runDraft(execute: DraftOperation) {
+    const draftId = topic ? undefined : draft.extension?.id ?? crypto.randomUUID()
+    const extension = { ...draft.extension, id: draftId, running: true }
+    write({ ...draft, extension })
+    let result: ExtensionResult | undefined
     try {
-      await api('/mail/' + topic.id + '/tools', { confirmTools })
-      reload()
-      await refresh()
-    } catch (err) {
-      setToolsError({ topic: topic.id, message: String(err) })
+      result = await execute({ editorText: draft.text, draftId, codexFast: topic ? undefined : fastEnabled })
+      if (topic && result) reload()
+      return result
     } finally {
-      setSavingTools(false)
+      setDrafts(all => {
+        const latest = all[key]
+        if (latest?.extension !== extension) return all
+        const next: Draft = { ...latest, extension: topic ? undefined : {
+          id: draftId, status: result?.status ?? extension.status, flags: result?.flags ?? extension.flags,
+        } }
+        if (!topic && result?.codexFast !== undefined && latest.codexFast === draft.codexFast) next.codexFast = result.codexFast
+        if (result?.editorText !== undefined && latest.text === draft.text) {
+          next.text = result.editorText
+          next.requestId = undefined
+          next.error = undefined
+        }
+        return { ...all, [key]: next }
+      })
+    }
+  }
+  async function saveTopic(change: { codexFast: boolean } | { confirmTools: boolean }) {
+    if (!topic) return write({ ...draft, ...change })
+    setSavingTopic(true)
+    setTopicError(undefined)
+    try {
+      const path = 'codexFast' in change ? 'codex-fast' : 'tools'
+      await api(`/mail/${topic.id}/${path}`, change)
+      reload()
+      if ('confirmTools' in change) await refresh()
+    } catch (err) {
+      setTopicError({ topic: topic.id, message: String(err) })
+    } finally {
+      setSavingTopic(false)
     }
   }
   const pending = current && actions[current.id]
@@ -739,15 +786,19 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
           {!taskMail && agent && (
             <label className="mail-permission" title="包括工作台管理和外部工具，可写入、调用模型和对外发送；不授予上线权限">
               本话题 MCP 工具
-              <select aria-label="本话题 MCP 工具" disabled={savingTools || draft.sending}
+              <select aria-label="本话题 MCP 工具" disabled={savingTopic || draft.sending}
                 value={(topic ? topic.confirmTools : draft.confirmTools) ? 'ask' : 'all'}
-                onChange={e => void chooseTools(e.target.value === 'ask')}>
+                onChange={e => void saveTopic({ confirmTools: e.target.value === 'ask' })}>
                 <option value="all">全部允许</option>
                 <option value="ask">逐次确认</option>
               </select>
             </label>
           )}
-          {toolsError && topic?.id === toolsError.topic && <div role="alert">{toolsError.message}</div>}
+          {visible && !taskMail && agent && desk.extensionHost && <ExtensionCommands key={`plugins:${key}`}
+            path={extensionPath} version={desk.extensionCatalog} agent={agent} presetId={draft.presetId}
+            status={topic ? topic.extensionStatus : draft.extension?.status} flags={topic ? topic.extensionFlags : draft.extension?.flags}
+            disabled={savingTopic || draft.sending || draft.extension?.running} runDraft={runDraft}/>}
+          {topicError && topic?.id === topicError.topic && <div role="alert">{topicError.message}</div>}
           <ReadingPane key={key} current={current}>
             {current && !taskMail && !agent && <p className="mail-scope"><LockKeyhole /> 成员已删除，对话仅供查看。</p>}
             {!taskMail && agent && (
@@ -803,7 +854,8 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               agent={agent}
               prior={current}
               lab={desk.lab}
-              draft={savingTools ? { ...draft, sending: true } : draft}
+              fast={canFast ? { enabled: fastEnabled, toggle: () => void saveTopic({ codexFast: !fastEnabled }) } : undefined}
+              draft={savingTopic ? { ...draft, sending: true } : draft}
               write={next => write({ ...next, handoffRevision: draft.text ? draft.handoffRevision :
                 current?.handoff?.status === 'pending' ? current.handoff.revision : undefined })}
               send={() => void send(agent.id)}
@@ -814,7 +866,7 @@ export function Conversations({ desk, refresh, mail, chat, select }: Props) {
               <strong>{action && !action.error ? '正在发送…' : '消息已保存，尚未处理。'}</strong>
               {release ? <ReleaseHint command={release}/> : <Activation model={current} prior={current.replyTo !== null} lab={desk.lab} />}
               {action?.error && <div role="alert">{action.error}</div>}
-              <button disabled={savingTools || (!!action && !action.error)} onClick={() => act(current, 'wake')}>
+              <button disabled={savingTopic || (!!action && !action.error)} onClick={() => act(current, 'wake')}>
                 <Send /> {release ? '确认上线' : '继续发送'}
               </button>
             </div>

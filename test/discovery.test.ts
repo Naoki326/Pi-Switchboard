@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import type { LocalExtension } from '../src/extensions.ts'
 
 const path = '/capabilities'
 
@@ -64,6 +65,136 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   await save({ action: 'remove', name: ext.name })
   assert.deepEqual(view.extensions, [])
   assert.match(readFileSync(file, 'utf8'), /个人版本/)
+})
+
+test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后重扫重装，Fast 只由内置入口接管', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const { request, dir } = app
+  const pi = join(dir, 'pi-config')
+  const name = '@fixture/pi-demo'
+  const fast = '@calesennett/pi-codex-fast'
+  const root = join(pi, 'npm', 'node_modules', name)
+  const marker = join(dir, 'loaded-package')
+  const unwanted = join(dir, 'unexpected-load')
+  const trap = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(unwanted)}, 'loaded'); export default () => {}`
+  const settings = JSON.stringify({ packages: [
+    { source: `npm:${name}@1.0.0`, extensions: ['!ignored.ts'] }, `npm:${fast}`, './private-location',
+  ], extensions: ['./custom-directory'], apiKey: 'private-value' })
+  writeFileSync(join(pi, 'settings.json'), settings)
+  const manifest = JSON.stringify({ name, version: '1.0.0', pi: { extensions: ['./main.ts', './commands.ts', './ignored.ts'] } })
+  mkdirSync(join(root, 'node_modules', 'fixture-dependency'), { recursive: true })
+  writeFileSync(join(root, 'package.json'), manifest)
+  writeFileSync(join(root, 'node_modules', 'fixture-dependency', 'index.js'), `module.exports = '来自包依赖'`)
+  writeFileSync(join(root, 'helper.ts'), `import text from 'fixture-dependency'; export const result = text + '和相邻模块'`)
+  writeFileSync(join(root, 'main.ts'), `import { writeFileSync } from 'node:fs'
+    import { result } from './helper.ts'
+    writeFileSync(${JSON.stringify(marker)}, result)
+    export default pi => {
+      pi.registerTool({name:'demo', label:'demo', description:'包工具', parameters:{type:'object',properties:{}},
+        execute: async () => ({content:[{type:'text',text:result}],details:{}})})
+      pi.on('session_start', () => {})
+    }`)
+  const commands = `export default pi => {
+    pi.registerCommand('hello', {description:'问好', handler: async () => {}})
+    pi.registerFlag('greet', {type:'string', description:'问候语', default:'private-value'})
+    pi.on('session_start', () => {})
+  }`
+  writeFileSync(join(root, 'commands.ts'), commands)
+  writeFileSync(join(root, 'ignored.ts'), trap)
+  for (const [folder, name] of [[join(pi, 'npm', 'node_modules', fast), fast], [join(pi, 'private-location'), 'local-demo'],
+    [join(pi, 'custom-directory'), 'explicit-demo']]) {
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ name, version: '2.0.0', pi: { extensions: ['./index.ts'] } }))
+    writeFileSync(join(folder, 'index.ts'), trap)
+  }
+  mkdirSync(join(pi, 'extensions', 'auto-demo'), { recursive: true })
+  writeFileSync(join(pi, 'extensions', 'auto-demo', 'index.ts'), trap)
+  const section = 'extensions'
+  let view = await request(path)
+  const save = async (change: object) => { view = await request(path, { section, revision: view.revision, ...change }) }
+  const scan = (): Promise<LocalExtension[]> => request(path + '/local', { section })
+  const discover = () => request(path + '/discover', { section, name, revision: view.revision })
+  const list = await scan()
+  assert.deepEqual(list.map(e => e.name).sort(), [name, fast, 'local-demo', 'explicit-demo', 'auto-demo'].sort())
+  assert.doesNotMatch(JSON.stringify(list), /pi-config|private-location|custom-directory|private-value/)
+  const pkg = list.find(e => e.name === name)
+  const managed = list.find(e => e.name === fast)
+  assert.ok(pkg && managed)
+  assert.equal(pkg.source, 'Pi 包')
+  assert.equal(pkg.version, '1.0.0')
+  assert.equal(managed.managed, true)
+  await assert.rejects(save({ action: 'install', ...managed, managed: false }), /内置/)
+  await save({ action: 'install', ...pkg, enabled: true, version: '伪造', paths: ['private-value'] })
+  assert.deepEqual(view.extensions, [{ ...pkg, enabled: false }])
+  await assert.rejects(discover(), /启用/)
+  await save({ action: 'edit', name, enabled: true })
+  assert.ok(!existsSync(marker))
+  assert.deepEqual(await discover(), {
+    tools: [{ name: 'demo', description: '包工具', exposure: 'direct' }], events: ['session_start'],
+    commands: [{ name: 'hello', description: '问好' }], flags: [{ name: 'greet', description: '问候语' }],
+  })
+  assert.equal(readFileSync(marker, 'utf8'), '来自包依赖和相邻模块')
+  assert.deepEqual(calls(dir), [])
+  writeFileSync(join(root, 'package.json'), manifest + '\n')
+  await assert.rejects(discover(), /pi-demo.*重新扫描/)
+  await assert.rejects(save({ action: 'install', ...pkg }), /重新扫描/)
+  writeFileSync(join(root, 'package.json'), manifest)
+  writeFileSync(join(root, 'commands.ts'), commands.replace('hello', 'welcome'))
+  await assert.rejects(discover(), /pi-demo.*重新扫描/)
+  const updated = (await scan()).find(e => e.name === name)
+  assert.ok(updated)
+  await save({ action: 'install', ...updated })
+  assert.equal(view.extensions[0].enabled, false)
+  await save({ action: 'edit', name, enabled: true })
+  assert.equal((await discover()).commands[0].name, 'welcome')
+  async function run(goal: string) {
+    const task = await request('/tasks', { goal })
+    const run = await request(`/tasks/${task.id}/runs`, { agentId, requestId: crypto.randomUUID() })
+    return (await waitRun(app, run.id, r => r.status === 'succeeded')).output
+  }
+  assert.match(await run('检查脚本工具'), /来自包依赖和相邻模块/)
+  await save({ action: 'edit', name, enabled: false })
+  assert.ok(!(await run('检查工具名单')).split(',').includes('demo'))
+  await save({ action: 'remove', name })
+  assert.deepEqual(view.extensions, [])
+  assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), manifest)
+  assert.equal(readFileSync(join(pi, 'settings.json'), 'utf8'), settings)
+  assert.ok(!existsSync(unwanted))
+})
+
+test('本地目录扩展按入口检查工具重名，加载报错指出插件和原因，不回传私有路径或凭据', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request, dir } = app
+  const pi = join(dir, 'pi-config')
+  const root = join(pi, 'private-folder')
+  const section = 'extensions'
+  const name = 'local-tools'
+  mkdirSync(root)
+  writeFileSync(join(pi, 'settings.json'), JSON.stringify({ packages: ['./private-folder'] }))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name, pi: { extensions: ['a.ts', 'b.ts'] } }))
+  const tool = (name: string) => `export default pi => pi.registerTool({name:'${name}', parameters:{type:'object',properties:{}}})`
+  writeFileSync(join(root, 'a.ts'), tool('hello'))
+  let view = await request(path)
+  for (const [code, reason] of [
+    [tool('write'), /local-tools.*write.*重名/],
+    [tool('hello'), /local-tools.*hello.*重名/],
+    ['import "./private-value.ts"; export default () => {}', /local-tools.*依赖/],
+    ['throw Error("token=private-value"); export default () => {}', /local-tools.*初始化/],
+  ] as const) {
+    writeFileSync(join(root, 'b.ts'), code)
+    const [item] = await request(path + '/local', { section })
+    view = await request(path, { section, revision: view.revision, ...item, action: 'install' })
+    view = await request(path, { section, revision: view.revision, name, action: 'edit', enabled: true })
+    await assert.rejects(request(path + '/discover', { section, revision: view.revision, name }), (error: Error) => {
+      assert.match(error.message, reason)
+      assert.doesNotMatch(error.message, /private-folder|private-value|pi-config/)
+      return true
+    })
+  }
+  assert.deepEqual(calls(dir), [])
 })
 
 test('按需发现 MCP 只列工具，Codemode 嵌套调用仍需审批，拒绝不执行', async t => {

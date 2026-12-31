@@ -12,8 +12,9 @@ import {
   defineTool, type ToolDefinition, createAgentSession,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
-import { sessionPreferences, networkConfig } from './capabilities.ts'
+import { networkConfig } from './capabilities.ts'
 import { sessionRuntime } from './network.ts'
+import { extensionHost } from './extension-host.ts'
 import { mcpTools } from './mcp.ts'
 import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
@@ -109,18 +110,20 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     signal.throwIfAborted()
     const model = modelRuntime.getModel(agent.provider, agent.model)
     if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
-    const preferences = sessionPreferences(dir, agent.choice?.options)
     const collaboration = team && coordination(db, id, agent, project, signal, team, journal)
     const feedbackInstructions = work.feedback ? '本次处理针对所读交付的正式意见。请核对交回成果，实际代码修改以最终副本为准；修订文字成果或建议维持原状须用 deliver_feedback 交回完整报告。多项意见（按非空行编号，单行按顿号分项）即使改了代码也要用 deliver_feedback 的 items 逐项交回依据和缺口，未验证不能算解决。已有整体交付按 conclude_overall 核对。仅解释或收到子任务回报不算交付。\n' : ''
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${feedbackInstructions}${collaboration?.instructions ?? ''}${mcp.instructions}`
     const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
     if (work.feedback) fileTools.push(feedbackTool(work.feedback))
     if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))
-    const options = await preferences.options(cwd, systemPrompt, [...fileTools, ...mcp.tools, workReader(db, id, work), ...collaboration?.tools ?? []], journal.observe(checkpoint))
+    const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
+    const host = extensionHost(db, dir, { provider: agent.provider, options: agent.choice?.options }, { kind: 'task', id: taskId })
+    const options = await host.options(modelRuntime, cwd, systemPrompt, [...fileTools, ...mcp.tools, workReader(db, id, work), ...collaboration?.tools ?? []],
+      journal.observe(checkpoint))
     if (signal.aborted) return 'stopped'
     const { manager, mode } = await openRunSession(db, dir, cwd, id, signal)
     const { session } = await createAgentSession({
-      ...options, modelRuntime, model, sessionManager: manager,
+      ...options, modelRuntime, model: modelRuntime.getModel(agent.provider, agent.model) ?? model, sessionManager: manager,
       // An omitted level restores the old preset. Use the same default as a fresh Pi session.
       thinkingLevel: options.settingsManager.getDefaultThinkingLevel() ?? 'medium',
     })
@@ -196,6 +199,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     })
     try {
       if (signal.aborted) return 'stopped'
+      await host.bind(session, signal)
       db.prepare('UPDATE runs SET sessionMode=? WHERE id=?').run(mode, id)
       if (workspace && ['ls', 'read'].every(name => options.customTools.some(tool => tool.name === name))) {
         const started = now()
@@ -232,7 +236,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     } finally {
       signal.removeEventListener('abort', abort)
       unsubscribe()
-      session.dispose()
+      await host.close(session)
     }
   } finally { await Promise.all([mcp.close(), modelRuntime.dispose()]) }
 }

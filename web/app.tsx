@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BriefcaseBusiness, Sun, MessageCircle, PanelRightClose, X, FlaskConical, Plus, Users, Blocks, Trash2 } from 'lucide-react'
 import type { Desk } from '../src/model.ts'
 import { ApprovalRequest } from './ApprovalRequest.tsx'
+import { DeskExtensionPrompt } from './ExtensionDialog.tsx'
 import './app.css'
 import { ProfileEditor } from './profiles.tsx'
 import { CapabilitiesPage } from './capabilities.tsx'
@@ -186,6 +187,7 @@ function App() {
       </main>
     )
   const practice = desk.practice === 'active'
+  const prompt = desk.extensionPrompts?.[0]
   const newTask = () => edit({ kind: 'task' })
   const next = list.find((r) => r.task !== current && r.rank < 4)
   const count = attentionCount(tasks)
@@ -303,10 +305,11 @@ function App() {
             </button>
           </header>
           <OpenSharedWork.Provider value={openSharedWork}>
-            <Conversations desk={desk} refresh={refresh} mail={mail} chat={chat} select={select} />
+            <Conversations desk={desk} refresh={refresh} mail={mail} chat={chat} select={select} visible={shown} />
           </OpenSharedWork.Provider>
         </aside>
       </div>
+      {prompt && <DeskExtensionPrompt key={prompt.id} prompt={prompt} refresh={refresh}/>}
       {editor && (
         <EditorDialog
           editor={editor}

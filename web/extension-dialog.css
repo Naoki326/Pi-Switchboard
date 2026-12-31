@@ -1,0 +1,49 @@
+dialog.extension-dialog {
+  max-height: calc(var(--visible-height, 100dvh) - 20px);
+  overflow-wrap: anywhere;
+  scroll-padding-block: 10px 68px;
+}
+.extension-dialog > header { gap: 12px; }
+.extension-dialog > header button { flex: none; }
+.extension-dialog :is(h2, p, .extension-list button) { white-space: pre-wrap; }
+.extension-dialog .extension-list button { grid-template-columns: minmax(0, 1fr); }
+.extension-dialog .extension-prompt footer {
+  position: sticky;
+  bottom: -1px;
+  background: var(--surface);
+  padding-block: 10px;
+  box-shadow: 0 24px var(--surface);
+}
+.extension-prompt textarea { max-height: calc(var(--visible-height, 100dvh) * .45); }
+.extension-reconnect {
+  position: fixed;
+  top: var(--head);
+  inset-inline: 12px;
+  z-index: 12;
+}
+.extension-dialog:has(.extension-terminal) { width: min(960px, calc(100% - 16px)); }
+.extension-terminal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.extension-terminal pre {
+  position: relative;
+  margin: 0;
+  height: clamp(6em, calc(var(--visible-height, 100dvh) - 330px), 60dvh);
+  background: #151820;
+  color: #e5e7eb;
+  border: 8px solid #151820;
+  border-radius: 8px;
+  font: 14px/1.4 ui-monospace, Consolas, monospace;
+  font-variant-ligatures: none;
+  white-space: pre;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.extension-cell { position: absolute; width: 1ch; height: 1lh; }
+.extension-keys { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; }
+.extension-keys button { min-height: 44px; padding-inline: 0; touch-action: manipulation; }
+@media (max-width: 760px) {
+  dialog.extension-dialog { padding: 12px; }
+  .extension-dialog > header { margin-bottom: 8px; }
+  .extension-dialog .sb-editor { gap: 9px; }
+  .extension-dialog button { min-height: 44px; }
+  .extension-terminal pre { font-size: 12px; border-width: 4px; }
+}

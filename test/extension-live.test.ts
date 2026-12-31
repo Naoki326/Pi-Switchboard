@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+
+const plugin = String.raw`export default pi => {
+  let count = 0
+  let saved
+  const restore = (_, ctx) => { saved = ctx.sessionManager.getBranch().findLast(e => e.customType === 'from-model')?.data }
+  pi.on('session_start', restore)
+  pi.on('session_tree', restore)
+  pi.registerCommand('memory', { handler: (_, ctx) => {
+    const history = ctx.sessionManager.getBranch().filter(e => e.type === 'message')
+    ctx.ui.notify(JSON.stringify({ count: ++count, saved, roles: history.map(e => e.message.role),
+      users: history.filter(e => e.message.role === 'user').map(e => e.message.content) }))
+  } })
+  pi.registerCommand('summary', { handler: async (_, ctx) => {
+    await new Promise(resolve => ctx.compact({ onComplete: resolve, onError: e => { ctx.ui.notify(e.message); resolve() } }))
+  } })
+  pi.registerCommand('nested', { handler: async (_, ctx) => {
+    const answer = await ctx.ui.custom((tui, theme, keys, done) => ({
+      render: () => ['第一层'], invalidate(){},
+      async handleInput() { done(await ctx.ui.confirm('嵌套确认', '确定吗？')) }
+    }))
+    ctx.ui.notify(String(answer))
+  } })
+  pi.registerCommand('two', { handler: async (_, ctx) => {
+    const open = title => ctx.ui.custom((tui, theme, keys, done) => ({
+      render: () => [title], invalidate(){}, handleInput: () => done(title)
+    }))
+    ctx.ui.notify(JSON.stringify(await Promise.all([open('底层'), open('顶层')])))
+  } })
+  pi.registerCommand('timeout', { handler: async (_, ctx) => {
+    const value = await ctx.ui.input('限时问题', '文字', { timeout: 100 })
+    ctx.ui.notify(value ?? '限时结束')
+  } })
+  pi.registerShortcut('ctrl+alt+h', { handler: async ctx => {
+    const result = await ctx.ui.select('选一项', ['红','蓝'])
+    if (result) ctx.ui.pasteToEditor(result)
+    else ctx.ui.notify('已取消')
+  } })
+  pi.registerCommand('overlay', { handler: async (_, ctx) => {
+    ctx.ui.setWidget('demo', () => ({render: () => ['组件内容'], invalidate(){}}))
+    const key = await ctx.ui.custom((tui, theme, keys, done) => ({
+      render: width => [theme.fg('accent', '原生浮层') + width], invalidate(){},
+      handleInput: key => done(key === '\x1b[B' ? '向下' : '其他')
+    }), { overlay: true, overlayOptions: { width: '50%' } })
+    ctx.ui.notify(key || '退出浮层')
+  } })
+  pi.on('before_agent_start', async (_, ctx) => {
+    const choice = await ctx.ui.confirm('处理方式', '显示状态？')
+    pi.appendEntry('from-model', choice ? '执行数据' : '私聊数据')
+    ctx.ui.setStatus('answer', choice ? '收到答复' : '已跳过')
+  })
+}`
+
+async function setup(code = plugin) {
+  const app = await launch()
+  const { agentId } = await prepare(app)
+  const dir = join(app.dir, 'extensions')
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'live.ts'), code)
+  const section = 'extensions'
+  const [entry] = await app.request('/capabilities/local', { section })
+  const { revision } = await app.request('/capabilities')
+  const installed = await app.request('/capabilities', { section, revision, action: 'install', ...entry })
+  await app.request('/capabilities', { section, revision: installed.revision, action: 'edit', name: entry.name, enabled: true })
+  const { id } = await app.request('/tasks', { goal: '核对插件历史', agentId })
+  const path = `/tasks/${id}/extensions`
+  const reply = (id: string, body: object) => app.request('/extension-ui/' + id, body)
+  async function prompt() {
+    for (let n = 0; n < 200; n++) {
+      const current = (await app.request('/desk')).extensionPrompts?.[0]
+      if (current) return current
+      await delay(50)
+    }
+    throw Error('未出现插件问题')
+  }
+  return { ...app, agentId, id, path, reply, prompt }
+}
+
+test('插件问题可超时、取消、续接，自定义浮层收键，操作串行且不投递', async t => {
+  const app = await setup()
+  t.after(app.close)
+  const run = (args: object) => app.request(app.path, { interactive: true, ...args })
+  const { shortcuts } = await app.request(app.path, { catalog: true })
+  const shortcut = shortcuts[0].id
+  const { interaction } = await run({ shortcut, editorText: '草稿' })
+  assert.equal(interaction.title, '选一项')
+  assert.equal((await app.request('/desk')).extensionPrompts, undefined)
+  const next = run({ shortcut })
+  await assert.rejects(app.reply(interaction.id, { value: '不存在' }), /按插件提示/)
+  const result = await app.reply(interaction.id, { value: '红' })
+  assert.match(result.editorText, /草稿/)
+  assert.match(result.editorText, /红/)
+  assert.deepEqual(await app.reply(interaction.id, { value: '蓝' }), { done: true })
+  assert.deepEqual((await app.reply((await next).interaction.id, { cancel: true })).notices, ['已取消'])
+  const timeout = (await run({ command: '/timeout' })).interaction
+  await delay(Math.max(0, timeout.expiresAt - Date.now()) + 10)
+  assert.deepEqual((await app.reply(timeout.id, { poll: true })).notices, ['限时结束'])
+  const overlay = (await run({ command: '/overlay' })).interaction
+  assert.equal(overlay.kind, 'custom')
+  const resized = await app.reply(overlay.id, { columns: 60, rows: 15, poll: true })
+  assert.match(resized.interaction.lines.join(''), /原生浮层.*30/)
+  const done = await app.reply(overlay.id, { key: '\x1b[B' })
+  assert.deepEqual(done.notices, ['向下'])
+  assert.ok(done.status.includes('组件内容'))
+  const nested = (await run({ command: '/nested' })).interaction
+  const confirm = (await app.reply(nested.id, { key: 'x' })).interaction
+  assert.equal(confirm.title, '嵌套确认')
+  let step = await app.reply(confirm.id, { value: true })
+  if (step.interaction) step = await app.reply(step.interaction.id, { poll: true })
+  assert.deepEqual(step.notices, ['true'])
+  const top = (await run({ command: '/two' })).interaction
+  assert.match(top.lines.join(''), /顶层/)
+  const bottom = (await app.reply(top.id, { cancel: true })).interaction
+  assert.match(bottom.lines.join(''), /底层/)
+  assert.deepEqual((await app.reply(bottom.id, { key: 'x' })).notices, ['["底层",null]'])
+  const lost = (await run({ command: '/nested' })).interaction
+  await app.reply(lost.id, { abandon: true })
+  assert.equal((await run({ command: '/memory' })).notices.length, 1)
+  assert.deepEqual(calls(app.dir), [])
+})
+
+test('执行中问题在桌面回答，命令只读工作消息，私聊保留同一草稿实例及所选分支历史', async t => {
+  const app = await setup()
+  t.after(app.close)
+  const { agentId, id, path } = app
+  const memory = async (url: string, draftId?: string) => JSON.parse((await app.request(url, { interactive: true, command: '/memory', draftId })).notices[0])
+  assert.equal((await memory(path)).count, 1)
+  const child = await app.request(`/tasks/${id}/children`, { goal: '另一位负责人' })
+  await app.request(`/tasks/${child.id}/extensions`, { catalog: true })
+  const run = await app.request(`/tasks/${id}/runs`, { agentId, requestId: 'live' })
+  const prompt = await app.prompt()
+  assert.equal(prompt.scope, '工作 #' + id)
+  assert.equal(prompt.title, '处理方式')
+  assert.deepEqual(calls(app.dir), [])
+  assert.deepEqual(await app.reply(prompt.id, { value: true }), { done: true })
+  const finished = await waitRun(app, run.id, r => r.status === 'succeeded')
+  const desk = await app.request('/desk')
+  assert.equal(desk.extensionPrompts, undefined)
+  assert.ok(desk.tasks[0].extensionStatus.includes('收到答复'))
+  const file = sessionFile(app.dir, finished.sessionId!)
+  const before = readFileSync(file)
+  const task = await memory(path)
+  assert.equal(task.count, 2)
+  assert.equal(task.saved, '执行数据')
+  assert.ok(task.roles.includes('assistant'))
+  assert.match(JSON.stringify(task.users), /核对插件历史/)
+  assert.deepEqual(readFileSync(file), before)
+  const summary = await app.request(path, { interactive: true, command: '/summary' })
+  assert.match(summary.notices[0], /不能在此启动模型对话/)
+  const draft = `/agents/${agentId}/extensions`
+  assert.equal((await memory(draft, 'A')).count, 1)
+  assert.equal((await memory(draft, 'B')).count, 1)
+  const send = async (question: string, replyTo?: number) => {
+    const letter = await app.request('/mail', { agentId, requestId: crypto.randomUUID(), question, replyTo, extensionDraft: replyTo ? undefined : 'A' })
+    await app.request(`/mail/${letter.id}/wake`, {})
+    const ask = await app.prompt()
+    assert.match(ask.scope, /^私聊 #/)
+    await app.reply(ask.id, { cancel: true })
+    for (let n = 0; n < 200; n++) {
+      const current = (await app.request('/mail')).find((m: { id: number }) => m.id === letter.id)
+      if (current.status === 'succeeded') return current.id
+      if (current.status === 'failed') throw Error(current.error)
+      await delay(50)
+    }
+    throw Error('私聊未完成')
+  }
+  const root = await send('原问题')
+  const original = await memory(`/mail/${root}/extensions`)
+  assert.equal(original.count, 2)
+  assert.equal(original.saved, '私聊数据')
+  assert.deepEqual(original.users, ['原问题'])
+  const first = await send('甲分支', root)
+  const second = await send('乙分支', root)
+  assert.deepEqual((await memory(`/mail/${first}/extensions`)).users, ['原问题', '甲分支'])
+  assert.deepEqual((await memory(`/mail/${second}/extensions`)).users, ['原问题', '乙分支'])
+  assert.equal(calls(app.dir).length, 4)
+})
+
+test('会话绑定前的模型注册错误能定位到插件和注册事件', async t => {
+  const app = await setup(`export default pi => {
+    pi.registerProvider('broken', { streamSimple() {} })
+    pi.registerVirtualModel({ provider: 'test', id: ' ', name: 'broken', route() {} })
+  }`)
+  t.after(app.close)
+  const { revision } = await app.request('/capabilities')
+  await assert.rejects(app.request('/capabilities/discover', { section: 'extensions', name: 'live.ts', revision }),
+    /register_provider[\s\S]+register_virtual_model/)
+  const result = await app.request(app.path, { interactive: true })
+  assert.match(result.notices.join(' '), /live.*register_provider.*api/)
+  assert.match(result.notices.join(' '), /live.*register_virtual_model.*empty/)
+  assert.deepEqual(calls(app.dir), [])
+})
