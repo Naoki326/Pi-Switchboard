@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { recordViews } from '../src/artifacts/catalog.ts'
+import { recordViews, visibleViews } from '../src/artifacts/catalog.ts'
 import { matchViews, moduleDigest, parseViewIndex, validateViewPackage } from '../src/artifacts/view-package.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
 import { catalogFixture, packages, sample } from './artifact-catalog-fixture.ts'
@@ -49,6 +49,10 @@ test('按交付预览、并发换代、回退、重启、迁移和撤除均不�
   await recordViews(db, app.dir, preview.id, { startingTree: preview.base })
   assert.equal((await read(preview.id)).views[0].source, 'preview')
   assert.equal((await read()).views[0].version, '1.0.0')
+  const incomplete = sample('broken')
+  incomplete.manifest.entry = 'absent.js'
+  await assert.rejects(publish(start([second, incomplete]).id), /缺少视图模块/)
+  assert.equal((await read()).views.length, 2)
   const bad = start([sample('first', '1.0.0', 'bad')])
   await assert.rejects(publish(bad.id), /同版本/)
   assert.equal((await read()).views.length, 2)
@@ -60,11 +64,15 @@ test('按交付预览、并发换代、回退、重启、迁移和撤除均不�
   assert.equal((await fetch(app.url + '/api' + path() + '/first?viewDigest=' + first.pin.digest)).status, 412)
   await publish(start([first]).id)
   assert.equal((await read()).views[0].version, '1.0.0')
+  db.prepare("INSERT INTO projects VALUES(2,'新项目',?)").run(app.second)
+  db.exec('UPDATE tasks SET projectId=2 WHERE id=1')
+  assert.deepEqual((await read()).views, [])
   db.exec('UPDATE tasks SET projectId=NULL WHERE id=1')
   assert.deepEqual((await read()).views, [])
   db.exec('UPDATE tasks SET projectId=1 WHERE id=1')
   await publish(start().id)
   await publish(old.id)
+  assert.deepEqual((await visibleViews(db, app.dir, old.id)).map(v => v.id), ['first', 'second'])
   assert.deepEqual((await read(preview.id)).views, [])
   assert.equal((await fetch(app.url + '/api' + path() + '/first')).status, 404)
   assert.equal((await app.request(`/runs/${old.id}/artifact`)).digest, digest)
