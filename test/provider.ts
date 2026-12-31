@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { knowledgeReport } from './knowledge-report.ts'
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -80,6 +81,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (brief.startsWith('工作目标：出具候选变更后的验收报告')) {
+    const report = knowledgeReport(prompt, path => invoke('read', { path }), result && text(result.content))
+    return report && stop(report)
+  }
   if (brief.startsWith('工作目标：分配指定快照')) {
     if (!result) return invoke('plan_work', { key: 'snapshot', requirementKeys: [], goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
       criteria: '读出功能模块', materials: 'https://example.invalid/spec', startFrom: JSON.parse(brief.split('\n')[1].slice(3)) })
