@@ -214,7 +214,7 @@ function FileDiff({ file, diff, runId }: { file: string; runId: string; diff?: s
   </details>
 }
 
-export function CodeChanges({ changes, compact, inspect, runId, onStart }: { runId: string; changes: Revision; compact: boolean; inspect: boolean; onStart?: () => void }) {
+export function CodeChanges({ changes, compact, title, runId, onStart }: { runId: string; changes: Revision; compact: boolean; title: string; onStart?: () => void }) {
   const { base, tree, files, patch } = changes
   // snapshot() runs name-only and binary diff with the same --no-renames ordering.
   const diffs = useMemo(() => patch.split(/^(?=diff --git )/m), [patch])
@@ -223,7 +223,7 @@ export function CodeChanges({ changes, compact, inspect, runId, onStart }: { run
     diff={diffs.length === files.length && diffs[i]?.startsWith('diff --git ') ? diffs[i] : undefined}/>)
   return <div className="delivery-code">
     <div className="line">
-      <h3>{inspect ? '送审版本' : '代码变更'} · {files.length} 个文件</h3>
+      <h3>{title} · {files.length} 个文件</h3>
       {onStart && <button className="end" onClick={onStart}>从此版本新建工作</button>}
     </div>
     <small>初始源码 <code>{base.slice(0, 12)}</code> → 本版 <code>{tree.slice(0, 12)}</code></small>
