@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { contextFor, covered, eventQueue } from '../web/views/projection.ts'
-import { startSession, transition } from '../web/reader/session.ts'
+import { primaryAnchor, startSession, transition } from '../web/reader/session.ts'
 import type { Reading } from '../web/reader/useArtifact.ts'
 import type { ViewEvent } from '../web/views/protocol.ts'
 
@@ -44,6 +44,20 @@ test('忙时按键合并末值，限速，卸载后不再提交', async () => {
   queue.push({ type: 'select', key: 'late' })
   queue.close(); queue.close(); queue.ready()
   assert.equal(events.length, 4)
+})
+
+test('副窗联动目标不替代主窗选段，主窗只在覆盖该选段时附上锚点', () => {
+  const pair = transition(startSession('v'), { type: 'compare', runId: 'v' })
+  const chosen = { ...anchor, runId: 'v' }
+  const selected = transition(pair, { type: 'select', slot: 0, anchor: chosen })
+  const linked = transition(selected, { type: 'select', slot: 1, anchor: { sectionId: 'other', runId: 'v' } })
+  const open = transition(linked, { type: 'view', slot: 0, view: 'project' })
+  assert.equal(primaryAnchor(open), undefined)
+  const coverage = { type: 'coverage', slot: 0, runId: 'v' } as const
+  const other = transition(open, { ...coverage, anchors: [{ sectionId: 'other' }] })
+  assert.equal(primaryAnchor(other), undefined)
+  assert.equal(primaryAnchor(transition(other, { type: 'view', slot: 0, view: 'body' })), chosen)
+  assert.equal(primaryAnchor(transition(open, { ...coverage, anchors: [anchor] })), chosen)
 })
 
 test('同版副窗故障只回退该窗，迟到的回退不影响下一版', () => {

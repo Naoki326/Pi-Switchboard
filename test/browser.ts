@@ -482,13 +482,12 @@ test('未知工具保留错误，最终报告没加载不能误验，重派补�
   await page.locator('.art-log > summary').first().click()
   await page.locator('.timeline').getByText(/missing_tool/).first().waitFor()
   await page.locator('.timeline').getByText('失败', { exact: true }).waitFor()
-  await click('提出意见')
-  await page.getByRole('radio', { name: /选择执行者修改/ }).check()
+  // 正式意见中止后走“核对并继续”。只有普通补充能从原成果重新委派。
   const question = '核对 README.md'
-  await page.getByLabel('你的意见').fill(question)
-  await page.getByLabel('执行者', { exact: true }).selectOption(String(config.agentId))
-  await click('确认启动补充')
-  await click('查看执行')
+  const supplement = await app.request('/tasks/1/runs', {
+    requestId: 'supplement', agentId: config.agentId, sourceRunId: first.id, question,
+  })
+  await page.goto(`${app.url}/#desk/1/${supplement.id}`)
   await page.locator('.pill.running').waitFor()
   const resumed = page.getByRole('link', { name: '已恢复并续用第 1 次执行的会话' })
   await resumed.waitFor()

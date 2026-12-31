@@ -111,13 +111,22 @@ export async function* assetChunks(dir: string, taskId: number, asset: Asset, si
   try { yield* file.createReadStream({ signal }) } finally { await file.close() }
 }
 
+function checkDigest(data: Buffer, asset: Asset) {
+  if (data.length !== asset.byteLength || createHash('sha256').update(data).digest('hex') !== asset.digest) {
+    throw Error('资源散列不符')
+  }
+}
+
+export async function validateAssetBytes(data: Buffer, asset: Asset) {
+  checkDigest(data, asset)
+  await checkType(data, asset.mediaType)
+}
+
 async function verified(path: string, asset: Asset) {
   const file = await openObject(path, asset)
   try {
     const data = await file.readFile()
-    if (data.length !== asset.byteLength || createHash('sha256').update(data).digest('hex') !== asset.digest) {
-      throw Error('资源散列不符')
-    }
+    checkDigest(data, asset)
     return data
   } finally { await file.close() }
 }
@@ -151,15 +160,13 @@ async function publish(folder: string, asset: Asset, data: Buffer) {
   } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error }) }
 }
 
-export async function collectAssets(dir: string, taskId: number, workspace: Workspace | undefined,
-  assets: Asset[], paths: Record<string, string>): Promise<void> {
-  if (Object.keys(paths).length !== assets.length || new Set(assets.map(a => a.id)).size !== assets.length) {
+export function assetFiles(assets: Asset[], paths: Record<string, string>) {
+  if (!paths || typeof paths !== 'object' || Array.isArray(paths) || Object.keys(paths).length !== assets.length ||
+      new Set(assets.map(a => a.id)).size !== assets.length) {
     throw Error('请为每份资源指定一个副本内文件')
   }
-  if (!assets.length) return
-  if (!workspace) throw Error('没有工作副本，请只交内联正文')
   let total = 0
-  const selected = assets.map(asset => {
+  return assets.map(asset => {
     checkIdentity(asset)
     total += asset.byteLength
     if (total > 256 * MiB) throw Error('资源合计限 256 MiB，请拆分交付')
@@ -168,6 +175,13 @@ export async function collectAssets(dir: string, taskId: number, workspace: Work
         path.split('/').some(part => !part || part === '.' || part === '..')) throw Error(`资源 ${asset.id} 需要副本内相对路径`)
     return { asset, path }
   })
+}
+
+export async function collectAssets(dir: string, taskId: number, workspace: Workspace | undefined,
+  assets: Asset[], paths: Record<string, string>): Promise<void> {
+  const selected = assetFiles(assets, paths)
+  if (!selected.length) return
+  if (!workspace) throw Error('没有工作副本，请只交内联正文')
   const { root, tree } = await workspace.snapshot()
   if (!/^[0-9a-f]{40}$/.test(tree)) throw Error('工作副本快照无效')
   const cwd = await historyPath(dir, root)

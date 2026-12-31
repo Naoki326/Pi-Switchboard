@@ -57,11 +57,16 @@ async function fixedFiles(dir: string, { root, tree }: Tree, ref?: string) {
   }
 }
 
-async function workspaceViews(dir: string, fixed: Tree, ref?: string, previous: Entry[] = []): Promise<Entry[]> {
+async function workspaceIndex(dir: string, fixed: Tree, ref?: string) {
   const read = await fixedFiles(dir, fixed, ref)
   const index = (await read([indexPath])).get(indexPath)
-  if (!index) return []
-  const pins = parseViewIndex(index).map(pin => ({ pin, folder: `artifact-views/${pin.id}/` }))
+  return { read, pins: index ? parseViewIndex(index) : [] }
+}
+
+async function workspaceViews(index: Awaited<ReturnType<typeof workspaceIndex>>, previous: Entry[] = []) {
+  if (!index.pins.length) return []
+  const { read } = index
+  const pins = index.pins.map(pin => ({ pin, folder: `artifact-views/${pin.id}/` }))
   const manifests = await read(pins.map(({ folder }) => folder + 'manifest.json'))
   const packages = pins.map(({ pin, folder }) => {
     const manifest = manifests.get(folder + 'manifest.json')
@@ -102,7 +107,7 @@ export async function checkedViews(db: DatabaseSync, dir: string, runId: string)
   const origin = scope(db, runId)
   const fixed = origin && revisionFor(db, runId, Number(origin.taskId))
   if (!origin || !fixed) throw new ViewPackageError('无法核实本次项目版本')
-  const views = await workspaceViews(dir, fixed)
+  const views = await workspaceViews(await workspaceIndex(dir, fixed))
   const known = db.prepare('SELECT hash FROM view_versions WHERE project=? AND path=? AND id=? AND version=?')
   for (const view of views) {
     const row = known.get(origin.project, origin.path, view.id, view.version)
@@ -115,9 +120,9 @@ export async function visibleViews(db: DatabaseSync, dir: string, runId: string)
   const origin = scope(db, runId)
   const fixed = origin && revisionFor(db, runId, Number(origin.taskId))
   if (!fixed) return []
-  const cached = db.prepare('SELECT views FROM view_catalog WHERE project=? AND path=? AND root=? AND tree=?')
-    .get(origin.project, origin.path, fixed.root, fixed.tree)
-  const views: Entry[] = cached ? JSON.parse(String(cached.views)) : await workspaceViews(dir, fixed)
+  const cached = db.prepare(`SELECT views FROM view_catalog WHERE project=? AND path=? AND root=? AND tree=?
+    AND generation=(SELECT rowid FROM runs WHERE id=view_catalog.root)`).get(origin.project, origin.path, fixed.root, fixed.tree)
+  const views: Entry[] = cached ? JSON.parse(String(cached.views)) : await workspaceViews(await workspaceIndex(dir, fixed))
   return views.map(({ id, version, accepts, apiMajor, requiredFeatures, default: preferred }) =>
     ({ id, version, accepts, apiMajor, requiredFeatures, default: preferred }))
 }
@@ -141,42 +146,57 @@ export async function recordViews(db: DatabaseSync, dir: string, runId: string, 
     if (!reserved) return
     previous = JSON.parse(String(reserved.views))
   } else if (tree === source.startingTree) return
-  let views = await workspaceViews(dir, fixed, source === 'project' ? 'base' : `${runId}/${tree}`, previous)
+  const index = await workspaceIndex(dir, fixed, source === 'project' ? 'base' : `${runId}/${tree}`)
   if (source !== 'project') {
-    const read = await fixedFiles(dir, { root, tree: source.startingTree })
-    const before = (await read([indexPath])).get(indexPath)
-    const pins = before ? parseViewIndex(before) : []
-    views = views.filter(v => !pins.some(p => p.id === v.id && p.version === v.version && p.digest === v.digest))
-    if (!views.length) return
+    const views = await workspaceViews(index)
+    const { pins } = await workspaceIndex(dir, { root, tree: source.startingTree })
+    const changed = views.filter(v => !pins.some(p => p.id === v.id && p.version === v.version && p.digest === v.digest))
+    if (changed.length) commit(changed, 'preview')
+    return
   }
-  db.exec('BEGIN IMMEDIATE')
   try {
-    const current = db.prepare('SELECT generation,views FROM view_catalog WHERE project=? AND path=?').get(project, path)
-    const owner = scope(db, runId)
-    if (owner?.project !== project || owner.path !== path || Number(current?.generation ?? 0) > Number(generation)) {
-      db.exec('ROLLBACK')
-      return
-    }
-    if (source === 'project') {
-      const pin = db.prepare(`INSERT INTO view_versions VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET hash=excluded.hash WHERE hash=excluded.hash`)
-      for (const v of views) {
-        if (!pin.run(project, path, v.id, v.version, v.manifestDigest).changes) throw Error('同版本视图内容不同')
-      }
-      const index = JSON.stringify(views)
-      db.prepare('UPDATE view_catalog SET root=?,tree=?,views=? WHERE project=? AND path=?').run(root, tree, index, project, path)
-      if (current?.views !== index) {
-        db.prepare(`DELETE FROM view_previews WHERE project=? AND path=? AND runId IN (SELECT id FROM runs WHERE rowid<=?)`).run(project, path, generation)
-      }
-    } else {
-      // Unadopted bytes cannot reserve a version for other work or resurrect a retired pin.
-      const known = db.prepare('SELECT 1 FROM view_versions WHERE project=? AND path=? AND id=? AND version=?')
-      views = views.filter(v => !known.get(project, path, v.id, v.version))
-      if (views.length) db.prepare('INSERT OR IGNORE INTO view_previews VALUES(?,?,?,?,?,?)').run(runId, project, path, root, tree, JSON.stringify(views))
-    }
-    db.exec('COMMIT')
+    commit(await workspaceViews(index, previous), 'project')
   } catch (error) {
-    db.exec('ROLLBACK')
+    const listed = new Set(index.pins.map(p => p.id))
+    const retained = previous.filter(v => listed.has(v.id))
+    if (retained.length !== previous.length) commit(retained, 'withdraw')
     throw error
+  }
+
+  function commit(views: Entry[], mode: 'project' | 'withdraw' | 'preview') {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = db.prepare('SELECT generation,root,views FROM view_catalog WHERE project=? AND path=?').get(project, path)
+      const owner = scope(db, runId)
+      if (owner?.project !== project || owner.path !== path || Number(current?.generation ?? 0) > Number(generation)
+        || (mode !== 'preview' && current?.root === root)) {
+        db.exec('ROLLBACK')
+        return
+      }
+      if (mode === 'preview') {
+        const known = db.prepare('SELECT 1 FROM view_versions WHERE project=? AND path=? AND id=? AND version=?')
+        views = views.filter(v => !known.get(project, path, v.id, v.version))
+        if (views.length) db.prepare('INSERT OR IGNORE INTO view_previews VALUES(?,?,?,?,?,?)').run(runId, project, path, root, tree, JSON.stringify(views))
+      } else {
+        const data = JSON.stringify(views)
+        if (mode === 'project') {
+          const pin = db.prepare(`INSERT INTO view_versions VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET hash=excluded.hash WHERE hash=excluded.hash`)
+          for (const v of views) {
+            if (!pin.run(project, path, v.id, v.version, v.manifestDigest).changes) throw Error('同版本视图内容不同')
+          }
+          db.prepare('UPDATE view_catalog SET root=?,tree=?,views=? WHERE project=? AND path=?').run(root, tree, data, project, path)
+        } else {
+          db.prepare('UPDATE view_catalog SET views=? WHERE project=? AND path=?').run(data, project, path)
+        }
+        if (current?.views !== data) {
+          db.prepare(`DELETE FROM view_previews WHERE project=? AND path=? AND runId IN (SELECT id FROM runs WHERE rowid<=?)`).run(project, path, generation)
+        }
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   }
 }
 

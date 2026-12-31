@@ -1,8 +1,9 @@
-import type { Anchor } from '../../src/artifacts/contract.ts'
+import type { Anchor, Target } from '../../src/artifacts/contract.ts'
+import { covered } from '../views/projection.ts'
 
 export const views = { body: '正文', summary: '摘要', map: '导图', project: '项目视图' }
 export type View = keyof typeof views
-export type Pane = { slot: 0 | 1; runId: string; view: View; target?: Anchor; selected?: Anchor }
+export type Pane = { slot: 0 | 1; runId: string; view: View; target?: Anchor; selected?: Anchor; projectAnchors?: Target[] }
 export type ReaderSession = {
   main: Pane
   side?: Pane
@@ -15,6 +16,7 @@ export type Action =
   | { type: 'swap' }
   | { type: 'layout'; layout: ReaderSession['layout'] }
   | { type: 'view'; slot: Pane['slot']; view: View }
+  | { type: 'coverage'; slot: Pane['slot']; runId: string; anchors: Target[] }
   | { type: 'fallback'; slot: Pane['slot']; runId: string }
   | { type: 'select'; slot: Pane['slot']; anchor: Anchor; reveal?: boolean }
 
@@ -23,6 +25,7 @@ export function startSession(runId: string): ReaderSession {
 }
 
 export function primaryAnchor({ main }: ReaderSession) {
+  if (main.view === 'project' && main.selected && !covered(main.projectAnchors ?? [], main.selected)) return
   return main.selected
 }
 
@@ -44,11 +47,14 @@ export function transition(state: ReaderSession, action: Action): ReaderSession 
     case 'swap':
       return side ? { ...state, main: side, side: main, layout: state.layout === 'stack' ? 'stack' : 'main' } : state
     case 'layout': return side ? { ...state, layout: action.layout } : state
+    case 'coverage':
     case 'fallback': {
       const key = main.slot === action.slot ? 'main' : 'side'
       const pane = state[key]
-      return pane?.runId === action.runId && pane.view === 'project'
-        ? { ...state, [key]: { ...pane, view: 'body' } } : state
+      if (pane?.runId !== action.runId || pane.view !== 'project') return state
+      return action.type === 'coverage'
+        ? { ...state, [key]: { ...pane, projectAnchors: action.anchors } }
+        : { ...state, [key]: { ...pane, view: 'body', projectAnchors: undefined } }
     }
     case 'view': {
       const key = main.slot === action.slot ? 'main' : 'side'
@@ -58,7 +64,7 @@ export function transition(state: ReaderSession, action: Action): ReaderSession 
       if (action.view !== 'project' && other?.runId === pane.runId && other.view === action.view && pane.view !== 'project') {
         return { ...state, main: { ...main, view: side!.view }, side: { ...side!, view: main.view } }
       }
-      return { ...state, [key]: { ...pane, view: action.view } }
+      return { ...state, [key]: { ...pane, view: action.view, projectAnchors: undefined } }
     }
     case 'select': {
       const { anchor, slot } = action

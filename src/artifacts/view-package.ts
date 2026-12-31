@@ -124,7 +124,8 @@ export function viewReport(views: View[], draft: ArtifactDraft, viewId?: string)
     let issue = projectionIssue(draft, item)
     if (!issue && requested) issue = view ? viewMismatch(view, item) : '固定树索引没有该视图，请检查 id 或补齐包和索引'
     if (!issue && !match.ids.length) issue = '无兼容包，请核对 apiMajor、requiredFeatures 和 accepts'
-    if (!issue && !match.selected) issue = '匹配不唯一，请指定 preferredView'
-    return { ...match, requested, schema: item.schema, schemaVersion: item.schemaVersion, anchors: item.anchors, issue }
+    const selected = viewId === undefined ? match.selected : match.ids.includes(viewId) ? viewId : null
+    if (!issue && !selected) issue = '匹配不唯一，请指定 preferredView'
+    return { ...match, selected, requested, schema: item.schema, schemaVersion: item.schemaVersion, anchors: item.anchors, issue }
   })
 }

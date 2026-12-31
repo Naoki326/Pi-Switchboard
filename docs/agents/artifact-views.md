@@ -30,4 +30,14 @@ node -e "const fs=require('node:fs'); console.log(require('node:crypto').createH
 4. 在具备隔离预览的宿主上分别核对宽屏、窄屏、选择定位、关闭和移除。对照源材料清单检查无插件导出。静态通过不能证明交互或语义完整。没有预览条件就记录未测，不能直接在服务端导入项目模块。
 5. 调 `prepare_artifact({draft})`，有附件时另传 `paths`。核对回执和被略过的线索。随正常项目交付交回包、样本和说明，列出已测范围及缺口。正式意见或整体交付仍用原交回工具。交付中的预览包不会自动成为其他工作的项目版本。
 
-仅在**宿主开发仓库**使用离线命令 `node scripts/check-artifact-view.ts <项目目录> <作品 JSON 文件> [视图ID]`。项目不一定有此脚本。项目 Agent 使用本次提供的工具，不能用宿主路径绕过副本限制。
+## 在宿主开发仓库离线预览
+
+项目不一定有此脚本。项目 Agent 使用本次提供的工具，不能用宿主路径绕过副本限制。
+
+```sh
+CHROME=<本机浏览器路径> node scripts/check-artifact-view.ts <项目副本目录> <作品JSON文件> [视图ID]
+```
+
+1. 第一参数指向含 `artifact-views/index.json` 的项目副本。第二参数用副本内绝对路径或相对路径。无需资源字节时仍可直接传 v1 草稿文件。要看图片或用资源作 `dataRef`，传包含 `draft` 和 `paths` 的 JSON 文件。`draft` 是原草稿，`paths` 按资源 ID 逐一列出副本相对路径，例如 `{"data":"samples/data.json","picture":"samples/image.png"}`。相对路径从项目根算起，不从 JSON 所在目录算起。
+2. 使用普通文件，不用链接、凭据或忽略文件。仅当输入文件位于项目根的 `.scratch/` 下时，离线命令也接受该目录内显式列出的本地样本。不要提交这些样本。此例外不适用于视图包或正式交付。输入限 2 MiB，资源单件限 32 MiB、合计限 256 MiB。命令核对长度、SHA-256 和媒体内容。图片用静态 PNG，资源型 `dataRef` 用不超过 2 MiB 的 UTF-8 文本或 JSON。
+3. 逐条检查 `matches` 中的格式、版本、锚点、候选 `ids`、选中项 `selected` 和失败原因 `issue`。可指定视图 ID 消除歧义，该 ID 要适配每个投影。`coverage` 只列实际选取的投影。`previews` 按投影和窗口列出错误或首屏已解码的图片数 `decodedImages`。部分匹配仍预览可用项，但退出码为 1。只有所有投影及各窗口均通过才返回 `ok: true` 和退出码 0。
