@@ -266,7 +266,19 @@ export interface Release {
   updatedAt: string
 }
 
+export interface FeedbackAttempt {
+  id: string
+  owner: string
+  ownerAgentId: number | null
+  checkRunId?: string
+  checked?: string
+  gap?: string
+  response?: { kind: 'revision' | 'report'; evidence: string } |
+    { kind: 'unchanged'; evidence: string; impact: string; recommendation: string }
+}
+
 export interface RunSummary {
+  feedback?: FeedbackAttempt
   overall?: OverallDelivery
   deliveryCommit?: string
   gitTarget?: GitTarget
