@@ -18,12 +18,46 @@ export function isSqliteBusy(error: unknown) {
   return primary === 5 || primary === 6 // SQLITE_BUSY, SQLITE_LOCKED and their extended codes
 }
 
+type PendingWrite = { key: string; flush: () => void }
+const pendingLedger = new WeakMap<DatabaseSync, Set<PendingWrite>>()
+
+// Only retry accounting writes, never the operation that produced them.
+export function retryLedgerWrite(db: DatabaseSync, key: string, write: () => void, warning: string) {
+  const pending = pendingLedger.get(db) ?? new Set<PendingWrite>()
+  pendingLedger.set(db, pending)
+  const entry = { key, flush }
+  pending.add(entry)
+  let wait = 50
+  let timer = setTimeout(retry, wait).unref()
+  function flush() {
+    try { write() }
+    catch (error) {
+      if (isSqliteBusy(error)) throw error
+      console.warn(warning)
+    }
+    clearTimeout(timer)
+    pending.delete(entry)
+  }
+  function retry() {
+    if (!db.isOpen) return pending.delete(entry)
+    try { sampleNow(db, flush) }
+    catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      wait = Math.min(1000, wait * 2)
+      timer = setTimeout(retry, wait).unref()
+    }
+  }
+}
+
 export async function finishFailure(db: DatabaseSync, target: { runId: string } | { mailId: number },
   reason: string, signal: AbortSignal, timedOut: boolean): Promise<'failed' | 'stopped'> {
+  const key = 'runId' in target ? `run:${target.runId}` : `mail:${target.mailId}`
   for (let wait = 50; ; wait = Math.min(wait * 2, 1000)) {
     const status = signal.aborted && !timedOut ? 'stopped' : 'failed'
     db.exec('PRAGMA busy_timeout=0')
     try {
+      // A caller can close the service as soon as it sees the terminal status.
+      for (const entry of pendingLedger.get(db) ?? []) if (entry.key === key) entry.flush()
       if ('runId' in target) {
         db.prepare("UPDATE runs SET status=?,error=?,endedAt=? WHERE id=? AND status='running'")
           .run(status, reason, new Date().toISOString(), target.runId)
