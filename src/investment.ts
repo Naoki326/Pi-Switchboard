@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { outbound } from './outbound.ts'
+import { Turns } from './turns.ts'
 
 export type Investment = {
   account: string
@@ -7,12 +9,26 @@ export type Investment = {
   deferUntil?: string
 }
 
-export function installInvestments(db: DatabaseSync) {
+export function installInvestments(db: DatabaseSync, burst?: number) {
   db.exec(`CREATE TABLE IF NOT EXISTS investments (
     taskId INTEGER UNIQUE REFERENCES tasks, runId TEXT UNIQUE REFERENCES runs, mailId INTEGER UNIQUE REFERENCES mail,
     data TEXT NOT NULL CHECK(json_valid(data)),
     CHECK((taskId IS NOT NULL)+(runId IS NOT NULL)+(mailId IS NOT NULL)=1)
   ) STRICT`)
+  const sources = new Map<string, Turns>()
+  outbound(db).choose = (source, waiting) => {
+    const turns = sources.get(source) ?? new Turns(burst)
+    sources.set(source, turns)
+    return turns.take(waiting.map(({ owner, attemptId }) => {
+      const { kind, id } = owner
+      const investment = kind === 'mail' || kind === 'run' ? readInvestment(db, kind, id) : undefined
+      return { attemptId, ...investment ?? { account: kind, urgency: 'commitment' as const } }
+    })).attemptId
+  }
+}
+
+export function modelQueued(db: DatabaseSync, kind: 'mail' | 'run', id: string | number) {
+  return !!db.prepare("SELECT 1 FROM outbound_attempts WHERE kind=? AND owner=? AND state='waiting' LIMIT 1").get(kind, String(id))
 }
 
 export function readInvestment(db: DatabaseSync, kind: 'task' | 'run' | 'mail', id: string | number): Investment | undefined {

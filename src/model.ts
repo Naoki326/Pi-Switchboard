@@ -206,6 +206,7 @@ export interface Task {
   teamChanges: TeamChange[]
   board: BoardEntry[]
   consultations: {
+    modelQueued?: boolean
     id: number
     runId: string
     fromName: string
@@ -330,6 +331,7 @@ export interface FeedbackAttempt {
 
 export interface RunSummary {
   investment?: import('./investment.ts').Investment
+  modelQueued?: boolean
   workRevision?: number
   completion?: import('./completion.ts').Completion
   submission?: import('./submissions.ts').Submission

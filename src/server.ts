@@ -19,7 +19,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
-import { investRun, investTask, type Investment } from './investment.ts'
+import { investRun, investTask, modelQueued, type Investment } from './investment.ts'
 import { checkRound, finalReports } from './team-rounds.ts'
 import { continuations, installContinuations, type WorkWait } from './continuations.ts'
 import { supervision } from './supervision.ts'
@@ -763,6 +763,7 @@ function listTasks(summary: boolean, only?: number) {
       const isolatedAcceptance = run.cwd && run.revision && run.workRevision !== task.workRevision && !run.resourceId &&
         legacyAcceptance(db, String(run.id), task.projectId as number | null)
       return { ...run, investment: run.investment ? JSON.parse(String(run.investment)) : undefined,
+        modelQueued: run.status === 'running' && modelQueued(db, 'run', String(run.id)) || undefined,
         completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
         feedback: run.feedback ? { ...JSON.parse(String(run.feedback)), ownerChangeId, confirmedActions } : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
@@ -787,7 +788,9 @@ function listTasks(summary: boolean, only?: number) {
       questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
       ...adoptions.summary(Number(task.id), Number(task.workRevision), !!task.parentTaskId),
       candidates: task.projectId && !task.parentTaskId ? candidates.list(Number(task.id)) : undefined,
-      acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
+      acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id).map(m => ({
+        ...m, modelQueued: m.status === 'running' && modelQueued(db, 'mail', Number(m.id)) || undefined,
+      })),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
 }

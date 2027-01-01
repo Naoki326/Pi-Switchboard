@@ -15,7 +15,7 @@ import {
   createAgentSession, defineTool,
 } from '@earendil-works/pi-coding-agent'
 import type { WorkSlots } from './work-slots.ts'
-import { installInvestments, investMail, type Investment } from './investment.ts'
+import { installInvestments, investMail, modelQueued, type Investment } from './investment.ts'
 import type { Agent, Revision, RunSummary } from './model.ts'
 import type { Choice, Performer } from './choices.ts'
 import { replyPerformer } from './profiles.ts'
@@ -69,6 +69,7 @@ export interface Mail {
   question: string
   answer: string | null
   investment?: Investment
+  modelQueued?: boolean
   status: 'queued' | RunSummary['status']
   createdAt: string
   sessionId: string | null
@@ -276,7 +277,9 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   function decode({ contextJson, citations, dispositions, ...row }: Record<string, unknown>): Mail {
     const context = contextJson ? JSON.parse(String(contextJson)) : undefined
     const state = row.replyTo === null && row.taskId === null ? extensionState(db, 'mail:' + row.id) : undefined
-    return { ...row, investment: row.investment ? JSON.parse(String(row.investment)) : undefined, dispositions: dispositions === '[]' ? undefined : JSON.parse(String(dispositions)), context, citations: citations ? JSON.parse(String(citations)) : undefined,
+    return { ...row, investment: row.investment ? JSON.parse(String(row.investment)) : undefined,
+      modelQueued: row.status === 'running' && modelQueued(db, 'mail', Number(row.id)) || undefined,
+      dispositions: dispositions === '[]' ? undefined : JSON.parse(String(dispositions)), context, citations: citations ? JSON.parse(String(citations)) : undefined,
       anchor: row.anchor ? JSON.parse(String(row.anchor)) : undefined, codexFast: !!row.codexFast, ...state, attachments: attachments.list(Number(row.id)), work: row.work ? JSON.parse(String(row.work)) : undefined, handoff: row.handoff ? JSON.parse(String(row.handoff)) : undefined } as Mail
   }
   function find(id: number) {
