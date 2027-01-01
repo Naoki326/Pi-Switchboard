@@ -357,6 +357,8 @@ for (const method of ['键盘', '触屏', '拖放']) test(`混合引用成员、
   t.after(app.close)
   await seed(app)
   const { agentId } = await prepare(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try { db.prepare("UPDATE runs SET evidence=? WHERE id='report'").run('仅作背景\n核验记录 621') } finally { db.close() }
   const before = await app.request('/tasks')
   await app.request('/mail', { agentId: 1, question: '私密前句\n只取这一句\n私密尾句', requestId: 'old' })
   const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
@@ -369,7 +371,7 @@ for (const method of ['键盘', '触屏', '拖放']) test(`混合引用成员、
   const editor = page.getByLabel('对话内容', { exact: true })
   await page.goto(`${app.url}/#mail/new/${agentId}`)
   const refs = page.locator('.ref-item')
-  const items = [['成员', '方乔'], ['工作', '选择导出格式'], ['核验材料', '|导出|回归|失败|编码|'], ['旧消息', '只取这一句']]
+  const items = [['成员', '方乔'], ['工作', '选择导出格式'], ['核验材料', '|导出|回归|失败|编码|'], ['核验材料', '核验记录 621'], ['旧消息', '只取这一句']]
   for (const [i, [label, value]] of items.entries()) {
     const toggle = page.getByText('引用所见', { exact: true })
     if (!await page.getByLabel('材料来源').isVisible()) await press(toggle)
@@ -379,13 +381,20 @@ for (const method of ['键盘', '触屏', '拖放']) test(`混合引用成员、
     else await press(button(value))
     await refs.nth(i).waitFor()
   }
+  if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `mixed-${method}.png`) })
   await editor.fill('仅供比较')
   await press(button('发送'))
   await page.locator('.mail-answer').waitFor()
   const [mail] = await app.request('/mail')
-  assert.deepEqual(mail.context.references.map((r: { kind: string }) => r.kind), ['member', 'work', 'evidence', 'message'])
+  assert.deepEqual(mail.context.references.map((r: { kind: string }) => r.kind), ['member', 'work', 'evidence', 'evidence', 'message'])
+  const proof = mail.context.references[3]
+  assert.deepEqual(proof, { kind: 'evidence', taskId: 1, runId: 'report', part: 'evidence', start: 5, excerpt: '核验记录 621' })
+  for (const wrong of [{ part: 'output' }, { taskId: 2 }, { start: 0 }, { part: 'file' }]) {
+    await assert.rejects(app.request('/mail', { agentId, requestId: crypto.randomUUID(), question: '错误来源',
+      context: { references: [{ ...proof, ...wrong }] } }))
+  }
   const input = calls(app.dir)[0].input
   for (const [, value] of items) assert.ok(input.includes(value))
-  assert.doesNotMatch(input, /私密前句|私密尾句|样本来源与边界/)
+  assert.doesNotMatch(input, /私密前句|私密尾句|样本来源与边界|仅作背景/)
   assert.deepEqual(await app.request('/tasks'), before)
 })
