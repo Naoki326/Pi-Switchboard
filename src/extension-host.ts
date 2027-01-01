@@ -209,24 +209,25 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
   const sessions = new Map<string, CommandSession>()
   commandSessions.set(db, sessions)
   const pending = new Map<string, Promise<unknown>>()
-  let generation = 0
+  let generation = new AbortController()
   async function reset() {
-    generation++
-    const closing = []
+    generation.abort(Error('插件配置已改变'))
+    generation = new AbortController()
+    const closing: Promise<unknown>[] = [Promise.allSettled(pending.values())]
     for (const [key, s] of sessions) {
       sessions.delete(key)
       closing.push(s.channel.close())
     }
     await Promise.all(closing)
   }
-  async function run(key: string, scope: Scope, agentId: number | null, presetId: string | undefined, action: Action,
+  async function run(signal: AbortSignal, key: string, scope: Scope, agentId: number | null, presetId: string | undefined, action: Action,
     dialogs: Dialogs | undefined, editorText: string, taskId?: number, branch?: ReturnType<typeof mailBranch>) {
-    const started = generation
+    signal.throwIfAborted()
     const row = agentId && db.prepare('SELECT * FROM active_agents WHERE id=?').get(agentId)
     const target = row ? performer(db, row as unknown as Agent, presetId) : undefined
     const provider = target?.provider ?? 'openai-codex'
     const host = extensionHost(db, dir, { provider, options: target?.choice?.options }, scope)
-    const version = JSON.stringify([generation, extensionCatalog(dir), agentId, provider, target?.model, target?.choice, host.fast])
+    const version = JSON.stringify([extensionCatalog(dir), agentId, provider, target?.model, target?.choice, host.fast])
     const interactive = action.kind !== 'catalog' && action.kind !== 'flag'
     const messages = interactive ? commandHistory(db, dir, taskId, agentId, branch) : []
     const history = messages.map(m => m.id)
@@ -237,10 +238,10 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
       active = undefined
     }
     if (active) await host.verify()
-    const channel = active?.channel ?? await host.open(new AbortController().signal)
+    const channel = active?.channel ?? await host.open(signal)
     let retained = false
     try {
-      if (generation !== started) throw Error('插件配置已改变')
+      signal.throwIfAborted()
       const controls = extensionControls(db, key, channel?.entries ?? [])
       const commands = (channel?.commands ?? []).filter(c => !host.fast || (c.name !== 'codex-ultrafast' && !(action.kind === 'catalog' && c.name === 'codex-fast')))
         .map(({ name, description }) => ({ name, description }))
@@ -257,7 +258,7 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
         ? !['branchSummary', 'compactionSummary'].includes(e.message.role) : !e.customType.startsWith('switchboard.'))
       const reply = await channel.invoke({ ...action, ...which, editorText, flags: values, rebuild,
         model: target && { provider, id: target.model }, history: [...previous, ...entries.slice(active?.offset ?? 0)] }, undefined, dialogs)
-      if (generation !== started) throw Error('插件配置已改变')
+      signal.throwIfAborted()
       if (host.fast && action.kind === 'command' && action.name === 'codex-fast') codexFast = host.toggle()
       const { output, offset } = record(db, key, channel, reply, entries.length)
       if (dialogs) {
@@ -306,10 +307,11 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
       default: return next()
     }
     const key = `${scope.kind}:${scope.id}`
-    const dialogs = req.body?.interactive === true && action.kind !== 'catalog' && action.kind !== 'flag' ? extensionDialogs(db) : undefined
+    const { signal } = generation
+    const dialogs = req.body?.interactive === true && action.kind !== 'catalog' && action.kind !== 'flag' ? extensionDialogs(db, undefined, signal) : undefined
     const text = typeof req.body?.editorText === 'string' ? req.body.editorText : ''
     const result = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(() =>
-      run(key, scope, agentId, preset, action, dialogs, text, req.params.area === 'tasks' ? id : undefined, branch))
+      run(signal, key, scope, agentId, preset, action, dialogs, text, req.params.area === 'tasks' ? id : undefined, branch))
       .finally(() => {
         if (pending.get(key) === result) pending.delete(key)
       })

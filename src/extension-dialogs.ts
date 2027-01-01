@@ -79,6 +79,10 @@ export function extensionDialogs(db: DatabaseSync, scope?: string, signal?: Abor
   }
   function stop() {
     stopped = true
+    if (signal?.aborted && published) {
+      clearTimeout(lease)
+      active.delete(published)
+    }
     signal?.removeEventListener('abort', stop)
     for (const q of [...questions]) q.answer()
   }
