@@ -4,8 +4,10 @@ import { defineTool, type SessionEntry, type SessionManager } from '@earendil-wo
 import { Type } from 'typebox'
 import type { BoardEntry } from './model.ts'
 import { boardRecord, sharedContext } from './board.ts'
+import type { OwnerBinding } from './control-host.ts'
 
 export interface WorkContext {
+  owner?: OwnerBinding
   isolated?: boolean
   feedback?: import('./feedback.ts').FeedbackWork
   feedbackCheck?: import('./feedback.ts').FeedbackCheck

@@ -1215,6 +1215,9 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const crew = crews.read(taskId)
   const duties = crew?.members.filter(m => m.duty && (m.agentId === agent.id || consultants.some(a => a.id === m.agentId)))
   const work: WorkContext = {
+    // Round members carry the owner's transferId for cancellation, not for reading the owner's facts.
+    owner: transferId !== null && !assignment && !review
+      ? { taskId, agentId: agent.id, transferId, cycle: Number(task.cycle) } : undefined,
     brief, requirements: '现行要求（优先于摘要，空表示已取消）：' + JSON.stringify(items.map(({ key, decision, text }) => ({ key, decision, text }))),
     materials: review || assignment ? '' : dependencies.context(taskId),
     team: `负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。` + (crew

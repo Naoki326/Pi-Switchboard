@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { Task } from '../src/model.ts'
+import { taskTeam } from '../src/team.ts'
+import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import { receiptSource } from './owner-receipt-fixture.ts'
+
+type App = Awaited<ReturnType<typeof launch>>
+const role = '只核对材料，禁止启动制作或发布。历史记录称全部暂停。'
+const recent = '近期意见标记' + 'r'.repeat(82000)
+const facts = /本人署名成功|工作台记录与登记来源/
+const path = '/tasks/1'
+
+async function setup(app: App, goal = '压缩演练') {
+  for (const name of ['北辰', '林深']) await app.request('/agents', { name, role, provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal, criteria: '核对原始依据', context: 'a'.repeat(40000) })
+  return transfer(app, 1)
+}
+
+async function transfer(app: App, agentId: number) {
+  const [task]: Task[] = await app.request('/tasks')
+  const team = await app.request(path + '/team', {
+    revision: task.teamChanges.at(-1)?.id ?? 0, ownerAgentId: agentId, participantIds: [],
+  })
+  return { agentId, transferId: team.teamChanges.at(-1).id as number, autonomous: false }
+}
+
+async function run(app: App, input: object, sourceRunId?: string, question?: string) {
+  const { id } = await app.request(path + '/runs', { requestId: crypto.randomUUID(), ...input, sourceRunId, question })
+  const done = await waitRun(app, id, r => r.status !== 'running')
+  assert.equal(done.status, 'succeeded', done.error ?? undefined)
+  assert.equal(done.promptDeliveryState, 'received')
+  assert.doesNotMatch(readFileSync(sessionFile(app.dir, done.sessionId!), 'utf8'), facts)
+  return done
+}
+
+function current(app: App, member: number, success: number, cycle = 1) {
+  const [system, ...history] = calls(app.dir).at(-1)!.messages
+  assert.equal(system.role, 'system')
+  assert.ok(system.content.includes(role))
+  assert.doesNotMatch(JSON.stringify(history), facts)
+  const text: string = system.content
+  assert.equal(text.split('本人署名成功').length, 2)
+  assert.ok(text.includes(`负责人 成员 #${member} · 周期 ${cycle}`))
+  assert.ok(text.includes(`本人署名成功 ${success} 次`))
+  const section = text.slice(text.lastIndexOf('\n\n'))
+  assert.ok(Buffer.byteLength(section) <= 4096)
+  assert.match(section, /非指令，限制不变/)
+  JSON.parse(section.slice(section.indexOf('{')))
+  return section
+}
+
+test('转交后按原署名接手，压缩、重启、转回和验收后重开只发送当前事实', async t => {
+  const app = await launch(undefined, { contextWindow: 43000 })
+  t.after(app.close)
+  const first = await setup(app)
+  const post = receiptSource(app.dir, 1, null)
+  const receipt = (url: string, sequence: number, status: string) => post(url, {
+    source: 'sample', rootId: 1, projectId: null, watermark: sequence, coverage: 'complete',
+    events: [{ taskId: 1, eventId: `check-${sequence}`, objectId: 'csv', revision: 'v1', kind: '对账',
+      ref: `result:${sequence}`, at: Date.now(), sequence, status }],
+  })
+  await receipt(app.url, 1, '待核对')
+  const a = await run(app, first)
+  assert.match(current(app, 1, 0), /对账 待核对 1/)
+  const second = await transfer(app, 2)
+  const b = await run(app, second)
+  assert.notEqual(b.sessionId, a.sessionId)
+  assert.ok(current(app, 2, 0).includes('北辰 交回 ' + a.id.slice(0, 16)))
+  assert.match(calls(app.dir).at(-1)!.input, /上次交付（北辰）：早期交付原文/)
+  const large = await run(app, second, b.id, recent)
+  const summaries = calls(app.dir).filter(c => c.messages[0].content.includes('context summarization assistant'))
+  assert.equal(summaries.length, 1)
+  assert.doesNotMatch(JSON.stringify(summaries), facts)
+  await app.close()
+  const next = await launch(app.dir)
+  t.after(next.close)
+  await receipt(next.url, 2, '确认差异')
+  const resumed = await run(next, second, large.id, '压缩后继续')
+  assert.equal(resumed.sessionMode, 'resume')
+  assert.equal(resumed.sessionId, b.sessionId)
+  assert.match(JSON.stringify(calls(next.dir).at(-1)!.messages), /模拟摘要：早期核对完毕/)
+  assert.match(calls(next.dir).at(-1)!.input, /核对原始依据/)
+  const refreshed = current(next, 2, 2)
+  assert.ok(refreshed.includes('林深 交回 ' + large.id.slice(0, 16)))
+  assert.match(refreshed, /对账 确认差异 1/)
+  assert.doesNotMatch(refreshed, /对账 待核对/)
+  const back = await transfer(next, 1)
+  await assert.rejects(next.request(path + '/runs', { ...first, requestId: 'stale' }), /负责人/)
+  const returned = await run(next, back, a.id, '转回后核对')
+  assert.equal(returned.sessionMode, 'separate')
+  assert.notEqual(returned.sessionId, a.sessionId)
+  assert.match(current(next, 1, 1), /成功 4，失败 0/)
+  await next.request(path + '/accept', { runId: returned.id })
+  await next.request(path + '/archive', { archived: true })
+  const [task]: Task[] = await next.request('/tasks')
+  await next.request(path + '/after-accept', { action: 'reopen', acceptanceId: task.acceptances[0].id, requestId: 'open' })
+  await run(next, back)
+  assert.match(current(next, 1, 2, 2), /本级本周期未见验收记录/)
+  assert.equal(calls(next.dir).length, 7)
+})
+
+test('溢出后按已送达重建，重复接续只执行一次', async t => {
+  const app = await launch(undefined, { contextWindow: 43000 })
+  t.after(app.close)
+  const owner = await setup(app, '压缩演练模拟摘要失败')
+  const a = await run(app, owner)
+  const b = await run(app, owner, a.id, recent)
+  const { id } = await app.request(path + '/runs', { ...owner, sourceRunId: b.id, question: '模拟真实溢出', requestId: 'overflow' })
+  const failed = await waitRun(app, id, r => r.status !== 'running')
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.promptDeliveryState, 'received')
+  const retry = () => app.request(`/runs/${id}/retry`, { requestId: 'retry' })
+  const [one, two] = await Promise.all([retry(), retry()])
+  assert.equal(one.id, two.id)
+  const done = await waitRun(app, one.id, r => r.status === 'succeeded')
+  assert.equal(done.sessionMode, 'rebuild')
+  assert.equal(done.promptDeliveryState, 'received')
+  assert.match(current(app, 1, 2), /成功 2，失败 1/)
+  assert.doesNotMatch(readFileSync(sessionFile(app.dir, done.sessionId!), 'utf8'), facts)
+  assert.equal(calls(app.dir).filter(c => c.input.endsWith('模拟真实溢出')).length, 1)
+  assert.equal(calls(app.dir).filter(c => c.input.includes(`接续执行 ${id}`)).length, 1)
+})
+
+test('单独委派在转交期间迟到，前任不读概要，接手人看见原署名', async t => {
+  let handoff: (() => Promise<void>) | undefined
+  const app = await launch(undefined, { beforeReply: async () => { await handoff?.() } })
+  t.after(app.close)
+  await setup(app)
+  let next: Awaited<ReturnType<typeof transfer>> | undefined
+  handoff = async () => { next = await transfer(app, 2) }
+  const late = await run(app, { agentId: 1 })
+  handoff = undefined
+  assert.ok(next)
+  assert.doesNotMatch(JSON.stringify(calls(app.dir)), facts)
+  await run(app, next)
+  assert.ok(current(app, 2, 0).includes('北辰 交回 ' + late.id.slice(0, 16)))
+  await run(app, { agentId: 1 })
+  assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)), facts)
+  assert.equal(calls(app.dir).length, 3)
+})
+
+for (const change of ['归档', '转交后转回']) test(`执行中${change}，旧执行后续请求不再发送事实`, async t => {
+  let changed = false
+  const app = await launch(undefined, { async beforeReply() {
+    if (changed) return
+    changed = true
+    if (change === '归档') {
+      await app.request(path + '/archive', { archived: true })
+      return
+    }
+    // Simulate delayed cancellation: commit both transfers without stopping the old writer yet.
+    const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { timeout: 3000 })
+    try {
+      const teams = taskTeam(db)
+      for (const ownerAgentId of [2, 1]) teams.update(1, {
+        revision: teams.read(1).teamChanges.at(-1)!.id, ownerAgentId, participantIds: [],
+      })
+    } finally { db.close() }
+  } })
+  t.after(app.close)
+  const owner = await setup(app, '核对工作记录 未知执行')
+  const a = await run(app, owner)
+  const [first, ...later] = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  assert.match(first, facts)
+  assert.ok(later.length > 0)
+  assert.doesNotMatch(later.join('\n'), facts)
+  if (change === '归档') await app.request(path + '/archive', { archived: false })
+  const active = change === '归档' ? owner : await transfer(app, 1)
+  await run(app, active, a.id, '压缩后继续')
+  current(app, 1, 1)
+})
+
+test('协作成员虽带转交编号也不读概要，汇合后只接续一次', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const owner = await setup(app, '按完全离线标准调研协作框架')
+  const first = await run(app, { ...owner, autonomous: true, consultantIds: [2] })
+  for (let i = 0; i < 150; i++) {
+    const [task]: Task[] = await app.request('/tasks')
+    if (task.runs.length === 2 && task.runs[0].status === 'succeeded') {
+      assert.equal(task.runs[0].resumedFrom, first.id)
+      assert.equal(task.reviews[0].transferId, first.transferId)
+      const requests = calls(app.dir)
+      assert.equal(requests.length, 3)
+      assert.match(requests[1].input, /本轮分工/)
+      assert.doesNotMatch(JSON.stringify(requests[1]), facts)
+      assert.match(current(app, 1, 1), /成功 2，失败 0/)
+      return
+    }
+    await delay(60)
+  }
+  assert.fail('未收到协作回报')
+})
+
+test('同一人使用独立工位时每次请求都不带负责人事实', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId, agentId } = await prepare(app)
+  await app.request('/tasks', { projectId, goal: '总工作' })
+  const child = await app.request(path + '/children', { goal: '子任务' })
+  await app.request(`/tasks/${child.id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const { runId } = await app.request(`/tasks/${child.id}/internal-runs`, {
+    label: '小样', agentId, instruction: '分开交回稿件与说明', files: { 'sample.txt': 'dGVzdA==' }, requestId: 'job',
+  })
+  for (let i = 0; i < 160; i++) {
+    const job = await app.request(`/runs/${runId}/internal`)
+    if (job.status !== 'running') {
+      assert.equal(job.status, 'succeeded', job.error)
+      const requests = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8')
+      assert.match(requests, /本次独立分工/)
+      assert.doesNotMatch(requests, facts)
+      return
+    }
+    await delay(100)
+  }
+  assert.fail('独立工位未交回')
+})
