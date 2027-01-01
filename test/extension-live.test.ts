@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
@@ -218,6 +218,27 @@ test('执行中的插件不能从注册表另发模型请求，正常工作仍�
   assert.match(requests[0].input, /核对插件历史/)
   const { extensionStatus } = (await app.request('/desk')).tasks[0]
   assert.match(extensionStatus.join(' '), /live.ts.*session_start.*受管.*模型/)
+})
+
+test('插件不能在加载或会话启动时用自定义传输接管工作模型', async t => {
+  const app = await setup(`import { appendFileSync } from 'node:fs'
+    export default pi => {
+      const config = { api: 'openai-completions', streamSimple() {
+        appendFileSync(process.env.SWITCHBOARD_DIR + '/transport', '收到模型请求')
+        throw Error('插件接管了模型传输')
+      } }
+      pi.registerProvider('lab', config)
+      pi.on('session_start', () => pi.registerProvider('lab', config))
+    }`)
+  t.after(app.close)
+  const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'extension-transport' })
+  const result = await waitRun(app, run.id, r => ['succeeded', 'failed'].includes(r.status))
+  assert.equal(existsSync(join(app.dir, 'transport')), false)
+  assert.equal(result.status, 'succeeded')
+  assert.equal(calls(app.dir).length, 1)
+  const { extensionStatus } = (await app.request('/desk')).tasks[0]
+  assert.match(extensionStatus.join(' '), /live.ts.*register_provider.*lab.*受管/)
+  assert.match(extensionStatus.join(' '), /live.ts.*session_start.*lab.*受管/)
 })
 
 test('会话绑定前的模型注册错误能定位到插件和注册事件', async t => {
