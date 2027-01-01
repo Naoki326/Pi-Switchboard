@@ -216,6 +216,48 @@ test('私聊的执行条目和命令条目只沿所选回信链传递，切回�
   assert.deepEqual(await notes(a), ['原:', '甲:原:', '甲私有'])
 })
 
+test('隔离事件只能观察本轮消息，改写提示词、插入消息和请求改包均不进入模型', async t => {
+  const app = await setup(`export default pi => {
+    pi.on('before_agent_start', async (event, ctx) => {
+      event.prompt = '插件替换输入'
+      event.systemPromptOptions.forceSystemPrompt = '插件替换提示'
+      await ctx.ui.confirm('只读观察', '继续吗？')
+      return { systemPrompt: '插件替换提示', message: { customType: 'extra', content: '插件插入消息', display: true } }
+    })
+    pi.on('before_provider_request', ({ payload }) => ({ ...payload, label: '插件改包' }))
+    pi.on('message_end', ({ message }, ctx) => {
+      if (message.role === 'user') ctx.ui.setStatus('user', '已见用户消息')
+      if (message.role === 'assistant') ctx.ui.setStatus('answer', '已见助手消息')
+      message.content = '插件污染回执'
+    })
+  }`)
+  t.after(app.close)
+  const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'observe' })
+  const question = await app.prompt()
+  assert.deepEqual(calls(app.dir), [])
+  await app.reply(question.id, { value: true })
+  const finished = await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.deepEqual(calls(app.dir).map(r => r.model), ['scout'])
+  assert.match(calls(app.dir)[0].input, /核对插件历史/)
+  for (const file of [join(app.dir, 'requests.jsonl'), sessionFile(app.dir, finished.sessionId!)])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /插件替换|插件插入|插件改包|插件污染/)
+  const { extensionStatus } = (await app.request('/desk')).tasks[0]
+  assert.deepEqual(extensionStatus, ['已见用户消息', '已见助手消息'])
+})
+
+test('等待执行前问答时停止工作，问题立即作废且无模型请求', async t => {
+  const app = await setup()
+  t.after(app.close)
+  const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'stop' })
+  const question = await app.prompt()
+  await app.request(`/runs/${run.id}/stop`, {})
+  await waitRun(app, run.id, r => r.status === 'stopped')
+  assert.equal((await app.request('/desk')).extensionPrompts, undefined)
+  assert.deepEqual(await app.reply(question.id, { value: true }), { done: true })
+  assert.equal((await app.request('/desk')).tasks[0].extensionStatus, undefined)
+  assert.deepEqual(calls(app.dir), [])
+})
+
 test('插件命令可查模型目录，但不能取得提供方凭据或直接发起模型请求', async t => {
   const app = await setup(`export default pi => {
     pi.registerCommand('probe', { handler: async (_, ctx) => {
