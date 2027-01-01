@@ -58,6 +58,7 @@ class Outbound {
     ) STRICT;
     INSERT OR IGNORE INTO outbound_sources(source) SELECT DISTINCT source FROM outbound_attempts;
     CREATE INDEX IF NOT EXISTS outbound_owner ON outbound_attempts(kind,owner);
+    CREATE INDEX IF NOT EXISTS outbound_ref ON outbound_attempts(source,providerRef) WHERE providerRef IS NOT NULL;
     CREATE INDEX IF NOT EXISTS outbound_active ON outbound_attempts(source) WHERE state IN ('sending','sent','unknown');
     CREATE INDEX IF NOT EXISTS outbound_backoff ON outbound_attempts(source,retryAt) WHERE retryAt IS NOT NULL;
     UPDATE outbound_attempts SET state='unknown' WHERE state IN ('sending','sent');
@@ -72,13 +73,19 @@ class Outbound {
 
   report(owner: RequestOwner) {
     const group = this.#db.prepare('SELECT label FROM outbound_sources WHERE source=?')
-    return this.history(owner).map(entry => ({ ...entry, source: String(group.get(entry.source)!.label) }))
+    return this.history(owner).map(entry => {
+      const recheck = entry.state === 'unknown' ? this.#receipts.condition(entry.source, entry.attemptId)
+        : entry.state === 'waiting' ? this.#receipts.condition(entry.source) : undefined
+      return { ...entry, source: String(group.get(entry.source)!.label), ...(recheck && { recheck }) }
+    })
   }
 
   // Host-only. A provider adapter must independently verify terminal status before calling.
   confirmEnd(attemptId: string, source: string, providerRef: string) {
     const result = this.#db.prepare(`UPDATE outbound_attempts SET state='finished',endedAt=?
-      WHERE attemptId=? AND source=? AND providerRef=? AND state='unknown'`)
+      WHERE attemptId=? AND source=? AND providerRef=? AND state='unknown'
+      AND NOT EXISTS (SELECT 1 FROM outbound_attempts other WHERE other.source=outbound_attempts.source
+        AND other.providerRef=outbound_attempts.providerRef AND other.attemptId<>outbound_attempts.attemptId)`)
       .run(Date.now(), attemptId, source, providerRef)
     if (result.changes) this.#pump(source)
     return !!result.changes
@@ -158,7 +165,7 @@ class Outbound {
           return
         }
         db.prepare("UPDATE outbound_attempts SET state='sending' WHERE attemptId=?").run(attemptId)
-        next(this.#receipts.attach(source, attemptId, options), {
+        next(this.#receipts.attach(attemptId, options), {
           onRequestStart(controller, context) {
             connected = controller
             if (cancelled) controller.abort(cancelled)
@@ -172,7 +179,8 @@ class Outbound {
             acceptedOnly = status === 202
             if ([301, 302, 303, 307, 308].includes(status) && headers.location) redirected = true
             const ref = headers['x-request-id'] ?? headers['request-id']
-            const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) ? ref : null
+            const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) &&
+              (headers['request-id'] === undefined || headers['request-id'] === ref) ? ref : null
             const count = headers['x-ratelimit-remaining-requests']
             const remaining = typeof count === 'string' && /^\d{1,15}$/.test(count) ? Number(count) : null
             const reset = headers['x-ratelimit-reset-requests']

@@ -81,10 +81,14 @@ test('重启后同源私信等独立账本确认旧任务结束，已停止的�
   const next = await send('继续咨询')
   await wait(next, 'waiting')
   assert.equal(received.length, 1)
+  assert.match((await usage(old)).recheck, /签名终止凭据/)
+  assert.match((await usage(next)).recheck, /签名终止凭据/)
+  assert.ok(!JSON.stringify(await usage(next)).includes(received[0]))
   running--
   signer.publish(source, received[0], 'remote-1')
   await wait(next, 'finished')
   assert.equal((await usage(old)).state, 'finished')
+  assert.equal((await usage(old)).recheck, undefined)
   assert.equal((await usage(stopped)).sentAt, null)
   assert.equal(received.length, 2)
   assert.notEqual(received[0], received[1])
@@ -144,4 +148,46 @@ test('重启只凭对应尝试的签名终态归还容量，错源、同号、�
   const rows = report()
   assert.deepEqual(ids.filter((_, i) => rows[i].state === 'finished'), ['valid'])
   assert.deepEqual(calls, ids)
+  assert.match(rows[1].recheck!, /提供方请求编号/)
+  assert.match(rows[2].recheck!, /提供方请求编号/)
+  assert.match(rows[3].recheck!, /编号重复/)
+  assert.match(rows[4].recheck!, /编号重复/)
+  assert.match(rows[9].recheck!, /重启/)
+  assert.ok(!JSON.stringify(rows).includes(source))
+  assert.ok(!JSON.stringify(rows).includes(token('missing')))
+})
+
+test('容量别名不是凭据授权，未绑定的实际来源不附关联码，也不按自报和 Location 释放', async t => {
+  const dir = temporaryRoot('receipt-alias-')
+  const signer = issuer(dir)
+  const calls: string[] = []
+  const provider = createServer((req, res) => {
+    calls.push(String(req.headers['x-switchboard-attempt']))
+    if (req.url === '/status') return res.writeHead(404).end()
+    res.writeHead(202, { 'x-request-id': 'remote', location: '/status' }).end('{"state":"finished"}')
+  }).listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  const port = (provider.address() as AddressInfo).port
+  const source = `http://127.0.0.1:${port}`
+  const alias = `http://[::ffff:7f00:1]:${port}`
+  const original = process.env
+  process.env = { ...original, SWITCHBOARD_MODEL_LIMIT: '1',
+    SWITCHBOARD_MODEL_RECEIPTS: JSON.stringify([{ source, ...signer.binding }]) }
+  const db = new DatabaseSync(':memory:')
+  t.after(() => {
+    process.env = original
+    db.close()
+    provider.closeAllConnections()
+    provider.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const owner = { kind: 'mail', id: 19 } as const
+  const send = (signal?: AbortSignal) => managedFetch(db, owner, { mode: 'direct' }, alias, { method: 'POST', signal })
+  await (await send()).text()
+  await assert.rejects(send(AbortSignal.timeout(100)), { name: 'TimeoutError' })
+  assert.deepEqual(calls, ['undefined'])
+  const [first, stopped] = outbound(db).report(owner)
+  assert.equal(first.state, 'unknown')
+  assert.match(first.recheck!, /未绑定/)
+  assert.equal(stopped.state, 'cancelled')
 })

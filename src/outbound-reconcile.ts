@@ -1,12 +1,12 @@
-import { createPublicKey, verify, type KeyObject } from 'node:crypto'
+import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Dispatcher } from 'undici'
 
-type Issuer = { directory: string; key: KeyObject; pin: string }
-type Pending = { attemptId: string; providerRef: string | null; token: string | null; pin: string | null }
+type Issuer = { source: string; directory: string; key: KeyObject; pin: string }
+type Pending = { attemptId: string; providerRef: string | null; token: string | null; pin: string | null; duplicate: number }
 
 function issuers() {
   const sources = new Map<string, Issuer>()
@@ -21,7 +21,8 @@ function issuers() {
           !isAbsolute(directory) || typeof publicKey !== 'string' || !publicKey.startsWith('-----BEGIN PUBLIC KEY-----')) throw Error()
       const key = createPublicKey(publicKey)
       if (key.asymmetricKeyType !== 'ed25519') throw Error()
-      sources.set(source, { directory, key, pin: key.export({ type: 'spki', format: 'pem' }).toString() })
+      const pin = createHash('sha256').update(source).update(key.export({ type: 'spki', format: 'der' })).digest('hex')
+      sources.set(source, { source, directory, key, pin })
     }
   } catch {
     console.warn('模型终止凭据来源配置无效，未启用自动核查')
@@ -30,7 +31,7 @@ function issuers() {
   return sources
 }
 
-async function verified(issuer: Issuer, source: string, token: string, ref: string) {
+async function verified(issuer: Issuer, token: string, ref: string) {
   // Only the host-generated token selects a file. No provider paths, URLs or executable adapters.
   const file = await open(join(issuer.directory, `${token}.sig`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -38,7 +39,7 @@ async function verified(issuer: Issuer, source: string, token: string, ref: stri
     if (!stat.isFile() || stat.size !== 64) return false
     const signature = Buffer.alloc(65)
     const { bytesRead } = await file.read(signature)
-    const payload = JSON.stringify(['switchboard.outbound.v1', source, token, ref, 'finished'])
+    const payload = JSON.stringify(['switchboard.outbound.v1', issuer.source, token, ref, 'finished'])
     return bytesRead === 64 && verify(null, Buffer.from(payload), issuer.key, signature.subarray(0, 64))
   } finally {
     await file.close()
@@ -47,15 +48,21 @@ async function verified(issuer: Issuer, source: string, token: string, ref: stri
 
 export function reconciliation(db: DatabaseSync, confirm: (attemptId: string, source: string, ref: string) => void) {
   const sources = issuers()
+  const pinned = new Map(Array.from(sources.values(), issuer => [issuer.pin, issuer]))
   const checking = new Set<string>()
   db.exec(`CREATE TABLE IF NOT EXISTS outbound_bindings (
     attemptId TEXT PRIMARY KEY REFERENCES outbound_attempts(attemptId), token TEXT NOT NULL UNIQUE, pin TEXT NOT NULL
-  ) STRICT`)
-  const unknown = db.prepare(`SELECT a.attemptId,a.providerRef,b.token,b.pin FROM outbound_attempts a
-    LEFT JOIN outbound_bindings b USING(attemptId) WHERE a.source=? AND a.state='unknown'`)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS outbound_unknown ON outbound_attempts(source) WHERE state='unknown'`)
+  const unknown = db.prepare(`SELECT a.attemptId,a.providerRef,b.token,b.pin,
+    EXISTS (SELECT 1 FROM outbound_attempts other WHERE other.source=a.source
+      AND other.providerRef=a.providerRef AND other.attemptId<>a.attemptId) AS duplicate
+    FROM outbound_attempts a LEFT JOIN outbound_bindings b USING(attemptId) WHERE a.source=? AND a.state='unknown'`)
 
-  function attach(source: string, attemptId: string, options: Dispatcher.DispatchOptions) {
-    const issuer = sources.get(source)
+  function attach(attemptId: string, options: Dispatcher.DispatchOptions) {
+    if (!sources.size) return options
+    // Capacity aliases do not authorize forwarding a token to another origin.
+    const issuer = sources.get(new URL(String(options.origin)).origin)
     if (!issuer) return options
     const headers = options.headers
     if (headers && (Symbol.iterator in headers || Object.keys(headers).some(k => k.toLowerCase() === 'x-switchboard-attempt'))) return options
@@ -64,20 +71,42 @@ export function reconciliation(db: DatabaseSync, confirm: (attemptId: string, so
     return { ...options, headers: { ...headers, 'x-switchboard-attempt': token } }
   }
 
+  function pending(source: string) {
+    return (unknown.all(source) as Pending[]).map(({ attemptId, providerRef, token, pin, duplicate }) => {
+      if (!providerRef) return { attemptId, reason: '缺少有效且唯一的提供方请求编号，无法自动核查。' }
+      if (duplicate) return { attemptId, reason: '同源提供方请求编号重复，无法自动核查。' }
+      if (!token || !pin) return { attemptId, reason: '发送时未绑定可信终止凭据，无法自动核查。' }
+      const issuer = pinned.get(pin)
+      if (!issuer) return { attemptId, reason: '须恢复原来源的签名核查配置，重启后复查。' }
+      return { attemptId, issuer, token, providerRef }
+    })
+  }
+
+  function condition(source: string, attemptId?: string) {
+    const reasons = pending(source).filter(row => !attemptId || row.attemptId === attemptId)
+      .map(row => row.reason ?? '等待占位请求的签名终止凭据。重启或同源争用时复查，排队等空位期间持续核查。')
+    return [...new Set(reasons)].join('') || undefined
+  }
+
   function check(source: string) {
-    const issuer = sources.get(source)
-    if (!issuer) return false
+    if (!sources.size) return false
     if (checking.has(source)) return true
-    const rows = (unknown.all(source) as Pending[]).filter(row => row.providerRef && row.token && row.pin === issuer.pin)
+    const rows = pending(source).filter(row => row.issuer !== undefined)
     if (!rows.length) return false
     checking.add(source)
-    void Promise.all(rows.map(async row => {
-      const ok = await verified(issuer, source, row.token!, row.providerRef!).catch(() => false)
-      if (ok && db.isOpen) confirm(row.attemptId, source, row.providerRef!)
-    })).finally(() => checking.delete(source))
+    async function read() {
+      for (const row of rows) {
+        if (!db.isOpen) break
+        const ok = await verified(row.issuer, row.token, row.providerRef).catch(() => false)
+        if (ok && db.isOpen) confirm(row.attemptId, source, row.providerRef)
+      }
+    }
+    void read().catch(() => console.warn('未能完成模型终止核查')).finally(() => checking.delete(source))
     return true
   }
 
-  for (const source of sources.keys()) check(source)
-  return { attach, check }
+  if (sources.size) {
+    for (const row of db.prepare("SELECT DISTINCT source FROM outbound_attempts WHERE state='unknown'").all()) check(String(row.source))
+  }
+  return { attach, check, condition }
 }
