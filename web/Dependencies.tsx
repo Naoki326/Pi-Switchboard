@@ -102,7 +102,7 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
       const retry = plan.error || (run && ['failed','interrupted','stopped'].includes(run.status))
       return <div className="sb-origin" key={plan.id}>
         <strong>安排 {plan.id} · #{plan.target} {plan.step}</strong>{plan.retryOf && ` · 重试安排 ${plan.retryOf}`}
-        <div>{time(plan.createdAt)} · 由 #{plan.organizer} 安排 · {plan.executor} 接续：{plan.action}</div>
+        <div>{time(plan.createdAt)} · 由 #{plan.organizer} 安排 · {plan.dispatchWithdrawn ? '交接后原派发已撤下' : `${plan.executor} 接续`}：{plan.action}</div>
         {plan.inputs.map((input,i) => {
           const source = find(input.source)
           const fact = input.matched ?? input.received
@@ -111,7 +111,7 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
             {input.matched ? '已取得' : plan.withdrawn ? '原等' : '等'} {source ? <a href={taskLink(source)}>{label(source)}</a> : `#${input.source}`} {input.sourceStep}{!input.selection && ` · ${kinds[input.kind]}`}
             {input.selection && <div>已为「{input.selection.purpose}」选定{source && attempt(source, input.selection.runId)}交付 · {input.selection.submissionId.slice(0, 8)}</div>}
             {canChange && source && input.kind === 'selection' && !input.selection && !plan.error && <div>
-              <strong>请为「{plan.step}」选择起点</strong>，条件满足后由{plan.executor}自动接续。
+              <strong>请为「{plan.step}」选择起点</strong>，{plan.dispatchWithdrawn ? '选定后由现任负责人重新安排。' : `条件满足后由${plan.executor}自动接续。`}
               {deliveries(source).filter(r => r.workRevision === source.workRevision && r.submission?.kind === 'formal' && !r.rejectedAt && (!input.runId || r.id === input.runId)).map(r =>
                 <div key={r.id} className="line selection-option">
                   <a href={taskLink(source, r.id)}>{attempt(source, r.id)} · {r.submission!.submitter} · {r.submission!.id.slice(0, 8)}<br />查看内容 ↗</a>

@@ -4,6 +4,12 @@ import type { DatabaseSync } from 'node:sqlite'
 
 export type ExternalAction = { server: string; tool: string; operationId?: string; connection: string; private?: boolean; effect?: string; field?: string }
 
+export function receiptConflict(original: ExternalAction, action: ExternalAction & { effect: string }) {
+  if (original.connection !== action.connection || original.field !== action.field)
+    return '服务连接或操作号约定已变化，原回执不能用于本次操作，待核对。'
+  return original.effect !== action.effect ? '无法确认本次输入与原操作的关系，待核对。' : null
+}
+
 export function installActionReferences(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS run_action_refs (
     runId TEXT NOT NULL REFERENCES runs, actionId INTEGER NOT NULL REFERENCES run_actions,
@@ -122,9 +128,7 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
       .get({ id, key, server: action.server, tool: action.tool, effect: action.effect, field: action.field ?? null })
     if (!prior) return false
     const original: ExternalAction = JSON.parse(String(prior.external))
-    const conflict = original.connection !== action.connection || original.field !== action.field
-      ? '服务连接或操作号约定已变化，原回执不能用于本次操作，待核对。'
-      : original.effect !== action.effect ? '无法确认本次输入与原操作的关系，待核对。' : null
+    const conflict = receiptConflict(original, action)
     db.prepare(`INSERT INTO run_action_refs(runId,actionId,conflict) VALUES (?,?,?)
       ON CONFLICT(runId,actionId) DO UPDATE SET conflict=coalesce(conflict,excluded.conflict)`).run(id, prior.id, conflict)
     if (conflict) throw Error(conflict)

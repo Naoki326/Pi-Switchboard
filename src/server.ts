@@ -1088,7 +1088,7 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
   if (transfer) {
     supervisor.withdraw(id)
     dependencies.withdraw(p => (p.organizer === id && p.organizerTransfer !== transfer.id) || (p.target === id && p.transfer !== transfer.id),
-      `#${id} 已交接给${transfer.name}`, after)
+      `#${id} 已交接给${transfer.name}`, after, 'handoff')
     const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
     for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id), after)
     // A separately assigned member keeps working. Only their old owner's check expires.
@@ -1282,6 +1282,7 @@ function acceptDelivery(id: number, body: AcceptanceRequest, verified: Snapshot 
     invalid('该任务已验收，不能更换成果', 409)
   }
   if (owesFeedback(db, id)) invalid('尚有未回应的正式意见，请先补齐', 409)
+  if (dependencies.pendingCommitment(id)) invalid('尚有未完成的接续，请先核对选样与接续安排。', 409)
   const current = sealedDelivery(id, runId)
   if (current?.digest !== verified?.digest) invalid('封存作品已变化，请重新核对。', 409)
   if (current) checkAssetReferences(current)
@@ -1298,7 +1299,7 @@ function acceptDelivery(id: number, body: AcceptanceRequest, verified: Snapshot 
     VALUES (?,?,?,?,'我',?,'通过')`).run(id, Number(db.prepare('SELECT coalesce(max(cycle)+1,0) n FROM acceptances WHERE taskId=?').get(id)!.n), runId, revision, accepted.acceptedAt)
   const checks = requirementChecks(items, needs.receipts(runId))
   db.prepare('INSERT INTO acceptance_checks VALUES (?,?)').run(lastInsertRowid, JSON.stringify(checks))
-  dependencies.withdraw(p => !p.runId && (p.organizer === id || p.target === id), `#${id} 本轮已验收`, [])
+  dependencies.withdraw(p => !p.runId && p.organizer === id, `#${id} 本轮已验收`, [])
   flows.accepted(id)
   queueMicrotask(() => {
     try { dependencies.reconcile() } catch (error) {

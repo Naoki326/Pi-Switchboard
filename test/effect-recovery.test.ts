@@ -214,7 +214,7 @@ test('独立服务受理后丢回包，重启、换成员和操作号都不能�
   assert.notEqual(writes()[0].arguments.operationId, writes()[1].arguments.operationId)
 })
 
-for (const receipt of ['running', 'id-only']) test(`服务只确认受理（${receipt}），查询仍在运行时不能当作已完成`, async t => {
+for (const receipt of ['running', 'id-only', 'text-only']) test(`服务只确认受理（${receipt}），查询仍在运行时不能当作已完成`, async t => {
   const app = await launch()
   t.after(app.close)
   await setup(app)

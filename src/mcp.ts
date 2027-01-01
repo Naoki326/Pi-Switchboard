@@ -152,8 +152,9 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         if (response.isError) throw Error(JSON.stringify(response.content))
         if (finish) {
           const receipt = response.structuredContent as { operationId?: unknown; state?: unknown } | undefined
-          const matches = receipt?.operationId === undefined || receipt.operationId === operationId
-          const synchronous = receipt?.operationId === undefined && receipt?.state === undefined
+          const tracked = operationId && found.tools.some(t => t.name === 'operation_status')
+          const matches = receipt?.operationId === operationId || (!tracked && receipt?.operationId === undefined)
+          const synchronous = !tracked && receipt?.operationId === undefined && receipt?.state === undefined
           if (synchronous || (matches && receipt?.state === 'completed')) finish()
           else await effects!.reconcile(lookup, true)
         }

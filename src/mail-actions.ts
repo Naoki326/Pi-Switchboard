@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { ExternalAction } from './run-actions.ts'
+import { receiptConflict, type ExternalAction } from './run-actions.ts'
 import type { Mail } from './mail.ts'
 
 export function installMailActions(db: DatabaseSync) {
@@ -23,7 +23,7 @@ export function mailActions(db: DatabaseSync, topicId: number, mailId: number, b
     const rows = db.prepare('SELECT id,external FROM mail_actions WHERE topicId=? AND requestMailId=? AND completed=0')
     for (const row of rows.all(topicId, requestMailId)) pending.set(Number(row.id), JSON.parse(String(row.external)))
   }
-  let conflict: string | undefined
+  let conflict: string | null = null
 
   function complete(id: number) {
     db.prepare('UPDATE mail_actions SET completed=1 WHERE id=?').run(id)
@@ -41,11 +41,7 @@ export function mailActions(db: DatabaseSync, topicId: number, mailId: number, b
         operationId: action.operationId ?? null, field: action.field ?? null })
     if (prior) {
       const original: ExternalAction = JSON.parse(String(prior.external))
-      if (original.connection !== action.connection || original.field !== action.field) {
-        conflict = '服务连接或操作号约定已变化，原回执不能用于本次操作，待核对。'
-      } else if (original.effect !== action.effect) {
-        conflict = '无法确认本次输入与原操作的关系，待核对。'
-      }
+      conflict ??= receiptConflict(original, action)
       if (conflict) throw Error(conflict)
       if (!prior.completed) pending.set(Number(prior.id), original)
       return null
