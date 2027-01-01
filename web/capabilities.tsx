@@ -3,6 +3,7 @@ import { BookOpen, Check, Cpu, FileText, Plug, Plus, Trash2, Users } from 'lucid
 import type { Capabilities, PiSettings, Skill, Service } from '../src/capabilities.ts'
 import { NetworkPanel, type NetworkDraft } from './network.tsx'
 import { StoragePanel } from './StoragePanel.tsx'
+import { MethodCatalog } from './Methods.tsx'
 import { Workflows } from './workflows.tsx'
 import { Events } from './events.tsx'
 import type { Desk, Model } from '../src/model.ts'
@@ -169,7 +170,7 @@ export function CapabilitiesPage({ desk, tab, focus, origin, refresh }: Props) {
   const warning = review && <div className="cap-warning" role="status">{review}</div>
   const skills = section === 'skills'
   const items = skills ? data.skills : data.services
-  const title = skills ? '技能' : 'MCP 服务'
+  const title = skills ? '单文件技能' : 'MCP 服务'
   const dirty = Object.keys(patch).length > 0
   const overlap = (Object.keys(labels) as (keyof PiSettings)[]).find(k =>
     k in patch && runtime.base && !same(runtime.base[k],data.settings[k]) && !same(patch[k],data.settings[k]))
@@ -222,13 +223,14 @@ export function CapabilitiesPage({ desk, tab, focus, origin, refresh }: Props) {
     </section>}
     {section === 'tools' && <Builtins data={data} busy={busy} save={save}/>}
     {section === 'extensions' && <Extensions data={data} busy={busy} save={save}/>}
+    {skills && <MethodCatalog/>}
     {(section === 'skills' || section === 'mcp') && <section className="panel cap-list">
       <header><h2>{title} <small>{items.filter(item => item.enabled).length} / {items.length} 已启用</small></h2>
         <button className="primary" disabled={busy || !!editor} onClick={() => open({ section })}><Plus/>{skills ? '添加技能' : '添加 MCP 服务'}</button>
       </header>
-      <p>{skills ? '导入单文件 SKILL.md。成员先看到技能名称和说明，需要时再加载正文。' :
+      <p>{skills ? '这里只导入 SKILL.md 正文，不含相邻手册和脚本。' :
         '内置服务无需填写连接。「连接并发现」仅列出工具，不调用。'}</p>
-      {!items.length && <div className="cap-empty">{skills ? <BookOpen/> : <Plug/>}<strong>{skills ? '还没有技能' : '还没有 MCP 服务'}</strong>
+      {!items.length && <div className="cap-empty">{skills ? <BookOpen/> : <Plug/>}<strong>{skills ? '还没有单文件技能' : '还没有 MCP 服务'}</strong>
         <span>{skills ? '把常用的工作方法整理成技能，供团队复用。' : '可接入 HTTP 或本地 stdio 服务。'}</span></div>}
       {items.map(item => <div className="cap-item" key={item.name} data-config={item.name}>
         <div><h3>{item.name}</h3><p>{'description' in item ? item.description : item.transport === 'builtin' ?

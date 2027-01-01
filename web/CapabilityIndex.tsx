@@ -72,7 +72,7 @@ export function CategoryNav({ data, section, go, dirty }: {
   const count = (items: {enabled: boolean}[]) => `${items.filter(i => i.enabled).length}/${items.length}`
   const badges: Partial<Record<Section,string>> = {
     tools: String(['codemode', ...files.map(([name]) => name)].filter(n => !data.disabled?.includes(n)).length),
-    skills: count(data.skills), mcp: count(data.services), extensions: count(data.extensions ?? []),
+    mcp: count(data.services), extensions: count(data.extensions ?? []),
   }
   return <div ref={nav} className="cap-nav" role="group" aria-label="能力类别">
     {sections.map(([key,label,Icon,group],i) => <div key={key}>

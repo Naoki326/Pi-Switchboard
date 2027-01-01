@@ -23,6 +23,7 @@ import { isReleaseCommand } from '../src/release-command.ts'
 import { queued, slotProgress, supervisionProgress } from '../src/progress.ts'
 import { api, Assignment, CodeOrigin, FastButton, type Editor, initialAssignment, Modal, ResourcePicker, resourceChoice } from './forms.tsx'
 import { ExtensionCommands } from './ExtensionCommands.tsx'
+import { MethodPicker, useMethods } from './Methods.tsx'
 import { GitOptions, GitStatus, releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, useReport } from './history.tsx'
 import { Completion } from './Completion.tsx'
@@ -401,6 +402,9 @@ export function Board({
             </section>)}
             {task.internal?.map(item => <StationExecution key={item.runId} taskId={task.id} item={item}/>)}
           </details>}
+          {run?.method && <p className="run-method">
+            {run.method.invoke ? '本次选定' : '沿用修订'} · {run.method.name} · <code title={run.method.revision}>{run.method.revision.slice(0, 8)}</code>
+          </p>}
           {run && !(asked && questions.includes(asked) && task.runs.length === 1) && (
             <section className="reading">
               <div className="line runhead">
@@ -810,6 +814,10 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const [snapshot] = useState(!advance && !pinned && prior?.isolatedAcceptance ? prior : undefined)
   const [resourceKey, selectResource] = useState(snapshot && project?.resources.length === 1 ? 'inspect' : '')
   const inspection = resourceKey === 'inspect' ? snapshot : undefined
+  const canChooseMethod = !accept && !more && !run?.sourceRunId && !release && !inspection
+  const { methods, reload } = useMethods(canChooseMethod)
+  const [methodRevision, selectMethod] = useState('')
+  const selectedMethod = canChooseMethod ? methods?.find(m => m.revision === methodRevision) : undefined
   const resource = pinned || inspection ? undefined : snapshot ? null : resourceChoice(project, resourceKey)
   const path = pinned ? prior?.cwd ?? project?.path : project?.resources.find(r => r.id === resource?.id)?.path
   const revision = snapshot ? undefined : (project && prior?.sourceProjectId === project.id ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
@@ -845,14 +853,18 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
           : run?.sourceRunId
             ? { question: run.question, sourceRunId: run.sourceRunId }
             : {}
-        const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, projectId, resource: attach ? undefined : resource, inspectAcceptedRunId: inspection?.id, transferId: advance ? intent.transferId : undefined, requestId: request.current })
+        const { id } = await api(`/tasks/${task.id}/runs`, {
+          ...assignment, ...source, projectId, resource: attach ? undefined : resource, inspectAcceptedRunId: inspection?.id,
+          transferId: advance ? intent.transferId : undefined, requestId: request.current,
+          method: selectedMethod && { name: selectedMethod.name, revision: selectedMethod.revision },
+        })
         if (more) ask('')
         await refresh()
         if (origin === location.hash) location.hash = taskLink(task, advance ? undefined : id)
       }
       close()
     } catch (e) {
-      fail(String(e))
+      fail(e instanceof Error ? e.message : String(e))
       if (previewPath) {
         setPreview(undefined)
         try { setPreview(await api(previewPath)) } catch (error) { fail(String(error)) }
@@ -922,20 +934,33 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
                 </span>
               </label>}
             </> : <>
-              {snapshot ? <label>本次执行资源<select value={resourceKey} onChange={e => selectResource(e.target.value)}>
+              {snapshot ? <label>本次执行资源<select value={resourceKey} onChange={e => {
+                selectResource(e.target.value)
+                selectMethod('')
+                fail('')
+              }}>
                 <option value="">只讨论，不使用目录</option>
                 <option value="inspect">只读核对旧验收版本 {snapshot.revision?.slice(0, 12)}</option>
               </select></label> : project && !pinned && <ResourcePicker project={project} value={resourceKey} change={selectResource} />}
               <small>{attach ? `启动时关联工作台项目：${attach.name} #${attach.id}` : path ? '项目目录：' + path : project ? `${project.name} · 不访问项目目录` : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
               {advance && prior && isStage(prior) && <strong>接续{attempt(task, prior.id)}阶段稿，仍有缺口。</strong>}
+              {canChooseMethod && <MethodPicker methods={methods} selected={selectedMethod} busy={busy}
+                change={revision => { selectMethod(revision); fail('') }}/>}
               <Assignment crew={task.crew} revision={revision} inspection={!!inspection}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
                 project={!!path || !!revision} advancing={advance ? task.participantIds : undefined} />
             </>}
           </>
         )}
-        {error && <div role="alert">{error}</div>}
+        {error && <div role="alert" className="line">{error}
+          {selectedMethod && <button type="button" disabled={busy} onClick={() => {
+            request.current = ''
+            selectMethod('')
+            fail('')
+            reload()
+          }}>刷新方法列表</button>}
+        </div>}
         <footer className="line">
           <button type="button" disabled={busy} onClick={close}>
             取消
