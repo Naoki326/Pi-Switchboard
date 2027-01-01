@@ -111,6 +111,23 @@ test('从旧交付分叉沿用实际代码起点，不沿用旧要求；重启�
   assert.match(brief.input, /本次执行未确认获得此版要求.*待核对/)
 })
 
+test('投递材料只剩标题时，即使模型交付也不能拿回复冒充已收到决定', async t => {
+  const app = await launch(undefined, { preload: new URL('./decision-title-only.ts', import.meta.url) })
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单', criteria: '只看标题' })
+  await app.request('/tasks/1/requirements', { key: '1:1', decision: 0, text: '核实来源' })
+  const result = await deliver(app, 1)
+  const [wire] = calls(app.dir)
+  assert.equal(wire.input, '检查工具名单')
+  assert.doesNotMatch(JSON.stringify(wire.messages), /核实来源/)
+  assert.match(result.output, /\bsubmit_delivery\b/)
+  assert.deepEqual(result.requirementReceipts, [])
+  const item = (await task(app)).requirements![1]
+  assert.equal(item.text, '核实来源')
+  assert.equal(item.receipt, undefined)
+})
+
 test('投递材料被扩展替换时，即使模型交付也不能拿回复冒充已收到决定', async t => {
   const app = await launch()
   t.after(app.close)
