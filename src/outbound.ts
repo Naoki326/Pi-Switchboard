@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseSync } from 'node:sqlite'
+import type { IncomingHttpHeaders } from 'node:http'
 import type { Dispatcher } from 'undici'
 
 export type RequestOwner = { kind: 'run' | 'mail' | 'trial' | 'extension'; id: string | number }
@@ -21,10 +22,23 @@ export function outbound(db: DatabaseSync) {
   return ledger
 }
 
+function retryTime(headers: IncomingHttpHeaders) {
+  const now = Date.now()
+  const value = headers['retry-after']
+  const ms = headers['retry-after-ms']
+  if (typeof value === 'string') {
+    const time = /^\d+(?:\.\d+)?$/.test(value) ? now + Math.ceil(Number(value) * 1000) : Date.parse(value)
+    if (Number.isSafeInteger(time) && time >= now) return time
+  }
+  if (typeof ms === 'string' && /^\d{1,12}$/.test(ms)) return now + Number(ms)
+  return now + 1000
+}
+
 class Outbound {
   readonly #db: DatabaseSync
   readonly #limit: number
   readonly #queues = new Map<string, Pending[]>()
+  readonly #timers = new Map<string, NodeJS.Timeout>()
   choose = (_source: string, waiting: readonly Waiting[]) => waiting[0].attemptId
 
   constructor(db: DatabaseSync) {
@@ -38,6 +52,7 @@ class Outbound {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS outbound_owner ON outbound_attempts(kind,owner);
     CREATE INDEX IF NOT EXISTS outbound_active ON outbound_attempts(source) WHERE state IN ('sending','sent','unknown');
+    CREATE INDEX IF NOT EXISTS outbound_backoff ON outbound_attempts(source,retryAt) WHERE retryAt IS NOT NULL;
     UPDATE outbound_attempts SET state='unknown' WHERE state IN ('sending','sent');
     UPDATE outbound_attempts SET state='cancelled',endedAt=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE state='waiting'`)
   }
@@ -59,7 +74,16 @@ class Outbound {
   #pump(source: string) {
     const queue = this.#queues.get(source)
     if (!queue) return
+    clearTimeout(this.#timers.get(source))
+    this.#timers.delete(source)
     while (queue.length) {
+      const backoff = this.#db.prepare(`SELECT max(retryAt) AS until FROM outbound_attempts
+        WHERE source=? AND retryAt IS NOT NULL`).get(source)!
+      const wait = Number(backoff.until) - Date.now()
+      if (wait > 0) {
+        this.#timers.set(source, setTimeout(() => this.#pump(source), Math.min(wait, 2_147_483_647)))
+        return
+      }
       const used = this.#db.prepare(`SELECT count(*) AS n FROM outbound_attempts
         WHERE source=? AND state IN ('sending','sent','unknown')`).get(source)!
       if (Number(used.n) >= this.#limit) return
@@ -106,7 +130,12 @@ class Outbound {
             markSent()
             const ref = headers['x-request-id'] ?? headers['request-id']
             const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) ? ref : null
-            db.prepare('UPDATE outbound_attempts SET status=?,providerRef=? WHERE attemptId=?').run(status, providerRef, attemptId)
+            const count = headers['x-ratelimit-remaining-requests']
+            const remaining = typeof count === 'string' && /^\d{1,15}$/.test(count) ? Number(count) : null
+            const reset = headers['x-ratelimit-reset-requests']
+            const refresh = typeof reset === 'string' && reset.length <= 64 && /^(?:\d+(?:\.\d+)?(?:ms|[dhms]))+$|^\d+$/.test(reset) ? reset : null
+            db.prepare('UPDATE outbound_attempts SET status=?,providerRef=?,remaining=?,reset=?,retryAt=? WHERE attemptId=?')
+              .run(status, providerRef, remaining, refresh, status === 429 ? retryTime(headers) : null, attemptId)
             handler.onResponseStart?.(controller, status, headers, message)
           },
           onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
