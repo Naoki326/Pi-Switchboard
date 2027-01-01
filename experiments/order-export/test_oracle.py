@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ORACLE = Path(__file__).with_name('oracle.py')
@@ -35,8 +36,8 @@ class ExportEvidence(unittest.TestCase):
             self.assertIn(f'B7 {width} 421 0 identical False', report)
         self.assertIn('CSV comparisons 44 mismatches 8', report)
 
-    def receipt(self):
-        receipt = self.run_dir / 'capture.sha256'
+    def receipt(self, name='capture.sha256'):
+        receipt = self.run_dir / name
         names = [p.name for p in self.evidence.iterdir()]
         with receipt.open('xb') as out:
             subprocess.run(['shasum', '-a', '256', *names], cwd=self.evidence,
@@ -99,6 +100,42 @@ class ExportEvidence(unittest.TestCase):
         for data in (b'', (self.evidence / '1360-export.png').read_bytes()):
             (self.evidence / '390-export.png').write_bytes(data)
             self.assertIn('390-export.png', self.check(2))
+
+    def test_truncated_screenshot_with_matching_receipt(self):
+        path = self.evidence / '390-export.png'
+        path.write_bytes(path.read_bytes()[:20])
+        self.assertIn(path.name, self.check(2, self.source, self.evidence, self.receipt()))
+
+    def test_broken_image_with_matching_receipt(self):
+        def chunk(kind, data):
+            return len(data).to_bytes(4, 'big') + kind + data + zlib.crc32(kind + data).to_bytes(4, 'big')
+
+        path = self.evidence / '1360-export.png'
+        original = path.read_bytes()
+        header, end = original[:33], original[-12:]
+        compressed = bytearray()
+        pos = 33
+        while original[pos + 4:pos + 8] == b'IDAT':
+            size = int.from_bytes(original[pos:pos + 4], 'big')
+            compressed.extend(original[pos + 8:pos + 8 + size])
+            pos += size + 12
+        rows = zlib.decompressobj().decompress(compressed, (1360 * 3 + 1) * 844)
+        wrong_size = header[16:20] + (845).to_bytes(4, 'big') + header[24:29]
+        cases = {
+            'no-data': header + end,
+            'missing-end': original[:-12],
+            'bad-crc': original[:-1] + b'\x00',
+            'wrong-height': header[:8] + chunk(b'IHDR', wrong_size) + original[33:],
+            'short-stream': header + chunk(b'IDAT', compressed[:-4]) + end,
+            'bad-filter': header + chunk(b'IDAT', zlib.compress(b'\x05' + rows[1:])) + end,
+            'excess-raster': header + chunk(b'IDAT', zlib.compress(rows + b'\x00')) + end,
+        }
+        for case, data in cases.items():
+            with self.subTest(case=case):
+                path.write_bytes(data)
+                report = self.check(2, self.source, self.evidence, self.receipt(case + '.sha256'))
+                self.assertIn(path.name, report)
+                self.assertNotIn('采集清单不符', report)
 
     def test_two_names_for_the_same_download_are_not_two_downloads(self):
         receipt = self.receipt()

@@ -2,9 +2,11 @@ import csv
 import hashlib
 import io
 import json
+import os
 import signal
 import sqlite3
 import stat
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -22,34 +24,47 @@ SCOPES = {'华东': 'east', '华北': 'north', '西南': 'empty', '全部': 'all
 B7 = Path(__file__).resolve().parents[2] / 'docs/evidence/artifact-reader/AR-18/reopen-b7.csv'
 
 
-def read_file(path, expected=None):
+def read_file(path, expected=None, *, limit=None):
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError(f'不是普通文件：{path}')
-    data = path.read_bytes()
+    with path.open('rb') as stream:
+        data = stream.read(limit + 1 if limit else -1)
+    if limit and len(data) > limit:
+        raise ValueError(f'文件超出上限：{path.name}')
     if expected is not None and hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f'原始输入不符：{path.name}')
     return data
 
 
+def check_screenshot(image, width):
+    decoder = Path(__file__).resolve().with_name('decode-png.cjs')
+    try:
+        subprocess.run(['node', '--no-global-search-paths', '--max-old-space-size=64', decoder, str(width)],
+                       input=image, cwd=decoder.parent, env={'PATH': os.environ['PATH']},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f'截图解码失败或视口不符：{width}-export.png') from error
+
+
 def read_capture(folder, manifest):
     files = {}
+    screenshots = {f'{width}-export.png': width for width in WIDTHS}
     for path in folder.iterdir():
         if path.name != 'observed.json' and path.suffix.lower() not in ('.csv', '.png'):
             continue
         if path.lstat().st_nlink != 1:
             raise ValueError(f'不是独立实物：{path.name}')
-        files[path.name] = read_file(path)
-    for width in WIDTHS:
-        name = f'{width}-export.png'
-        image = files[name]
-        if not image.startswith(b'\x89PNG\r\n\x1a\n') or int.from_bytes(image[16:20], 'big') != width:
-            raise ValueError(f'截图或视口不符：{name}')
+        if path.suffix.lower() == '.png' and path.name not in screenshots:
+            raise ValueError(f'未预期的截图：{path.name}')
+        files[path.name] = read_file(path, limit=4 * 1024 * 1024 if path.name in screenshots else None)
     if manifest is not None:
         recorded = Counter(manifest.decode('utf-8').splitlines())
         actual = Counter(f'{hashlib.sha256(data).hexdigest()}  {name}' for name, data in files.items())
         if actual != recorded:
             changed = {line.partition('  ')[2] for line in (actual - recorded) + (recorded - actual)}
             raise ValueError(f'与采集清单不符：{sorted(changed)}')
+    for name, width in screenshots.items():
+        check_screenshot(files[name], width)
     return files
 
 
