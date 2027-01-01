@@ -168,4 +168,13 @@ test('同一执行重复咨询只调用一次，回复归原咨询，在隔离�
   await assert.rejects(second)
   assert.equal(mail.active(), 0)
   assert.equal(await mail.consult(input), answer)
+
+  db.prepare(`INSERT INTO runs(id,cwd,access) VALUES ('inspect',?,'inspect')`).run(lab.project)
+  await mail.consult({ ...input, runId: 'inspect' })
+  const inspected = JSON.parse(readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
+  assert.equal(inspected.tools.some((tool: { function: { name: string } }) => tool.function.name === 'codemode'), false)
+  db.exec(`INSERT INTO runs(id,access,parentRunId) VALUES ('review',NULL,'run-1')`)
+  await mail.consult({ ...input, runId: 'review', cwd: null })
+  const review = JSON.parse(readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
+  assert.deepEqual(review.tools ?? [], [])
 })
