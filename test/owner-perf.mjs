@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { DatabaseSync, StatementSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import { pathToFileURL } from 'node:url'
 
 const emit = row => console.log(JSON.stringify(row))
 const hash = data => createHash('sha256').update(data).digest('hex')
@@ -97,10 +98,17 @@ function options() {
 async function main() {
   const config = options()
   const { launch, temporaryRoot } = await import('./fixture.ts')
+  const base = process.env.OWNER_COMPARE
+  const ref = process.env.OWNER_COMPARE_REF || 'a087684'
+  if (base) {
+    assert(config.full && /^[0-9a-f]{7,40}$/.test(ref))
+    execFileSync('git', ['diff', '--exit-code', ref, '--', 'src', 'package-lock.json'], { cwd: base, timeout: 5000 })
+  }
+  const old = base ? await import(pathToFileURL(join(base, 'test/fixture.ts')).href) : undefined
   const fixture = new URL('./owner-fixture.ts', import.meta.url)
   const { seedOwner } = await import(fixture)
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8', timeout: 3000 }).trim()
-  emit({ type: 'config', ...config, at: new Date(), command: process.argv.slice(1), node: process.version,
+  emit({ type: 'config', comparison: old ? ref + ' vs candidate' : 'A/A', ...config, at: new Date(), command: process.argv.slice(1), node: process.version,
     sqlite: process.versions.sqlite, cpu: cpus()[0].model, load: loadavg(), commit: git('rev-parse', 'HEAD'),
     sourceDiff: hash(git('diff', 'HEAD', '--', 'src')), lock: hash(readFileSync('package-lock.json')),
     fixture: hash(readFileSync(fixture)), probe: hash(readFileSync(import.meta.filename)),
@@ -118,6 +126,7 @@ async function main() {
     process.exit(124)
   }, config.timeout)
   async function* trial(size, name, concurrency, side) {
+    const startHost = side === 'base' ? old.launch : launch
     const key = { size, name, concurrency, side }
     active = key
     const dir = temporaryRoot('owner-perf-')
@@ -142,7 +151,7 @@ async function main() {
     }
     try {
       spawned.subscribe(capture)
-      const bootstrap = await launch(dir, { preload: init })
+      const bootstrap = await startHost(dir, { preload: init })
       await bootstrap.close()
       servers.delete(server)
       const { agentId, taskId } = seedOwner(dir, size)
@@ -164,7 +173,7 @@ async function main() {
       }
       const dataHash = digest.digest('hex')
       emit({ type: 'seed', ...key, taskId, agentId, counts: expected, dataHash })
-      app = await launch(dir, { preload, beforeReply: async () => { arrivals.push(now()) } })
+      app = await startHost(dir, { preload, beforeReply: async () => { arrivals.push(now()) } })
       spawned.unsubscribe(capture)
       assert(server?.connected && /^http:\/\/127\.0\.0\.1:\d+$/.test(app.url))
       const { request } = app
@@ -237,7 +246,7 @@ async function main() {
           assert.equal(JSON.stringify(messages).includes(goal), !!context)
           const segment = messages[0].content.split('本轮工作事实：')[1]
           const factsBytes = segment ? Buffer.byteLength(segment) : 0
-          if (existsSync(new URL('../src/owner-mail.ts', import.meta.url))) {
+          if (existsSync(side === 'base' ? join(base, 'src/owner-mail.ts') : new URL('../src/owner-mail.ts', import.meta.url))) {
             assert.equal(!!segment, !!context)
             if (context) assert(segment.includes('关联执行 ' + ({ empty: 0, S: 993, L: 10000 })[size] + ' 次'))
           }
@@ -276,7 +285,7 @@ async function main() {
       const { min, p50: median, max } = stats(p95s)
       const stable = config.full ? max - min <= Math.max(10, median * .2) : null
       emit({ type: 'summary', ...key, p95s, min, median, max, stable })
-      assert.notEqual(stable, false, 'Unstable A/A')
+      assert.notEqual(stable, false, 'Unstable service timing')
     } catch (error) {
       emit({ type: 'failure', ...active, errors: 1, reason: error.message.slice(0, 250) })
       throw error
@@ -292,8 +301,8 @@ async function main() {
   }
   try {
     for (const size of config.sizes) for (const name of config.cases) for (const concurrency of config.concurrency) {
-      const a = trial(size, name, concurrency, 'A')
-      const b = config.full && trial(size, name, concurrency, 'A2')
+      const a = trial(size, name, concurrency, old ? 'base' : 'A')
+      const b = config.full && trial(size, name, concurrency, old ? 'candidate' : 'A2')
       try {
         for await (const step of a) {
           if (b) assert.equal((await b.next()).value, step, 'A/A data or phase mismatch')
