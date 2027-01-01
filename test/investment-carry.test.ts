@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { rmSync } from 'node:fs'
 import test from 'node:test'
 import type { Task } from '../src/model.ts'
 import { calls, launch, waitRun } from './fixture.ts'
@@ -16,7 +17,11 @@ test('按答复继续原编辑沿用本轮设备声明，明确不用设备的�
       await release.promise
     },
   })
-  t.after(async () => { release.resolve(); await app.close() })
+  t.after(async () => {
+    release.resolve()
+    await app.close()
+    for (const dir of [app.dir, app.dir + '-samples']) rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  })
   const { request } = app
   for (const name of ['导演', '剪辑']) await request('/agents', { name, role: '制作', provider: 'lab', model: 'lead' })
   const parent = await request('/tasks', { goal: '安排调色' })

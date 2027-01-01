@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import type { Task } from '../src/model.ts'
 import { oldHost } from './continuation-fixture.ts'
@@ -97,6 +98,15 @@ test('旧版已提交的答复只执行一次，排队私信沿用原话题，�
     await legacy.close().catch(error => assert.match(error.message, /SIGKILL/))
   }
   const before = calls(dir).length
+  writeFileSync(join(dir, 'crash-at'), JSON.stringify({ when: 'before', table: 'investments',
+    condition: 'SELECT 1 FROM investments WHERE mailId IS NOT NULL' }))
+  await assert.rejects(launch(dir, { preload: new URL('./continuation-crash.mjs', import.meta.url) }).then(app => app.close()), /服务启动失败/)
+  const interrupted = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
+  try {
+    assert.equal(interrupted.prepare('SELECT 1 FROM investments').get(), undefined)
+    assert.equal(interrupted.prepare("SELECT state FROM continuations WHERE kind='answer'").get()?.state, 'ready')
+  } finally { interrupted.close() }
+  assert.equal(calls(dir).length, before)
   for (let pass = 0; pass < 2; pass++) {
     const app = await launch(dir)
     try {
