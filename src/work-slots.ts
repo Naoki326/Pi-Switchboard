@@ -38,6 +38,7 @@ export class WorkSlots {
   readonly #idleMs: number
   readonly #active = new Map<string, Active>()
   readonly #held = new Set<string>()
+  readonly #devices = new Map<string, Turns>()
   readonly #queue = new Map<string, Waiting>()
   readonly #turns = new Turns()
   #positions?: Map<string, number>
@@ -64,12 +65,29 @@ export class WorkSlots {
     })
   }
 
+  #next(ready: Waiting[]) {
+    // Narrow contenders without reserving partial sets of devices. Only the admitted
+    // run spends a turn, even if it needs both a device and an exclusive project.
+    const proposed = new Map<string, Turns>()
+    for (const key of new Set(ready.flatMap(w => w.exclusive))) {
+      const group = ready.filter(w => w.exclusive.includes(key))
+      if (!group.length) continue
+      const turns = this.#devices.get(key)?.preview() ?? new Turns()
+      const next = turns.take(group)
+      proposed.set(key, turns)
+      if (group.length > 1) ready = ready.filter(w => w === next || !w.exclusive.includes(key))
+    }
+    const selected = this.#turns.take(ready)
+    for (const key of selected.exclusive) this.#devices.set(key, proposed.get(key)!)
+    return selected
+  }
+
   #fill() {
     this.#positions = undefined
     while (this.#active.size < this.#limit && this.#queue.size) {
       const ready = [...this.#queue.values()].filter(w => !w.signal.aborted && !w.exclusive.some(key => this.#held.has(key)))
       if (!ready.length) return
-      const waiting = this.#turns.take(ready)
+      const waiting = this.#next(ready)
       waiting.signal.removeEventListener('abort', waiting.abort)
       this.#queue.delete(waiting.id)
       const { exclusive, timeout } = waiting
@@ -101,7 +119,10 @@ export class WorkSlots {
     if (!run) return
     clearTimeout(run.timer)
     this.#active.delete(id)
-    for (const key of run.exclusive) this.#held.delete(key)
+    for (const key of run.exclusive) {
+      this.#held.delete(key)
+      if (!this.#queue.values().some(w => w.exclusive.includes(key))) this.#devices.delete(key)
+    }
     this.#fill()
   }
 

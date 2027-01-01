@@ -48,6 +48,23 @@ test('an exclusive edit retains its device; a waiting unblock cannot block an id
   slots.release('repair')
 })
 
+test('borrowing another device does not reset whose turn it is on the busy one', async () => {
+  const slots = new WorkSlots(2)
+  const use = (id: string, account: string, device: string) => slots.acquire(id,
+    { account, urgency: 'commitment', exclusive: [device] }, new AbortController().signal, () => assert.fail())
+  await use('a1', 'animation', 'renderer')
+  const a2 = use('a2', 'animation', 'renderer')
+  const research = use('b1', 'research', 'renderer')
+  await use('other', 'studio', 'mic')
+  slots.release('other')
+  slots.release('a1')
+  assert.equal(slots.inspect('b1')?.queued, false)
+  assert.equal(slots.inspect('a2')?.queued, true)
+  slots.release('b1')
+  await Promise.all([a2, research])
+  slots.release('a2')
+})
+
 test('investments take turns, including the last admitted account, with FIFO within each account', async () => {
   const slots = new WorkSlots(1)
   await acquire(slots, 'a1', 1)
