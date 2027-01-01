@@ -36,11 +36,13 @@ function Origin({ method }: { method: Methods[number] }) {
   return <>来源 {method.source} · {method.version} · 修订 <code title={method.revision}>{method.revision.slice(0, 8)}</code></>
 }
 
-export function MethodPicker({ methods, selected, change, busy }: {
-  methods: Methods | null | undefined; selected?: Methods[number]; change: (revision: string) => void; busy: boolean
+export function MethodPicker({ methods, selected, cleared, change, busy }: {
+  methods: Methods | null | undefined; selected?: Methods[number]; cleared?: string; change: (revision: string) => void; busy: boolean
 }) {
-  if (methods === null) return <small role="status">无法读取方法目录，仍可正常委派。</small>
-  if (!methods?.length) return null
+  if (!methods?.length) {
+    if (!cleared) return methods === null ? <small role="status">无法读取方法目录，仍可正常委派。</small> : null
+    return <small role="status">{methods === undefined ? '正在刷新方法列表' : methods === null ? '方法列表刷新失败' : '方法列表已刷新，暂无可选方法'}，原选 {cleared} 已清空。可按「不指定」委派。</small>
+  }
   return <div className="method-picker">
     <label>本次专业方法（可选）
       <select value={selected?.revision ?? ''} disabled={busy} onChange={e => change(e.target.value)}>
@@ -50,6 +52,7 @@ export function MethodPicker({ methods, selected, change, busy }: {
         </option>)}
       </select>
     </label>
+    {cleared && <small role="status">方法列表已刷新，原选 {cleared} 已清空。请重新选择，否则按「不指定」委派。</small>}
     {selected && <div role="status">
       <small><Origin method={selected}/></small>
       <small>仅本次指定。正文、引用和纠偏不会触发调用。</small>

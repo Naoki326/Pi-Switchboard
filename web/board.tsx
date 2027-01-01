@@ -814,8 +814,8 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const inspection = resourceKey === 'inspect' ? snapshot : undefined
   const canChooseMethod = !accept && !more && !run?.sourceRunId && !release && !inspection
   const { methods, reload, rejectRevision } = useMethods(canChooseMethod)
-  const [methodRevision, selectMethod] = useState('')
-  const selectedMethod = canChooseMethod ? methods?.find(m => m.revision === methodRevision) : undefined
+  const [method, selectMethod] = useState<{ revision: string } | { cleared: string }>({ revision: '' })
+  const selectedMethod = canChooseMethod && 'revision' in method ? methods?.find(m => m.revision === method.revision) : undefined
   const disabled = release ? !!blocked || (!!candidateId && !preview) :
     selectedMethod?.stale || unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
   const resource = pinned || inspection ? undefined : snapshot ? null : resourceChoice(project, resourceKey)
@@ -940,7 +940,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
             </> : <>
               {snapshot ? <label>本次执行资源<select value={resourceKey} onChange={e => {
                 selectResource(e.target.value)
-                selectMethod('')
+                selectMethod({ revision: '' })
                 fail('')
               }}>
                 <option value="">只讨论，不使用目录</option>
@@ -950,7 +950,8 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
               {advance && prior && isStage(prior) && <strong>接续{attempt(task, prior.id)}阶段稿，仍有缺口。</strong>}
               {canChooseMethod && <MethodPicker methods={methods} selected={selectedMethod} busy={busy}
-                change={revision => { selectMethod(revision); fail('') }}/>}
+                cleared={'cleared' in method ? method.cleared : undefined}
+                change={revision => { selectMethod({ revision }); fail('') }}/>}
               <Assignment crew={task.crew} revision={revision} inspection={!!inspection}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
                 project={!!path || !!revision} advancing={advance ? task.participantIds : undefined} />
@@ -960,7 +961,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
         {error && <div role="alert" className="line">{error}
           {selectedMethod && <button type="button" className={selectedMethod.stale ? 'primary' : undefined} disabled={busy} onClick={() => {
             request.current = ''
-            selectMethod('')
+            selectMethod({ cleared: selectedMethod.name })
             fail('')
             reload()
           }}>刷新方法列表</button>}
