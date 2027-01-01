@@ -159,6 +159,13 @@ test('单独委派在转交期间迟到，前任不读概要，接手人看见�
   await run(app, { agentId: 1 })
   assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)), facts)
   assert.equal(calls(app.dir).length, 3)
+  const follow = await run(app, { agentId: 1 }, late.id, '压缩后继续')
+  assert.equal(follow.sessionMode, 'separate')
+  assert.notEqual(follow.sessionId, late.sessionId)
+  const { input, messages } = calls(app.dir).at(-1)!
+  assert.ok(input.includes(late.output))
+  assert.deepEqual(messages.map((m: { role: string }) => m.role), ['system', 'user'])
+  assert.doesNotMatch(JSON.stringify(messages), facts)
 })
 
 for (const change of ['归档', '转交后转回']) test(`执行中${change}，旧执行后续请求不再发送事实`, async t => {
@@ -228,6 +235,8 @@ test('同一人使用独立工位时每次请求都不带负责人事实', async
   await app.request('/tasks', { projectId, goal: '总工作' })
   const child = await app.request(path + '/children', { goal: '子任务' })
   await app.request(`/tasks/${child.id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  await app.request(`/tasks/${child.id}/board`, { text: '独立工位不继承的黑板记录', kind: 'note', requestId: 'note' })
+  await app.request(path + '/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
   const { runId } = await app.request(`/tasks/${child.id}/internal-runs`, {
     label: '小样', agentId, instruction: '分开交回稿件与说明', files: { 'sample.txt': 'dGVzdA==' }, requestId: 'job',
   })
@@ -235,8 +244,12 @@ test('同一人使用独立工位时每次请求都不带负责人事实', async
     const job = await app.request(`/runs/${runId}/internal`)
     if (job.status !== 'running') {
       assert.equal(job.status, 'succeeded', job.error)
+      assert.equal(job.taskId, child.id)
+      assert.equal(job.agentId, agentId)
       const requests = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8')
       assert.match(requests, /本次独立分工/)
+      assert.match(requests, /分开交回稿件与说明/)
+      assert.doesNotMatch(requests, /独立工位不继承的黑板记录|complete_task/)
       assert.doesNotMatch(requests, facts)
       return
     }

@@ -139,12 +139,17 @@ function binding(db: DatabaseSync, owner: Owner, pin: SessionPin, phase: 'issue'
   if (!row) throw Error('本次会话已停止或负责人任期已变更')
   const { sessionId, file, anchor, choice, transferred, ...scope } = row
   if (transferred) {
-    // A transfer ends the owner's check, not a named member's independent report.
-    // Only reclaim the existing lease, with its original ownerChangeId still in scope.
+    // Only reclaim an existing independent dispatch. Keep its original term in scope.
+    // As in submitDelivery, a direct assignment is distinct from a scheduled continuation.
     const independent = phase === 'reclaim' && db.prepare(`SELECT 1 FROM runs r
       JOIN team_changes c ON c.id=r.ownerChangeId AND c.taskId=r.taskId AND c.kind='transfer'
       WHERE r.id=? AND r.revokedAt IS NULL AND r.transferId IS NULL AND r.parentRunId IS NULL
-        AND c.agentId=json_extract(r.feedback,'$.ownerAgentId') AND r.agentId<>c.agentId`).get(owner.id)
+        AND ((c.agentId=json_extract(r.feedback,'$.ownerAgentId') AND r.agentId<>c.agentId)
+          OR (r.feedback IS NULL AND r.autonomous=0 AND r.assignment IS NULL AND r.retryOf IS NULL
+            AND r.replyTo IS NULL AND r.resumedFrom IS NULL AND r.promptDeliveryState='received'
+            AND json_type(r.intent,'$.decisions')='text'
+            AND NOT EXISTS (SELECT 1 FROM continuations WHERE runId=r.id)
+            AND NOT EXISTS (SELECT 1 FROM internal_runs WHERE runId=r.id)))`).get(owner.id)
     if (!independent) throw Error('负责人任期已变更')
   }
   // Check the full choice during handoff. Only the preset label and Pi's per-turn controls may change between turns.
