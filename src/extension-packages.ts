@@ -1,23 +1,67 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { isBuiltin } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { DefaultPackageManager, getAgentDir, SettingsManager } from '@earendil-works/pi-coding-agent'
 import type { LocalExtension } from './extensions.ts'
+import { pinFile, readPinnedFile, type ExtensionEntry } from './extension-snapshot.ts'
 
 const fast = '@calesennett/pi-codex-fast'
-type ExtensionPackage = { item: LocalExtension; paths: string[] }
+type ExtensionPackage = { item: LocalExtension; entries: ExtensionEntry[] }
 
-function describe(root: string, paths: string[]): ExtensionPackage {
+// Parse imports as data. Never resolve against the host, follow package scripts or copy an entire directory.
+async function packageDependencies(root: string, path: string, bytes: Buffer, declared: Set<string>, hash: ReturnType<typeof createHash>) {
+  const { default: ts } = await import('typescript')
+  const sources = new Map([[path, bytes]])
+  const dependencies = []
+  for (const [source, content] of sources) {
+    const module = ts.createSourceFile(source, content.toString(), ts.ScriptTarget.Latest)
+    for (const statement of module.statements) {
+      if (!(ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement))) continue
+      const specifier = statement.moduleSpecifier
+      if (!specifier || !ts.isStringLiteral(specifier)) continue
+      if (ts.isImportDeclaration(statement) ? statement.importClause?.isTypeOnly : statement.isTypeOnly) continue
+      const name = specifier.text
+      let target: string
+      if (/^\.\/[\w-][\w.-]*\.[cm]?[jt]s$/.test(name)) target = join(dirname(source), name)
+      else if (!isBuiltin(name) && /^(?:@[\w-][\w.-]*\/)?[\w-][\w.-]*$/.test(name)) target = join(root, 'node_modules', name, 'index.js')
+      else continue
+      if (sources.has(target) || declared.has(target) || !existsSync(target)) continue
+      const file = pinFile(target)
+      const data = readPinnedFile(file)
+      sources.set(target, data)
+      dependencies.push(file)
+      hash.update(JSON.stringify(relative(root, target))).update(createHash('sha256').update(data).digest())
+    }
+  }
+  return dependencies
+}
+
+async function describe(root: string, paths: string[]): Promise<ExtensionPackage> {
   const file = join(root, 'package.json')
-  const manifest = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const manifest = existsSync(file) ? readPinnedFile(pinFile(file)).toString() : ''
   const data = manifest ? JSON.parse(manifest) : {}
   const name = typeof data.name === 'string' && /^(?:@[\w.-]+\/)?[\p{L}\w.-]+$/u.test(data.name) ? data.name : basename(root)
   const version = typeof data.version === 'string' && /^[\w.+-]+$/.test(data.version) ? data.version : undefined
   const hash = createHash('sha256').update(JSON.stringify([root, manifest, paths]))
-  for (const path of paths) hash.update(createHash('sha256').update(readFileSync(path)).digest())
+  const declared = new Set<string>()
+  for (const spec of Array.isArray(data.pi?.extensions) ? data.pi.extensions : []) {
+    if (typeof spec === 'string') declared.add(resolve(root, spec))
+  }
+  const entries: ExtensionEntry[] = []
+  for (const path of paths) {
+    const local = relative(root, path)
+    if (local === '..' || local.startsWith(`..${sep}`) || !/\.[cm]?[jt]s$/.test(path)) throw Error('扩展入口不在包内')
+    const entry = pinFile(path)
+    const bytes = readPinnedFile(entry)
+    hash.update(createHash('sha256').update(bytes).digest())
+    const dependencies = dirname(path) === root && declared.has(path)
+      ? await packageDependencies(root, path, bytes, declared, hash) : []
+    entries.push({ entry, dependencies })
+  }
   const managed = name === fast || paths.some(path => path.includes(join('node_modules', fast) + sep))
-  return { item: { name, source: 'Pi 包', digest: hash.digest('hex'), version, ...managed && { managed } }, paths }
+  return { item: { name, source: 'Pi 包', digest: hash.digest('hex'), version, ...managed && { managed } }, entries }
 }
 
 export async function extensionPackages(): Promise<ExtensionPackage[]> {
@@ -46,10 +90,12 @@ export async function extensionPackages(): Promise<ExtensionPackage[]> {
       groups.set(root, paths)
     }
   } catch { throw Error('无法解析个人 Pi 扩展配置，请检查设置后重新扫描') }
-  return Array.from(groups, ([root, paths]) => {
-    try { return describe(root, paths) }
-    catch { throw Error(`Pi 包 ${basename(root)} 无法读取清单或入口，请重新扫描`) }
-  })
+  const result: ExtensionPackage[] = []
+  for (const [root, paths] of groups) {
+    try { result.push(await describe(root, paths)) }
+    catch { throw Error(`Pi 包 ${basename(root)} 无法读取清单、入口或依赖，请重新扫描`) }
+  }
+  return result
 }
 
 export function selectPackage(packages: ExtensionPackage[], requested: LocalExtension) {
