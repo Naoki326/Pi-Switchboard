@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { assertRejectsResourceSchema } from './obsolete-server.ts'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -136,12 +137,7 @@ test('升级后拒绝不兼容的旧软件，重启仍保留原信、指定交�
     mkdirSync(probe)
     const db = new DatabaseSync(join(dir, 'board.sqlite'))
     try { db.prepare('VACUUM INTO ?').run(join(probe, 'board.sqlite')) } finally { db.close() }
-    const rejected = spawnSync(process.execPath, ['src/server.ts'], { cwd: copy, timeout: 10000, encoding: 'utf8',
-      env: { PATH: process.env.PATH, HOME: probe, PI_CODING_AGENT_DIR: join(probe, 'pi-config'),
-        SWITCHBOARD_DIR: probe, SWITCHBOARD_LAB: '1', PORT: '0' } })
-    assert.equal(rejected.status, 1, rejected.stderr)
-    assert.match(rejected.stderr, /no such column: project\.path/)
-    assert.doesNotMatch(rejected.stdout, /http:\/\//)
+    assertRejectsResourceSchema(copy, probe)
     assert.deepEqual(database(dir), saved)
     await restart(launch, 2)
     const query = await ask(app, `工作 #${id} 核对现行工作 task_get ${id} ${delivery.id}`, report.id)

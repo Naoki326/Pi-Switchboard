@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 import type { Task } from '../src/model.ts'
 import { sha } from './artifact-baseline.ts'
 import { hallFiles } from './artifact-hall.ts'
+import { assertRejectsResourceSchema } from './obsolete-server.ts'
 import { serve, waitRun } from './fixture.ts'
 
 type App = Awaited<ReturnType<typeof serve>>
@@ -103,7 +104,7 @@ async function deliver(app: App, input: object) {
   return run
 }
 
-test('R8 旧库升级后封存，移走项目并重启，旧程序读取备份副本后再升级', { timeout: 90000 }, async t => {
+test('R8 旧库升级后封存，移走项目并重启，旧程序拒绝副本后仍能恢复', { timeout: 90000 }, async t => {
   mkdirSync('.scratch', { recursive: true })
   const root = mkdtempSync(resolve('.scratch/retention-'))
   let current: App | undefined
@@ -142,6 +143,7 @@ test('R8 旧库升级后封存，移走项目并重启，旧程序读取备份�
   assert.deepEqual((await task(app)).acceptances, [accepted])
   await app.request('/tasks/1/after-accept', { action: 'reopen', acceptanceId: accepted.id, requestId: 'reopen' })
   const initial = await deliver(app, { requestId: 'first', agentId })
+  assert.equal(initial.inputTree, legacy.revision)
   assert.equal(initial.output, '初稿执行说明')
   const anchor = { runId: initial.id, sectionId: 'body', blockId: 'line' }
   const question = '重新排列原件'
@@ -199,11 +201,12 @@ test('R8 旧库升级后封存，移走项目并重启，旧程序读取备份�
   renameSync(dir, join(root, 'offline'))
   const restoredAgentDir = join(copy, 'pi-config')
   mkdirSync(restoredAgentDir)
-  const rollback = current = await old.serve(copy, restoredAgentDir, true)
+  assertRejectsResourceSchema(join(root, 'previous'), copy)
+  const rollback = current = await serve(copy, restoredAgentDir, true)
   await checkReports(rollback)
   await rollback.close()
   current = undefined
-  t.diagnostic('b194b94 在副本回读三份说明、正式意见与两周期验收完成')
+  t.diagnostic('b194b94 拒绝副本，现版回读三份说明、正式意见与两周期验收完成')
 
   // Simulate an incomplete restore. The same asset ID on the other run names a different object.
   const missing = first.draft.assets[0]

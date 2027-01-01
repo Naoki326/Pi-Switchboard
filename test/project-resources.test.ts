@@ -104,7 +104,7 @@ test('有执行时资源绑定时重启仍能检出原始指定树', { timeout: 
 
 test('升级前目录已被替换，不能用同名新根发布或接续历史交付', { timeout: 30000 }, async t => {
   const first = await launch()
-  const { taskId, projectId, selected } = await historyFixture(first).finally(first.close)
+  const { taskId, projectId, selected, agentId } = await historyFixture(first).finally(first.close)
   const file = join(first.dir, 'board.sqlite')
   legacyProjects(file)
   renameSync(first.project, first.project + '-original')
@@ -119,6 +119,9 @@ test('升级前目录已被替换，不能用同名新根发布或接续历史�
   assert.equal(store.next(), undefined)
   await assert.rejects(app.request('/tasks', { projectId, goal: '不能换根', startFrom: selected }))
   assert.equal((await app.request(`/runs/${selected.runId}/report`)).changes.tree, selected.tree)
+  const [task] = await app.request('/tasks')
+  await app.request(`/tasks/${taskId}/after-accept`, { action: 'reopen', acceptanceId: task.acceptances[0].id, requestId: 'reopen' })
+  await assert.rejects(app.request(`/tasks/${taskId}/runs`, { agentId, requestId: 'wrong-root' }), /已验收的代码版本/)
   assert.deepEqual(calls(app.dir), [])
 })
 
