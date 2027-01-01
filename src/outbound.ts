@@ -151,8 +151,7 @@ class Outbound {
       let settled = false
       let sent = false
       let response: 'http' | 'unknown' | 'stream' | 'redirect' = 'http'
-      let terminal: boolean | undefined
-      let awaitingResult = false
+      let expectingResult = !!stream
       let connected: Dispatcher.DispatchController | undefined
       let waiting: Dispatcher.DispatchController | undefined
       let cancelled: Error | undefined
@@ -179,8 +178,8 @@ class Outbound {
       if (stream) {
         stream.onEnd?.(false)
         stream.onEnd = confirmed => {
-          terminal = confirmed
-          if (awaitingResult) finish(confirmed ? 'finished' : 'unknown')
+          expectingResult = false
+          if (response === 'stream') finish(confirmed ? 'finished' : 'unknown')
         }
       }
       const start = AsyncLocalStorage.bind(() => {
@@ -201,8 +200,10 @@ class Outbound {
           onResponseStarted() { handler.onResponseStarted?.() },
           onResponseStart(controller, status, headers, message) {
             if (status === 202 || status === 504) response = 'unknown'
-            else if (status >= 200 && status < 300 && /^text\/event-stream(?:\s*;|$)/i.test(String(headers['content-type']))) {
-              response = stream ? 'stream' : 'unknown'
+            else if (status >= 200 && status < 300) {
+              // Pi may finish before the transport closes, or reject a clean EOF.
+              if (stream) response = expectingResult ? 'stream' : 'unknown'
+              else if (/^text\/event-stream(?:\s*;|$)/i.test(String(headers['content-type']))) response = 'unknown'
             }
             if ([301, 302, 303, 307, 308].includes(status) && headers.location) {
               redirected = true
@@ -223,14 +224,12 @@ class Outbound {
           onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
           onResponseEnd(controller, trailers) {
             if (response !== 'stream') finish(response === 'unknown' ? 'unknown' : 'finished')
-            else if (terminal === undefined) awaitingResult = true
-            else finish(terminal ? 'finished' : 'unknown')
             handler.onResponseEnd?.(controller, trailers)
           },
           onResponseError(controller, error) {
             if (settled) return
             if (response === 'redirect') finish('finished')
-            else finish(sent ? 'unknown' : cancelled ? 'cancelled' : 'failed')
+            else if (response !== 'stream') finish(sent ? 'unknown' : cancelled ? 'cancelled' : 'failed')
             handler.onResponseError?.(controller, error)
           },
         }))
