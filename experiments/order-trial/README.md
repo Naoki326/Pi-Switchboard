@@ -7,7 +7,7 @@
 在仓库根目录使用 Node 26、系统 Python 3 和已安装的仓库依赖。沿用工作台的 `SWITCHBOARD_MAC_BROWSERS`，指向已核实的离线浏览器资源目录。不要传 `CHROME`。测试不启动浏览器或真实模型。
 
 ```sh
-node --test --test-concurrency=1 --test-timeout=45000 experiments/order-trial/run.test.ts
+node --test --test-concurrency=1 --test-timeout=45000 experiments/order-trial/*.test.ts
 ```
 
 测试在临时目录生成原版 A 和合成方法包。本机夹具只列模型和返回纯文本拒答。即使执行状态为 `succeeded`，没有代码交付也必须报 `BLOCKED`。
@@ -25,7 +25,8 @@ node experiments/order-trial/run.ts "$A" "$PACKAGE" "$MANIFEST" "$BASE" "$LEAD" 
 
 本地条件不符时不联网。查不到模型时不建任务。启动后最多观察 10 分钟，脚本只读取工作和报告，不追加操作。
 
-- `BLOCKED` 退出 1。条件不符、超时或未交回正式代码版本。临时工作台会清理。
+- `BLOCKED` 退出 1。缺前提、超时或无动作拒答。清理临时工作台。
+- `PENDING`、`STAGE` 或 `EVIDENCE` 退出 3。停止服务，保留 `dir` 指向的临时工作台。`PENDING` 列出待答复问题及原执行，`STAGE` 列出阶段提交编号及缺口，`EVIDENCE` 只供复核其他记录。都不进入试用采集。
 - `UNVERIFIED` 退出 2。仅在正式提交和报告指向同一变更树时保留临时工作台。按输出的 `dir`、`historyRoot`、`lastRun` 和 `revision` 定位私有历史中的候选，另做实物验收。不要把工作台目录或 `orders-start` 当成修复版。
 
 入口不返回验收通过。真实推理、专业判断、委派、浏览器操作和候选交接尚未由上述测试验证。

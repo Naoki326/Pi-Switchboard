@@ -4,7 +4,9 @@ import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkd
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
+import { isStage } from '../../src/delivery-facts.ts'
 import type { Task } from '../../src/model.ts'
+import { waiting } from '../../src/progress.ts'
 import type { serve } from '../../test/fixture.ts'
 
 function publicPath(path: string) {
@@ -84,19 +86,24 @@ export async function observe(app: Pick<Awaited<ReturnType<typeof serve>>, 'requ
     const tasks: Task[] = await app.request('/tasks')
     const task = tasks.find(item => item.id === taskId)!
     const latest = task.runs[0]
-    if (latest.status === 'running' || (latest.status === 'succeeded' && latest.nextStep)) {
+    const { status, submission, revision, error, method } = latest
+    const receipt = { taskId, runId, lastRun: latest.id, status, error, method, submission: submission?.id ?? null,
+      reviews: task.reviews.length, revision }
+    const questions = waiting(task).filter(q => !q.answer).map(({ id, runId, text }) => ({ id, runId, text }))
+    if (status !== 'running' && questions.length) return { ...receipt, kind: 'PENDING', questions } as const
+    if (status === 'running' || (status === 'succeeded' && latest.nextStep)) {
       await wait(250)
       continue
     }
+    if (submission && isStage(latest)) return { ...receipt, kind: 'STAGE', gaps: submission.gaps } as const
     const { changes, events } = await app.request(`/runs/${latest.id}/report`)
-    const { status, submission, revision, error, method } = latest
-    const receipt = { taskId, runId, lastRun: latest.id, status, error, method, submission: submission?.id ?? null,
-      reviews: task.reviews.length, events: events.length, revision }
-    if (status !== 'succeeded' || submission?.kind !== 'formal' || !revision || submission.versions.tree !== revision ||
-        changes?.tree !== revision || changes.base === revision) {
-      throw Error('未交回代码，不能视为修复 ' + JSON.stringify(receipt))
+    const record = { ...receipt, events: events.length }
+    if (status === 'succeeded' && submission?.kind === 'formal' && revision && submission.versions.tree === revision &&
+        changes?.tree === revision && changes.base !== revision) {
+      return { ...record, kind: 'UNVERIFIED', historyRoot: changes.root, base: changes.base } as const
     }
-    return { ...receipt, historyRoot: changes.root, base: changes.base }
+    if (submission || revision || events.length || task.reviews.length) return { ...record, kind: 'EVIDENCE' } as const
+    throw Error('未交回代码，不能视为修复 ' + JSON.stringify(record))
   }
   throw Error('试用超时，未核实交付')
 }
@@ -124,7 +131,7 @@ async function trial(args: string[]) {
   const temp = mkdtempSync(join(scratch, 'order-trial-'))
   const dir = join(temp, 'workbench')
   const agentDir = join(temp, 'pi')
-  let retain = false
+  let receipt: Awaited<ReturnType<typeof observe>> | undefined
   try {
     mkdirSync(dir)
     mkdirSync(agentDir)
@@ -139,7 +146,6 @@ async function trial(args: string[]) {
     writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }), { mode: 0o600 })
     const { serve } = await import('../../test/fixture.ts')
     const app = await serve(dir, agentDir, true)
-    let receipt
     try {
       const [selected] = await app.request('/methods')
       if (selected?.name !== method.name || selected.revision !== method.revision) throw Error('方法修订不符')
@@ -160,11 +166,10 @@ async function trial(args: string[]) {
         requestId: crypto.randomUUID(), method })
       receipt = await observe(app, id, run.id)
     } finally { await app.close() }
-    retain = true
-    console.log('UNVERIFIED', JSON.stringify({ dir, ...receipt, lead, developer, reviewer }))
-    process.exitCode = 2
+    console.log(receipt.kind, JSON.stringify({ dir, ...receipt, lead, developer, reviewer }))
+    process.exitCode = receipt.kind === 'UNVERIFIED' ? 2 : 3
   } finally {
-    if (!retain) {
+    if (!receipt) {
       for (const item of readdirSync(temp, { recursive: true, withFileTypes: true })) {
         if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
       }
