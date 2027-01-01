@@ -171,10 +171,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
       signal.throwIfAborted()
       signal.addEventListener('abort', abort)
       await live.compact(inherited?.id)
-      if (report) {
-        session.setActiveToolsByName(report.tools.map(tool => tool.name))
-        report.refresh()
-      }
+      if (report) session.setActiveToolsByName(report.tools.map(tool => tool.name))
       // A summary can omit the precise selection and attachment IDs. Reattach
       // these once, not on every subsequent turn.
       const entries = manager.getBranch()
@@ -184,6 +181,8 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
       const attachmentInfo = !inherited || restoreSources || mail.attachments?.length ? files.context : ''
       manager.appendCustomEntry('switchboard.mail.begin', mail.id)
       await session.prompt(attachmentInfo ? attachmentInfo + '\n\n' + prompt : prompt, { expandPromptTemplates: false, images: files.images })
+      const unavailable = report?.unavailable()
+      if (unavailable) return { answer: unavailable, leaf: null }
       const last = session.messages.findLast(m => m.role === 'assistant')
       if (last?.stopReason !== 'stop') throw Error(last?.errorMessage || '会话未正常结束')
       const answer = last.content.map(c => c.type === 'text' ? c.text : '').join('')

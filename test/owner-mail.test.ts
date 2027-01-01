@@ -38,7 +38,11 @@ test('只有明确追查依据时提供只读查证，查阅的实际执行出�
   assert.deepEqual(wire[1].tools.map((tool: { function: { name: string } }) => tool.function.name), ['read_owner_evidence'])
   assert.equal(wire[2].messages.at(-1).role, 'tool')
   assert.match(details.answer!, /查证页：本页 \d+ 条，符合筛选的记录共 993 条。run:/)
-  assert.ok(JSON.stringify(wire[2]).includes(details.answer!.split('993 条。').at(-1)!.split('、')[0]))
+  const ref = details.answer!.split('993 条。').at(-1)!.split('、')[0]
+  assert.ok(JSON.stringify(wire[2]).includes(ref))
+  await ask('早上好', details.id)
+  const chat = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!
+  assert.ok(!chat.includes(ref), '旧证据页不应进入闲聊')
 })
 
 test('回看原答只引用同分支当时可见依据；补录不倒灌，换回当前能看到新事实', { timeout: 30000 }, async t => {
@@ -121,6 +125,27 @@ test('真实压缩、重启与丢失叶节点后重新定位；不把选中的�
   const request = JSON.stringify(calls(next.dir).at(-1)!.messages)
   assert.equal(request.split('本人署名成功 504').length, 2)
   assert.match((await conversation(t, next).ask('核对现行工作 task_get 7', rebuilt.id)).answer!, /只可操作/)
+})
+
+test('模型发起逐条查证时责任已转交，下一次请求不能再读上一任的工作事实', { timeout: 25000 }, async t => {
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  let calls = 0
+  const app = await launch(undefined, { beforeReply: async () => {
+    if (calls++ === 0) { started.resolve(); await resume.promise }
+  } })
+  t.after(() => { resume.resolve(); return app.close() })
+  seedOwner(app.dir)
+  const { ask } = conversation(t, app)
+  const pending = ask('整体进展如何？请逐条查证执行记录，列出出处')
+  await started.promise
+  const task = (await app.request('/tasks')).find((task: { id: number }) => task.id === 7)
+  await app.request('/tasks/7/team', { revision: task.teamChanges.at(-1).id, ownerAgentId: 4, participantIds: [] })
+  resume.resolve()
+  const reply = await pending
+  assert.match(reply.answer!, /已变化/)
+  const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  assert.match(wire[0], /关联执行 993/)
+  for (const request of wire.slice(1)) assert.doesNotMatch(request, /本轮工作事实：|本人署名成功|关联执行 993/)
 })
 
 test('排队和生成期间转回原人，旧依据都不能发布', { timeout: 25000 }, async t => {
