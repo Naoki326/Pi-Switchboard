@@ -18,7 +18,7 @@ export interface WorkContext {
   requirements: string
   team: string
   handovers: string
-  teamAtInput?: () => Pick<WorkContext, 'team' | 'handovers'>
+  teamAtInput?: () => Pick<WorkContext, 'team' | 'handovers'> | undefined
   materials: string
   board: () => BoardEntry[]
   selected?: string | null
@@ -184,10 +184,10 @@ export function runContext(manager: SessionManager, work: WorkContext, request: 
   const branch = manager.getBranch()
   const continuing = branch.some(e => e.type === 'custom' && ['switchboard.run', 'switchboard.attempt'].includes(e.customType))
   // Freeze the public team seen by this prompt and read_board, not a new owner binding.
-  if (work.teamAtInput) {
-    const current = work.teamAtInput()
-    work.team = current.team
-    work.handovers = current.handovers
+  const transfer = work.teamAtInput?.()
+  if (transfer) {
+    work.team = transfer.team
+    work.handovers = transfer.handovers
   }
   const board = work.board()
   const current = new Map([['brief', work.brief], ['team', work.team], ['handovers', work.handovers], ['materials', work.materials]])

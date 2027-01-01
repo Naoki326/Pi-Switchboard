@@ -1506,7 +1506,10 @@ function schedule({ task, requestId, direct, agent, consultants, collaborate, qu
     brief, requirements: '现行要求（优先于摘要，空表示已取消）：' + JSON.stringify(items.map(({ key, decision, text }) => ({ key, decision, text }))),
     materials: review || assignment ? '' : dependencies.context(taskId),
     ...publicTeam(members),
-    teamAtInput: direct ? () => publicTeam(teams.read(taskId)) : undefined,
+    teamAtInput: direct ? () => {
+      const current = teams.read(taskId)
+      if (current.teamChanges.findLast(c => c.kind === 'transfer')?.id !== transfer?.id) return publicTeam(current)
+    } : undefined,
     board: () => board(taskId), selected: source, requestEntry: replyTo, priorRequest: '',
   }
   let acceptedFork: string | undefined
