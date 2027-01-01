@@ -94,13 +94,14 @@ export function sessionPreferences(dir: string, overrides: Options = {}, trial =
   })
   const enabled = trial ? [] : profile.skills.filter(s => s.enabled && flags['skills:' + s.name] !== false)
   const tools: ToolDefinition[] = enabled.length ? [defineTool({
-    name: 'load_skill', label: '加载技能',
-    description: '当工作符合技能说明时，按名称加载并遵循技能正文。可用技能：' +
-      JSON.stringify(enabled.map(({ name, description }) => ({ name, description }))),
-    parameters: Type.Object({ name: text }),
+    name: 'load_skill', label: '读取单文件技能',
+    description: '只提供单文件正文，不加载方法包、配套材料或脚本。可用单文件：' +
+      JSON.stringify(enabled.filter(s => s.source !== '本机 Pi').map(({ name, description }) => ({ name, description }))),
+    parameters: Type.Object({ name: text }, { additionalProperties: false }),
     async execute(_, { name }) {
       const selected = enabled.find(s => s.name === name)
       if (!selected) throw Error('没有这项已启用的技能')
+      if (selected.source === '本机 Pi') throw Error(`${name} 只有扫描正文，未核实完整方法包`)
       return { content: [{ type: 'text', text: parseFrontmatter(selected.markdown).body }], details: undefined }
     },
   })] : []
