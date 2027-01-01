@@ -8,6 +8,7 @@ import { sessionRuntime } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
+import { imageType } from './report-image.ts'
 
 export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'description' | 'parameters' | 'outputSchema' |
   'executionMode' | 'promptSnippet' | 'promptGuidelines'> & {
@@ -243,8 +244,16 @@ export async function openPiExecution(options: PiExecutionOptions) {
           data.isStreaming || data.isCompacting || data.pendingMessageCount) throw Error('Pi 执行会话状态不符')
       return data
     }
+    function checkImages({ images }: Input) {
+      for (const { data, mimeType } of images ?? []) {
+        const bytes = Buffer.from(data, 'base64')
+        if (!target.input.includes('image') || imageType(bytes) !== mimeType || bytes.toString('base64') !== data)
+          throw Error('Pi 无法接收本条图片，请核对模型与附件格式')
+      }
+    }
     async function send(input: Input, deliverAs: Delivery) {
       current()
+      checkImages(input)
       if (!turn?.streaming) throw Error('当前无法追加消息')
       turn.queued[deliverAs].push(input)
       const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
@@ -252,6 +261,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     }
     async function prompt(input: Input & { skill?: string }) {
       current()
+      checkImages(input)
       if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
       if (turn || compacting) throw Error('Pi 正在处理上一条消息')
       const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }

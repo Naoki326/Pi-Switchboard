@@ -218,6 +218,13 @@ test('原生标记随已选单枝交还，重开只继承该话题', darwin, asy
 
 const skill = { name: 'quote', content: '---\nname: quote\ndescription: 核对报价\ndisable-model-invocation: true\n---\n核对币种和地区。' }
 
+test('不把冒充图片的附件送达模型，也不改成纯文字继续', darwin, async t => {
+  const { open, options, requests } = await lab(t, res => reply(res, '收到'))
+  const pi = await open(options)
+  await assert.rejects(pi.prompt({ text: '这张图', images: [{ type: 'image', mimeType: 'image/png', data: 'YWJj' }] }))
+  assert.equal(requests.length, 0)
+})
+
 test('只有本次显式选择展开，引用和重放按原文发送，图片不丢失', darwin, async t => {
   const { open, options, requests } = await lab(t, res => reply(res, '收到'))
   const pi = await open({ ...options, skill })
