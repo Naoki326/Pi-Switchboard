@@ -91,7 +91,7 @@ test('负责人退出唯一工位后，调查提升为独立关联工作仍归�
   const sample = crypto.randomUUID()
   const investment = { account: '动画', urgency: 'commitment', reason: '交回整集' }
   const root = await app.request('/tasks', { goal: '主片', investment })
-  const { id } = await app.request(`/tasks/${root.id}/children`, { goal: '分解演练：对比两地样本关联提升演练', criteria: `样本=${sample}` })
+  const { id } = await app.request(`/tasks/${root.id}/children`, { goal: '分解演练：对比两地样本关联提升演练，独占校片机', criteria: `样本=${sample}` })
   await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: 1, participantIds: [] })
   const [task] = await app.request('/tasks')
   await app.request(`/tasks/${id}/runs`, { requestId: 'lead', agentId: 1, transferId: task.teamChanges[0].id, consultantIds: [2, 3] })
@@ -103,6 +103,8 @@ test('负责人退出唯一工位后，调查提升为独立关联工作仍归�
   const tasks: Task[] = await app.request('/tasks')
   const reports = tasks.flatMap(t => [...t.reviews, ...t.runs])
   assert.ok(reports.some(r => r.resumedFrom))
+  assert.deepEqual(reports.find(r => r.parentRunId)?.exclusive, ['校片机'])
+  assert.equal(report.exclusive, undefined)
   for (const r of reports) assert.deepEqual(r.investment, investment)
 })
 
