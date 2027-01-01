@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import test from 'node:test'
 import { bindRun } from './project-resource-fixture.ts'
 import { checkoutRevision, codeDelivery, forkHistory, initialRevision, snapshotRevision } from '../src/versions.ts'
@@ -78,6 +79,7 @@ test('已验收归档的中间交付：只取指定树，重启后实际检出�
     .run(runId, id, runId, new Date().toISOString(), old.agentId, realpathSync.native(next.project), version.tree)
   db.prepare('INSERT INTO revisions VALUES(?,?)').run(runId, JSON.stringify(version))
   bindRun(db, runId, projectId)
+  historicalDeliveries(db, [runId])
   db.close()
   const derived = await next.request('/tasks', { projectId, goal: '二次接续', startFrom: { taskId: id, runId, tree: version.tree } })
   const second = storage(app.dir, derived.id)
@@ -199,6 +201,7 @@ test('历史起点与冲突补充并存：只认本工作授权的冲突库，�
       .run(runId, taskId, runId, new Date().toISOString(), agentId, cwd, version.tree)
     db.prepare('INSERT INTO revisions VALUES(?,?)').run(runId, JSON.stringify(version))
     bindRun(db, runId, projectId)
+    historicalDeliveries(db, [runId])
     return { runId, version }
   }
   const original = await deliver(storage(app.dir, taskId).prior.root, selected.tree, 'original')

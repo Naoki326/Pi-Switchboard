@@ -4,6 +4,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { seed, report } from './artifact-fixture.ts'
 import { launch, temporaryRoot } from './fixture.ts'
 
@@ -77,6 +78,7 @@ export async function baseline() {
       for (const [i, row] of rows.entries()) {
         const date = new Date(Date.now() - (rows.length - i) * 1000).toISOString()
         insert.run(row.id, row.id, row.taskId, row.cycle, date, date, row.output)
+        historicalDeliveries(db, [row.id])
         const stored = db.prepare('SELECT output FROM deliveries WHERE taskId=? AND id=? AND cycle=?').get(row.taskId, row.id, row.cycle)
         assert.equal(sha(String(stored?.output)), sha(row.output))
       }
