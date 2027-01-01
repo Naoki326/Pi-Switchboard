@@ -73,18 +73,19 @@ export function reconciliation(db: DatabaseSync, confirm: (attemptId: string, so
 
   function pending(source: string) {
     return (unknown.all(source) as Pending[]).map(({ attemptId, providerRef, token, pin, duplicate }) => {
-      if (!providerRef) return { attemptId, reason: '缺少有效且唯一的提供方请求编号，无法自动核查。' }
-      if (duplicate) return { attemptId, reason: '同源提供方请求编号重复，无法自动核查。' }
-      if (!token || !pin) return { attemptId, reason: '发送时未绑定可信终止凭据，无法自动核查。' }
+      const blocked = '无法自动核查，也无法自动解除占位。'
+      if (!providerRef) return { attemptId, reason: '缺少有效且唯一的提供方请求编号，' + blocked }
+      if (duplicate) return { attemptId, reason: '同源提供方请求编号重复，' + blocked }
+      if (!token || !pin) return { attemptId, reason: '发送时未绑定可信终止凭据，' + blocked }
       const issuer = pinned.get(pin)
-      if (!issuer) return { attemptId, reason: '须恢复原来源的签名核查配置，重启后复查。' }
+      if (!issuer) return { attemptId, reason: '须恢复原来源的签名核查配置，重启后复查。核实签名终止凭据后才解除占位。' }
       return { attemptId, issuer, token, providerRef }
     })
   }
 
   function condition(source: string, attemptId?: string) {
     const reasons = pending(source).filter(row => !attemptId || row.attemptId === attemptId)
-      .map(row => row.reason ?? '等待占位请求的签名终止凭据。重启或同源争用时复查，排队等空位期间持续核查。')
+      .map(row => row.reason ?? '等待占位请求的签名终止凭据，核实后才解除占位。重启或同源争用时复查，排队等空位期间持续核查。')
     return [...new Set(reasons)].join('\n') || undefined
   }
 
