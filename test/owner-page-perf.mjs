@@ -38,18 +38,20 @@ function report(file) {
       afterProvider: stats(group.map(s => s.ms - s.providerMs)), frameWait: stats(group.map(s => s.ms - s.visibleMs)) }))
   }
   const failures = rows.filter(row => row.type === 'failure')
-  for (const size of rows.find(row => row.type === 'config').sizes) {
+  const { sizes, builds } = rows.find(row => row.type === 'config')
+  for (const size of sizes) {
     const medians = {}
-    for (const side of ['T0', 'C']) {
+    for (const side of Object.keys(builds)) {
       const matching = blocks.filter(b => b.side === side && b.size === size)
       const hot = matching.filter(b => b.phase === 'hot')
       if (matching.filter(b => b.phase === 'warmup').length === 3 && hot.length === 7 && hot.every((b, i) => b.round === i + 1)) {
         medians[side] = stats(hot.map(b => b.p95)).p50
       }
     }
-    const complete = !failures.length && rows.at(-1).type === 'closed' && Object.keys(medians).length === 2
+    const complete = !failures.length && rows.at(-1).type === 'closed' && Object.keys(medians).length === Object.keys(builds).length
     const delta = complete ? medians.C - medians.T0 : null
     console.log(JSON.stringify({ size, samples: samples.filter(s => s.size === size).length, medians, delta,
+      deltaFromPrevious: complete && builds.T ? medians.C - medians.T : null,
       thresholdMs: size === 'S' ? 150 : 400, complete, failures }))
   }
 }
@@ -72,6 +74,8 @@ const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex'
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 4000 }).trim()
 const root = resolve(import.meta.dirname, '..')
 const old = await import(pathToFileURL(resolve(OWNER_BASE, 'test/fixture.ts')))
+const previous = process.env.OWNER_PREVIOUS
+const preceding = previous ? await import(pathToFileURL(resolve(previous, 'test/fixture.ts'))) : undefined
 const hosts = new Map()
 let stop = false, active
 const browser = await chromium.launch({ executablePath: CHROME, handleSIGTERM: false,
@@ -83,7 +87,7 @@ async function start(size, side) {
   const dir = temporaryRoot('owner-page-')
   const arrivals = []
   const lab = await simulator(dir, false, async () => { arrivals.push(Date.now()) })
-  const boot = side === 'T0' ? old.serve : serve
+  const boot = side === 'T0' ? old.serve : side === 'T' ? preceding.serve : serve
   let app, db, fd
   async function close() {
     if (fd !== undefined) closeSync(fd)
@@ -115,7 +119,7 @@ async function start(size, side) {
       assert.equal(messages.at(-1).role, 'user')
       assert(JSON.stringify(messages.at(-1)).includes(question))
       const facts = messages[0].content.split('本轮工作事实：')[1]
-      assert.equal(!!facts, side === 'C')
+      assert.equal(!!facts, side !== 'T0')
       assert(Buffer.byteLength(facts ?? '') <= 4096)
       return { arrival: arrivals.shift(), requestBytes: buf.length - 1, facts }
     }
@@ -231,20 +235,24 @@ try {
   const product = ['src', 'web', 'package.json', 'package-lock.json']
   const fingerprint = (dir, ref) => createHash('sha256').update(git(dir, 'diff', ref, '--', ...product)).digest('hex')
   git(OWNER_BASE, 'diff', '--quiet', 'a087684', '--', ...product)
-  for (const [side, dir] of [['T0', OWNER_BASE], ['C', root]]) {
+  if (previous) git(previous, 'diff', '--quiet', '7bd84e9', '--', ...product)
+  const targets = previous ? { T0: OWNER_BASE, T: previous, C: root } : { T0: OWNER_BASE, C: root }
+  for (const [side, dir] of Object.entries(targets)) {
     const head = git(dir, 'rev-parse', 'HEAD')
     const changed = git(dir, 'diff', '--name-only', head, '--', ...product)
     assert(!changed || firstOnly, 'Use a clean product tree for benchmark runs')
     builds[side] = { head, changed, diff: fingerprint(dir, head), js: sha(join(dir, 'dist/app.js')), lock: sha(join(dir, 'package-lock.json')) }
   }
-  assert.equal(builds.T0.lock, builds.C.lock)
+  for (const key of Object.keys(builds)) assert.equal(builds[key].lock, builds.C.lock)
   emit({ type: 'config', builds, runId, firstOnly, node: process.version, chrome: browser.version(), sqlite: process.versions.sqlite,
     cpus: cpus().length, load: loadavg(), sizes, FIRST_ROUND, probe: sha(import.meta.filename), provider: sha(join(root, 'test/provider.ts')),
     seed: sha(join(root, 'test/owner-fixture.ts')), replay: sha(join(OWNER_REPLAY, 'fixture.json')), command: process.argv.slice(1) })
   for (const [phase, first, last] of [['first', 0, 0], ['warmup', 1, 3], ['hot', Number(FIRST_ROUND), 7]]) {
     if (firstOnly && phase !== 'first') break
     for (let round = first; round <= last; round++) for (const size of sizes) {
-      for (const side of round && round % 2 === 0 ? ['C', 'T0'] : ['T0', 'C']) {
+      const order = Object.keys(targets)
+      if (round && round % 2 === 0) order.reverse()
+      for (const side of order) {
         await block(size, side, phase, round)
         assert.equal(fingerprint(root, builds.C.head), builds.C.diff, 'Candidate changed during measurement')
       }
