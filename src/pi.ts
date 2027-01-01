@@ -10,7 +10,7 @@ import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
 import { recordWorkInput } from './work-input.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
-import { projectImageTool } from './image-gen.ts'
+import { piImageTool, projectImageTool } from './image-gen.ts'
 import { imageTicket, type ImageTicket } from './single-image.ts'
 import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
 import type { DatabaseSync } from 'node:sqlite'
@@ -19,7 +19,7 @@ import {
   defineTool, type ToolDefinition, SessionManager, type JsonAgentSessionEvent,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
-import type { sessionRuntime } from './network.ts'
+import { sessionRuntime } from './network.ts'
 import { dutyProjection } from './duty-context.ts'
 import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
@@ -116,6 +116,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
   const mcp = piMcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags, undefined,
     control && team && team.mode !== 'member' ? { ...control, kind: 'work', taskId: team.taskId, actor: agent.id, taskIds: new Set([team.taskId]), signal } : undefined, journal)
   let business: Awaited<ReturnType<typeof preparePiBusiness>> | undefined
+  let images: Awaited<ReturnType<typeof sessionRuntime>> | undefined
   try {
     const verified = await journal.reconcile(mcp.lookup)
     if (verified) prompt += '\n' + verified
@@ -131,7 +132,15 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       systemPrompt, plugins: !work.isolated, journal, onEvent,
       context: duty && !work.isolated ? dutyProjection(db, id, duty) : undefined })
     const { model, enabled } = business
-    if (imageTicket(db, id)) throw Error('尚未核实受限生图工具，未投递')
+    const ticket = imageTicket(db, id)
+    if (workspace && !readOnly && (!work.isolated || ticket) && enabled('image_gen') && process.env.SWITCHBOARD_LAB === '1') {
+      images = await sessionRuntime({ mode: 'direct' }, db, { kind: 'run', id }, signal)
+    }
+    const imageSource = images?.getProvider('openai-codex')?.baseUrl
+    const imageAuth = imageSource && /^http:\/\/127\.0\.0\.1:\d+(?:\/codex)?$/.test(imageSource)
+      ? images?.getProviderAuthStatus('openai-codex') : undefined
+    const localImages = imageAuth?.configured && imageAuth.source === 'models_json_key'
+    if (ticket && !localImages) throw Error('未核实单图工作的本地回环图片服务，未投递')
     const tools = workspace ? piWorkspaceTools(cwd, workspace, model) : []
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
     if (authoring) fileTools.push(...artifactTools(db, dir, id, readOnly ? inspection : workspace))
@@ -149,6 +158,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const { mode } = opened
     const selected = piTools([...fileTools, ...(work.isolated ? [] : [...mcp.tools, workReader(db, id, work, opened.manager.getBranch())]),
       ...collaboration?.tools ?? []], { journal, checkpoint })
+    if (workspace && images && localImages) selected.push(piImageTool(workspace, images, opened.manager, ticket, journal, checkpoint))
     const calls = new Map<string, number | bigint>()
     const begin = db.prepare('INSERT INTO activity(runId, tool, path, detail, startedAt) VALUES (?,?,?,?,?)')
     const end = db.prepare('UPDATE activity SET result=?, failed=?, endedAt=?, exitCode=? WHERE id=?')
@@ -253,5 +263,5 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
   } catch (error) {
     if (signal.aborted) return 'stopped'
     throw error
-  } finally { await Promise.all([mcp.close(), business?.close()]) }
+  } finally { await Promise.all([mcp.close(), business?.close(), images?.dispose()]) }
 }
