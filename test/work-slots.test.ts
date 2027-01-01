@@ -66,7 +66,23 @@ test('investments take turns, including the last admitted account, with FIFO wit
   await Promise.all([a2, a3, b1, b2, c1])
 })
 
-test('abort rejects before admission, removes queued runs immediately and preserves other roots', async () => {
+test('a newly ready investment follows the current editor, even with a backlog of edits', async () => {
+  const slots = new WorkSlots(1)
+  await acquire(slots, 'held', 9)
+  const first = acquire(slots, 'a1', 1)
+  const next = acquire(slots, 'a2', 1)
+  slots.release('held')
+  await first
+  const research = acquire(slots, 'b1', 2)
+  assert.equal(slots.inspect('b1')?.position, 1)
+  slots.release('a1')
+  assert.equal(slots.inspect('b1')?.queued, false)
+  slots.release('b1')
+  await Promise.all([research, next])
+  slots.release('a2')
+})
+
+test('abort rejects before admission, removes queued runs immediately and preserves other accounts', async () => {
   const slots = new WorkSlots(1)
   const cancel = new AbortController()
   const reason = Error('stopped')

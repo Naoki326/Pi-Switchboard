@@ -12,16 +12,10 @@ class Rotation {
     for (const item of ready) if (!heads.has(item.account)) heads.set(item.account, item)
     const retained = new Set(this.order.filter(key => heads.has(key)))
     const fresh = [...heads.keys()].filter(key => !retained.has(key))
-    if (!retained.size && this.last && heads.has(this.last)) {
-      fresh.splice(fresh.indexOf(this.last), 1)
-      fresh.push(this.last)
-    }
-    this.order = [...retained, ...fresh]
-    const key = this.order.shift()!
-    this.last = key
-    const selected = heads.get(key)!
-    if (ready.some(item => item.account === key && item !== selected)) this.order.push(key)
-    return selected
+    this.order = [...retained, ...fresh.filter(key => key !== this.last)]
+    if (this.last && heads.has(this.last)) this.order.push(this.last)
+    this.last = this.order.shift()!
+    return heads.get(this.last)!
   }
 }
 
