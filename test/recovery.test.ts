@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { setTimeout } from 'node:timers/promises'
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import type { Run } from '../src/model.ts'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import legacy from './legacy-run-input.json' with { type: 'json' }
 
 type App = Awaited<ReturnType<typeof launch>>
 function publisher(app: App, state?: string) {
@@ -483,32 +486,51 @@ const dispatch = { agentId: 1, requestId: 'original' }
 const retry = { requestId: 'retry' }
 const path = '/tasks/1/runs'
 
-test('已写入但回执未到：按本次消息恢复，缺少证据时不把前次输入当成本次', async t => {
-  let hold = false
-  const app = await launch(undefined, { async beforeReply() { if (hold) await new Promise(() => {}) } })
+async function legacyFollow(t: TestContext) {
+  const app = await launch()
   t.after(app.close)
   await prepare(app)
   await app.request('/tasks', { goal: '检查工具名单' })
-  const a = await app.request(path, dispatch)
-  await waitRun(app, a.id, r => r.status === 'succeeded')
-  const follow = { ...dispatch, requestId: 'follow', sourceRunId: a.id, question: '原意见唯一标记' }
-  hold = true
-  const { id } = await app.request(path, follow)
-  const running = await waitRun(app, id, () => calls(app.dir).length === 2)
   await app.close()
-  const file = sessionFile(app.dir, running.sessionId!)
-  const raw = readFileSync(file, 'utf8')
-  writeFileSync(file, raw.split('\n').filter(l => !l.includes('原意见唯一标记')).join('\n'))
-  const uncertain = await launch(app.dir)
+
+  // cfceb1e 合成回环在第二次输入后退出。保留两次原生标记、消息和哈希，去掉本机路径与系统工具说明。
+  const [a, interrupted] = legacy.runs
+  const { id, sessionId } = interrupted
+  const follow = { ...dispatch, requestId: 'follow', sourceRunId: a.id, question: '原意见唯一标记' }
+  const file = join(app.dir, 'sessions', `legacy_${sessionId}.jsonl`)
+  mkdirSync(join(app.dir, 'sessions'), { recursive: true })
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try {
+    assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='run_input_receipts'").get(), undefined)
+    assert.equal(db.prepare('SELECT 1 FROM session_handoffs').get(), undefined)
+    db.exec('DROP TABLE session_handoffs')
+    for (const row of legacy.runs) {
+      const columns = Object.keys(row)
+      const params = columns.map(name => ':' + name)
+      db.prepare(`INSERT INTO runs(file,${columns.join(',')}) VALUES (:file,${params.join(',')})`).run({ file, ...row })
+    }
+    db.prepare('INSERT INTO delivery_submissions(runId,fact) VALUES (?,?)').run(legacy.delivery.runId, legacy.delivery.fact)
+  } finally { db.close() }
+  const [header, ...entries] = legacy.entries
+  const lines = [{ ...header, cwd: app.dir }, ...entries].map(entry => JSON.stringify(entry) + '\n')
+  return { dir: app.dir, id, follow, file, lines }
+}
+
+test('旧库只写到本次标记：前次输入不能证明本次送达，补回原件并等占用解除后才可接续', async t => {
+  const { dir, id, follow, file, lines } = await legacyFollow(t)
+  writeFileSync(file, lines.slice(0, -1).join(''))
+  const uncertain = await launch(dir)
   t.after(uncertain.close)
   const unknown = await waitRun(uncertain, id, r => r.status === 'interrupted')
   assert.equal(unknown.promptDeliveryState, 'unknown')
   await assert.rejects(uncertain.request(`/runs/${id}/retry`, retry), /送达.*核对/)
+  assert.deepEqual(calls(dir), [])
   await uncertain.close()
+  const raw = lines.join('')
   writeFileSync(file, raw)
-  const busy = join(app.dir, 'busy')
+  const busy = join(dir, 'busy')
   writeFileSync(busy, '')
-  const next = await launch(app.dir, { preload: new URL('./busy-session.ts', import.meta.url) })
+  const next = await launch(dir, { preload: new URL('./busy-session.ts', import.meta.url) })
   t.after(next.close)
   const pending = await waitRun(next, id, r => r.status === 'interrupted')
   assert.equal(pending.promptDeliveryState, 'unknown')
@@ -517,20 +539,84 @@ test('已写入但回执未到：按本次消息恢复，缺少证据时不把�
   const lost = await waitRun(next, id, r => r.promptDeliveryState === 'received', 5000)
   assert.equal(lost.status, 'interrupted')
   assert.equal((await next.request(path, follow)).id, id)
-  assert.equal(calls(app.dir).length, 2)
-  const run = await next.request(`/runs/${id}/retry`, retry)
-  const done = await waitRun(next, run.id, r => r.status === 'succeeded')
-  assert.equal(done.retryOf, id)
-  assert.equal(done.sessionMode, 'fork')
-  assert.notEqual(done.sessionId, lost.sessionId)
+  assert.deepEqual(calls(dir), [])
+  await retryReceived(next, lost, follow, legacy.runs[0].output)
   assert.equal(readFileSync(file, 'utf8'), raw)
-  assert.equal(done.question, follow.question)
-  assert.equal(done.sourceRunId, a.id)
-  assert.equal(calls(app.dir).length, 3)
-  const last = calls(app.dir).at(-1)!
-  assert.doesNotMatch(last.input, /原意见唯一标记|已有成果/)
-  assert.equal(JSON.stringify(last.messages).split('原意见唯一标记').length, 2)
 })
+
+test('旧库已写入但回执未到：首次升级按本次消息恢复送达，不自动派发或续写原件', async t => {
+  const { dir, id, follow, file, lines } = await legacyFollow(t)
+  const raw = lines.join('')
+  writeFileSync(file, raw)
+  const next = await launch(dir)
+  t.after(next.close)
+  const lost = await waitRun(next, id, r => r.status === 'interrupted')
+  assert.equal(lost.promptDeliveryState, 'received')
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  assert.equal(db.prepare('SELECT sessionLeaf FROM runs WHERE id=?').get(id)?.sessionLeaf, legacy.entries.at(-1)!.id)
+  assert.equal((await next.request(path, follow)).id, id)
+  assert.deepEqual(calls(dir), [])
+  assert.equal(readFileSync(file, 'utf8'), raw)
+})
+
+test('原生补充已投递后退出：独立回执证明送达，未收回的会话不能续写', async t => {
+  let hold = false
+  const app = await launch(undefined, { async beforeReply() { if (hold) await new Promise(() => {}) } })
+  t.after(app.close)
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const a = await app.request(path, dispatch)
+  const first = await waitRun(app, a.id, r => r.status === 'succeeded')
+  const file = sessionFile(app.dir, first.sessionId!)
+  const raw = readFileSync(file, 'utf8')
+  const follow = { ...dispatch, requestId: 'follow', sourceRunId: a.id, question: '原意见唯一标记' }
+  hold = true
+  const { id } = await app.request(path, follow)
+  const running = await waitRun(app, id, () => calls(app.dir).length === 2)
+  assert.equal(running.sessionId, first.sessionId)
+  await app.close()
+  const input = calls(app.dir)[1].input
+  assert.match(input, /原意见唯一标记/)
+  assert.doesNotMatch(raw, /原意见唯一标记/)
+  assert.equal(readFileSync(file, 'utf8'), raw)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  const proof = db.prepare('SELECT * FROM run_input_receipts WHERE runId=?').get(id)!
+  assert.equal(proof.sessionId, running.sessionId)
+  assert.equal(proof.hash, createHash('sha256').update(input).digest('hex'))
+  const next = await launch(app.dir)
+  t.after(next.close)
+  const lost = await waitRun(next, id, r => r.status === 'interrupted')
+  assert.equal(lost.promptDeliveryState, 'received')
+  assert.equal(db.prepare('SELECT sessionLeaf FROM runs WHERE id=?').get(id)?.sessionLeaf, null)
+  assert.equal((await next.request(path, follow)).id, id)
+  assert.equal(calls(app.dir).length, 2)
+  await retryReceived(next, lost, follow, first.output)
+  assert.equal(readFileSync(file, 'utf8'), raw)
+})
+
+async function retryReceived(app: App, lost: Run, follow: { sourceRunId: string; question: string }, output: string) {
+  const before = calls(app.dir).length
+  const { id } = lost
+  const resume = () => app.request(`/runs/${id}/retry`, retry)
+  const run = await resume()
+  assert.equal((await resume()).id, run.id)
+  const done = await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.equal(done.retryOf, id)
+  assert.equal(done.sessionMode, 'rebuild')
+  assert.match(done.recovery!, /写入者状态未知.*重建/)
+  assert.notEqual(done.sessionId, lost.sessionId)
+  assert.equal(done.question, follow.question)
+  assert.equal(done.sourceRunId, follow.sourceRunId)
+  assert.equal(calls(app.dir).length, before + 1)
+  const last = calls(app.dir).at(-1)!
+  assert.ok(last.input.includes(`已有成果：${output}`))
+  assert.ok(last.input.includes(`补充要求：${follow.question}`))
+  assert.ok(last.input.includes(`接续执行 ${id}`))
+  assert.equal(JSON.stringify(last.messages).split(follow.question).length - 1, 1)
+  assert.doesNotMatch(JSON.stringify(last.messages), /"role":"tool"|已记录本次提交/)
+}
 
 test('投递前退出：重发找回原状态，明确继续仅投递一次并关联中断记录', async t => {
   const app = await launch()
