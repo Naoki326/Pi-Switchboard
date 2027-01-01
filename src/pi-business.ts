@@ -1,0 +1,95 @@
+import { createHash } from 'node:crypto'
+import { ModelRuntime, VERSION } from '@earendil-works/pi-coding-agent'
+import { capabilitySummary, extensionCatalog, sessionPreferences } from './capabilities.ts'
+import type { Options } from './choices.ts'
+import { extensionHost } from './extension-host.ts'
+import { observePiExecution } from './live.ts'
+import type { sessionHandoff, SessionPin } from './native-session.ts'
+import { openPiExecution, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
+import { piArgs } from './pi-launch.ts'
+import { piTools } from './pi-tools.ts'
+import type { ActionJournal } from './run-actions.ts'
+
+export type PiExecution = Awaited<ReturnType<typeof openPiExecution>>
+type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'maxRetries'> & {
+  owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
+  dir: string
+  cwd: string
+  scope: Parameters<typeof extensionHost>[3]
+  options?: Options
+  plugins?: boolean
+  journal?: ActionJournal
+  interactive?: boolean
+  structured?: boolean
+}
+type Compact = ReturnType<typeof observePiExecution>['compact']
+
+async function selectedModel(provider: string, id: string) {
+  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
+  const runtime = await ModelRuntime.create({ allowModelNetwork: false })
+  try {
+    const target = runtime.getModel(provider, id)
+    if (!target || target.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(target.baseUrl))
+      throw Error('未核实 Pi 本地回环模型来源')
+    const { input, inputLimits, contextWindow, maxTokens, reasoning, api, baseUrl } = target
+    return { model: { id, input, inputLimits, contextWindow }, provider, maxTokens, reasoning, api, baseUrl }
+  } finally { await runtime.dispose() }
+}
+
+export async function preparePiBusiness(input: BusinessOptions) {
+  const { db, dir, owner, signal, provider, model, options, scope, plugins = false, interactive, structured } = input
+  function check() {
+    signal.throwIfAborted()
+    input.check()
+  }
+  check()
+  const target = await selectedModel(provider, model)
+  const prefs = sessionPreferences(dir, options)
+  const settings = prefs.settingsManager
+  if (prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
+  if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
+  if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
+  const capabilities = capabilitySummary(dir)
+  const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
+  const args = piArgs('/bridge', { kind: 'execution', sessionFile: '/session' })
+  const environment = createHash('sha256').update(JSON.stringify([process.platform, process.arch, VERSION, args, target,
+    capabilities.tools, capabilities.services, options?.flags, prefs.instructions, settings.getRetryEnabled(), plugins,
+    plugins && extensionCatalog(dir)])).digest('hex')
+  const pin: SessionPin = Object.freeze({ environment, method: 'none' })
+  const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')
+  let closed = false
+  async function run<T>(opened: ReturnType<typeof sessionHandoff>, tools: readonly PiExecutionTool[],
+    perform: (execution: PiExecution, compact: Compact) => Promise<T>) {
+    if (closed) throw Error('本次执行已结束')
+    closed = true
+    check()
+    const selected = tools.filter(t => !disabled.has(t.name) && !(t.name === 'check_artifact_view' && disabled.has('read')))
+    const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
+      .openTools(signal, selected.map(t => t.name)) : undefined
+    try {
+      const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
+      const lease = opened.handoff(check)
+      const live = observePiExecution(db, owner.kind, owner.id, signal, interactive, structured)
+      let execution: PiExecution | undefined
+      try {
+        let value: T
+        try {
+          execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
+            session: lease.session, tools: [...selected, ...pluginTools], context: input.context,
+            maxRetries: settings.getRetryEnabled() ? undefined : 0,
+            onEvent(event) { live.onEvent(event); input.onEvent?.(event) } })
+          await live.bind(execution)
+          check()
+          value = await perform(execution, live.compact)
+        } finally { await live.close() }
+        check()
+        const restored = await lease.reclaim(execution)
+        return { value, restored }
+      } catch (error) {
+        await execution?.close()
+        throw error
+      }
+    } finally { await extensions?.close() }
+  }
+  return { pin, model: target.model, run, async close() { closed = true } }
+}
