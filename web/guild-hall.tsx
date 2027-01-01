@@ -46,9 +46,9 @@ export function GuildHall({ members, decisions, selected, onSelect, Scene, add, 
     const alert = state !== 'decision' && (activities.some(a => a.kind === 'decision') ||
       member.responsibilities.some(task => progressOf(task).phase === '待答复'))
     const review = state === 'working' && member.responsibilities.some(task =>
-      task.ownerAgentId === agent.id && progressOf(task).phase === '待复核')
+      task.ownerAgentId === agent.id && progressOf(task).phase === '待你选择')
     const description = [name, label, waiting && `另有${waiting.label}`, alert && '另有待决问题',
-      review && '另有成果待核对', count > 1 && `${count} 项`].filter(Boolean).join(' · ')
+      review && '另有待你选择的事项', count > 1 && `${count} 项`].filter(Boolean).join(' · ')
     return <button key={agent.id} type="button" className={sprite ? 'guild-character' : 'guild-character alcove-pill'}
       data-state={state} aria-current={agent.id === selected} aria-label={description} title={description}
       onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)} onClick={() => onSelect(agent.id)}>

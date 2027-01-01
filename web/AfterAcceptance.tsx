@@ -68,7 +68,7 @@ export function AfterAcceptance({ desk, task, action, close, saved }: {
         {record.revision && <p>代码版本 <code>{record.revision}</code></p>}
       </div>
       {note ? <p>在黑板上公开讨论，不启动执行，工作仍为已验收。</p> : <>
-        <p>{task.archivedAt && '同时移出归档。'}保留负责人、讨论和历次验收记录。新交付需要你重新验收。</p>
+        <p>{task.archivedAt && '同时移出归档。'}保留负责人、讨论和历次验收记录。继续时从原选定版本开始。</p>
         {!advance && <p>恢复为进行中，不会自动启动执行。</p>}
         {advance && agent && <small>将新要求记入黑板，交给{agent.name}按原交付继续执行一次，不自动分工。
           {projectId ? `可在「${desk.projects.find(p => p.id === projectId)?.name}」的独立副本修改和测试，不会自动上线。` : '独立工作，不访问项目目录。'}

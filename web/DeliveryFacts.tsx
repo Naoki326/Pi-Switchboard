@@ -42,6 +42,8 @@ export function DeliveryFacts({ task, desk, reading, summary }: { task: Task; de
     })}
     {summary && reading && <span>所读版上线记录 · {task.runs.find(run => run.id === reading)?.release?.relation === 'current' ? '当前运行中'
       : task.runs.find(run => run.id === reading)?.release ? '有记录，请核对服务版本' : '无记录'}</span>}
-    {acceptedRunId ? link('本周期验收', acceptedRunId) : lastAcceptedRunId && link('上次验收', lastAcceptedRunId)}
+    {task.startingRunId && link('继续起点', task.startingRunId)}
+    {task.completion && link('已完成', task.completion.runId)}
+    {acceptedRunId ? link('验收选定', acceptedRunId) : lastAcceptedRunId && link('上次验收', lastAcceptedRunId)}
   </nav>
 }

@@ -69,7 +69,7 @@ export function summarize(task: Task) {
 
 export function familyProgress(task: Task, parent?: Task) {
   const { phase, description } = summarize(task)
-  if (phase === '待复核' && parent) {
+  if (phase === '已交回' && parent) {
     const current = parent.overall?.reviews.filter(r => r.childTaskId === task.id && parent.overall!.reviewIds.includes(r.id)) ?? []
     const adopted = current.filter(isAdopted)
     const status = adopted.some(r => r.runId === task.runs[0].id) ? '父任务已采用' : adopted.length ? '父任务已采用早期交付，新版待核对'

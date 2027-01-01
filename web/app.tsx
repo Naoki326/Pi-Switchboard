@@ -564,7 +564,7 @@ function TeamPage({ desk, edit, refresh, ...view }: {
       remove: agent => show({ kind: 'delete', id: agent.id }),
     }} />
     {member && dialog?.kind === 'delete' && <DeleteAgent agent={member} close={close} refresh={refresh}
-      owned={desk.tasks.filter(t => t.ownerAgentId === member.id && !t.canceledAt && !t.acceptedAt).length} />}
+      owned={desk.tasks.filter(t => t.ownerAgentId === member.id && !t.canceledAt && !t.closedAt).length} />}
     {member && dialog?.kind === 'profile' && <ProfileEditor agent={member} refresh={refresh} close={close} />}
   </>
 }

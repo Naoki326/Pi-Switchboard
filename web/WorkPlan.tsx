@@ -34,7 +34,7 @@ function RequirementRow({ task, item, run, check, edit }: {
     {check ? <button className="req-status" data-verified={!!check.proof} aria-expanded={panel === 'proof'}
       onClick={() => toggle('proof')}>{status}<ChevronDown /></button>
       : <small className="req-status">{item.text ? '已记录' : '已取消'}</small>}
-    {owned && !task.acceptedAt && !task.canceledAt &&
+    {owned && !task.closedAt && !task.canceledAt &&
       <button className="req-edit" aria-label={'修改 ' + item.text} onClick={edit}>修改</button>}
     {panel === 'history' && <div className="req-more">
       <strong>原始交代 · 工作 #{item.sourceId}</strong>

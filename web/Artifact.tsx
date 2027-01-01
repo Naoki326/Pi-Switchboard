@@ -248,7 +248,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const long = artifact.kind === 'markdown' && !artifact.short
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
   const { reading, error, reload, readable, failure, retrySection } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery, data.reportDigest)
-  const canAccept = task && onAccept && close && delivery && run.cycle === task.cycle && !run.rejectedAt
+  const canAccept = task && onAccept && close && delivery && run.workRevision === task.workRevision && !run.rejectedAt
   const failedSection = failure && reading?.sections.find(s => s.id === failure.id)
   const project = useProject(reading, pane, dispatch)
   const suggested = !secondary && task && project.notice?.suggestion && deliveries(task).find(v => v.id === project.notice?.suggestion)

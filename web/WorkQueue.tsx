@@ -67,8 +67,7 @@ export function WorkQueue({ desk, current, scoped, openChat, onNavigate }: Props
 
   function link({ task, phase, count, project, review }: Row, child = false) {
     const status = count > 1 ? `${count} 项待办`
-      : review ? '待复核' : count && task.workflowStatus === 'approval' ? '待确认'
-      : child && phase === '待复核' ? '已交回' : phase
+      : review ? '约定验收' : count && task.workflowStatus === 'approval' ? '待确认' : phase
     const description = `${prefix}-${task.id}`
     return <a key={task.id} className="wq-link" href={taskLink(task)} onClick={() => onNavigate()}
       aria-current={current.id === task.id ? 'page' : undefined}

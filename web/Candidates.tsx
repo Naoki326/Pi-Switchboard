@@ -42,7 +42,7 @@ export function Candidates({ task, desk, refresh }: { task: Task; desk: Desk; re
     <h2>整体候选 · {task.owner}负责</h2>
     {missing.map(r => <small key={r.id}>尚未整合：子任务 #{r.childTaskId} 复核 #{r.id} · {r.paths.join('、')}</small>)}
     {included.some(id => !chosen.some(r => r.id === id)) && <strong>采用范围已变化，所选候选仍保留原内容。</strong>}
-    {!!chosen.length && !task.acceptedAt && !task.canceledAt && <form onSubmit={e => {
+    {!!chosen.length && !task.closedAt && !task.canceledAt && <form onSubmit={e => {
       e.preventDefault(); void integrate(new FormData(e.currentTarget).get('command'))
     }}>
       <label>联调命令<textarea name="command" placeholder="可留空，仅合成；命令在一次性副本中执行" /></label>
@@ -71,7 +71,7 @@ export function Candidates({ task, desk, refresh }: { task: Task; desk: Desk; re
       </div> : current.tree && <strong>尚未联调</strong>}
       {!sameRequirements(items, current.items) && <strong>要求已变化，请按现行要求重新核对。</strong>}
       {current.historical && <strong>原资源无法核实，仅可查看历史记录。</strong>}
-      {current.tree && !current.historical && !task.acceptedAt && !task.canceledAt && <form onSubmit={e => {
+      {current.tree && !current.historical && !task.closedAt && !task.canceledAt && <form onSubmit={e => {
         e.preventDefault(); void deliver(Number(new FormData(e.currentTarget).get('agent')))
       }}>
         <label>交付人<select name="agent" required defaultValue={task.ownerAgentId ?? ''}>

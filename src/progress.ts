@@ -93,7 +93,7 @@ export function stepProgress(plan: Dependency) {
   return `${plan.step} · ${plan.cycle ? '相互等待' : '等'} ${missing.join('、')}，条件满足后由${plan.executor}接续：${plan.action}`
 }
 
-export const phases = ['待答复', '待你选择', '待复核', '可继续', '需跟进', '进行中', '待推进', '待委派', '已记录', '已验收', '已完成', '已取消'] as const
+export const phases = ['待答复', '待你选择', '已交回', '可继续', '需跟进', '进行中', '待推进', '待委派', '已记录', '已验收', '已完成', '已取消'] as const
 // Only collaboration facts: never put raw errors, board text or private messages in a lookup.
 export function progressOf(task: Task) {
   function state(phase: typeof phases[number], description: string) {
@@ -134,8 +134,9 @@ export function progressOf(task: Task) {
   if (last?.rejectedAt) return state('需跟进', '交付已退回，尚未安排补充')
   if (last && deliveries(task).includes(last)) {
     const remaining = remainingItems(last).length
-    const detail = isStage(last) ? `阶段成果，${remaining ? `仍有 ${remaining} 项待补` : '仍有缺口'}` : '成果，待核对'
-    return state('待复核', `${last.executor} 提交了第 ${task.runs.length} 次${detail}`)
+    if (isStage(last)) return state('需跟进', `${last.executor} 提交了阶段稿，${remaining ? `仍有 ${remaining} 项待补` : '仍有缺口'}`)
+    if (task.separateAcceptance) return state('待你选择', '按约定等待单独验收')
+    return state('已交回', last.submission?.kind === 'historical' ? '历史交付，按原约定保留，未自动完成' : `${last.executor} 已交回成果，待负责人核对整体结果`)
   }
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)
   if (last && last.status !== 'succeeded') {
