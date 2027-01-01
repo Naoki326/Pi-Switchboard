@@ -11,7 +11,7 @@ import { legacyProjects } from './project-resource-fixture.ts'
 import { installResources } from '../src/project-resources.ts'
 import { releaseStore } from '../src/releases.ts'
 
-test('旧库中断回滚，重复升级不重放执行，能检出原始指定树', { timeout: 60000 }, async t => {
+test('旧库中断回滚，重复升级不重放执行，保留旧快照并能从登记目录新开执行', { timeout: 60000 }, async t => {
   const first = await launch()
   const { projectId, taskId, selected, latest, agentId } = await historyFixture(first).finally(first.close)
   const file = join(first.dir, 'board.sqlite')
@@ -35,13 +35,29 @@ test('旧库中断回滚，重复升级不重放执行，能检出原始指定�
       assert.deepEqual(calls(first.dir), [])
       await assert.rejects(app.request('/tasks', { projectId, goal: '失去依据', startFrom: latest }))
       if (i === 1) {
-        const child = await app.request('/tasks', { projectId, goal: '继续指定树', startFrom: selected })
-        const run = await app.request(`/tasks/${child.id}/runs`, { agentId, requestId: 'start' })
+        assert.equal((await app.request(`/runs/${selected.runId}/report`)).changes.tree, selected.tree)
+        await assert.rejects(app.request('/tasks', { projectId, goal: '无历史根身份', startFrom: selected }))
+        const fresh = await app.request('/tasks', { projectId, goal: '从登记目录开始' })
+        writeFileSync(join(first.project, 'marker.txt'), '原树')
+        const run = await app.request(`/tasks/${fresh.id}/runs`, { agentId, requestId: 'start' })
         const result = await waitRun(app, run.id, r => r.status === 'succeeded')
-        assert.equal(result.inputTree, selected.tree)
+        assert.equal(privateHistory(app.dir, run.id).blob(result.inputTree!, 'marker.txt').toString(), '原树')
       }
     } finally { await app.close() }
   }
+})
+
+test('有执行时资源绑定时重启仍能检出原始指定树', { timeout: 60000 }, async t => {
+  const first = await launch()
+  const { projectId, selected, agentId } = await historyFixture(first).finally(first.close)
+  const app = await launch(first.dir)
+  t.after(app.close)
+  await app.request(`/projects/${projectId}/resources`, { path: app.second })
+  const child = await app.request('/tasks', { projectId, goal: '继续指定树', startFrom: selected })
+  const run = await app.request(`/tasks/${child.id}/runs`, { agentId, requestId: 'start' })
+  const result = await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.equal(result.inputTree, selected.tree)
+  assert.equal(result.cwd, app.project)
 })
 
 test('升级前目录已被替换，不能用同名新根发布或接续历史交付', { timeout: 30000 }, async t => {

@@ -30,23 +30,18 @@ export function installResources(db: DatabaseSync) {
     const add = db.prepare('INSERT INTO project_resources(id,projectId,revision,path,identity) VALUES(?,?,1,?,?)')
     for (const { id, path } of db.prepare('SELECT id,path FROM projects').all()) {
       let key = null
-      try { key = identity(String(path)) } catch { /* Keep unavailable registrations as historical evidence. */ }
+      try { key = identity(String(path)) } catch { /* unavailable directory */ }
       add.run(id, id, path, key)
     }
     db.exec(`DROP TABLE projects; ALTER TABLE project_ids RENAME TO projects;
       CREATE VIEW project_scopes AS SELECT p.id,p.name,
         CASE WHEN count(r.id)=1 THEN min(r.path) END AS path,
-        group_concat(r.id || ':' || r.revision) AS stamp
+        group_concat(r.id || ':' || r.revision ORDER BY r.id) AS stamp
         FROM projects p LEFT JOIN project_resources r ON r.projectId=p.id AND r.removed=0 GROUP BY p.id;
       CREATE VIEW run_sources AS SELECT b.runId,b.projectId AS id,r.path,r.id AS resourceId,r.revision
         FROM run_resources b JOIN project_resources r ON r.id=b.resourceId AND r.projectId=b.projectId
         JOIN runs s ON s.id=b.runId AND s.cwd=r.path
-        WHERE r.revision=b.revision AND r.removed=0 AND r.identity IS NOT NULL;
-      INSERT INTO run_resources(runId,projectId,resourceId,revision)
-        SELECT s.id,t.projectId,r.id,r.revision FROM runs s JOIN tasks t ON t.id=s.taskId
-        JOIN project_resources r ON r.projectId=t.projectId AND r.path=s.cwd AND r.identity IS NOT NULL
-        JOIN revisions v ON v.runId=s.id WHERE json_valid(v.data) AND json_extract(v.data,'$.root') IS NOT NULL
-        AND (s.revision IS NULL OR json_extract(v.data,'$.tree')=s.revision);`)
+        WHERE r.revision=b.revision AND r.removed=0 AND r.identity IS NOT NULL;`)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw Error('项目升级后历史引用不完整')
     db.exec('COMMIT')
   } finally {
@@ -116,7 +111,6 @@ export function selectResource(db: DatabaseSync, projectId: number | null, choic
   return { id: Number(row.id), revision: Number(row.revision), path: String(row.path) }
 }
 
-// The path is evidence, not a lookup key. A removed or revised resource cannot inherit a run.
 export function boundResource(db: DatabaseSync, runId: string, projectId: number | null) {
   const row = db.prepare(`SELECT r.cwd,b.id,b.resourceId,b.revision FROM runs r
     LEFT JOIN run_sources b ON b.runId=r.id WHERE r.id=?`).get(runId)
