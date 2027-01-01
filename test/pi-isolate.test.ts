@@ -62,6 +62,51 @@ test('独立临时目录启动原生无工具 Pi，标准 RPC 与双向专用通
   assert.ok(!existsSync(proof.cwd))
 })
 
+async function executionFixture(t: TestContext) {
+  const { root, load } = install(t)
+  cpSync(join(app, 'src/pi-launch.ts'), join(root, 'src/pi-launch.ts'))
+  writeFileSync(join(root, 'src/pi-bridge.mjs'), `
+    import { Socket } from 'node:net'
+    import { readdirSync } from 'node:fs'
+    export default function (pi) {
+      pi.registerProvider('switchboard', {
+        apiKey: 'local-placeholder', api: 'test', baseUrl: 'http://unused.invalid',
+        models: ['execution', 'trial'].map(id => ({ id, name: id, reasoning: false, input: ['text'],
+          contextWindow: 128000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
+        streamSimple() { throw Error('禁止模型请求') },
+      })
+      pi.on('session_start', () => {
+        const bridge = new Socket({ fd: 5, readable: true, writable: true })
+        bridge.write(JSON.stringify({ pid: process.pid, cwd: process.cwd(), files: readdirSync('.') }) + '\\n')
+      })
+    }`)
+  const { openPiIsolation } = await load()
+  return async () => {
+    const box = await openPiIsolation(t.signal, { kind: 'execution' })
+    t.after(() => box.close())
+    const proof = await line(box.bridge)
+    box.input.write('{"type":"get_state"}\n')
+    const state = await line(box.output)
+    assert.equal(state.success, true)
+    return { box, proof, state: state.data }
+  }
+}
+
+test('新执行使用本次独立的原生会话文件，空工作目录，关闭后写者退出', { skip, timeout: 12000 }, async t => {
+  const open = await executionFixture(t)
+  const first = await open()
+  assert.equal(first.state.model.id, 'execution')
+  assert.deepEqual(first.proof.files, [])
+  assert.ok(first.state.sessionFile.startsWith(dirname(first.proof.cwd) + '/'))
+  assert.ok(!first.state.sessionFile.startsWith(first.proof.cwd + '/'))
+  const second = await open()
+  assert.notEqual(second.state.sessionId, first.state.sessionId)
+  assert.notEqual(dirname(second.state.sessionFile), dirname(first.state.sessionFile))
+  await first.box.close()
+  assert.ok(!alive(first.proof.pid) && !existsSync(dirname(first.proof.cwd)))
+  assert.ok(alive(second.proof.pid))
+})
+
 test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运行时、连接回环或浏览器', { skip, timeout: 10000 }, async t => {
   const { load, root } = install(t)
   const { openPiIsolation } = await load()

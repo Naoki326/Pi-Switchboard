@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import type { Duplex } from 'node:stream'
 import { commandIdentity } from './macos-sandbox-members.ts'
 import { piArgs } from './pi-launch.ts'
+import type { PiExecutionBox } from './pi-isolate.ts'
 
 // The reaper must remain in the sandbox through the final two identity scans.
 // Only Pi keeps the bridge. Only the reaper and its waiter keep the control pipe.
@@ -31,7 +32,7 @@ done
 exit 0
 `
 
-function runtime(root: string) {
+function runtime(root: string, options: 'trial' | PiExecutionBox) {
   function fixed(path: string) {
     if (realpathSync(path) !== path) throw Error('Pi 运行时路径不能是链接')
     return path
@@ -60,6 +61,8 @@ function runtime(root: string) {
   const home = join(root, 'home')
   mkdirSync(cwd)
   mkdirSync(home)
+  const launch = options === 'trial' ? piArgs(bridge)
+    : piArgs(bridge, { kind: 'execution', sessionFile: join(home, 'session.jsonl') })
   const ancestors = new Set<string>()
   for (const file of [node, ...files, cwd]) {
     for (let dir = dirname(file); dir !== '/'; dir = dirname(dir)) ancestors.add(dir)
@@ -89,15 +92,15 @@ function runtime(root: string) {
   const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
     PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
   return { cwd, env, args: [...params, '-p', profile, '/bin/bash', '--noprofile', '--norc', '-c', supervise,
-    'supervisor', node, cli, ...piArgs(bridge)] }
+    'supervisor', node, cli, ...launch] }
 }
 
 function notify(message: string | number) {
   if (process.connected) process.send!(message, () => {})
 }
 
-function run(box: { root: string; canRemove: boolean }) {
-  const { cwd, env, args } = runtime(box.root)
+function run(box: { root: string; canRemove: boolean }, options: 'trial' | PiExecutionBox) {
+  const { cwd, env, args } = runtime(box.root, options)
   const identity = commandIdentity()
   const child = spawn('/usr/bin/sandbox-exec', [...identity.params, ...args], {
     cwd, env, stdio: [0, 1, 2, 'pipe', 'ignore', 5],
@@ -170,14 +173,18 @@ function run(box: { root: string; canRemove: boolean }) {
   })
 }
 
-try {
-  const box = { root: realpathSync(mkdtempSync(join(tmpdir(), 'sb-pi-'))), canRemove: true }
-  try { await run(box) } finally {
-    if (box.canRemove) rmSync(box.root, { recursive: true, force: true })
+process.once('message', async (options: 'trial' | PiExecutionBox) => {
+  if (!process.connected) return
+  try {
+    if (options !== 'trial' && options.kind !== 'execution') throw Error('未知 Pi 启动模式')
+    const box = { root: realpathSync(mkdtempSync(join(tmpdir(), 'sb-pi-'))), canRemove: true }
+    try { await run(box, options) } finally {
+      if (box.canRemove) rmSync(box.root, { recursive: true, force: true })
+    }
+  } catch (error) {
+    process.exitCode = 1
+    notify(`Pi 隔离不可用：${error instanceof Error ? error.message : error}`)
+  } finally {
+    if (process.connected) process.disconnect?.()
   }
-} catch (error) {
-  process.exitCode = 1
-  notify(`Pi 隔离不可用：${error instanceof Error ? error.message : error}`)
-} finally {
-  if (process.connected) process.disconnect?.()
-}
+})

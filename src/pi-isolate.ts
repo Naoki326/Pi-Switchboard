@@ -9,7 +9,9 @@ export type PiIsolation = {
   close(): Promise<void>
 }
 
-export async function openPiIsolation(signal: AbortSignal): Promise<PiIsolation> {
+export type PiExecutionBox = { kind: 'execution' }
+
+export async function openPiIsolation(signal: AbortSignal, options?: PiExecutionBox): Promise<PiIsolation> {
   signal.throwIfAborted()
   if (process.platform !== 'darwin') {
     throw Error(`Pi 隔离不可用：${process.platform} 尚未通过原生沙盒与回收验证`)
@@ -80,6 +82,7 @@ export async function openPiIsolation(signal: AbortSignal): Promise<PiIsolation>
     if (failure) throw failure
   }
   try {
+    keeper.send(options ?? 'trial')
     await ready.promise
     signal.throwIfAborted()
     return { input, output, bridge, exited: ended.promise, close }
