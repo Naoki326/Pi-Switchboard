@@ -55,7 +55,11 @@ test('待执行时换包，明确调用只展开原修订，原生回执仍指�
   release.resolve()
   const run = await waitRun(app, id, r => r.status === 'succeeded')
   assert.equal(run.promptDeliveryState, 'received')
-  const [, { input }] = calls(dir)
+  const [, { input, messages }] = calls(dir)
+  const system = messages.find((m: { role: string }) => m.role === 'system').content
+  assert.match(system, /尚未核实/)
+  assert.match(system, /不要代替用户验收/)
+  assert.doesNotMatch(system, /先给结论|再逐项对照验收要求/)
   const block = parseSkillBlock(input)
   assert.equal(block?.name, 'check', input)
   assert.match(block.content, /核对手册 alpha/)
