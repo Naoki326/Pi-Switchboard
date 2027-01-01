@@ -57,12 +57,31 @@ async function execution(pi) {
     }
   }
   const { model, systemPrompt } = await config.promise
-  pi.on('before_agent_start', () => ({ systemPrompt }))
+  let armed = false
+  pi.on('input', event => {
+    if (event.source === 'rpc' && event.text.startsWith('/skill:')) armed = true
+  })
+  pi.on('before_agent_start', () => {
+    // A late steering message must not start a fresh model turn after settlement.
+    if (!armed) return disconnected()
+    armed = false
+    return { systemPrompt }
+  })
+  pi.registerCommand('sb-append', {
+    description: '追加本次会话标记',
+    handler(args, ctx) {
+      if (!ctx.isIdle()) throw Error('Pi 会话尚未收束')
+      const { customType, data } = JSON.parse(args)
+      pi.appendEntry(customType, data)
+    },
+  })
   pi.registerCommand('sb-input', {
     description: '发送本次消息原文',
-    handler(args) {
-      const { text, images = [] } = JSON.parse(args)
-      pi.sendUserMessage([{ type: 'text', text }, ...images], { expandPromptTemplates: false })
+    handler(args, ctx) {
+      const { text, images = [], deliverAs } = JSON.parse(args)
+      if (ctx.isIdle() !== !deliverAs) throw Error('Pi 消息已错过本轮')
+      if (!deliverAs) armed = true
+      pi.sendUserMessage([{ type: 'text', text }, ...images], { expandPromptTemplates: false, deliverAs })
     },
   })
   pi.registerProvider('switchboard', {

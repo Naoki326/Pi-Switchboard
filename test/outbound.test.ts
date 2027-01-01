@@ -93,6 +93,54 @@ test('原生 Pi 同次调用内重试；图像与后台分类分别按服务端�
   assert.equal(new Set(rows.map(r => r.requestId)).size, 3)
 })
 
+async function chat(t: TestContext, db: DatabaseSync, baseUrl: string, network: Parameters<typeof sessionRuntime>[0] = direct) {
+  const runtime = await sessionRuntime(network, db, run)
+  t.after(() => runtime.dispose())
+  runtime.registerProvider('terminal-test', { baseUrl, apiKey: 'loopback-only', api: 'openai-completions', models: [
+    { id: 'probe', name: 'probe', input: ['text'], reasoning: false, contextWindow: 10000, maxTokens: 20,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+  ] })
+  const model = runtime.getModel('terminal-test', 'probe')!
+  assert.equal(model.baseUrl, baseUrl)
+  return (signal: AbortSignal, maxRetries = 0) => runtime.streamSimple(model,
+    { messages: [{ role: 'user', content: 'test', timestamp: 1 }] }, { signal, maxRetries }).result()
+}
+
+for (const status of [504, 200]) {
+  test(`HTTP ${status} 已收完但远端仍忙，不放行${status === 504 ? '自动重试' : '未终止 SSE 后的新调用'}`, { timeout: 5000 }, async t => {
+    const db = studio(t)
+    let busy = false, overlap = false, received = 0
+    const url = await provider(t, (req, res) => {
+      req.resume()
+      received++
+      if (busy) overlap = true
+      busy = true
+      if (status === 504) return res.writeHead(504, { 'retry-after-ms': '10', 'x-request-id': 'running' }).end('timeout')
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'x-request-id': 'running' })
+      res.end('data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n')
+    })
+    const call = await chat(t, db, url)
+    const stop = AbortSignal.timeout(1000)
+    const first = await call(stop, status === 504 ? 1 : 0)
+    if (status === 200) {
+      assert.equal(first.stopReason, 'error')
+      await call(AbortSignal.timeout(100))
+    }
+    assert.equal(overlap, false)
+    assert.equal(received, 1)
+    const ledger = outbound(db)
+    const [attempt, queued] = ledger.history(run)
+    assert.equal(attempt.status, status)
+    assert.equal(attempt.state, 'unknown')
+    assert.equal(attempt.endedAt, null)
+    assert.equal(queued.state, 'cancelled')
+    assert.equal(queued.sentAt, null)
+    assert.equal(attempt.requestId === queued.requestId, status === 504)
+    busy = false
+    assert.ok(ledger.confirmEnd(attempt.attemptId, url, 'running'))
+  })
+}
+
 test('供应商 307 不把生产会话的原文转交给另一个来源', async t => {
   const db = studio(t)
   const accepted: string[] = []

@@ -11,6 +11,7 @@ type Attempt = {
   status: number | null; remaining: number | null; reset: string | null; retryAt: number | null
 }
 type Pending = { item: Waiting; start: () => void }
+export type StreamReceipt = { onEnd?: (confirmed: boolean) => void }
 const ledgers = new WeakMap<DatabaseSync, Outbound>()
 
 export function outbound(db: DatabaseSync) {
@@ -109,7 +110,7 @@ class Outbound {
   }
 
   // One Pi stream may dispatch multiple HTTP attempts, including SDK retries.
-  route(dispatcher: Dispatcher, owner: RequestOwner, signal?: AbortSignal, expires?: number) {
+  route(dispatcher: Dispatcher, owner: RequestOwner, signal?: AbortSignal, expires?: number, stream?: StreamReceipt) {
     const requestId = crypto.randomUUID()
     if (expires !== undefined) {
       const deadline = AbortSignal.timeout(Math.max(0, expires - Date.now()))
@@ -128,7 +129,9 @@ class Outbound {
       const queue = this.#queues.get(source) ?? []
       this.#queues.set(source, queue)
       let sent = false
-      let acceptedOnly = false
+      let response: 'http' | 'unknown' | 'stream' = 'http'
+      let terminal: boolean | undefined
+      let awaitingResult = false
       let connected: Dispatcher.DispatchController | undefined
       let waiting: Dispatcher.DispatchController | undefined
       let cancelled: Error | undefined
@@ -143,6 +146,14 @@ class Outbound {
         db.prepare('UPDATE outbound_attempts SET state=?,endedAt=? WHERE attemptId=?')
           .run(state, state === 'unknown' ? null : Date.now(), attemptId)
         queueMicrotask(() => this.#pump(source))
+      }
+      // The native result belongs only to the last attempt, never a previous retry.
+      if (stream) {
+        stream.onEnd?.(false)
+        stream.onEnd = confirmed => {
+          terminal = confirmed
+          if (awaitingResult) finish(confirmed ? 'finished' : 'unknown')
+        }
       }
       const start = AsyncLocalStorage.bind(() => {
         if (signal?.aborted || (expires !== undefined && Date.now() >= expires)) {
@@ -161,8 +172,10 @@ class Outbound {
           onRequestSent() { markSent(); handler.onRequestSent?.() },
           onResponseStarted() { handler.onResponseStarted?.() },
           onResponseStart(controller, status, headers, message) {
-            markSent()
-            acceptedOnly = status === 202
+            if (status === 202 || status === 504) response = 'unknown'
+            else if (status >= 200 && status < 300 && /^text\/event-stream(?:\s*;|$)/i.test(String(headers['content-type']))) {
+              response = stream ? 'stream' : 'unknown'
+            }
             if ([301, 302, 303, 307, 308].includes(status) && headers.location) redirected = true
             const ref = headers['x-request-id'] ?? headers['request-id']
             const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) ? ref : null
@@ -177,7 +190,9 @@ class Outbound {
           },
           onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
           onResponseEnd(controller, trailers) {
-            finish(acceptedOnly ? 'unknown' : 'finished')
+            if (response !== 'stream') finish(response === 'http' ? 'finished' : 'unknown')
+            else if (terminal === undefined) awaitingResult = true
+            else finish(terminal ? 'finished' : 'unknown')
             handler.onResponseEnd?.(controller, trailers)
           },
           onResponseError(controller, error) {
