@@ -1,10 +1,12 @@
 import type { Element as MarkdownElement, Root } from 'hast'
+import { decodeString } from 'micromark-util-decode-string'
 
 // Preserve parser offsets without wrapping text nodes or changing browser selection.
 export function sourceOffsets() {
   function visit(node: MarkdownElement) {
     if (node.children.some(child => child.type === 'text')) {
-      node.properties['data-source-offsets'] = node.children.map(child => child.position?.start.offset).join(',')
+      node.properties['data-source-offsets'] = node.children.map(child => child.type === 'text' && child.position
+        ? `${child.position.start.offset}:${child.position.end.offset}` : '').join(',')
     }
     for (const child of node.children) if (child.type === 'element') visit(child)
   }
@@ -33,9 +35,22 @@ export function deliveryStart(node: Element, range: Range, excerpt: string) {
   const offsets = first.parentElement?.dataset.sourceOffsets
   if (first.nodeType === Node.TEXT_NODE && offsets) {
     const index = Array.prototype.indexOf.call(first.parentNode!.childNodes, first)
-    const offset = offsets.split(',')[index]
-    const start = Number(offset) + range.startOffset + trim
-    if (offset && output.startsWith(excerpt, start)) return start
+    const bounds = offsets.split(',')[index]
+    if (bounds) {
+      const [base, end] = bounds.split(':').map(Number)
+      const raw = output.slice(base, end)
+      const shown = first.textContent!
+      const at = range.startOffset + trim
+      if (raw === shown) return raw.startsWith(excerpt, at) ? base + at : undefined
+      // A decoded entity can put a different occurrence at the same numeric offset.
+      // Both sides of the literal excerpt must map back to this exact text node.
+      if (decodeString(raw) !== shown) return
+      for (let i = raw.indexOf(excerpt); i >= 0; i = raw.indexOf(excerpt, i + 1)) {
+        if (decodeString(raw.slice(0, i)) === shown.slice(0, at) &&
+            decodeString(raw.slice(i + excerpt.length)) === shown.slice(at + excerpt.length)) return base + i
+      }
+      return
+    }
   }
   const line = Number(block.dataset.sourceLine ?? block.dataset.contextLine ?? 1)
   let base = 0
