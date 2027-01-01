@@ -89,6 +89,6 @@ export function controlHost(db: ControlHost['db'], dir: string, teams: ControlHo
         req.end(JSON.stringify(payload))
       })
     },
-    trial: (agent, question, signal) => runTrial(db, dir, agent, question, signal),
+    trial: (agent, question, signal, onDispatch) => runTrial(db, dir, agent, question, signal, onDispatch),
   }
 }
