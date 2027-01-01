@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
 
-export type ExternalAction = { server: string; tool: string; operationId?: string; connection: string; private?: boolean; effect?: string }
+export type ExternalAction = { server: string; tool: string; operationId?: string; connection: string; private?: boolean; effect?: string; field?: string }
 
 export function installActionReferences(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS run_action_refs (
@@ -34,7 +34,7 @@ function scope(claim = false) {
     SELECT id FROM lineage UNION SELECT r.id FROM runs r JOIN related p ON r.parentRunId=p.id WHERE r.sourceRunId IS NULL
   )`
 }
-export function actionJournal(db: DatabaseSync, id: string, privateMail = false, assertCurrent?: (id: string, consultation: boolean) => void) {
+export function actionJournal(db: DatabaseSync, id: string, privateMail = false, assertCurrent?: (id: string, consultation: boolean, evidence?: boolean) => void) {
   const history = db.prepare(`${scope()}, attempts(id) AS (
     SELECT retryOf FROM runs WHERE id=:id UNION SELECT r.retryOf FROM runs r JOIN attempts a ON r.id=a.id
   ) SELECT *,runId IN attempts AS own FROM run_actions WHERE runId IN attempts OR
@@ -80,8 +80,8 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
     if (note) db.prepare("UPDATE runs SET recovery=coalesce(recovery || '。','') || ? WHERE id=?").run(note, id)
     return [note, ...receipts].join('\n')
   }
-  function check(key: string) {
-    assertCurrent?.(id, privateMail)
+  function check(key: string, evidence = false) {
+    assertCurrent?.(id, privateMail, evidence)
     const record = claimed.get({ id, key })
     if (keys.get(key) === 'completed' || record?.state === 'completed') throw Error('原动作已核实完成，未重复执行。请使用已有结果。')
     if (keys.has(key) || record) throw Error('原动作尚待核对，未重复执行。')
@@ -108,13 +108,14 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
       WHERE r.taskId=(SELECT taskId FROM runs WHERE id=:id) AND a.external IS NOT NULL
         AND json_extract(a.external,'$.server')=:server AND json_extract(a.external,'$.tool')=:tool
         AND (a.fingerprint=:key OR json_extract(a.external,'$.effect')=:effect OR
-          (a.state IS NULL AND json_extract(a.external,'$.effect') IS NULL))
-      ORDER BY a.state IS NULL DESC LIMIT 1`)
-      .get({ id, key, server: action.server, tool: action.tool, effect: action.effect })
+          (a.state IS NULL AND (:field IS NULL OR json_extract(a.external,'$.field') IS NOT :field)))
+      ORDER BY a.state IS NULL DESC, a.fingerprint=:key DESC LIMIT 1`)
+      .get({ id, key, server: action.server, tool: action.tool, effect: action.effect, field: action.field ?? null })
     if (!prior) return begin(`${action.server} / ${action.tool}`, key, action)
     const original: ExternalAction = JSON.parse(String(prior.external))
-    const conflict = original.connection !== action.connection ? '服务连接已变化，原回执不能用于本次操作，待核对。'
-      : original.effect && original.effect !== action.effect ? '原操作号对应其他输入，待核对。' : null
+    const conflict = original.connection !== action.connection || original.field !== action.field
+      ? '服务连接或操作号约定已变化，原回执不能用于本次操作，待核对。'
+      : original.effect !== action.effect ? '无法确认本次输入与原操作的关系，待核对。' : null
     db.prepare('INSERT OR IGNORE INTO run_action_refs(runId,actionId,conflict) VALUES (?,?,?)').run(id, prior.id, conflict)
     if (conflict) throw Error(conflict)
     if (prior.state === 'completed') throw Error('原动作已核实完成，未重复执行。请使用已有结果。')
@@ -123,7 +124,7 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
   // Local dispatch and its receipt commit together. Validation errors leave
   // neither a phantom pending action nor an untracked message/child Run.
   function dispatch<T>(label: string, key: string, send: () => T) {
-    check(key)
+    check(key, label === 'post_board')
     db.exec('BEGIN IMMEDIATE')
     try {
       const result = send()
@@ -140,13 +141,13 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
   // ask_human and dispatch_team only take effect in the final Run transaction.
   function observe(checkpoint?: () => Promise<void>): ExtensionFactory {
     const pending = new Map<string, ReturnType<typeof begin>>()
-    const skip = ['codemode', 'post_board', 'record_documentation', 'consult', 'request_review', 'mcp_call', 'mcp_list', 'load_skill', 'read_board', 'read', 'ls', 'grep', 'ask_human', 'dispatch_team',
+    const skip = ['codemode', 'image_gen', 'post_board', 'record_documentation', 'consult', 'request_review', 'mcp_call', 'mcp_list', 'load_skill', 'read_board', 'read', 'ls', 'grep', 'ask_human', 'dispatch_team',
       'artifact_help', 'prepare_artifact', 'check_artifact_view', 'read_plan', 'read_children', 'deliver_feedback', 'verify_feedback', 'conclude_overall', 'revise_child', 'integrate_candidate']
     // A rejected local transaction has no side effect. Unknown external actions still require reconciliation.
     const transactional = ['plan_work', 'manage_work', 'verify_requirement', 'review_child', 'task_dependencies']
     return pi => {
       pi.on('tool_call', event => {
-        try { assertCurrent?.(id, privateMail) }
+        try { assertCurrent?.(id, privateMail, event.toolName === 'post_board') }
         catch (error) { return { block: true, reason: String(error) } }
         if (skip.includes(event.toolName)) return
         if (event.toolName === 'task_dependencies' && event.input.op === 'list') return
@@ -161,6 +162,7 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
         pending.set(event.toolCallId, begin(event.toolName, key))
       })
       pi.on('tool_result', async event => {
+        if (event.toolName === 'image_gen' && !event.isError) await checkpoint?.()
         const finish = pending.get(event.toolCallId)
         if (!finish) return
         pending.delete(event.toolCallId)
@@ -170,7 +172,6 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
           // result applies to its saved tree, not to later edits.
           finish(event.isError ? 'failed' : 'completed', fingerprint([event.toolName, event.input, tree()]))
         } else {
-          if (event.toolName === 'image_gen') await checkpoint?.()
           if (!event.isError) finish()
           else if (transactional.includes(event.toolName)) finish('failed')
         }

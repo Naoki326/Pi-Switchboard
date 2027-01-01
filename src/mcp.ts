@@ -122,14 +122,19 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         const found = await discover(server, active)
         const selected = found.tools.find(t => t.name === tool)
         if (!selected) throw Error('该服务没有这个工具')
-        const operationId = typeof args.operationId === 'string' && args.operationId || undefined
+        const field = document.switchboardEffects?.[server]?.[tool]?.operationIdField
+        if (field !== undefined && (typeof field !== 'string' || !field.trim())) throw Error('外部操作号字段配置无效')
+        const operation = args[field ?? 'operationId']
+        const operationId = typeof operation === 'string' && operation || undefined
+        if (field && !operationId) throw Error('缺少服务约定的操作号，未发出')
         const key = fingerprint([server, tool, server === controlName ? args : operationId ?? args])
         journal?.check(key)
         if (server !== controlName && selected.approval) await approve({ id: crypto.randomUUID(), source, mailId: mail?.mailId, topicId: mail?.topicId, server, tool, args }, active)
         active.throwIfAborted()
-        const { operationId: _operation, requestId: _request, ...business } = args
+        const business = { ...args }
+        if (operationId) delete business[field ?? 'operationId']
         const finish = server !== controlName && selected.approval && journal?.reserveExternal(key, {
-          server, tool, operationId, connection: fingerprint(config[server] ?? null), effect: fingerprint(business),
+          server, tool, operationId, field, connection: fingerprint(config[server] ?? null), effect: fingerprint(business),
         })
         if (finish === null) {
           await journal!.reconcile(lookup, true)
@@ -137,7 +142,12 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         }
         const response = await found.client.callTool(tool, args, { signal: active })
         if (response.isError) throw Error(JSON.stringify(response.content))
-        if (finish) finish()
+        if (finish) {
+          const receipt = response.structuredContent as { operationId?: unknown; state?: unknown } | undefined
+          const matches = receipt?.operationId === undefined || receipt.operationId === operationId
+          if (matches && (receipt?.state === undefined || receipt.state === 'completed')) finish()
+          else await journal!.reconcile(lookup, true)
+        }
         return result(response)
       },
     }),

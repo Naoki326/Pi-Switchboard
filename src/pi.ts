@@ -2,7 +2,7 @@ import { isContextOverflow } from '@earendil-works/pi-ai'
 import { extname } from 'node:path'
 import { artifactInstructions, artifactTools } from './artifacts/tools.ts'
 import { feedbackTool, feedbackCheckTool } from './feedback-tools.ts'
-import { actionJournal } from './run-actions.ts'
+import { actionJournal, type ActionJournal } from './run-actions.ts'
 import { observeExecution } from './live.ts'
 import { openRunSession } from './run-session.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
@@ -54,7 +54,7 @@ const now = () => new Date().toISOString()
 
 const imageTypes = new Map([['.png','image/png'], ['.jpg','image/jpeg'], ['.jpeg','image/jpeg'], ['.webp','image/webp'], ['.gif','image/gif'], ['.bmp','image/bmp']])
 
-export function developmentTools(cwd: string, workspace: Workspace, runtime?: Awaited<ReturnType<typeof sessionRuntime>>, ticket?: ImageTicket): ToolDefinition[] {
+export function developmentTools(cwd: string, workspace: Workspace, runtime?: Awaited<ReturnType<typeof sessionRuntime>>, ticket?: ImageTicket, journal?: ActionJournal): ToolDefinition[] {
   const operations = {
     access: workspace.access,
     readFile: workspace.readFile,
@@ -90,7 +90,7 @@ export function developmentTools(cwd: string, workspace: Workspace, runtime?: Aw
       },
     })),
   ]
-  if (runtime?.getProviderAuthStatus('openai-codex').configured) tools.push(projectImageTool(workspace, runtime, undefined, ticket))
+  if (runtime?.getProviderAuthStatus('openai-codex').configured) tools.push(projectImageTool(workspace, runtime, undefined, ticket, journal))
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
 }
 
@@ -121,7 +121,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const authoring = !work.feedbackCheck && team?.mode !== 'member'
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${authoring ? artifactInstructions + '\n' : ''}${feedbackInstructions}${collaboration?.instructions ?? ''}${team?.innerRound ? '结束本分支时可用 artifact_help 与 prepare_handback 封存个人作品，不代表整项交付。' : ''}${work.isolated ? '' : mcp.instructions}`
     const ticket = imageTicket(db, id)
-    const tools = workspace ? developmentTools(cwd, workspace, work.isolated && !ticket ? undefined : modelRuntime, ticket) : []
+    const tools = workspace ? developmentTools(cwd, workspace, work.isolated && !ticket ? undefined : modelRuntime, ticket, journal) : []
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
     if (authoring) fileTools.push(...artifactTools(db, dir, id, readOnly ? inspection : workspace))
     else if (team?.innerRound) fileTools.push(...artifactTools(db, dir, id, workspace, true))

@@ -14,7 +14,7 @@ async function deliver(app: App, taskId: number, sourceRunId?: string, question?
   return waitRun(app, id, r => r.status === 'succeeded')
 }
 
-test('答复在子任务请求发出后到达：原交付只认原版，接续获得新决定，另一分项不收到变化或黑板', async t => {
+test('答复在子任务请求发出后到达：旧执行保留原版收据但不能交付，重派获得新决定，另一分项不收到变化或黑板', async t => {
   let answer: (() => Promise<void>) | undefined
   const app = await launch(undefined, { async beforeReply() { const send = answer; answer = undefined; await send?.() } })
   t.after(app.close)
@@ -30,13 +30,16 @@ test('答复在子任务请求发出后到达：原交付只认原版，接续�
   await waitRun(app, ask.id, r => r.status === 'succeeded')
   const q = (await task(app)).board.find(b => b.kind === 'question')!
   answer = async () => { await request(`/board/${q.id}/answer`, { text: 'JSON', resume: false }) }
-  const old = await deliver(app, 2)
+  const attempt = await request('/tasks/2/runs', { agentId: 1, requestId: 'before-answer' })
+  const old = await waitRun(app, attempt.id, r => r.status === 'failed')
+  assert.match(old.error!, /要求已变化/)
+  await assert.rejects(request('/tasks/2/accept', { runId: old.id }))
   const item = (await task(app, 2)).requirements!.at(-1)!
   assert.equal(item.text, '格式 JSON')
   assert.equal(item.receipt, undefined)
   assert.equal(item.proof, undefined)
   assert.deepEqual(old.requirementReceipts?.find(r => r.key === '1:1'), { key: '1:1', decision: 0 })
-  const next = await deliver(app, 2, old.id, '核实格式')
+  const next = await deliver(app, 2)
   await deliver(app, 3)
   const [first, current, other] = calls(app.dir).slice(-3)
   assert.match(first.input, /格式 CSV/)
@@ -184,6 +187,8 @@ test('负责人收到旧分工回报时知道哪条待核对；换人后原问�
   assert.doesNotMatch(messages.find(c => c.input.includes('本轮分工：'))!.input, /验证重启恢复/)
   const report = messages.find(c => c.input.includes('本轮回报：'))!.input
   assert.match(report, /本轮回报：.*待核对.*1:1/)
+  assert.match(report, /旧分工回报.*AutoGen/s)
+  assert.doesNotMatch(report, /按计划继续：对照运行依赖与恢复依据/)
   const before = await task(app)
   await request('/tasks/1/team', { revision: before.teamChanges.at(-1)!.id, ownerAgentId: 3, participantIds: [] })
   const path = `/board/${q.id}/answer`

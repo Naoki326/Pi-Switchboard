@@ -50,6 +50,23 @@ test('工作流停止时撤回排队的答复，原话保留但不派发', { tim
   assert.equal(calls(f.app.dir).length, 1)
 })
 
+test('已认领的程序运行中改要求，脚本即使退出正常也不重试或交付', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId, projectId } = await prepare(app)
+  const definition = await app.request('/workflows', { name: '核查', enabled: true, goal: '核对条款', steps: [{
+    id: 'first', agentId, kind: 'program', text: 'echo started; sleep 1; echo built > result', verify: 'grep -qx built result', timeoutSeconds: 10, retries: 1,
+  }] })
+  await app.request(`/workflows/${definition.id}/start`, { requestId: 'start', revision: definition.revision, projectId })
+  const flow = async () => (await app.request('/workflows')).instances[0]
+  const id = await t.waitFor(async () => { const { runId } = await flow(); assert.ok(runId); return runId })
+  await waitRun(app, id, r => r.output.includes('started'))
+  await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '不再执行制表程序' })
+  await t.waitFor(async () => assert.ok(['stopped', 'failed', 'completed'].includes((await flow()).status)), { timeout: 15000 })
+  assert.equal((await app.request('/tasks'))[0].runs.length, 1)
+  assert.notEqual((await flow()).status, 'completed')
+})
+
 test('认领前改变要求，未执行的程序不能消耗重试次数自动复活', { timeout: 20000 }, async t => {
   const f = await paused(t, 'workflow')
   await f.start({ kind: 'program', text: 'echo built > result', verify: 'grep -qx built result', timeoutSeconds: 10, retries: 1 })

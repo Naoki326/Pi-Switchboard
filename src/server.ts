@@ -349,9 +349,20 @@ async function execute(job: Job, parent?: AbortSignal) {
   } else if (signal.aborted) status = 'stopped'
   try {
     if (isSqliteBusy(error)) throw error
-    const message = error === null ? null : error instanceof Error ? error.message : String(error)
+    let message = error === null ? null : error instanceof Error ? error.message : String(error)
     transaction(() => {
-      if (status === 'succeeded') assertRunCurrent(id)
+      if (status === 'succeeded') {
+        try { assertRunCurrent(id) }
+        catch (cause) {
+          if (isSqliteBusy(cause)) throw cause
+          message = cause instanceof Error ? cause.message : String(cause)
+          status = 'failed'
+          if ((assignment || review) && !team?.plan) {
+            const output = db.prepare('SELECT output FROM runs WHERE id=?').get(id)?.output
+            if (output) post(db, id, 'note', `旧分工回报，仅供现任核对（${message}）\n${output}`)
+          }
+        }
+      }
       if (status === 'succeeded' && team?.questions.size) {
         const question = post(db, id, 'question', [...team.questions.keys()].join('\n'))
         const choices = [...team.questions.values()].flat()
@@ -844,11 +855,12 @@ function scheduleProgram(taskId: number, scope: string | null, program: Program,
   const agent = teams.member(program.step.agentId)
   let prior: Revision | undefined
   let priorRunId: string | undefined
-  if (retryOf && !previous) {
-    const row = db.prepare('SELECT intent FROM runs WHERE id=? AND taskId=? AND cwd=?').get(retryOf, taskId, scope)
-    if (!row?.intent) throw Error('缺少程序执行依据，未重试')
+  if (retryOf) {
+    const row = db.prepare('SELECT intent,revokedAt FROM runs WHERE id=? AND taskId=? AND cwd=?').get(retryOf, taskId, scope)
+    if (!row?.intent || row.revokedAt) throw Error('原程序已撤回或缺少执行依据，未重试')
     const input = JSON.parse(String(row.intent))
-    priorRunId = input.priorRunId
+    assertDecisions(taskId, input.decisions)
+    priorRunId = previous ?? input.priorRunId
     if (priorRunId) {
       prior = revisionFor(db, priorRunId, taskId)
       if (!prior || prior.root !== input.root || prior.tree !== input.tree) throw Error('程序起点不匹配，未重试')
@@ -866,7 +878,8 @@ function scheduleProgram(taskId: number, scope: string | null, program: Program,
 }
 
 const internal = mountInternal(app,db,transaction,(id,preset)=>performer(db,teams.member(id),preset),
-  (id,agent,cwd,prompt,program) => execute({ id, agent, cwd, prompt, program, items: [], access:'develop',
+  (id,agent,cwd,prompt,program) => execute({ id, agent, cwd, prompt, program, access:'develop',
+    items: program ? needs.read(Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)) : [],
     work:{ isolated:true, brief:'本次独立分工', requirements:'', team:'', handovers:'', materials:'', board:()=>[], priorRequest:'' } }))
 const flows = mountWorkflows(app, db, transaction, createTask, (item, step, input) => {
   const { taskId, previous, scope, runId: retryOf } = item
@@ -1734,7 +1747,12 @@ function resumeRound(id: string) {
         return missing.length ? { ...report, '分工未确认获得这些现行要求，待核对': missing } : report
       }))
       if (replies.length) job.prompt += '\n给你的私信（只提炼必要结论，不公开原文）：' + JSON.stringify(replies)
-      job.prompt += '\n按计划继续：' + origin.nextStep
+      const project = db.prepare('SELECT projectId FROM run_resources WHERE runId=?').get(id)
+      if (project?.projectId !== next.task.projectId || JSON.parse(String(origin.intent ?? '{}')).decisions !== decisionStamp(job.items)) {
+        db.prepare('UPDATE runs SET sessionFrom=NULL WHERE id=?').run(job.id)
+        job.work.priorRequest = ''
+        job.prompt += '\n原分工依据已变化。请按现行要求核对旧回报，不执行旧计划。'
+      } else job.prompt += '\n按计划继续：' + origin.nextStep
       ready(job, 'round', id)
     })
     queue.drain()
@@ -1899,9 +1917,7 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     if (previous.retryOf !== id) invalid('本次请求已经提交，接续来源不同', 409)
     return String(previous.id)
   }
-  if (db.prepare("SELECT 1 FROM continuations WHERE runId=? AND state='withdrawn'").get(id)) {
-    invalid('原接续已撤回，请按现行要求重新安排', 409)
-  }
+  const withdrawn = db.prepare("SELECT kind,claimedAt FROM continuations WHERE runId=? AND state='withdrawn'").get(id)
   if (origin.intent && JSON.parse(String(origin.intent)).program) invalid('本地程序只能在工作流中重试', 409)
   if (!workflowAgent && flows.instance(Number(origin.taskId))?.runId === id) invalid('请在工作流中重试当前步骤', 409)
   if (!origin.promptDeliveryState || origin.promptDeliveryState === 'unknown') invalid('送达状态未知，请核对会话与工具结果，不重复投递', 409)
@@ -1915,6 +1931,11 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
   // start the owner. Only an explicit continuation naming that owner can do so.
   const needsOwner = opinion?.pending && !opinion.checkRunId && origin.agentId !== opinion.ownerAgentId
   const handover = (changed || needsOwner) && opinion && change?.agentId && change.id === ownerChangeId ? change : undefined
+  if (withdrawn) {
+    const transferredAnswer = handover && changed && withdrawn.kind === 'answer' && withdrawn.claimedAt
+    const resumedFlow = workflowAgent && wait?.kind === 'workflow' && origin.status === 'stopped' && withdrawn.kind === 'workflow'
+    if (!transferredAnswer && !resumedFlow) invalid('原接续已撤回，请按现行要求重新安排', 409)
+  }
   if (origin.cycle !== task.cycle || (changed && !handover) || (origin.cwd && !db.prepare('SELECT 1 FROM run_sources WHERE runId=? AND id=?').get(id, task.projectId))) {
     invalid('验收周期、责任或项目已变化，请重新安排', 409)
   }

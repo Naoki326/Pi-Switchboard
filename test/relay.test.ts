@@ -71,6 +71,10 @@ test('分歧触发定向回信，只给原负责人；需要人工取舍时跨�
   assert.equal(task.runs.length, 3)
   const [asking, follow] = task.runs
   assert.equal(follow.resumedFrom, id)
+  assert.notEqual(follow.sessionId, task.runs[2].sessionId)
+  const reconsider = calls(app.dir).find(c => c.input.includes('本轮回报：'))!
+  assert.match(reconsider.input, /请按现行要求核对旧回报/)
+  assert.doesNotMatch(JSON.stringify(reconsider.messages), /按计划继续：对照运行依赖与恢复依据/)
   assert.equal(asking.resumedFrom, follow.id)
   assert.equal(task.consultations.length, 1)
   assert.equal(task.consultations[0].runId, follow.id)
@@ -98,7 +102,8 @@ test('分歧触发定向回信，只给原负责人；需要人工取舍时跨�
   assert.equal(final.cwd, null)
   assert.equal(final.autonomous, true)
   assert.equal(final.sessionFrom, asking.id)
-  assert.equal(new Set([final, ...task.runs].map(r => r.sessionId)).size, 1)
+  assert.equal(new Set([final, follow, asking].map(r => r.sessionId)).size, 1)
+  assert.notEqual(final.sessionId, task.runs[2].sessionId)
   assert.notEqual(final.sessionId, mail.sessionId)
   assert.match(JSON.stringify(calls(next.dir).at(-1)!.messages), /首次下载可能依赖外网/)
   assert.equal(calls(next.dir).length, 7)

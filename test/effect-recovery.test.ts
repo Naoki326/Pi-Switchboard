@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { launch, prepare, waitRun } from './fixture.ts'
+import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
 async function setup(app: App) {
@@ -27,6 +27,68 @@ async function until<T>(read: () => Promise<T>) {
   }
   throw Error('未等到业务回执')
 }
+test('咨询成员生图前再查决定，撤回后无受理，独立工作仍能向测试工具发一次', async t => {
+  let revoked = false
+  const app = await launch(undefined, { preload: new URL('./image-receipt.mjs', import.meta.url), async beforeReply() {
+    if (revoked || !calls(app.dir).at(-1)?.input.includes('本次问题：咨询样图演练')) return
+    revoked = true
+    await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '不再生成样图' })
+  } })
+  t.after(app.close)
+  const { projectId } = await prepare(app)
+  await app.request('/agents', { name: '南辰', role: '图稿', provider: 'lab', model: 'scout' })
+  const file = join(app.dir, 'image-receipts')
+  for (const taskId of [1, 2]) {
+    await app.request('/tasks', { goal: '咨询样图演练', projectId })
+    const { id } = await app.request(`/tasks/${taskId}/runs`, { agentId: 1, requestId: 'image', consultantIds: [2], collaborate: true })
+    const run = await waitRun(app, id, r => r.status !== 'running', 25000)
+    assert.ok(revoked)
+    if (taskId === 1) {
+      assert.equal(run.status, 'failed')
+      assert.equal(existsSync(file), false)
+    } else {
+      assert.equal(run.status, 'succeeded')
+      assert.equal(readFileSync(file, 'utf8'), 'accepted\n')
+    }
+  }
+})
+
+test('转交再转回、要求改回原字，旧反证重投两次仅给现任一份，不重启旧命令', async t => {
+  let release!: () => void
+  const app = await launch(undefined, { async beforeReply() {
+    if (!release) await new Promise<void>(resolve => { release = resolve })
+  } })
+  t.after(app.close)
+  await setup(app)
+  await app.request('/tasks', { goal: '重投旧反证' })
+  let revision = 0
+  async function transfer(ownerAgentId: number) {
+    const team = await app.request('/tasks/2/team', { revision, ownerAgentId, participantIds: [] })
+    revision = team.teamChanges.at(-1).id
+  }
+  await transfer(1)
+  const initial = revision
+  const { id } = await app.request('/tasks/2/runs', { agentId: 2, collaborate: true, requestId: 'independent' })
+  await until(async () => !!release)
+  await transfer(2)
+  const { decision } = await app.request('/tasks/2/requirements', { key: '2:0', decision: 0, text: '查席位价' })
+  await transfer(1)
+  await app.request('/tasks/2/requirements', { key: '2:0', decision, text: '重投旧反证' })
+  release()
+  await waitRun(app, id, r => r.status === 'failed')
+  const evidence = (await app.request('/tasks'))[0].board.filter((b: { runId: string }) => b.runId === id)
+  assert.equal(evidence.length, 1)
+  assert.equal(evidence[0].author, '南辰')
+  assert.match(evidence[0].text, /年价漏算/)
+  assert.deepEqual(ledger(app), [])
+  const current = { agentId: 1, requestId: 'new', transferId: revision, collaborate: true, autonomous: true }
+  await assert.rejects(app.request('/tasks/2/runs', { ...current, transferId: initial }), /负责人/)
+  const owner = await app.request('/tasks/2/runs', current)
+  await waitRun(app, owner.id, r => r.status === 'succeeded')
+  assert.match(calls(app.dir).at(-1)!.input, /年价漏算/)
+  assert.equal(calls(app.dir).length, 2)
+})
+
 async function changeAndRestore(app: App) {
   const path = '/tasks/1/requirements'
   const { decision } = await app.request(path, { key: '1:0', decision: 0, text: '只读报价' })
@@ -89,6 +151,47 @@ test('独立服务受理后丢回包，重启、换成员和操作号都不能�
   assert.equal((await run(next, 2, 2)).status, 'succeeded')
   assert.equal(writes().length, 2)
   assert.notEqual(writes()[0].arguments.operationId, writes()[1].arguments.operationId)
+})
+
+test('服务只确认受理，查询仍在运行时不能当作已完成', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app)
+  writeFileSync(join(app.dir, 'async-receipt'), '')
+  writeFileSync(join(app.dir, 'status'), 'running')
+  const result = await run(app, 1)
+  assert.equal(result.status, 'failed')
+  assert.match(result.error, /仍在运行/)
+  assert.equal(ledger(app).at(-1).name, 'operation_status')
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  assert.equal((await run(app, 2)).status, 'succeeded')
+  assert.equal(ledger(app).filter(c => c.name === 'publish').length, 1)
+})
+
+test('无契约的 request_id 换号不能重发未查明的外部动作', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app)
+  await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '回执字段演练 流水号' })
+  writeFileSync(join(app.dir, 'status'), 'unknown')
+  assert.equal((await run(app, 1)).status, 'failed')
+  assert.equal((await run(app, 2)).status, 'failed')
+  assert.equal(ledger(app).filter(c => c.name === 'publish').length, 1)
+})
+
+test('同一任务中 requestId 可以是业务编号，另外的申请和用途不能借用成功回执', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app)
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  let decision = 0
+  for (const label of ['第一份', '第二份', '第二份 存档']) {
+    const changed = await app.request('/tasks/1/requirements', { key: '1:0', decision, text: '回执字段演练 ' + label })
+    decision = changed.decision
+    assert.equal((await run(app, 1)).status, 'succeeded')
+  }
+  assert.deepEqual(ledger(app).filter(c => c.name === 'publish').map(c => [c.arguments.requestId, c.arguments.purpose]),
+    [['甲', '审阅'], ['乙', '审阅'], ['乙', '存档']])
 })
 
 test('外部失败不能算完成，查证后换连接也不能借用另一服务的回执', async t => {
