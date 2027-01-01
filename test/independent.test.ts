@@ -37,6 +37,33 @@ test('不登记项目也能调研、补充和验收，不把服务目录当成�
   assert.equal(desk.tasks[0].owner, '我')
 })
 
+test('独立负责人的旧问题移到仓库后，按答复继续也不能向新仓库派程序', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const agent = (model: string) => request('/agents', { name: model, role: '调研', provider: 'lab', model })
+  const lead = await agent('lead'), scout = await agent('scout')
+  await request('/tasks', { goal: '调研本地部署，优先验证断网启动' })
+  await request('/tasks/1/team', { revision: 0, ownerAgentId: lead.id, participantIds: [scout.id] })
+  const [initial] = await request('/tasks')
+  const transferId = initial.teamChanges[0].id
+  const run = await request('/tasks/1/runs', { agentId: lead.id, transferId, requestId: 'ask', consultantIds: [scout.id] })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  const [task]: Task[] = await request('/tasks')
+  const question = task.board.find(e => e.kind === 'question')!
+  const before = offered(app.dir)
+  assert.ok(before.flat().includes('plan_work'))
+  const project = await request('/projects', { path: app.project })
+  await request('/tasks/1/project', { projectId: project.id })
+  const next = await request(`/board/${question.id}/answer`, { text: '只看内网', resume: true })
+  const last = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.equal(last.cwd, null)
+  assert.match(last.output, /只看内网/)
+  const tools = offered(app.dir).slice(before.length).flat()
+  assert.ok(tools.includes('read_board'))
+  assert.doesNotMatch(JSON.stringify(tools), /plan_work|manage_work|task_dependencies|"bash"/)
+})
+
 test('独立咨询不读文件，事后关联项目也不扩大原问题的授权', async t => {
   const app = await launch()
   t.after(app.close)

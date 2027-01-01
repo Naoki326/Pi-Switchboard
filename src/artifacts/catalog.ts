@@ -104,7 +104,7 @@ export function installCatalog(db: DatabaseSync) {
 
 function scope(db: DatabaseSync, runId: string) {
   return db.prepare(`SELECT p.id project,p.path,r.rowid generation,r.taskId FROM runs r JOIN tasks t ON t.id=r.taskId
-    JOIN projects p ON p.id=t.projectId AND p.path=r.cwd WHERE r.id=?`).get(runId)
+    JOIN run_sources p ON p.id=t.projectId AND p.runId=r.id WHERE r.id=?`).get(runId)
 }
 
 export async function checkedViews(db: DatabaseSync, dir: string, runId: string) {
@@ -226,7 +226,7 @@ export async function deliveryViews(db: DatabaseSync, dir: string, art: Snapshot
         entries.set(view.id, { ...view, root: String(row.root), tree: String(row.tree), source: row.source as Fixed['source'] })
       }
       for (const view of current.views ?? []) {
-        if (entries.get(view.id)?.source !== 'preview') entries.set(view.id, view)
+        if (!entries.has(view.id)) entries.set(view.id, view)
       }
       if (issues.length) for (const view of entries.values()) {
         if (view.source === 'project') issues.push(view.name + '：沿用已核验版本 ' + view.version + '。')

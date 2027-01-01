@@ -1,0 +1,52 @@
+.version-library {
+  margin: 26px auto 64px;
+  border-top: 2px solid var(--ink);
+  container-type: inline-size;
+}
+.version-library > header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.version-library .line { gap: 16px; font-size: 14px; }
+.version-library h1 { margin-top: 8px; font: 700 clamp(26px, 3.2vw, 38px)/1.35 'Songti SC', serif; }
+.version-list > p { padding: 28px 0; color: var(--body); }
+.version-library :is(nav, .version-list) a {
+  display: grid;
+  color: var(--body);
+  gap: 4px 16px;
+  padding: 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.version-list h2 { padding: 18px 16px 8px; color: var(--green); }
+.version-list [role=group]:has(h2) { margin: 16px 0; background: var(--surface); border-left: 3px solid var(--green); }
+.version-list a { grid-template-columns: minmax(0, 2fr) 140px 1fr auto; align-items: baseline; }
+.version-library :is(nav, .version-list) a:hover { background: var(--surface); text-decoration: none; }
+.version-library :is(nav, .version-list) a b { color: var(--ink); font-size: 16px; }
+.version-library nav a[aria-current] { background: var(--green-bg); box-shadow: inset 3px 0 var(--green); }
+.version-spread { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 24px; margin-top: 20px; }
+.version-spread article, .document-editor {
+  padding: clamp(16px, 4cqw, 48px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.version-info { font-size: 14px; color: var(--muted); }
+.version-info b { color: var(--green); }
+.version-files { margin-top: 12px; flex-wrap: wrap; }
+.version-library [role=alert] { margin: 16px 0; background: var(--red-bg); padding: 12px; color: var(--red); }
+.version-spread article h2 { margin: 24px 0 12px; }
+.version-spread [data-block] { font-size: 16px; line-height: 1.85; white-space: pre-wrap; margin-bottom: 12px; }
+.version-spread nav h2 { padding: 8px 16px 12px; border-bottom: 1px solid var(--line); }
+.document-editor { margin-top: 20px; display: grid; gap: 16px; }
+.document-editor label { display: grid; gap: 6px; }
+.document-editor :is(input, textarea) { width: 100%; padding: 10px; font-size: 16px; }
+@container (width < 720px) {
+  .version-list a { grid-template-columns: 1fr auto; padding-inline: 10px; }
+  .version-spread { grid-template-columns: minmax(0, 1fr); }
+}

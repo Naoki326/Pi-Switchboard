@@ -15,10 +15,12 @@ import { api, EditorDialog, Modal, type Editor } from './forms.tsx'
 import { Conversations, type Chat, useMail } from './mail.tsx'
 import { attentionCount, Today } from './today.tsx'
 import { OpenSharedWork } from './share.tsx'
+import { DeliveryReference } from './DeliveryReference.tsx'
 import { Workspace } from './Workspace.tsx'
 import { Team, type TeamMemory } from './team.tsx'
 import type { Envelope } from './guild.ts'
 import { WorkLibrary, type Shelf, shelfLink } from './projects.tsx'
+import { ArtifactLibrary } from './reader/ArtifactLibrary.tsx'
 import { deliveries, prioritized, taskLink } from './work.ts'
 
 const readRoute = () => location.hash.slice(1).split('/')
@@ -236,6 +238,9 @@ function App() {
     ? shelfLink(current.archivedAt ? 'archive' : 'work', current.projectId)
     : listOrigin
   const version = scoped ? detail : sub
+  const source = current && view === 'desk' && route[3] === 'source'
+    ? mail.letters?.find(m => m.id === Number(route[4]))?.context?.references?.[Number(route[5])] : undefined
+  const evidence = source?.kind === 'evidence' && source.taskId === current?.id && source.runId === version ? source : undefined
   const inquiry = current && view === 'desk' && route[3] === 'inquiry' ? mail.letters?.find(m =>
     m.id === Number(route[4]) && m.taskId === current.id && m.runId === version && m.anchor?.runId === version) : undefined
   useEffect(() => {
@@ -357,6 +362,7 @@ function App() {
               if (shown) return hideChat()
               const reference = pageContext(current)
               if (reference) openSelection(reference)
+              else if (view === 'artifacts') showChat(chat, undefined)
               else location.hash = mailLink(chat)
             }}>
               <MessageCircle />
@@ -384,7 +390,7 @@ function App() {
       <PageSelection task={current} onChat={openSelection} onInquiry={id => openChat({ kind: 'thread', id })} />
       <div className="wrap office" data-settings={active === 'capabilities'} data-side={shown} data-team={inTeam} data-task={!!current} data-mailbox={mailbox}>
         <main hidden={mailbox} inert={modalChat}>
-          {returning && inTeam && !selectedMember && <button className="quiet chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button>}
+          {returning && (view === 'artifacts' || inTeam && !selectedMember) && <button className="quiet chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button>}
           {error && <div role="alert">{error}</div>}
           {desk.approvals?.map(item => shown && chat.kind === 'thread' && item.mailId === chat.id
             ? null : <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
@@ -392,7 +398,9 @@ function App() {
           {capRoute && !practice && <Activity mode={active === 'capabilities' ? 'visible' : 'hidden'}>
             <CapabilitiesPage desk={desk} refresh={refresh} tab={capRoute[1]} focus={capRoute[2]} origin={capOriginRef.current}/>
           </Activity>}
-          {mailbox ? null : active === 'home' ? (
+          {mailbox ? null : view === 'artifacts' ? (
+            <ArtifactLibrary key={route.join('/')} projects={desk.projects} route={route} add={openSelection} mail={mail.letters} />
+          ) : active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask}
               findWork={query => { search(query); location.hash = 'desk' }} />
           ) : active === 'capabilities' ? (
@@ -418,7 +426,7 @@ function App() {
               openChat={openChat}
             />
           ) : current ? (
-            <Workspace
+            <DeliveryReference value={evidence}><Workspace
               narrow={narrow}
               scoped={scoped}
               letters={shown ? [] : mail.letters ?? []}
@@ -435,7 +443,7 @@ function App() {
               back={back}
               openChat={openChat}
               next={next}
-            />
+            /></DeliveryReference>
           ) : (
             <section className="welcome panel">
               <h1>{index ? '找不到这个项目' : '找不到这项工作'}</h1>
@@ -459,7 +467,7 @@ function App() {
           onClick={(e) => {
             const link = (e.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
             if (!link || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
-            if (/^#(desk|agents)\//.test(link.hash)) {
+            if (/^#(desk|agents|artifacts)\//.test(link.hash)) {
               e.preventDefault()
               // 同一引用不会触发 hashchange，仍按一次新的导航处理。
               if (inquiry && link.hash === location.hash) navigate(readRoute())

@@ -277,7 +277,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
       }
       if (field !== undefined || offset !== undefined) throw Error('请指定调查或交付的 runId')
       const startFrom = source.startRunId && { taskId: source.startTaskId, runId: source.startRunId, tree: source.startTree }
-      const versions = db.prepare(`SELECT d.taskId,d.id runId,d.revision tree FROM deliveries d JOIN projects p ON p.path=d.cwd
+      const versions = db.prepare(`SELECT d.taskId,d.id runId,d.revision tree FROM deliveries d JOIN run_sources p ON p.runId=d.id
         WHERE d.taskId=? AND p.id=? AND d.revision IS NOT NULL`).all(sourceId, projectId)
       const limit = 768
       const reports = db.prepare(`SELECT r.id,r.executor,r.status,p.taskId promotedTo,

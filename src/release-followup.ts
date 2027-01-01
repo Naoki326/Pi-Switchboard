@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { GitRelease } from './model.ts'
 import type { GitPlan } from './release-git.ts'
+import { releaseRootMatches } from './project-resources.ts'
 import { publishRemote } from './release-remote.ts'
 
 // Only a host-owned binding enables public operations. Neither a delivery, an
@@ -32,7 +33,7 @@ export function sameTarget(saved: GitPlan, target?: GitPlan) {
 
 export function followupQueue(db: DatabaseSync, project: string, target: () => GitPlan | undefined,
   transaction: <T>(fn: () => T) => T, publish = publishRemote) {
-  const find = db.prepare(`SELECT a.id,a.git,a.gitPlan,r.taskId,a.mailId FROM releases a JOIN runs r ON r.id=a.runId
+  const find = db.prepare(`SELECT a.id,a.git,a.gitPlan,r.taskId,a.mailId,a.runId FROM releases a JOIN runs r ON r.id=a.runId
     WHERE a.status='succeeded' AND a.git IS NOT NULL AND a.id=?`)
   const next = db.prepare(`SELECT id FROM releases WHERE status='succeeded' AND json_extract(git,'$.state')='pending' ORDER BY rowid LIMIT 1`)
   const update = db.prepare('UPDATE releases SET git=?,updatedAt=? WHERE id=?')
@@ -61,6 +62,7 @@ export function followupQueue(db: DatabaseSync, project: string, target: () => G
     running = true
     try {
       try {
+        if (!releaseRootMatches(db, String(row.runId), project)) throw Error('发布资源已变更，未继续推送。')
         if (!sameTarget(plan,target())) throw Error('发布目标或维护人已变更，未继续操作。')
         job.message = await publish(project,{ ...job, taskId: Number(row.taskId) }, () => {
           job.pushed = true

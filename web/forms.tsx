@@ -50,7 +50,8 @@ function crewAgents(agents: Agent[], crew: Crew) {
   return agents.filter(a => crew.members.some(m => m.agentId === a.id))
 }
 
-export function Assignment({ agents, crew, checkBy, value, onChange, lab, project, advancing, revision }: {
+export function Assignment({ agents, crew, checkBy, value, onChange, lab, project, advancing, revision, inspection }: {
+  inspection?: boolean
   crew?: Crew
   checkBy?: number | null
   project: boolean
@@ -91,12 +92,12 @@ export function Assignment({ agents, crew, checkBy, value, onChange, lab, projec
         {colleagues.map(a => <p key={a.id}>{a.name} · {modelName(a)}{advancing?.includes(a.id) && ' · 持续参与'}</p>)}
       </details>}
       <div className="sb-scope"><LockKeyhole/><div>
-        {project ? <>
+        {inspection ? '只读核对旧验收版本的隔离副本，不开发、不运行命令。' : project ? <>
           {revision ? `从版本 ${revision.slice(0, 12)} 的独立副本继续。` : '在项目独立副本中工作，包含未提交和未忽略的新文件。请先移走敏感信息。'}
           可修改文件、断网运行命令，不会改原目录、合并或部署。
         </> : '独立工作不访问本机目录。'}
         {advancing && '负责人可并行分工、收齐反馈后自动继续。'}
-        工作材料{project && '和代码'}会发给执行者{colleagues.length > 0 && '及参与协作的成员'}使用的模型。
+        工作材料{(project || inspection) && '和代码'}会发给执行者{!inspection && colleagues.length > 0 && '及参与协作的成员'}使用的模型。
         {lab ? '模拟模型，不计费。' : <strong>启动后可能多次调用模型并产生费用。</strong>}
       </div></div>
     </>}
@@ -135,14 +136,38 @@ function taskAssignment(crews: Crew[], crewId?: number | null) {
   return { crewId: crewId ?? null, crewRevision: crew?.revision, assignment: initialAssignment(crew?.leadId ?? null) }
 }
 
+export function resourceKey({ id, revision }: Project['resources'][number]) {
+  return `${id}:${revision}`
+}
+
+export function selectedResource(project: Project | undefined, key: string) {
+  const items = project?.resources ?? []
+  return items.length === 1 ? items[0] : items.find(r => resourceKey(r) === key)
+}
+
+export function resourceChoice(project: Project | undefined, key: string) {
+  const item = selectedResource(project, key)
+  return item ? { id: item.id, revision: item.revision } : null
+}
+
+export function ResourcePicker({ project, value, change }: { project: Project; value: string; change: (key: string) => void }) {
+  if (project.resources.length < 2) return null
+  return <label>本次执行资源<select value={value} onChange={e => change(e.target.value)}>
+    <option value="">只讨论，不使用目录</option>
+    {project.resources.map(r => <option key={r.id} value={resourceKey(r)}>{r.path}</option>)}
+  </select></label>
+}
+
 export function EditorDialog({ editor, desk, project, close, refresh, saved }: Props) {
   const practice = desk.practice === 'active'
   const [chosen, choose] = useState(String(project?.id ?? ''))
   const selectedProject = desk.projects.find(p => p.id === Number(chosen))
+  const [resourceKey, selectResource] = useState('')
+  const resource = resourceChoice(selectedProject, resourceKey)
   const [startFrom, setStart] = useState(editor.kind === 'task' ? editor.startFrom : undefined)
   const versions = editor.kind === 'task' && selectedProject ? desk.tasks
     .filter(t => t.projectId === selectedProject.id)
-    .flatMap(task => deliveries(task).filter(r => r.access === 'develop' && r.cwd === selectedProject.path && r.revision).map(run => ({
+    .flatMap(task => deliveries(task).filter(r => r.access === 'develop' && r.sourceProjectId === selectedProject.id && r.revision).map(run => ({
       start: { taskId: task.id, runId: run.id, tree: run.revision! },
       label: `#${task.id} · ${attempt(task, run.id)}执行 · ${run.revision!.slice(0, 12)} · ${run.executor} · ${task.goal}${run.rejectedAt ? '（已退回）' : ''}`,
     }))) : []
@@ -194,15 +219,8 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         })
         route = 'agents/' + id
       } else {
-        const added: Project | undefined = data.path !== undefined ? await api('/projects', { path: data.path }) : undefined
+        const added: Project | undefined = data.path !== undefined ? await api('/projects', { create: true, name: data.projectName, path: data.path }) : undefined
         const projectId = added ? added.id : Number(chosen) || null
-        if (editor.kind === 'task' && added?.defaultCrewId && !crew) {
-          await refresh()
-          choose(String(added.id))
-          setDraft(taskAssignment(crews, added.defaultCrewId))
-          setSubmission({ state: 'editing', error: '这个目录已登记，已带入项目常用团队。请按本次分工交办。' })
-          return
-        }
         if (editor.kind === 'project') route = 'project/' + projectId
         else {
           const { goal, context, criteria, priority } = data
@@ -212,13 +230,14 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
           }
           const advance = action === 'advance'
           if (advance && lead) input.agentId = lead.id
-          const key = JSON.stringify(input)
+          const selection = selectedProject && !startFrom ? { resource } : {}
+          const key = JSON.stringify({ ...input, ...selection })
           if (advance && request.current?.key !== key) request.current = { key, id: crypto.randomUUID() }
-          const { id } = advance ? await api('/tasks/advance', { ...input, requestId: request.current!.id }) : await api('/tasks', input)
+          const { id } = advance ? await api('/tasks/advance', { ...input, ...selection, requestId: request.current!.id }) : await api('/tasks', input)
           route = 'desk/' + id
           if (action === 'delegate') {
             try {
-              const run = await api(`/tasks/${id}/runs`, { ...assignment, requestId: crypto.randomUUID() })
+              const run = await api(`/tasks/${id}/runs`, { ...assignment, ...selection, requestId: crypto.randomUUID() })
               route += '/' + run.id
             } catch (e) { savedError = '工作已记录，未能确认委派结果。请打开已建的新工作核对。' + message(e) }
           }
@@ -247,7 +266,10 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
       void save(new FormData(e.currentTarget), 'record')
     }}>
       <fieldset disabled={busy}>
-        {editor.kind === 'agent' ? <AgentFields agent={agent}/> : editor.kind === 'project' ? <Folders/> : <>
+        {editor.kind === 'agent' ? <AgentFields agent={agent}/> : editor.kind === 'project' ? <>
+          <label>项目名称<input data-initial-focus name="projectName" placeholder="例如：动画。留空时使用目录名" /></label>
+          <Folders optional />
+        </> : <>
           <label>工作目标<textarea className="sb-goal" data-initial-focus name="goal" required rows={4}
             placeholder="想弄清什么，或希望得到什么结果？"/></label>
           <details className="sb-options">
@@ -261,16 +283,18 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
           <label>项目<select aria-label="项目" value={chosen} onChange={e => {
             const id = e.target.value
             choose(id)
+            selectResource('')
             setStart(undefined)
             const next = desk.projects.find(p => p.id === Number(id))?.defaultCrewId
             if (crewId !== null || next != null) setDraft(taskAssignment(crews, next))
           }}>
             <option value="">独立工作（不关联项目）</option>
-            {desk.projects.map(p => <option key={p.id} value={p.id}>{p.name} · {p.path}</option>)}
+            {desk.projects.map(p => <option key={p.id} value={p.id}>{p.name} · {p.path ?? `#${p.id}`} </option>)}
             {!practice && <option value="new">＋ 添加本地项目</option>}
           </select></label>
-          {selectedProject && <small className="sb-project-path">{selectedProject.path}</small>}
-          {selectedProject && <label>代码起点<select aria-label="代码起点" value={startFrom?.runId ?? ''}
+          {selectedProject && !startFrom && <ResourcePicker project={selectedProject} value={resourceKey} change={selectResource} />}
+          {selectedProject?.path && <small className="sb-project-path">{selectedProject.path}</small>}
+          {!!selectedProject?.resources.length && <label>代码起点<select aria-label="代码起点" value={startFrom?.runId ?? ''}
             onChange={e => setStart(versions.find(v => v.start.runId === e.target.value)?.start)}>
             <option value="">当前项目源码（执行时读取）</option>
             {missing && <option disabled value={startFrom.runId}>原版不可用，请重新选择</option>}
@@ -298,7 +322,7 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
             {invalidCrew ? <div role="alert">团队已变更或有成员不可用，请重新选择，或去「团队」页调整。</div> :
               selectedProject && crewId !== (defaultId ?? null) && <small>改选只影响本次交办。</small>}
           </div> : <small>可在「团队」页创建执行团队，或直接选择执行者。</small>}
-          {!invalidCrew && <Assignment revision={startFrom?.tree} project={!!chosen} agents={agents} crew={crew}
+          {!invalidCrew && <Assignment revision={startFrom?.tree} project={!!resource || !!startFrom || chosen === 'new'} agents={agents} crew={crew}
             value={assignment} onChange={assignment => setDraft({ ...draft, assignment })} lab={desk.lab}/>}
           <small>仅记录不调用模型。直接委派时你仍是负责人。</small>
           {lead && <small>自主推进由{lead.name}负责，可更换上方执行者。系统会分工、复核并在中断后接续。{!canDelegate && !desk.lab && '工作材料会发给参与成员的模型，可能多次计费。'}</small>}
@@ -351,7 +375,7 @@ function AgentFields({ agent }: { agent?: Agent }) {
   </>
 }
 
-function Folders() {
+function Folders({ optional = false }: { optional?: boolean }) {
   const [path, setPath] = useState('')
   const [list, setList] = useState<{ parent: string | null; folders: string[] }>()
   const [error, setError] = useState('')
@@ -369,7 +393,7 @@ function Folders() {
     finally { setLoading(false) }
   }
   return <div className="sb-folders">
-    <label>工作目录<input data-initial-focus name="path" required readOnly={loading} placeholder="粘贴本机绝对路径，或浏览目录"
+    <label>工作目录{optional && '（可选）'}<input data-initial-focus={!optional || undefined} name="path" required={!optional} readOnly={loading} placeholder="粘贴本机绝对路径，或浏览目录"
       value={path} onChange={e => { setPath(e.target.value); setList(undefined); setError('') }}/></label>
     <div className="line">
       <button type="button" disabled={loading} onClick={() => open(path)}><FolderOpen/>{loading ? '正在读取…' : '浏览目录'}</button>
@@ -378,6 +402,6 @@ function Folders() {
     {list && <div className="sb-folder-list">{list.folders.map(folder => <button type="button" key={folder} onClick={() => open(folder)}>
       <Folder/><span>{folder.split(/[\\/]/).pop()}</span><ChevronRight/></button>)}{!list.folders.length && <small>没有子目录</small>}</div>}
     {error && <div role="alert">{error}</div>}
-    <small>只登记路径，不复制文件。请选择可信的项目目录。</small>
+    <small>{optional ? '可以先讨论，之后再接入素材库或代码仓。' : '只登记路径，不复制文件。请选择可信的项目目录。'}</small>
   </div>
 }

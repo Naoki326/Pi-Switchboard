@@ -10,9 +10,10 @@ import { embeddedMap } from './mindmap.ts'
 import { resultStyle } from './artifact.ts'
 import { EmbeddedVisual } from './ArtifactVisual.tsx'
 import { raster, reportPictures, ReportImage } from './ReportImages.tsx'
+import { sourceOffsets } from './delivery-selection.ts'
 import './history.css'
 
-export const Formatted = memo(function Formatted({ text, runId, files }: { text: string; runId?: string; files?: string[] }) {
+export const Formatted = memo(function Formatted({ text, runId, files, selectable }: { text: string; runId?: string; files?: string[]; selectable?: boolean }) {
   const pictures = useMemo(() => reportPictures(files), [files])
   const components = useMemo<Components>(() => ({
     ...Object.fromEntries(['h1','h2','h3','h4','h5','h6','p','tr','li'].map(tag => [tag,
@@ -39,7 +40,7 @@ export const Formatted = memo(function Formatted({ text, runId, files }: { text:
       return <pre data-source-line={node?.position?.start.line}>{children}</pre>
     },
   }), [runId, pictures])
-  return <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[pictures.plugin]} skipHtml components={components}>
+  return <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={selectable ? [sourceOffsets, pictures.plugin] : [pictures.plugin]} skipHtml components={components}>
       {text}
     </Markdown>
 })

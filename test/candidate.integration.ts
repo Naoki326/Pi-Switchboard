@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { join } from 'node:path'
@@ -215,6 +215,25 @@ test('从父任务实际交回的候选再开发，仍按候选原始采用范�
   assert.equal(joint.base, first.base, joint.problem)
   assert.equal(show(joint, 'a'), 'one then two')
   assert.deepEqual(joint.files, ['a'])
+})
+
+test('同路径换资源后，已建子任务不能把旧候选作为新根的输入', { timeout: 60000 }, async t => {
+  const { app, root, child, adopt, combine, agentId } = await lab(t)
+  await adopt(await child('a'), ['a'])
+  const original = await combine()
+  const { request } = app
+  const input = { goal: '组合实验 dependent', startCandidateId: original.id }
+  const { id } = await request(root + '/children', input)
+  await request('/projects/1/resources', { id: 1, revision: 1, remove: true })
+  renameSync(app.project, app.project + '-old')
+  mkdirSync(app.project)
+  git(app.project, 'init', '-q')
+  await request('/projects/1/resources', { path: app.project })
+  await assert.rejects(request(`/tasks/${id}/runs`, { agentId, requestId: 'resume' }), /候选|资源/)
+  await assert.rejects(request(root + '/children', input), /候选|资源/)
+  const task = (await request('/tasks')).find((r: Task) => r.id === id)
+  assert.equal(task.startDetached, true)
+  assert.deepEqual(task.runs, [])
 })
 
 test('重启后从部分采用的指定候选接续，保留依赖，但不夹带未选文件或漂移到新选择', async t => {

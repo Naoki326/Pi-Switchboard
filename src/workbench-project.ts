@@ -4,7 +4,9 @@ import { projectRoot } from './project.ts'
 // Registration canonicalises paths. Match the instance exactly, like releases;
 // never turn process.cwd() itself into a file grant or send it to a model.
 export function workbenchProject(db: DatabaseSync) {
-  const row = db.prepare('SELECT id,name FROM projects WHERE path=?').get(projectRoot(process.cwd()))
+  const rows = db.prepare(`SELECT p.id,p.name FROM projects p JOIN project_resources r ON r.projectId=p.id
+    WHERE r.removed=0 AND r.path=?`).all(projectRoot(process.cwd()))
+  const row = rows.length === 1 ? rows[0] : undefined
   return row && { id: Number(row.id), name: projectLabel(row.name) }
 }
 export function projectLabel(name: unknown) {

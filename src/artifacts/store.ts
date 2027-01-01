@@ -15,6 +15,14 @@ export function installArtifacts(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS artifact_deliveries (
       runId TEXT PRIMARY KEY REFERENCES runs
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS artifact_versions (
+      versionId TEXT PRIMARY KEY, artifactId TEXT NOT NULL, parentVersionId TEXT,
+      title TEXT NOT NULL, author TEXT NOT NULL, digest TEXT NOT NULL, createdAt TEXT NOT NULL,
+      projectId INTEGER, kind TEXT NOT NULL, runId TEXT UNIQUE, taskId INTEGER,
+      requestId TEXT UNIQUE, requestDigest TEXT, manifest TEXT,
+      UNIQUE(artifactId, versionId),
+      FOREIGN KEY(artifactId,parentVersionId) REFERENCES artifact_versions(artifactId,versionId)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS artifact_assets (
       runId TEXT NOT NULL REFERENCES artifacts, assetId TEXT NOT NULL, digest TEXT NOT NULL,
       PRIMARY KEY(runId,assetId)
@@ -31,7 +39,8 @@ export type Snapshot = {
 
 export function hasArtifact(db: DatabaseSync, runId: string) {
   return !!db.prepare(`SELECT 1 FROM artifact_deliveries WHERE runId=:id
-    UNION ALL SELECT 1 FROM artifacts WHERE runId=:id`).get({ id: runId })
+    UNION ALL SELECT 1 FROM artifacts WHERE runId=:id
+    UNION ALL SELECT 1 FROM artifact_versions WHERE runId=:id AND kind='snapshot'`).get({ id: runId })
 }
 
 export function snapshot(db: DatabaseSync, runId: string): Snapshot | undefined {

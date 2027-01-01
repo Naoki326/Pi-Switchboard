@@ -1,0 +1,16 @@
+.ref-draft, .ref-picker { font-size: 13px; min-width: 0; }
+.ref-draft { border-left: 3px solid var(--accent); background: var(--tint); padding: 4px 8px; max-height: 20dvh; overflow: auto; }
+.mail-composer:has(.ref-picker[open]) .ref-item { display: none; }
+.ref-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.ref-item > span:first-child { color: var(--accent); font-size: 12px; }
+.ref-item button { min-height: 28px; border: 0; background: transparent; padding: 2px 8px; }
+.ref-picker summary { cursor: pointer; font-weight: 600; color: var(--accent); padding-block: 5px; }
+.ref-picker > div { display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); padding: 6px; background: var(--soft); max-height: 24dvh; overflow: auto; }
+.ref-picker :is(button, select) { text-align: left; justify-content: flex-start; overflow-wrap: anywhere; min-width: 0; white-space: pre-wrap; min-height: 36px; }
+.ref-picker button { cursor: grab; }
+.ref-passage pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32dvh; overflow: auto; }
+.ref-passage mark, .version-spread mark { background: var(--amber-bg); color: var(--ink); box-shadow: 0 2px var(--amber); }
+@media (pointer: coarse) {
+  .ref-picker :is(button, summary) { min-height: 40px; }
+  .ref-item button { min-height: 36px; }
+}

@@ -3,6 +3,9 @@ import type { MailContext, MailSelection } from '../src/mail.ts'
 import type { Desk, Task } from '../src/model.ts'
 import { InquiryForm } from './Overall.tsx'
 import { deliveries, taskLink } from './work.ts'
+import { beginReferenceDrag, dragSource, ReferenceDraft, selectedDocument } from './References.tsx'
+import { quoteText } from '../src/quote-text.ts'
+import { deliveryStart } from './delivery-selection.ts'
 import './context.css'
 
 type Anchor = { desk: Desk; context: MailContext }
@@ -17,6 +20,7 @@ function describe({ desk, context }: Anchor) {
 }
 
 export function DraftAnchor({ desk, context, change }: Anchor & { change: (context?: MailContext) => void }) {
+  if (context.references) return <ReferenceDraft refs={context.references} change={change}/>
   const { title, source } = describe({ desk, context })
   const { taskId, runId, selection } = context
   return <div className="ctx-anchor">
@@ -94,12 +98,34 @@ function readSelection(taskId?: number) {
   const node = common instanceof Element ? common : common.parentElement
   if (!node?.closest('main') || node.closest(excluded)) return
   for (const child of node.querySelectorAll(excluded)) if (range.intersectsNode(child)) return
-  const excerpt = selected.toString().trim().slice(0, 600).toWellFormed()
+  const excerpt = quoteText(selected.toString().trim())
   if (!excerpt) return
+  const selectedVersion: MailContext | undefined = selectedDocument(node, range)
+  if (selectedVersion) return { context: selectedVersion, range }
   const { section, sourceLabel } = sourceOf(node, range)
-  const selection = { section, sourceLabel: sourceLabel.slice(0, 120).toWellFormed(), excerpt }
-  const context: MailContext = taskId === undefined ? { selection } : { taskId, runId: readingId(taskId), selection }
+  const runId = readingId(taskId)
+  const passage = node.closest<HTMLElement>('.ref-passage pre[data-delivery-part]')
+  const part = passage?.dataset.deliveryPart
+  if (passage && taskId && runId && (part === 'output' || part === 'evidence')) {
+    const prefix = new Range()
+    prefix.selectNodeContents(passage)
+    prefix.setEnd(range.startContainer, range.startOffset)
+    const text = range.toString()
+    const start = prefix.toString().length + text.length - text.trimStart().length
+    if (passage.textContent?.startsWith(excerpt, start)) {
+      const context: MailContext = { references: [{ kind: 'evidence', taskId, runId, part, start, excerpt }] }
+      return { context, range }
+    }
+  }
+  const start = runId && section === 'delivery' ? deliveryStart(node, range, excerpt) : undefined
+  const selection = { section, sourceLabel: sourceLabel.slice(0, 120).toWellFormed(), excerpt, start }
+  const context: MailContext = taskId === undefined ? { selection } : { taskId, runId, selection }
   return { context, range }
+}
+
+function selectedDelivery(context?: MailContext) {
+  const ref = context?.references?.[0]
+  return ref?.kind === 'evidence' ? ref : undefined
 }
 
 let selectionOnClick: MailContext | undefined
@@ -111,7 +137,7 @@ export function workContext(task: Task): MailContext {
 export function pageContext(task?: Task): MailContext | undefined {
   const snapshot = selectionOnClick ?? readSelection(task?.id)?.context
   selectionOnClick = undefined
-  if (snapshot && snapshot.taskId === task?.id) {
+  if (snapshot && (snapshot.taskId ?? selectedDelivery(snapshot)?.taskId) === task?.id) {
     window.getSelection()?.removeAllRanges()
     return snapshot
   }
@@ -179,6 +205,11 @@ export function PageSelection({ task, onChat, onInquiry }: SelectionProps) {
     const events = new AbortController()
     const { signal } = events
     document.addEventListener('selectionchange', update, { signal })
+    document.addEventListener('dragstart', event => {
+      if (!event.dataTransfer || !(event.target instanceof Node)) return
+      const selected = readSelection(taskId)
+      if (selected && selected.range.intersectsNode(event.target)) beginReferenceDrag(event.dataTransfer, selected.context)
+    }, { signal })
     document.addEventListener('pointerdown', down, { signal, capture: true })
     document.addEventListener('pointercancel', reset, { signal })
     document.addEventListener('click', click, { signal, capture: true })
@@ -192,11 +223,13 @@ export function PageSelection({ task, onChat, onInquiry }: SelectionProps) {
   }, [taskId])
 
   const reference = inquiry ?? bar?.context
-  const run = reference?.runId && task && deliveries(task).find(r => r.id === reference.runId)
-  if (inquiry && run) return <InquiryForm run={run} open={onInquiry} excerpt={inquiry.selection?.excerpt} close={() => ask(undefined)} />
-  if (!bar || bar.context.taskId !== taskId) return null
+  const passage = selectedDelivery(reference)
+  const source = passage ?? reference
+  const run = source?.runId && task && deliveries(task).find(r => r.id === source.runId)
+  if (inquiry && run) return <InquiryForm run={run} open={onInquiry} excerpt={passage?.excerpt ?? inquiry.selection?.excerpt} close={() => ask(undefined)} />
+  if (!bar || source?.taskId !== taskId) return null
   const { context } = bar
-  const section = context.selection?.section
+  const section = passage ? 'delivery' : context.selection?.section
   function apply(route: (context: MailContext) => void) {
     window.getSelection()?.removeAllRanges()
     show(undefined)
@@ -204,7 +237,7 @@ export function PageSelection({ task, onChat, onInquiry }: SelectionProps) {
   }
   return <div ref={toolbar} role="toolbar" aria-label="选区沟通动作" className="sel-bar" data-carbon="true"
     style={{ top: bar.top, left: bar.left }} onPointerDown={event => event.preventDefault()}>
-    <button type="button" className="btn-dm" onClick={() => apply(onChat)}>带入私聊</button>
+    <button type="button" className="btn-dm" {...dragSource(context)} onClick={() => apply(onChat)}>带入私聊</button>
     {run && (section === 'delivery' || section === 'code') && <button type="button" className="btn-inq"
       disabled={run.agentDeleted} title={run.agentDeleted ? '原交付人已删除，无法追问。' : run.executor}
       onClick={() => apply(ask)}>追问交付人</button>}

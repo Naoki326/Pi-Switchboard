@@ -13,6 +13,7 @@ function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
   db.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY,path TEXT);
+    CREATE TABLE run_sources(runId,id,path);
     CREATE TABLE agents(id INTEGER PRIMARY KEY,name TEXT,role TEXT,provider TEXT,model TEXT);
     CREATE TABLE tasks(id INTEGER PRIMARY KEY,projectId INTEGER,parentTaskId INTEGER,goal TEXT,criteria TEXT,cycle INTEGER DEFAULT 1);
     CREATE TABLE runs(id TEXT PRIMARY KEY,taskId INTEGER,cycle INTEGER DEFAULT 1,executor TEXT DEFAULT '甲',parentRunId TEXT,

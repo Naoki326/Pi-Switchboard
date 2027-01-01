@@ -3,7 +3,8 @@ import {
   ArrowDown, ArrowLeft, ArrowUpRight, Ellipsis, LockKeyhole, Plus, Quote, Reply, Search, Send, Square, X,
 } from 'lucide-react'
 import type { Mail, MailContext } from '../src/mail.ts'
-import { DraftAnchor, SentAnchor } from './MailContext.tsx'
+import { DraftAnchor, SentAnchor, workContext } from './MailContext.tsx'
+import { appendContext, draggedContext, ReferenceLinks, ReferencePicker, visibleDocument } from './References.tsx'
 import { MailHistory, locateMessage, readMailDrafts, sideOrigin, useSaveMailDrafts, type HistoryStart, type HistoryTarget } from './MailHistory.tsx'
 import { AttachButton, DraftFiles, SentFiles, sendMail, subject } from './MailAttachments.tsx'
 import { HandoffCard } from './HandoffCard.tsx'
@@ -148,7 +149,7 @@ function taskTopic(mail: Mail) {
 }
 
 function hasDraft(draft?: Draft) {
-  return !!(draft?.text.trim() || draft?.files?.length || draft?.context?.selection)
+  return !!(draft?.text.trim() || draft?.files?.length || draft?.context?.selection || draft?.context?.references)
 }
 
 const filters = ['全部', '独立咨询', '工作关联', '待确认与草稿'] as const
@@ -177,6 +178,7 @@ function Topics({ desk, topics, select, index, drafts, active, query = '', filte
       const hit = turns.find(m => {
         const workId = m.taskId ?? m.context?.taskId
         const text = [m.question, m.answer, ...m.attachments?.map(f => f.name) ?? [], m.context?.selection?.excerpt,
+          ...m.context?.references?.map(r => r.excerpt) ?? [], ...m.citations?.map(r => r.excerpt) ?? [],
           workId ? `工作 #${workId}` : undefined].find(matches)
         if (text) preview = text
         return !!text
@@ -211,7 +213,8 @@ function Topics({ desk, topics, select, index, drafts, active, query = '', filte
 type Draft = {
   text: string
   turn?: TurnOptions
-  context?: MailContext
+  // Undefined follows the page. Null means the user explicitly cleared this draft's sources.
+  context?: MailContext | null
   dismissedTaskId?: number
   files?: File[]
   handoffRevision?: string
@@ -319,6 +322,7 @@ function Composer({
   lab,
   fast,
   work,
+  letters,
   draft,
   write,
   send,
@@ -329,6 +333,7 @@ function Composer({
   lab: boolean
   fast?: { enabled: boolean; toggle: () => void }
   work?: MailContext
+  letters: Mail[]
   draft: Draft
   write: (draft: Draft) => void
   send: () => void
@@ -345,7 +350,8 @@ function Composer({
   const blocked = confirm && (!card || card.revision !== draft.handoffRevision || (card.status !== 'pending' && card.status !== confirm)
     ? '交办卡已变更，请清空这条消息并重新核对。'
     : confirm === 'start' && card.brief.mode === 'record' ? '此卡仅建档，请回复「仅建档」或先修改交办方式。' : '')
-  const separate = (files.length || draft.context?.selection) && commandOnly(draft)
+  const insert = (context: MailContext) => update({ context: appendContext(draft.context, context) })
+  const separate = (files.length || draft.context?.selection || draft.context?.references) && commandOnly(draft)
   const disabled = !!(draft.sending || draft.extension?.running || (!draft.text.trim() && !files.length) || blocked || separate)
   const confirmationHint = blocked || (confirm === 'cancel' ? '取消交办，未建档。'
     : confirm === 'record' ? '仅建档，不启动。'
@@ -359,14 +365,18 @@ function Composer({
         add(e.clipboardData.files)
       }}
       onDragOver={e => {
-        if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); drag(true) }
+        if (e.dataTransfer.types.includes('Files') || draggedContext(e)) { e.preventDefault(); drag(true) }
       }}
       onDragLeave={e => { if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) drag(false) }}
       onDrop={e => {
-        if (!e.dataTransfer.types.includes('Files')) return
+        const source = draggedContext(e)
+        if (!source && !e.dataTransfer.types.includes('Files')) return
         e.preventDefault()
         drag(false)
-        add(e.dataTransfer.files)
+        if (source && !draft.sending) {
+          e.dataTransfer.dropEffect = 'copy'
+          insert(source)
+        } else add(e.dataTransfer.files)
       }}
       onSubmit={(e) => {
         e.preventDefault()
@@ -374,7 +384,12 @@ function Composer({
       }}
     >
       {draft.context && <DraftAnchor desk={desk} context={draft.context}
-        change={context => { if (!draft.sending) update({ context, dismissedTaskId: context ? undefined : draft.context?.taskId }) }} />}
+        change={context => {
+          if (draft.sending) return
+          const dismissedTaskId = context ? undefined : draft.context?.taskId
+          update({ context: context ?? (dismissedTaskId ? undefined : null), dismissedTaskId })
+        }} />}
+      {!confirm && !command && !draft.sending && <ReferencePicker desk={desk} letters={letters} add={insert}/>}
       {!confirm && <PresetPicker agent={agent} value={draft.presetId} disabled={draft.sending}
         change={presetId => update({ presetId })}/>}
       <div className="mail-editor">
@@ -402,7 +417,7 @@ function Composer({
         />
       </div>
       <div className="mail-hint">
-        {separate ? <small role="alert">{draft.context?.selection ? '选区摘录请与上线或交办确认分开发送。' : '附件请与上线或交办确认分开发送。'}</small>
+        {separate ? <small role="alert">{draft.context?.selection || draft.context?.references ? '选区摘录请与上线或交办确认分开发送。' : '附件请与上线或交办确认分开发送。'}</small>
           : files.length ? <small className="mail-cost">图片随消息发给模型，文本按需读取，其他格式仅供下载。{lab ? '模拟演练，不计费。' : '可能产生费用。'}</small>
           : confirm ? <small className="mail-cost"><strong>{confirmationHint}</strong></small>
           : command ? <ReleaseHint command={command}/>
@@ -412,7 +427,7 @@ function Composer({
       <div className="mail-send-row">
         <AttachButton disabled={!!draft.sending} add={add}/>
         {!confirm && !command && !draft.sending && <>
-          {!draft.context?.selection && <ProjectQuote desk={desk} insert={context => update({ context })}/>}
+          <ProjectQuote desk={desk} insert={insert}/>
           <TurnPicker value={draft.turn} change={turn => update({ turn })}/>
         </>}
         {work?.taskId && !draft.context && <button type="button" disabled={draft.sending}
@@ -588,7 +603,8 @@ function Thread({
                 <strong>{m.fromName}{m.replyTo !== null && ' · 追问'}</strong>
                 <SentAt iso={m.createdAt} />
               </div>
-              {m.context && <SentAnchor desk={desk} context={m.context} />}
+              {m.context?.references ? <ReferenceLinks refs={m.context.references} mailId={m.id}/>
+                : m.context && <SentAnchor desk={desk} context={m.context} />}
               {m.question && <p className="mail-question" data-mail-id={m.id}>{m.question}</p>}
               <SentFiles mail={m}/>
             </div>
@@ -605,6 +621,7 @@ function Thread({
               {m.answer && <div className="mail-answer" data-mail-id={m.id}>
                 {m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}
               </div>}
+              {m.citations && <ReferenceLinks refs={m.citations} reply mailId={m.id}/>}
               {(m === current ? refs : m.work?.receipts?.map(r => r.taskId) ?? []).map(id => {
                 const work = desk.tasks.find(t => t.id === id)
                 return work && <MailWork key={id} task={work} mail={m} desk={desk} sync={() => { reload(); void refresh() }}
@@ -706,13 +723,13 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
       }
       return
     }
-    const selection = consumed.current === context ? undefined : context.selection
+    const selection = consumed.current !== context && (context.selection || context.references)
     consumed.current = context
     if (!writable || draft.sending || retry) return
-    if (!selection && (chat.kind !== 'person' || !context.taskId || draft.dismissedTaskId === context.taskId || hasDraft(draft))) return
+    if (!selection && (chat.kind !== 'person' || !context.taskId || draft.context === null || draft.dismissedTaskId === context.taskId || hasDraft(draft))) return
     const incoming = selection || !context.taskId ? context : { taskId: context.taskId, runId: context.runId }
     if (!selection && draft.context?.taskId === incoming.taskId && draft.context?.runId === incoming.runId) return
-    setDrafts(all => ({ ...all, [key]: { ...draft, context: incoming, dismissedTaskId: undefined, requestId: undefined } }))
+    setDrafts(all => ({ ...all, [key]: { ...draft, context: appendContext(draft.context, incoming), dismissedTaskId: undefined, requestId: undefined } }))
   }, [visible, writable, context, key, chat.kind, draft, retry])
   const canFast = agent && desk.codexFastProviders?.includes((draft.turn?.model ?? selected(agent, draft.presetId)?.model ?? agent).provider)
   const write = (value: Draft) => setDrafts((all) => ({ ...all, [key]: value }))
@@ -739,7 +756,11 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
   async function send(agentId: number) {
     const origin = view.current
     const requestId = draft.requestId ?? crypto.randomUUID()
-    write({ ...draft, requestId, sending: true })
+    const task = desk.tasks.find(t => t.id === currentTaskId)
+    const fixed = draft.context === null || draft.context?.references || draft.context?.selection || draft.requestId || retry
+    const sendingContext = fixed ? draft.context : visibleDocument() ??
+      (task && draft.context?.taskId === task.id ? workContext(task) : draft.context)
+    write({ ...draft, context: sendingContext, requestId, sending: true })
     let sent: Mail
     try {
       if (inquiry) {
@@ -753,13 +774,13 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
         return
       }
       sent = await sendMail({ requestId, agentId, presetId: draft.presetId, question: draft.text, turn: draft.turn, replyTo: prior?.id,
-        context: commandOnly(draft) ? undefined : draft.context,
+        context: commandOnly(draft) ? undefined : sendingContext ?? undefined,
         codexFast: !prior && canFast ? (retry ? current.codexFast : draft.codexFast) : undefined,
         extensionDraft: current ? undefined : draft.extension?.id,
         handoffRevision: handoffCommand(draft.text) ? draft.handoffRevision : undefined,
         confirmTools: prior ? undefined : retry ? !!current.confirmTools : draft.confirmTools }, draft.files)
     } catch (e) {
-      write({ ...draft, requestId, error: String(e) })
+      write({ ...draft, context: sendingContext, requestId, error: String(e) })
       return
     }
     write({ text: '' })
@@ -857,7 +878,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
             {inquiry && source ? <small>{version >= 0 && `第 ${versions.length - version} 版${version ? ' · 历史旧版' : ''} · `}<a href={source.href}>{inquiry.anchor ? '回到所读片段' : '回到原交付'}</a></small>
               : <small className="mail-tag">{taskMail ? `${taskTopic(current)} · 只读` : '独立咨询'}</small>}
             {current && !taskMail && <button aria-label="搜索历史" title="搜索本话题的所有分支" onClick={() => openHistory({ kind: 'search' })}><Search /></button>}
-            {chat.kind === 'person' && agent && !draft.context?.selection && !draft.sending && <button aria-label="引用其他话题" title="引用其他话题" onClick={() => openHistory({ kind: 'other' })}><Quote /></button>}
+            {chat.kind === 'person' && agent && !draft.sending && <button aria-label="引用其他话题" title="引用其他话题" onClick={() => openHistory({ kind: 'other' })}><Quote /></button>}
             {current && !taskMail && agent && <button onClick={() => select({ kind: 'person', id: current.agentId })}>
               <Plus />另起话题
             </button>}
@@ -898,7 +919,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
             <button className="mail-side-back" onClick={() => select({ kind: 'thread', id: sourceMail.id })}><ArrowLeft />侧聊 · 返回原话题</button>}
           {visible && history && <MailHistory start={history} turns={turns} lab={desk.lab}
             others={(letters ?? []).filter(m => m.taskId === null && m.fromId === null && index.roots.get(m.id)?.id !== topic?.id)}
-            canQuote={!!writable && !draft.sending && !draft.context?.selection}
+            canQuote={!!writable && !draft.sending}
             close={() => openHistory(undefined)}
             locate={hit => {
               openHistory(undefined)
@@ -906,8 +927,8 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
               select({ kind: 'thread', id: hit.id })
             }}
             quote={reference => {
-              if (!writable || draft.sending || draft.context?.selection) return
-              write({ ...draft, context: reference, requestId: undefined, error: undefined })
+              if (!writable || draft.sending) return
+              write({ ...draft, context: appendContext(draft.context, reference), requestId: undefined, error: undefined })
               openHistory(undefined)
               requestAnimationFrame(focusEditor)
             }}
@@ -990,6 +1011,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
               lab={desk.lab}
               fast={canFast ? { enabled: fastEnabled, toggle: () => void saveTopic({ codexFast: !fastEnabled }) } : undefined}
               work={context}
+              letters={letters ?? []}
               draft={savingTopic ? { ...draft, sending: true } : draft}
               write={next => write({ ...next, handoffRevision: draft.text ? draft.handoffRevision :
                 current?.handoff?.status === 'pending' ? current.handoff.revision : undefined })}

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { crc32, inflate } from 'node:zlib'
 import type { Workspace } from '../development.ts'
+import type { Revision } from '../model.ts'
 import { imageType } from '../report-image.ts'
 import { historyPath } from '../versions.ts'
 import type { Asset } from './contract.ts'
@@ -177,12 +178,15 @@ export function assetFiles(assets: Asset[], paths: Record<string, string>) {
   })
 }
 
-export async function collectAssets(dir: string, taskId: number, workspace: Workspace | undefined,
+export type AssetSource = Pick<Workspace, 'snapshot'> | Pick<Revision, 'root' | 'tree'>
+
+export async function collectAssets(dir: string, taskId: number, source: AssetSource | undefined,
   assets: Asset[], paths: Record<string, string>): Promise<void> {
   const selected = assetFiles(assets, paths)
   if (!selected.length) return
-  if (!workspace) throw Error('没有工作副本，请只交内联正文')
-  const { root, tree } = await workspace.snapshot()
+  if (!source) throw Error('没有工作副本，请只交内联正文')
+  // A read-only inspection already has an immutable input. Never stage its checkout.
+  const { root, tree } = 'snapshot' in source ? await source.snapshot() : source
   if (!/^[0-9a-f]{40}$/.test(tree)) throw Error('工作副本快照无效')
   const cwd = await historyPath(dir, root)
   const git = async (limit: number, ...args: string[]) => (await exec('git', [

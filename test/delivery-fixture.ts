@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
+import { bindRun } from './project-resource-fixture.ts'
 import { revision } from './artifact-fixture.ts'
 import { prepare, type launch } from './fixture.ts'
 
@@ -33,6 +34,7 @@ export async function choices(app: Awaited<ReturnType<typeof launch>>) {
       VALUES (?,?,2,'北辰',1,?,?,'succeeded',?,'develop',?,?)`).run(id, id, new Date(0).toISOString(),
         new Date(second * 1000).toISOString(), report, revision.tree, app.project)
     db.prepare('INSERT INTO revisions VALUES(?,?)').run(id, JSON.stringify({ ...revision, root: id }))
+    bindRun(db, id, projectId)
     return id
   }
   try {

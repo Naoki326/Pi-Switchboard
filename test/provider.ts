@@ -81,7 +81,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   if (system.includes('context summarization assistant')) return stop('模拟摘要：早期核对完毕')
-  if (system.includes('本轮工作事实：')) {
+  if (system.includes('本轮工作事实：') && !prompt.endsWith('进度呢？查原稿的退出期')) {
     if (!lastTool && available.has('read_owner_evidence') && prompt.includes('完整核算')) return invoke('read_owner_evidence', { category: 'summary' })
     if (!lastTool && available.has('read_work_records') && prompt.includes('封箱那笔')) return invoke('read_work_records', { taskId: 15, kind: 'board' })
     if (!lastTool && available.has('read_owner_evidence') && prompt.includes('逐条查证执行记录')) return invoke('read_owner_evidence', { category: 'runs' })
@@ -735,6 +735,18 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!available.has('load_skill')) return stop('未加载技能')
     if (!result) return invoke('load_skill', { name: 'verify' })
     return stop(text(result.content))
+  }
+
+  if (prompt.endsWith('本次问题：查原稿的退出期') || prompt.endsWith('本次问题：越界回指') || prompt.endsWith('进度呢？查原稿的退出期')) {
+    const versionId = prompt.match(/"versionId":"([^"]+)"/)?.[1]
+    if (!versionId || !available.has('read_reference')) return stop('没有可读版本')
+    if (!result) return invoke('read_reference', { versionId })
+    if (lastTool !== 'read_reference') return stop(text(result.content))
+    const original = JSON.parse(text(result.content))
+    const found = /退出期为[^\n]+/.exec(original.text)
+    if (!found) return stop('未找到退出期')
+    return invoke('cite_reference', { versionId, sectionId: original.sectionId, blockId: original.blockId,
+      start: prompt.endsWith('越界回指') ? original.text.length : found.index, excerpt: found[0] })
   }
 
   // Echo the actual work material received by a direct conversation, not a canned status.

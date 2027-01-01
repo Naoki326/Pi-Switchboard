@@ -3,6 +3,7 @@ import { mkdir, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
+import { boundResource, selectResource } from './project-resources.ts'
 import type { Candidate, CodeStart, Revision } from './model.ts'
 
 const exec = promisify(execFile)
@@ -55,20 +56,29 @@ export function codeDelivery(db: DatabaseSync, projectId: number, start: CodeSta
       Object.keys(start).some(key => !['taskId', 'runId', 'tree'].includes(key)) ||
       !Number.isSafeInteger(start.taskId) || typeof start.runId !== 'string' || !uuid.test(start.runId) ||
       typeof start.tree !== 'string' || !oid.test(start.tree)) throw Error('请选择本项目的来源工作、代码交付和完整版本，不接受路径或自定义快照')
-  const delivery = db.prepare(`SELECT 1 FROM deliveries d JOIN tasks t ON t.id=d.taskId JOIN projects p ON p.path=d.cwd
+  const delivery = db.prepare(`SELECT 1 FROM deliveries d JOIN tasks t ON t.id=d.taskId JOIN run_sources p ON p.runId=d.id
     WHERE p.id=? AND t.id=? AND d.id=? AND d.revision=? AND d.access='develop' AND d.agentId IS NOT NULL
       AND (t.projectId=p.id OR ?)`)
     .get(projectId, start.taskId, start.runId, start.tree, Number(pinned))
   if (!delivery) throw Error('未找到匹配的代码交付，请核对项目、来源工作、执行记录和版本')
+  selectResource(db, projectId, boundResource(db, start.runId, projectId))
   const revision = revisionFor(db, start.runId, start.taskId)
   if (!revision || revision.tree !== start.tree || revision.base === start.tree) throw Error('来源版本与代码快照不匹配')
   return revision
 }
 
 export function candidateRevision(db: DatabaseSync, taskId: number, candidateId: string, projectId: number) {
-  const row = db.prepare(`SELECT summary,patch FROM candidates c JOIN projects p ON p.path=c.cwd AND p.id=c.projectId
-    WHERE c.taskId=? AND c.id=? AND c.projectId=? AND patch IS NOT NULL`).get(taskId, candidateId, projectId)
+  const row = db.prepare(`SELECT resourceId,resourceRevision FROM candidate_sources
+    WHERE taskId=? AND id=? AND projectId=?`).get(taskId, candidateId, projectId)
   if (!row) throw Error('请选择本项目下父任务的可用候选')
+  selectResource(db, projectId, { id: Number(row.resourceId), revision: Number(row.resourceRevision) })
+  return candidateSnapshot(db, taskId, candidateId, projectId)
+}
+
+export function candidateSnapshot(db: DatabaseSync, taskId: number, candidateId: string, projectId: number) {
+  const row = db.prepare(`SELECT summary,patch FROM candidates WHERE taskId=? AND id=? AND projectId=? AND patch IS NOT NULL`)
+    .get(taskId, candidateId, projectId)
+  if (!row) throw Error('候选快照缺失')
   const candidate: Candidate = JSON.parse(String(row.summary))
   const { id, tree, base, files } = candidate
   if (id !== candidateId || !uuid.test(id) || !tree || !oid.test(tree) || !base || !oid.test(base) || !files) throw Error('候选快照缺失')
@@ -88,7 +98,7 @@ export function initialRevision(db: DatabaseSync, task: Record<string, unknown>)
   }
   const start = { taskId: Number(startTaskId), runId: String(startRunId), tree: String(startTree) }
   // 已固定的起点看来源执行当时的目录，不随来源工作移动，也不会带到新项目。
-  const source = db.prepare('SELECT p.id FROM runs r JOIN projects p ON p.path=r.cwd WHERE r.id=?').get(start.runId)
+  const source = db.prepare('SELECT projectId AS id FROM run_resources WHERE runId=?').get(start.runId)
   if (source && source.id !== task.projectId) return
   codeDelivery(db, Number(task.projectId), start, true)
   if (typeof startRoot !== 'string' || !uuid.test(startRoot)) throw Error('工作起点的代码历史库缺失')

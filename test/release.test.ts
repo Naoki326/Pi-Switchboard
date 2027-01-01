@@ -1,4 +1,8 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { registerProject } from '../src/project-resources.ts'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import type { Mail } from '../src/mail.ts'
@@ -6,9 +10,13 @@ import { isReleaseCommand, addressedRelease } from '../src/release-command.ts'
 import { followupQueue } from '../src/release-followup.ts'
 import { releaseStore } from '../src/releases.ts'
 
+const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'release-board-')))
+after(() => rmSync(project, { recursive: true, force: true }))
+
 function fixture() {
   const db = new DatabaseSync(':memory:')
-  db.exec(`CREATE TABLE projects(id,path); INSERT INTO projects VALUES (1,'/board'),(2,'/other');
+  db.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY,name);
+    CREATE TABLE project_resources(id INTEGER PRIMARY KEY,projectId,revision,path,identity,removed DEFAULT 0);
     CREATE TABLE tasks(id,projectId,acceptedAt); INSERT INTO tasks VALUES(5,1,NULL),(6,2,NULL);
     CREATE TABLE runs(id TEXT PRIMARY KEY,taskId,revision,access,rejectedAt,startedAt);
     CREATE VIEW deliveries AS SELECT * FROM runs WHERE id<>'not-a-delivery';
@@ -19,9 +27,12 @@ function fixture() {
       ('c',6,'34567890','develop',NULL,3),('d',5,'45678901','develop','today',4),
       ('not-a-delivery',5,'56789012','develop',NULL,5),('review',5,'67890123','inspect',NULL,6);
     ALTER TABLE runs ADD COLUMN cwd;
-    UPDATE runs SET cwd=CASE taskId WHEN 5 THEN '/board' ELSE '/other' END;
     INSERT INTO revisions SELECT id FROM runs;`)
-  return { db, store: releaseStore(db, '/board') }
+  registerProject(db, { name: '工作台', path: project })
+  db.prepare("UPDATE runs SET cwd=CASE taskId WHEN 5 THEN ? ELSE '/other' END").run(project)
+  db.exec(`CREATE TABLE run_sources AS SELECT r.id runId,t.projectId id,r.cwd path,t.projectId resourceId,1 revision
+    FROM runs r JOIN tasks t ON t.id=r.taskId`)
+  return { db, store: releaseStore(db, project) }
 }
 
 const mail: Mail = { id: 3, status: 'queued', agentId: 1, fromId: null, runId: null, fromName: '我', toName: '顾衡',
@@ -96,7 +107,7 @@ test('公开操作绑定请求和指定版本，既不把工作编号当工单�
   const { db, store } = fixture()
   t.after(() => db.close())
   assert.throws(() => store.enqueue(5,'a','12345678','a',undefined,null,5), /未绑定/)
-  const enabled = releaseStore(db,'/board',() => operator)
+  const enabled = releaseStore(db,project,() => operator)
   const issue = (number?: number, tag?: string) => enabled.enqueue(5,'a','12345678','x',undefined,null,number,tag)
   assert.throws(() => issue(-1),/正整数/)
   assert.throws(() => issue(42,'v1.0'),/版本/)
@@ -114,10 +125,10 @@ test('确认上线后才执行一次，推送成功后发包失败可重试，�
   const { db } = fixture()
   t.after(() => db.close())
   db.exec('ALTER TABLE board ADD COLUMN agentId INTEGER')
-  const store = releaseStore(db,'/board',() => operator)
+  const store = releaseStore(db,project,() => operator)
   const id = String(store.enqueue(5,'a','12345678','x',3,null,undefined,'v1.0.0'))
   const history: boolean[] = []
-  const queue = () => followupQueue(db,'/board',() => operator, fn => fn(),async (_, job, pushed) => {
+  const queue = () => followupQueue(db,project,() => operator, fn => fn(),async (_, job, pushed) => {
     history.push(job.pushed)
     assert.equal(job.taskId,5)
     if (!job.pushed) { pushed(); throw Error('发包中断') }

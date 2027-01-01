@@ -1,12 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Workspace } from '../development.ts'
 import { isStage } from '../delivery-facts.ts'
-import { collectAssets, readAsset } from './assets.ts'
+import { collectAssets, readAsset, type AssetSource } from './assets.ts'
 import { readArtifactDraft } from './contract.ts'
 import { checkBasis, contentDigest } from './store.ts'
+import { indexRecord } from './versions.ts'
 
 export async function prepareArtifact(db: DatabaseSync, dir: string, runId: string,
-  workspace: Workspace | undefined, value: unknown, paths: Record<string, string> = {}) {
+  source: AssetSource | undefined, value: unknown, paths: Record<string, string> = {}) {
   const attempt = crypto.randomUUID()
   const row = db.prepare(`INSERT INTO artifact_drafts(runId,attempt)
     SELECT id,? FROM runs WHERE id=? AND status='running' AND (parentRunId IS NULL OR (assignment IS NOT NULL AND transferId IS NOT NULL AND EXISTS (SELECT 1 FROM tasks WHERE id=runs.taskId AND parentTaskId IS NOT NULL)))
@@ -16,7 +16,7 @@ export async function prepareArtifact(db: DatabaseSync, dir: string, runId: stri
   const { draft, warnings } = readArtifactDraft(value)
   const taskId = Number(row.taskId)
   checkBasis(db, taskId, draft)
-  await collectAssets(dir, taskId, workspace, draft.assets, paths)
+  await collectAssets(dir, taskId, source, draft.assets, paths)
   const manifest = JSON.stringify(draft)
   const digest = contentDigest(manifest)
   const result = db.prepare(`UPDATE artifact_drafts SET manifest=?,digest=? WHERE runId=? AND attempt=?
@@ -47,8 +47,8 @@ export async function verifyDraft(db: DatabaseSync, dir: string, runId: string) 
 }
 
 export function finalizeArtifact(db: DatabaseSync, runId: string, verified: Awaited<ReturnType<typeof verifyDraft>>) {
-  if (!verified) return
   if (!db.isTransaction) throw Error('作品必须随交付事务保存')
+  if (!verified) return indexRecord(db, runId)
   const earlier = db.prepare('SELECT digest FROM artifacts WHERE runId=?').get(runId)
   if (earlier) {
     if (earlier.digest !== verified.digest) throw Error('该交付已经封存另一份作品')
@@ -65,12 +65,13 @@ export function finalizeArtifact(db: DatabaseSync, runId: string, verified: Awai
     documentGaps: Number(row.gaps),
   })) return
   const saved = db.prepare(`INSERT INTO artifacts(runId,taskId,cycle,author,projectId,revision,manifest,digest)
-    SELECT d.id,d.taskId,d.cycle,d.executor,p.id,d.revision,s.manifest,s.digest
-    FROM ${source} d JOIN artifact_drafts s ON s.runId=d.id LEFT JOIN projects p ON p.path=d.cwd
+    SELECT d.id,d.taskId,d.cycle,d.executor,p.projectId,d.revision,s.manifest,s.digest
+    FROM ${source} d JOIN artifact_drafts s ON s.runId=d.id LEFT JOIN run_resources p ON p.runId=d.id
     WHERE d.id=? AND s.attempt=? AND s.digest=?`).run(runId,verified.attempt,verified.digest)
   if (!saved.changes) throw Error('作品草稿已改变，不能交付未经核对的版本')
   db.prepare('INSERT INTO artifact_deliveries(runId) VALUES (?)').run(runId)
   const insert = db.prepare('INSERT INTO artifact_assets VALUES (?,?,?)')
   for (const asset of verified.draft.assets) insert.run(runId,asset.id,asset.digest)
   db.prepare('DELETE FROM artifact_drafts WHERE runId=?').run(runId)
+  indexRecord(db, runId)
 }

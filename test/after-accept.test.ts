@@ -1,5 +1,6 @@
 import test from 'node:test'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { legacyProjects } from './project-resource-fixture.ts'
+import { mkdtempSync, readFileSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
@@ -182,17 +183,16 @@ test('越权、空要求、错项目、错负责人、成员已删除均不改�
   assert.deepEqual(calls(app.dir), [])
 })
 
-test('升级旧代码交付：保留验收时间和版本，不猜测验收人；快照丢失回滚，实际传入验收快照', async t => {
+test('升级旧代码交付：保留验收时间和版本，不猜测验收人；拒绝负责人沿新根推进，只读核对缺件回滚', async t => {
   const app = await launch()
-  t.after(app.close)
-  await seed(app)
-  await assignOwner(app)
-  const { id: projectId } = await app.request('/projects', { path: app.project })
-  await app.request(path + '/project', { projectId })
-  await app.close()
+  const { projectId, agentId, selected } = await historyFixture(app).finally(app.close)
+  renameSync(app.project, app.project + '-old')
+  renameSync(app.second, app.project)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
+  legacyProjects(join(app.dir, 'board.sqlite'))
   db.exec(`ALTER TABLE board DROP COLUMN acceptanceId;
+    DROP TABLE acceptance_checks;
     DROP TABLE acceptances;
     DROP INDEX IF EXISTS tasks_by_parent;
     ALTER TABLE tasks DROP COLUMN parentTaskId;
@@ -200,29 +200,53 @@ test('升级旧代码交付：保留验收时间和版本，不猜测验收人�
     ALTER TABLE tasks DROP COLUMN cycle;
     ALTER TABLE runs DROP COLUMN cycle;
     PRAGMA user_version=10;`)
-  db.prepare("UPDATE tasks SET acceptedAt='2026-01-02',acceptedRunId=? WHERE id=1").run(codeId)
+  db.prepare("UPDATE tasks SET acceptedAt='2026-01-02',acceptedRunId=? WHERE id=1").run(selected.runId)
   const next = await launch(app.dir, { preload: new URL('./observe-workspace.ts', import.meta.url) })
   t.after(next.close)
   const task = await read(next)
   assert.equal(task.canceledAt, null)
   const [record] = task.acceptances
-  assert.deepEqual(record, { id: 1, taskId: 1, cycle: 0, runId: codeId, revision: revision.tree,
+  assert.deepEqual(record, { id: 1, taskId: 1, cycle: 0, runId: selected.runId, revision: selected.tree,
     actor: null, acceptedAt: '2026-01-02', conclusion: '通过' })
   const request = { action: 'continue', text: '核对代码', transferId: task.teamChanges[0].id, projectId,
     acceptanceId: record.id, requestId: 'code-continue' }
-  db.prepare('DELETE FROM revisions WHERE runId=?').run(codeId)
-  await assert.rejects(next.request(after, request), /快照/)
+  await assert.rejects(next.request(after, request), /原代码版本不属于当前项目/)
   assert.deepEqual(await read(next), task)
-  db.prepare('INSERT INTO revisions VALUES(?,?)').run(codeId, JSON.stringify(revision))
-  const { id } = await next.request(after, request)
+  await next.request(after, { action: 'reopen', acceptanceId: record.id, requestId: 'reopen' })
+  const opened = await read(next)
+  const inspect = { agentId, requestId: 'inspect', projectId }
+  const saved = db.prepare('DELETE FROM revisions WHERE runId=? RETURNING data').get(selected.runId)!
+  await assert.rejects(next.request(path + '/runs', inspect), /快照缺失/)
+  assert.deepEqual(await read(next), opened)
+  db.prepare('INSERT INTO revisions VALUES(?,?)').run(selected.runId, saved.data)
+  const { id } = await next.request(path + '/runs', inspect)
   const run = await waitRun(next, id, r => r.status === 'failed')
   assert.match(run.error!, /仅观测工作区入参/)
-  assert.deepEqual(JSON.parse(readFileSync(join(next.dir, 'observed.jsonl'), 'utf8')), { id, cwd: next.project, prior: revision })
+  assert.equal(run.access, 'inspect')
+  assert.equal(run.cwd, null)
+  assert.equal(run.resourceId, null)
+  const observed = JSON.parse(readFileSync(join(next.dir, 'observed.jsonl'), 'utf8'))
+  assert.match(observed.cwd, /\/inspection-[^/]+$/)
+  assert.deepEqual(observed, { id, cwd: observed.cwd, prior: { root: id, base: selected.tree, tree: selected.tree, files: [], patch: '' } })
   const failed = await read(next)
   assert.equal(summarize(failed).phase, '需跟进')
   assert.deepEqual(failed.acceptances, task.acceptances)
   await assert.rejects(next.request(path + '/accept', { runId: id }))
   assert.deepEqual(calls(next.dir), [])
+})
+
+test('已绑定原根的负责人继续推进，验收快照缺失时回滚重开和决定', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId, latest } = await historyFixture(app)
+  const task = await read(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  db.prepare('DELETE FROM revisions WHERE runId=?').run(latest.runId)
+  await assert.rejects(app.request(after, { action: 'continue', text: '核对代码', transferId: task.teamChanges[0].id,
+    projectId, acceptanceId: task.acceptances[0].id, requestId: 'missing' }), /快照缺失/)
+  assert.deepEqual(await read(app), task)
+  assert.deepEqual(calls(app.dir), [])
 })
 
 test('本人负责不能把原交付人当作负责人；重开后上轮已答问题不再唤醒执行', async t => {

@@ -242,6 +242,7 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
         </div>
         <div className="today-scopes">
           <span>直达范围：</span>
+          <a href="#artifacts">作品</a>
           {scopes.map(scope => <a key={scope.href} href={scope.href}>{scope.name} ({scope.count})</a>)}
         </div>
       </form>

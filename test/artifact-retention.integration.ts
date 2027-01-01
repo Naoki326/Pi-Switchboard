@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 import type { Task } from '../src/model.ts'
 import { sha } from './artifact-baseline.ts'
 import { hallFiles } from './artifact-hall.ts'
+import { assertRejectsResourceSchema } from './obsolete-server.ts'
 import { serve, waitRun } from './fixture.ts'
 
 type App = Awaited<ReturnType<typeof serve>>
@@ -99,11 +100,13 @@ async function task(app: App): Promise<Task> {
 async function deliver(app: App, input: object) {
   const { id } = await app.request('/tasks/1/runs', input)
   const run = await waitRun(app, id, r => r.status === 'succeeded' || r.status === 'failed')
-  assert.equal(run.status, 'succeeded')
+  const failure = run.status === 'failed' && (await app.request(`/runs/${id}/report`)).events
+    .find((event: { tool: string; failed: number }) => event.tool === 'prepare_artifact' && event.failed)
+  assert.equal(run.status, 'succeeded', failure?.result ?? run.error ?? undefined)
   return run
 }
 
-test('R8 旧库升级后封存，移走项目并重启，旧程序读取备份副本后再升级', { timeout: 90000 }, async t => {
+test('R8 旧库升级后封存，移走项目并重启，旧程序拒绝副本后仍能恢复', { timeout: 90000 }, async t => {
   mkdirSync('.scratch', { recursive: true })
   const root = mkdtempSync(resolve('.scratch/retention-'))
   let current: App | undefined
@@ -137,6 +140,12 @@ test('R8 旧库升级后封存，移走项目并重启，旧程序读取备份�
   current = undefined
   t.diagnostic('b194b94 建库、交付及验收完成')
 
+  // A different project now occupies the registered path. Neither edition may collect from it.
+  const originalPath = join(root, 'original-project')
+  renameSync(project, originalPath)
+  const replacement = join(project, first.paths['file-0'])
+  mkdirSync(dirname(replacement), { recursive: true })
+  writeFileSync(replacement, '同名新项目的文件')
   const lab = await writingLab(t, agentDir, first, second)
   const app = current = await serve(dir, agentDir, true)
   assert.deepEqual((await task(app)).acceptances, [accepted])
@@ -147,6 +156,16 @@ test('R8 旧库升级后封存，移走项目并重启，旧程序读取备份�
   const question = '重新排列原件'
   const revised = await deliver(app, { requestId: 'second', agentId, sourceRunId: initial.id, question,
     review: { projectId, revision: initial.revision, ownerChangeId: null, anchor } })
+  for (const run of [initial, revised]) {
+    assert.equal(run.inputTree, legacy.revision)
+    assert.equal(run.cwd, null)
+    assert.equal(run.resourceId, null)
+    assert.equal(run.access, 'inspect')
+  }
+  const refs = execFileSync('git', ['--git-dir=.', 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/snapshots'], {
+    cwd: join(dir, 'development', initial.id), encoding: 'utf8', timeout: 5000,
+  })
+  assert.equal(refs.trim(), `refs/snapshots/base ${legacy.revision}`)
   assert.equal(revised.output, '修订执行说明')
   assert.deepEqual(revised.feedback?.anchor, anchor)
   assert.equal(revised.feedback.response?.kind, 'report')
@@ -184,7 +203,7 @@ test('R8 旧库升级后封存，移走项目并重启，旧程序读取备份�
   t.diagnostic('升级后两版封存、正式意见、再次验收和并发读取完成')
 
   await lab[Symbol.asyncDispose]()
-  for (const path of [project, join(dir, 'sessions')]) rmSync(path, { recursive: true })
+  for (const path of [originalPath, project, join(dir, 'sessions')]) rmSync(path, { recursive: true })
   const restarted = current = await serve(dir, agentDir, true)
   await checkAll(restarted)
   await restarted.close()
@@ -199,11 +218,12 @@ test('R8 旧库升级后封存，移走项目并重启，旧程序读取备份�
   renameSync(dir, join(root, 'offline'))
   const restoredAgentDir = join(copy, 'pi-config')
   mkdirSync(restoredAgentDir)
-  const rollback = current = await old.serve(copy, restoredAgentDir, true)
+  assertRejectsResourceSchema(join(root, 'previous'), copy)
+  const rollback = current = await serve(copy, restoredAgentDir, true)
   await checkReports(rollback)
   await rollback.close()
   current = undefined
-  t.diagnostic('b194b94 在副本回读三份说明、正式意见与两周期验收完成')
+  t.diagnostic('b194b94 拒绝副本，现版回读三份说明、正式意见与两周期验收完成')
 
   // Simulate an incomplete restore. The same asset ID on the other run names a different object.
   const missing = first.draft.assets[0]

@@ -35,7 +35,7 @@ export type HandoffHost = {
 
 function projectFor(db: DatabaseSync, projectId: number | null) {
   if (projectId === null) return null
-  const project = db.prepare('SELECT id,name,path FROM projects WHERE id=?').get(projectId)
+  const project = db.prepare('SELECT id,name,stamp FROM project_scopes WHERE id=?').get(projectId)
   if (!project) throw Error('项目未登记，请重新选择')
   return project
 }

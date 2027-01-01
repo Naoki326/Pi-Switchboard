@@ -5,10 +5,12 @@ import type { MailContext, MailSelection } from '../src/mail.ts'
 import type { Desk } from '../src/model.ts'
 import { Modal } from './forms.tsx'
 import { deliveries } from './work.ts'
+import { quoteText } from '../src/quote-text.ts'
 import './project-quote.css'
 
 type Props = { desk: Desk; insert: (context: MailContext) => void }
 type Source = { label: string; text: string; taskId?: number; runId?: string; section: MailSelection['section'] }
+
 const limit = 600
 
 export function ProjectQuote({ desk, insert }: Props) {
@@ -59,26 +61,31 @@ function Picker({ desk, insert }: Props) {
   </div>
 }
 
-function Report({ taskId, id, label, insert }: { taskId: number; id: string; label: string; insert: Props['insert'] }) {
-  const [output, setOutput] = useState<string | null>()
+export function useReport(id: string) {
+  const [report, setReport] = useState<{ output: string; evidence: string } | null>()
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     async function read() {
       try {
         const response = await fetch(`./api/runs/${encodeURIComponent(id)}/report`, { signal })
-        const text = response.ok && (await response.json()).output
-        if (!signal.aborted) setOutput(typeof text === 'string' ? text : null)
+        const data = response.ok && await response.json()
+        if (!signal.aborted) setReport(typeof data.output === 'string' ? data : null)
       } catch {
-        if (!signal.aborted) setOutput(null)
+        if (!signal.aborted) setReport(null)
       }
     }
     void read()
     return () => controller.abort()
   }, [id])
-  if (output === undefined) return <small role="status">正在读取交付正文…</small>
-  if (output === null) return <small role="alert">无法读取这份交付，请重新选择。</small>
-  return <Excerpt source={{ label, taskId, runId: id, section: 'delivery', text: output }} insert={insert}/>
+  return report
+}
+
+function Report({ taskId, id, label, insert }: { taskId: number; id: string; label: string; insert: Props['insert'] }) {
+  const report = useReport(id)
+  if (report === undefined) return <small role="status">正在读取交付正文…</small>
+  if (report === null) return <small role="alert">无法读取这份交付，请重新选择。</small>
+  return <Excerpt source={{ label, taskId, runId: id, section: 'delivery', text: report.output }} insert={insert}/>
 }
 
 function LocalFile({ insert }: Pick<Props, 'insert'>) {
@@ -112,17 +119,25 @@ function LocalFile({ insert }: Pick<Props, 'insert'>) {
 }
 
 function Excerpt({ source, insert }: { source: Source; insert: Props['insert'] }) {
-  const lines = useMemo(() => source.text.replace(/(?:\r\n?|\n)$/, '').split(/\r\n?|\n|\u2028|\u2029/), [source.text])
+  const lines = useMemo(() => {
+    const starts = [0]
+    for (const match of source.text.matchAll(/\r\n?|[\n\u2028\u2029]/g)) {
+      const next = match.index + match[0].length
+      if (next < source.text.length) starts.push(next)
+    }
+    return starts
+  }, [source.text])
   const [start, setStart] = useState('1')
   const [end, setEnd] = useState(String(Math.min(8, lines.length)))
   const first = Number(start), last = Number(end)
   const valid = Number.isInteger(first) && Number.isInteger(last) && first >= 1 && first <= last && last <= lines.length && last - first < 40
-  const selected = valid ? lines.slice(first - 1, last).join('\n') : ''
-  const excerpt = selected.slice(0, limit).toWellFormed()
-  const through = first + excerpt.split('\n').length - 1
+  const selected = valid ? source.text.slice(lines[first - 1], lines[last]).replace(/(?:\r\n?|[\n\u2028\u2029])$/, '') : ''
+  const excerpt = quoteText(selected, limit)
+  const through = first + excerpt.split(/\r\n?|[\n\u2028\u2029]/).length - 1
   const label = `${source.label} · L${first}${through > first ? `-L${through}` : ''}${selected.length > limit ? ' · 已截断' : ''}`
   function add() {
-    const selection = { section: source.section, sourceLabel: label.slice(0, 120).toWellFormed(), excerpt }
+    const selection = { section: source.section, sourceLabel: label.slice(0, 120).toWellFormed(), excerpt,
+      start: source.runId ? lines[first - 1] : undefined }
     insert(source.taskId ? { taskId: source.taskId, runId: source.runId, selection } : { selection })
   }
   return <>

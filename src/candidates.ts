@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Candidate, Revision } from './model.ts'
+import { selectResource } from './project-resources.ts'
 import { openWorkspace } from './development.ts'
 import type { mountAdoptions } from './adoptions.ts'
 import { isAdopted } from './adoption-state.ts'
 import { compose, type CandidateInput } from './candidate-git.ts'
-import { candidateRevision, codeDelivery, initialRevision } from './versions.ts'
+import { candidateRevision, candidateSnapshot, codeDelivery, initialRevision } from './versions.ts'
 
 type Input = CandidateInput & { taskId: number; reviewIds: number[]; predecessor?: string; startCandidateId?: string }
 
@@ -51,10 +52,17 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
   if (!db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name='startCandidateId'").get()) {
     db.exec('ALTER TABLE tasks ADD COLUMN startCandidateId TEXT REFERENCES candidates')
   }
-  const history = db.prepare(`SELECT summary FROM candidates c JOIN tasks t ON t.id=c.taskId AND t.projectId=c.projectId
-    JOIN projects p ON p.id=t.projectId AND p.path=c.cwd WHERE t.id=? ORDER BY c.rowid DESC`)
+  for (const field of ['resourceId', 'resourceRevision']) {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('candidates') WHERE name=?").get(field)) {
+      db.exec(`ALTER TABLE candidates ADD COLUMN ${field} INTEGER`)
+    }
+  }
+  db.exec(`CREATE VIEW IF NOT EXISTS candidate_sources AS SELECT c.* FROM candidates c JOIN project_resources r
+    ON r.id=c.resourceId AND r.revision=c.resourceRevision AND r.projectId=c.projectId AND r.path=c.cwd AND r.removed=0`)
+  const history = db.prepare(`SELECT c.summary,s.id FROM candidates c JOIN tasks t ON t.id=c.taskId AND t.projectId=c.projectId
+    LEFT JOIN candidate_sources s ON s.id=c.id WHERE t.id=? ORDER BY c.rowid DESC`)
   function list(id: number): Candidate[] {
-    return history.all(id).map(row => JSON.parse(String(row.summary)))
+    return history.all(id).map(row => ({ ...JSON.parse(String(row.summary)), historical: row.id === null || undefined }))
   }
   // A scheduled step forks a new private history, including for subsequent revisions of that step.
   const stepStart = db.prepare(`SELECT json_extract(i.value,'$.matched.id') AS runId
@@ -64,9 +72,10 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
     FROM overall_deliveries o JOIN deliveries d ON d.id=o.runId WHERE d.taskId=? AND d.id=? AND d.revision=?`)
   async function integrate(id: number, command?: string, signal?: AbortSignal) {
     if (command !== undefined && typeof command !== 'string') throw Error('请填写联调命令')
-    const task = db.prepare(`SELECT projectId,cycle,path FROM tasks JOIN projects ON projects.id=projectId
-      WHERE tasks.id=? AND acceptedAt IS NULL AND canceledAt IS NULL`).get(id)
+    const task = db.prepare('SELECT projectId,cycle FROM tasks WHERE id=? AND acceptedAt IS NULL AND canceledAt IS NULL').get(id)
     if (!task?.projectId) throw Error('请选择进行中的项目工作')
+    const resource = selectResource(db, Number(task.projectId))
+    if (!resource) throw Error('项目尚未接入资源，不能合成代码候选')
     const inputs = new Map<string, Input>()
     const { items, requirements, reviewIds, reviews } = basis(id)
     for (const r of reviews) {
@@ -96,7 +105,8 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
       candidate.files = result.files
       if (command?.trim()) {
         // Throw this workspace away, including generated test files. Never snapshot after verification.
-        const workspace = await openWorkspace(dir, candidate.id, String(task.path), result)
+        selectResource(db, Number(task.projectId), resource)
+        const workspace = await openWorkspace(dir, candidate.id, resource.path, result)
         try {
           const { code, text } = await workspace.command(command, signal)
           candidate.verification = { command, code, output: text }
@@ -106,8 +116,10 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
       candidate.problem = (error as Error).message
     }
     candidate.inputs = ordered.map(({ revision, ...input }) => ({ ...input, base: revision.base, tree: revision.tree }))
-    db.prepare('INSERT INTO candidates VALUES (?,?,?,?,?,?)').run(candidate.id, id, task.projectId, task.path,
-      JSON.stringify(candidate), result?.patch ?? null)
+    selectResource(db, Number(task.projectId), resource)
+    db.prepare(`INSERT INTO candidates(id,taskId,projectId,cwd,summary,patch,resourceId,resourceRevision)
+      VALUES (?,?,?,?,?,?,?,?)`).run(candidate.id, id, task.projectId, resource.path,
+      JSON.stringify(candidate), result?.patch ?? null, resource.id, resource.revision)
     return { ...candidate, ...result }
   }
   app.post('/api/tasks/:id/candidates', async (req, res) => {
@@ -116,7 +128,7 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
   app.get('/api/tasks/:id/candidates/:key', (req, res) => {
     const id = Number(req.params.id)
     const task = db.prepare('SELECT projectId FROM tasks WHERE id=?').get(id)
-    res.json(candidateRevision(db, id, req.params.key, Number(task?.projectId)).revision)
+    res.json(candidateSnapshot(db, id, req.params.key, Number(task?.projectId)).revision)
   })
   return { list, integrate }
 }
