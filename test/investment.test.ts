@@ -28,7 +28,7 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   mkdirSync(agentDir)
   const events: { name: string; model: string; time: number }[] = []
   let untilA = 0
-  async function provider(name: string) {
+  async function endpoint(name: string) {
     const server = createServer(async (req, res) => {
       const time = Date.now()
       let body = ''
@@ -46,16 +46,15 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
     }).listen(0, '127.0.0.1')
     await once(server, 'listening')
     t.after(() => { server.closeAllConnections(); server.close() })
-    const host = shared && name === 'A' ? '[::ffff:127.0.0.1]' : '127.0.0.1'
-    const baseUrl = `http://${host}:${(server.address() as AddressInfo).port}/v1`
-    return { api: 'openai-completions', baseUrl, apiKey: 'synthetic', models: [{ id: 'scout' }] }
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
   }
-  const providers = { lab: await provider('A'), aux: await provider('B') }
-  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers }))
+  const models = [{ id: 'scout', baseUrl: await endpoint('A') }, { id: 'observer', baseUrl: await endpoint('B') }]
+  const lab = { api: 'openai-completions', baseUrl: models[0].baseUrl, apiKey: 'synthetic', models }
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
   const app = await serve(dir, agentDir, true, false, undefined, capacity(shared ? 2 : 1, 1))
   t.after(app.close)
   const { request } = app
-  for (const provider of Object.keys(providers)) await request('/agents', { name: provider, role: '核对', provider, model: 'scout' })
+  for (const { id } of models) await request('/agents', { name: id, role: '核对', provider: 'lab', model: id })
   const letter = await request('/mail', { agentId: 1, requestId: 'probe', question: '报告现况' })
   await request(`/mail/${letter.id}/wake`, {})
   await until(async () => (await request(`/usage/mail/${letter.id}`)).requests[0]?.status === 429)
