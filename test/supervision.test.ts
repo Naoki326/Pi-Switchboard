@@ -45,12 +45,17 @@ test('工位无进展后先让其他工作补位；退避期间重启仍能接�
   assert.equal(done.board.filter(e => e.text === '已保存第一步').length, 1)
 })
 
-test('短暂网络故障后自动接续，不会把失败当交付', async t => {
+test('模型返回 503 后自动接续，不会把失败当交付', async t => {
   let count = 0
-  const app = await launch(undefined, { beforeReply: async () => { if (++count === 2) throw Error('ECONNRESET') } })
+  const app = await launch(undefined, { async beforeReply() {
+    if (++count === 2) throw new Response('busy', { status: 503 })
+  } })
   t.after(app.close)
   const start = await setup(app)
   const { id, runId } = await start('temporary')
+  const first = await waitRun(app, runId, r => r.status === 'failed')
+  assert.match(first.error!, /HTTP 503/)
+  assert.equal(first.supervision?.state, 'retry')
   const done = await recovered(app, id)
   assert.equal(done.runs[0].retryOf, runId)
   assert.equal(done.runs[1].status, 'failed')
