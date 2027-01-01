@@ -123,14 +123,10 @@ export function boundResource(db: DatabaseSync, runId: string, projectId: number
   return { id: Number(row.resourceId), revision: Number(row.revision) }
 }
 
-export function legacyAcceptance(db: DatabaseSync, runId: string, projectId: number | null, resource: ProjectResource | null) {
-  if (!resource || resource.id !== projectId || resource.revision !== 1) return false
-  const row = db.prepare(`SELECT r.startedAt FROM run_resources b JOIN runs r ON r.id=b.runId
+export function legacyAcceptance(db: DatabaseSync, runId: string, projectId: number | null) {
+  return db.prepare(`SELECT 1 FROM run_resources b JOIN runs r ON r.id=b.runId
     JOIN acceptances a ON a.taskId=r.taskId AND a.runId=b.runId AND a.revision=r.revision AND a.cycle=r.cycle
-    WHERE b.runId=? AND b.projectId=? AND b.resourceId IS NULL AND r.cwd=?`).get(runId, projectId, resource.path)
-  if (!row) return false
-  const born = statSync(resource.path).birthtimeMs
-  return born > 0 && born <= Date.parse(String(row.startedAt))
+    WHERE b.runId=? AND b.projectId=? AND b.resourceId IS NULL AND r.cwd IS NOT NULL`).get(runId, projectId)
 }
 
 export function releaseRootMatches(db: DatabaseSync, runId: string, project: string) {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { installInternal, internalHistory, mountInternal } from './internal.ts'
@@ -194,7 +194,9 @@ function saveIntent(job: Job) {
 }
 
 async function execute(job: Job, parent?: AbortSignal) {
-  const { id, items, prompt, work, agent, cwd, team, overall, review, assignment, access, relocateFrom } = job
+  const { id, items, prompt, work, agent, team, overall, review, assignment, access, relocateFrom } = job
+  let cwd = job.cwd
+  let scratch: string | undefined
   let { prior } = job
   let timedOut = false
   const controller = new AbortController()
@@ -241,7 +243,9 @@ async function execute(job: Job, parent?: AbortSignal) {
         await forkHistory(dir, prior, relocateFrom, id)
         prior = { root: id, base: prior.tree, tree: prior.tree, patch: '', files: [] }
       }
-      verifyInputRoot(db, id, cwd!)
+      if (!cwd && access === 'inspect' && work.isolated && prior && !team) {
+        scratch = cwd = mkdtempSync(join(dir, 'inspection-'))
+      } else verifyInputRoot(db, id, cwd!)
       workspace = await openWorkspace(dir, id, cwd!, prior)
       try {
         const input = prior ?? { root: id, base: workspace.base, tree: workspace.base, files: [], patch: '' }
@@ -249,7 +253,7 @@ async function execute(job: Job, parent?: AbortSignal) {
           job.prior = input
           saveIntent(job)
         }
-        verifyInputRoot(db, id, cwd!)
+        if (!scratch) verifyInputRoot(db, id, cwd!)
         save(input)
         if (!prior) await recordViews(db, dir, id, 'project').catch(() => console.warn('artifact-views: project index rejected'))
         if (prior) work.version = '接续版本：' + prior.tree
@@ -331,6 +335,7 @@ async function execute(job: Job, parent?: AbortSignal) {
     status = 'failed'
     error = e
   } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true })
     if (deadline) clearTimeout(deadline)
     if (!parent) slots.release(id)
   }
@@ -1220,11 +1225,12 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const candidate = candidateKey && db.prepare(`SELECT resourceId,resourceRevision FROM candidates WHERE id=? AND projectId=?`)
     .get(candidateKey, projectId)
   const required = pinned ?? start ?? (candidate ? { id: Number(candidate.resourceId), revision: Number(candidate.resourceRevision) } : null)
-  const selectedResource = selectResource(db, projectId, scope === null ? null : resource === undefined ? required ?? undefined : resource)
+  const detachedParent = parent && db.prepare("SELECT 1 FROM runs WHERE id=? AND taskId=? AND access='inspect' AND cwd IS NULL").get(parent, taskId)
+  let selectedResource = selectResource(db, projectId, detachedParent || scope === null ? null : resource === undefined ? required ?? undefined : resource)
   if (required && (required.id !== selectedResource?.id || required.revision !== selectedResource.revision)) {
     invalid('原代码版本不属于当前项目资源，请核对执行起点', 409)
   }
-  const cwd = selectedResource?.path ?? null
+  let cwd = selectedResource?.path ?? null
   if (scope !== undefined && cwd !== scope) throw Error('项目目录指向已变化，请核对路径')
   const selected = candidateId === undefined ? undefined : candidateRevision(db, taskId, candidateId, Number(task.projectId))
   if (selected) prior ??= selected.revision
@@ -1269,9 +1275,10 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     if (latest && (transferId || latest.cycle !== task.cycle)) sessionFrom ??= String(latest.id)
     const sameResource = latest && db.prepare('SELECT 1 FROM run_sources WHERE runId=? AND resourceId=?').get(latest.id, selectedResource?.id ?? null)
     if (latest && latest.cycle !== task.cycle && (latest.access || latest.revision) && !sameResource) {
-      if (!develop || !legacyAcceptance(db, String(latest.id), projectId, selectedResource)) {
+      if (!develop || resource || scope || required || !legacyAcceptance(db, String(latest.id), projectId)) {
         invalid('已验收的代码版本不属于当前项目，请恢复原项目后继续', 409)
       }
+      selectedResource = cwd = null
       acceptedFork = String(latest.id)
       prior = revisionFor(db, acceptedFork, taskId)
       if (!prior || prior.tree !== latest.revision) invalid('已验收的代码快照不匹配', 409)
@@ -1310,7 +1317,15 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       }
     }
   }
-  const access = cwd ? develop ? 'develop' : 'inspect' : null
+  const detached = !!(acceptedFork || detachedParent)
+  if (detached) {
+    if (!prior || resource || cwd || transferId || autonomous || assignment || review || retryOf || resumedFrom || replyTo) {
+      invalid('历史快照仅支持独立查看，不可接入当前资源', 409)
+    }
+    sessionFrom = null
+    work.isolated = true
+  }
+  const access = detached ? 'inspect' : cwd ? develop ? 'develop' : 'inspect' : null
   if (instruction) prompt += '\n本次具体委派：' + instruction
   if (replyTo || resumedFrom) {
     work.priorRequest = prompt
@@ -1345,7 +1360,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       transfer?.id ?? null, sessionFrom)
   pinResource(db, id, projectId, selectedResource)
   bindImage(db, taskId, id)
-  const team: Collaboration | undefined = collaborate
+  const team: Collaboration | undefined = collaborate && !detached
     ? { taskId, board, consultants, consult: mail.consult, items, questions: new Map(),
         innerRound: !!(assignment && transferId && task.parentTaskId),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
@@ -1362,7 +1377,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (team?.mode === 'owner' && transferId && sameScope) {
     team.work = plans.owner(taskId, id, transferId, task.projectId as number | null, [agent.id, ...consultants.map(a => a.id)])
   }
-  const overall = assignment || review || task.parentTaskId || !sameScope ? undefined :
+  const overall = detached || assignment || review || task.parentTaskId || !sameScope ? undefined :
     adoptions.session(taskId, id, transferId, task.projectId as number | null, source, reviseChild, candidates, selected?.candidate)
   if (selected) {
     if (!overall) throw Error('请选择父任务候选')
