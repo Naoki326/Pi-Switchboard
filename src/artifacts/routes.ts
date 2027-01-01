@@ -1,53 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { pipeline } from 'node:stream/promises'
 import type { Express, Request, Response } from 'express'
-import { isStage } from '../delivery-facts.ts'
 import { imageType, reportImages } from '../report-image.ts'
 import { isSqliteBusy } from '../sqlite-lock.ts'
 import { exportArtifact } from './export.ts'
 import { readAsset } from './assets.ts'
 import type { Asset, Section } from './contract.ts'
 import { legacyInput } from './legacy-view.ts'
-import { legacyArtifact } from './legacy.ts'
 import { deliveryViews, viewModule } from './catalog.ts'
-import { contentDigest, snapshot, type Snapshot } from './store.ts'
-import { installVersions, listVersions, readVersion, saveDocument } from './versions.ts'
+import { artifactFor, OriginalUnavailable, type Artifact } from './source.ts'
+import { installVersions, listVersions, openVersion, saveDocument } from './versions.ts'
 
-type Artifact = Snapshot & { kind: 'legacy' | 'snapshot' }
-
-export function artifactFor(db: DatabaseSync, runId: string): Artifact | undefined {
-  // Internal snapshots have their own identity and never become a task delivery.
-  const internal = db.prepare(`SELECT r.taskId,r.cycle,r.executor,r.revision FROM runs r WHERE r.id=? AND r.status='succeeded' AND
-    (EXISTS (SELECT 1 FROM internal_runs i WHERE i.runId=r.id) OR (r.parentRunId IS NOT NULL AND r.assignment IS NOT NULL))`).get(runId)
-  if (internal) {
-    const saved = snapshot(db, runId)
-    if (!saved) return
-    if (saved.taskId !== internal.taskId || saved.cycle !== internal.cycle || saved.author !== internal.executor ||
-        saved.revision !== internal.revision) throw Error('内部作品与执行不匹配')
-    return { ...saved, kind: 'snapshot' }
-  }
-  const row = db.prepare(`SELECT d.taskId,d.cycle,d.executor,d.revision,p.id AS projectId,
-    d.feedback,o.basis,g.gaps,CASE WHEN a.runId IS NULL THEN d.output END AS output
-    FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN projects p ON p.path=d.cwd
-    LEFT JOIN overall_deliveries o ON o.runId=d.id LEFT JOIN delivery_documentation g ON g.runId=d.id
-    LEFT JOIN artifacts a ON a.runId=d.id WHERE d.id=? AND d.agentId IS NOT NULL`).get(runId)
-  if (!row || isStage({
-    feedback: row.feedback ? JSON.parse(String(row.feedback)) : undefined,
-    overall: row.basis ? JSON.parse(String(row.basis)) : undefined,
-    documentGaps: Number(row.gaps),
-  })) return
-  const saved = snapshot(db, runId)
-  if (saved) {
-    if (saved.taskId !== row.taskId || saved.cycle !== row.cycle || saved.author !== row.executor ||
-        saved.revision !== row.revision) throw Error('作品与交付不匹配')
-    return { ...saved, kind: 'snapshot' }
-  }
-  if (typeof row.output !== 'string') throw Error('作品清单缺失')
-  const digest = contentDigest(row.output)
-  const draft = legacyArtifact(runId, row.output, '原报告', digest)
-  if (draft) return { kind: 'legacy', runId, taskId: Number(row.taskId), cycle: Number(row.cycle),
-    author: String(row.executor), revision: row.revision as string | null, projectId: row.projectId as number | null, digest, draft }
-}
+export { artifactFor } from './source.ts'
 
 function indexPage({ runId, taskId, digest, kind, draft }: Artifact, offset: number, single = false) {
   const { title, sections, assets } = draft
@@ -76,9 +40,9 @@ function indexPage({ runId, taskId, digest, kind, draft }: Artifact, offset: num
 export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
   installVersions(db)
   app.get('/api/artifacts', (_req, res) => res.json(listVersions(db)))
-  app.post('/api/artifacts', (req, res) => res.json(saveDocument(db, req.body)))
-  app.get('/api/artifacts/:artifactId/versions/:versionId', (req, res) => {
-    res.json({ ...readVersion(db, req.params), gaps: [] })
+  app.post('/api/artifacts', async (req, res) => res.json(await saveDocument(db, dir, req.body)))
+  app.get('/api/artifacts/:artifactId/versions/:versionId', async (req, res) => {
+    res.json(await openVersion(db, dir, req.params))
   })
 
   function get(path: string, send: (art: Artifact, req: Request, res: Response) => unknown) {
@@ -86,7 +50,8 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
       let art: Artifact | undefined
       try { art = artifactFor(db, req.params.id) } catch (error) {
         if (isSqliteBusy(error)) throw error
-        return res.status(409).json({ error: '作品清单缺失、损坏或与交付不匹配，无法读取作品' })
+        const message = error instanceof OriginalUnavailable ? error.message : '作品清单缺失、损坏或与交付不匹配，无法读取作品'
+        return res.status(409).json({ error: message })
       }
       if (!art || (req.query.taskId !== undefined && req.query.taskId !== String(art.taskId))) return res.sendStatus(404)
       if (req.query.digest !== undefined && req.query.digest !== art.digest) return res.sendStatus(412)
