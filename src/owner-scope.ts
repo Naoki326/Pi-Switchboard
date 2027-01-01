@@ -104,6 +104,7 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   if (!inquiry && !follow && !followTitle.test(text) && !clarification) return none
 
   const tasks = responsibilities(db, mail.agentId)
+  if (!tasks.length) return none
   const byId = new Map(tasks.map(t => [t.taskId, t]))
   function selection(m: Mail, question: string): Scope | undefined {
     const prior = m === mail ? undefined : m
