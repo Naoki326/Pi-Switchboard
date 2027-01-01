@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { methodBlockers, openMethodPackage, pinMethodPackage, readMethodResource, type MethodSource } from '../src/method-package.ts'
 
@@ -211,4 +214,35 @@ test('不能在已固定对象上热换路径或角色要求，同一映射换�
     assert.equal(Reflect.set(selected.requirements![entry].roles!, 'lead', 'b'), false)
     assert.deepEqual(methodBlockers(selected, entry, { roles }), [])
   }
+})
+
+test('独立进程只读旧修订，不靠当前来源、其他修订或进程缓存', t => {
+  const { store, input } = fixture(t)
+  const lock = 'skills/guide/scripts/bun.lock'
+  writeFileSync(join(input.root, worker), '先读 R1')
+  writeFileSync(join(input.root, lock), Buffer.from([0, 255, 1]))
+  const first = pinMethodPackage(store, input)
+  const isolated = store + '-old'
+  renameSync(store, isolated)
+  writeFileSync(join(input.root, worker), '后读 R2')
+  const next = pinMethodPackage(store, input)
+  const cwd = dirname(import.meta.dirname)
+  const allowed = ['package.json', 'node_modules', 'src/method-package.ts'].map(path => join(cwd, path))
+  const result = execFileSync(process.execPath, [
+    '--permission', ...allowed.map(path => '--allow-fs-read=' + path),
+    '--allow-fs-read=' + realpathSync(isolated), '--input-type=module', '-e', `
+      import assert from 'node:assert/strict'
+      import { readFileSync, writeFileSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { openMethodPackage, readMethodResource } from './src/method-package.ts'
+      const [, store, revision, worker, lock, source, next] = process.argv
+      const old = openMethodPackage(store, revision)
+      assert.throws(() => readFileSync(join(source, worker)), { code: 'ERR_ACCESS_DENIED' })
+      assert.throws(() => readFileSync(join(next, worker)), { code: 'ERR_ACCESS_DENIED' })
+      assert.throws(() => writeFileSync(join(old.root, worker), 'change'), { code: 'ERR_ACCESS_DENIED' })
+      process.stdout.write(readMethodResource(old, worker))
+      process.stdout.write(readMethodResource(old, lock))
+    `, realpathSync(isolated), first.revision, worker, lock, realpathSync(input.root), next.root,
+  ], { cwd, env: { HOME: isolated }, timeout: 8000 })
+  assert.deepEqual(result, Buffer.concat([Buffer.from('先读 R1'), Buffer.from([0, 255, 1])]))
 })
