@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 
@@ -29,6 +29,10 @@ test('摘要未写入的要求、指定成果和既往执行可按需核实，�
   const a = await run(app)
   const b = await run(app, a.id, recent)
   assert.equal(summaries(app).length, 1)
+  const actual = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  const attempts = (await Promise.all([a, b].map(r => app.request(`/usage/run/${r.id}`)))).flatMap(r => r.requests)
+  assert.equal(attempts.length, actual.length)
+  assert.ok(attempts.every(r => r.sentAt && r.endedAt && r.state === 'finished'))
   await app.close()
   const next = await launch(app.dir)
   t.after(next.close)
