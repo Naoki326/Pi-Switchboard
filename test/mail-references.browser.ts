@@ -408,7 +408,7 @@ for (const width of [1440, 390]) test(`工作页直接划选后混引成员，�
   t.after(app.close)
   await seed(app)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
-  const output = '前言🌿\r\n\r\n重复  重复  后文'
+  const output = width === 390 ? '前言🌿\r\n\r\n**重复**与**重复** 后文' : '前言🌿\r\n\r\n重复  重复  后文'
   try { db.prepare("UPDATE runs SET output=? WHERE id='report'").run(output) } finally { db.close() }
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
@@ -419,8 +419,9 @@ for (const width of [1440, 390]) test(`工作页直接划选后混引成员，�
   const paragraph = page.locator('.delivery p').filter({ hasText: '后文' })
   await paragraph.scrollIntoViewIfNeeded()
   await paragraph.evaluate(p => {
-    const text = p.firstChild!
-    window.getSelection()!.setBaseAndExtent(text, 3, text, 7)
+    const bold = p.querySelectorAll('strong')[1]
+    const text = (bold ?? p).firstChild!
+    window.getSelection()!.setBaseAndExtent(text, bold ? 0 : 3, text, bold ? 2 : 7)
   })
   await button('带入私聊').click()
   await page.locator('.mail-panel').getByRole('button', { name: '找方乔聊聊' }).click()
@@ -432,7 +433,7 @@ for (const width of [1440, 390]) test(`工作页直接划选后混引成员，�
   await button('发送').click()
   await page.locator('.mail-answer').waitFor()
   const [mail] = await app.request('/mail')
-  assert.deepEqual(mail.context.references[0], { kind: 'evidence', part: 'output', taskId: 1, runId: 'report', start: 12, excerpt: '重复' })
+  assert.deepEqual(mail.context.references[0], { kind: 'evidence', part: 'output', taskId: 1, runId: 'report', start: width === 390 ? 17 : 12, excerpt: '重复' })
   assert.equal(mail.context.references[1].kind, 'member')
 })
 
