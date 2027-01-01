@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { McpClient, StdioTransport, StreamableHttpTransport, validateMcpServerConfig } from '@earendil-works/pi-mcp'
 import { Type } from 'typebox'
+import { Value } from 'typebox/value'
 import { fingerprint, type ActionJournal, type ExternalAction } from './run-actions.ts'
 import type { Approval } from './model.ts'
 import type { mailActions } from './mail-actions.ts'
@@ -134,6 +135,8 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         const found = await discover(server, active)
         const selected = found.tools.find(t => t.name === tool)
         if (!selected) throw Error('该服务没有这个工具')
+        if (mode === 'pi' && server !== controlName && !Value.Check(selected.inputSchema, args))
+          throw Error(`MCP 参数不符合 ${server} / ${tool} 的声明，未发出`)
         const field = document.switchboardEffects?.[server]?.[tool]?.operationIdField
         if (field !== undefined && (typeof field !== 'string' || !field.trim())) throw Error('外部操作号字段配置无效')
         const operation = args[field ?? 'operationId']

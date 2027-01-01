@@ -103,7 +103,8 @@ test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失�
   writeFileSync(join(project, 'price'), 'original')
   const workspace = await openWorkspace(board, crypto.randomUUID(), project)
   try {
-    const journal = journalFor(db)
+    let current = true
+    const journal = journalFor(db, () => { if (!current) throw Error('任期已变') })
     const trees: string[] = []
     const checkpoint = async () => {
       const revision = await workspace.snapshot()
@@ -128,6 +129,18 @@ test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失�
     await journal.reconcile(async () => undefined, true)
     const read = tools.find(tool => tool.name === 'read')!
     await assert.rejects(read.execute('outside', { path: '../models.json' }, t.signal, () => {}))
+    const bash = tools.find(tool => tool.name === 'bash')!
+    const stop = new AbortController()
+    const command = 'printf started; sleep 3; printf late >>price'
+    await assert.rejects(bash.execute('stopping', { command, timeout: 4 }, stop.signal, result => {
+      if (result.content.some(part => part.type === 'text' && part.text.includes('started'))) {
+        current = false
+        stop.abort()
+      }
+    }))
+    assert.ok(stop.signal.aborted)
+    assert.equal((await workspace.readFile('price')).toString(), '457')
+    assert.equal(trees.length, 3, '失效派发不得再保存快照')
   } finally { await workspace.close() }
 })
 
@@ -149,7 +162,8 @@ test('原生 Pi 的 MCP 写入靠独立查回执确认，禁止换号重复和�
     let result
     if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'local', version: '1' } }
     if (method === 'tools/list') result = { tools: ['publish', 'operation_status'].map(name => ({
-      name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: name === 'operation_status' },
+      name, inputSchema: name === 'publish' ? { type: 'object', required: ['quote'], properties: { quote: { type: 'number' } } } : { type: 'object' },
+      annotations: { readOnlyHint: name === 'operation_status' },
     })) }
     if (method === 'tools/call') {
       ledger.push(params)
@@ -178,7 +192,9 @@ test('原生 Pi 的 MCP 写入靠独立查回执确认，禁止换号重复和�
     assert.match(requests[3].messages.at(-1)!.content, /未重复/)
     assert.doesNotMatch(JSON.stringify(requests), /127\.0\.0\.1/)
     await journal.reconcile(mcp.lookup, true)
-    const [list] = tools
+    const [list, call] = tools
+    const invalid = { ...publish, args: { operationId: 'op-bad' } }
+    await assert.rejects(call.execute('invalid', invalid, t.signal, () => {}), /参数/)
     for (const name of ['bare', 'external']) await assert.rejects(list.execute(name, { server: name }, t.signal, () => {}), new RegExp(name))
     await assert.rejects(list.execute('redirect', { server: 'redirect' }, t.signal, () => {}))
     const builtin = await list.execute('builtin', { server: 'pi-switchboard' }, t.signal, () => {})

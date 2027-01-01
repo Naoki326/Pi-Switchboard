@@ -157,7 +157,12 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
   const transactional = ['plan_work', 'manage_work', 'verify_requirement', 'review_child', 'task_dependencies']
   function startTool(name: string, input: Record<string, unknown>, checkpoint?: () => Promise<void>) {
     assertCurrent?.(id, privateMail, name === 'post_board')
-    if (name === 'image_gen') return async (failed: boolean) => { if (!failed) await checkpoint?.() }
+    async function saveCheckpoint() {
+      assertCurrent?.(id, privateMail)
+      await checkpoint?.()
+      assertCurrent?.(id, privateMail)
+    }
+    if (name === 'image_gen') return async (failed: boolean) => { if (!failed) await saveCheckpoint() }
     if (skip.includes(name)) return
     if (name === 'task_dependencies' && input.op === 'list') return
     if (name === 'manage_work' && ['file', 'start'].includes(String(input.action))) return
@@ -169,7 +174,7 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
     const finish = begin(name, key)
     return async (failed: boolean) => {
       if (isolated) {
-        await checkpoint?.()
+        await saveCheckpoint()
         finish(failed ? 'failed' : 'completed', fingerprint([name, input, tree()]))
       } else if (!failed) finish()
       // A rejected transaction has no effect. Other failures need reconciliation.
