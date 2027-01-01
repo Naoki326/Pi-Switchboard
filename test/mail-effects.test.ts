@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import type { Mail } from '../src/mail.ts'
-import { launch } from './fixture.ts'
+import { calls, launch } from './fixture.ts'
 import { poll } from './workbench-fixture.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
@@ -61,7 +61,20 @@ test('独立私聊写入后失联，重启接续换号不重发，只用原号�
   assert.equal(separate.status, 'succeeded', separate.error ?? '')
   assert.equal(writes().length, 2)
   assert.notEqual(writes()[1].arguments.operationId, original.arguments.operationId)
+  assert.ok(!JSON.stringify(calls(next.dir).at(-1)!.messages).includes(original.arguments.operationId))
   assert.deepEqual(await next.request('/tasks'), [])
+})
+
+test('独立私聊不能拿同号的审阅回执冒充存档', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app)
+  writeFileSync(join(app.dir, 'async-receipt'), 'completed')
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  const held = await finished(app, await send(app, '同号异用途演练'))
+  assert.equal(held.status, 'failed')
+  assert.match(held.error!, /输入.*待核对/)
+  assert.deepEqual(ledger(app).map(c => c.arguments.purpose), ['审阅'])
 })
 
 test('默认私聊不能把免确认当成只读凭据，只有单边声明时不自动查询或重发', async t => {
