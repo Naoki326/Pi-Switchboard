@@ -8,9 +8,8 @@ type Duty = { taskId: number; agentId: number; mailId?: number }
 // A round member's transferId is a cancellation fence, not the right to speak as owner.
 export function memberSummary(view: OwnerView, agentId: number, includeOwnedChildren: boolean, resumedId?: string) {
   const { facts, native, receipts } = view
-  const scope = new Map(facts.tasks.filter(t => t.id === facts.taskId || (includeOwnedChildren && t.ownerAgentId === agentId))
-    .map(t => [t.id, t.cycle]))
-  const runs = facts.runs.filter(r => scope.has(r.taskId) && r.agentId === agentId)
+  const children = new Set(facts.tasks.filter(t => includeOwnedChildren && t.id !== facts.taskId && t.ownerAgentId === agentId).map(t => t.id))
+  const runs = facts.runs.filter(r => (r.taskId === facts.taskId || children.has(r.taskId)) && r.agentId === agentId)
   const byId = new Set(runs.map(r => r.runId))
   // Only a continuation may see the handbacks it actually requested. A peer inquiry has no such branch.
   const ancestors = new Set<string>()
@@ -20,13 +19,16 @@ export function memberSummary(view: OwnerView, agentId: number, includeOwnedChil
   }
   const reports = facts.runs.filter(r => r.parentRunId && ancestors.has(r.parentRunId) && r.taskId === facts.taskId)
   const reported = new Set(reports.map(r => r.runId))
-  const outcomes = receipts.current.filter(e => scope.has(e.taskId) && (e.runId ? byId.has(e.runId) || reported.has(e.runId) : e.actorId === agentId))
-  const deliveries = native.deliveries.filter(d => byId.has(d.runId) && d.hasEvidence)
+  const outcomes = receipts.current.filter(e => children.has(e.taskId) || (e.taskId === facts.taskId &&
+    (e.runId ? byId.has(e.runId) || reported.has(e.runId) : e.actorId === agentId)))
+  const deliveries = native.deliveries.filter(d => (byId.has(d.runId) || children.has(d.taskId)) && d.hasEvidence)
+  const waiting = native.waiting.filter(w => children.has(w.taskId))
   const counts = Object.fromEntries([...Map.groupBy(runs, r => r.status)].map(([status, group]) => [status, group.length]))
   const lines: object[] = []
   const result = { taskId: facts.taskId, agentId, asOf: view.window.asOf, version: view.version.slice(0, 12),
     口径: '按当前归组回看。本人执行与直属分工分列，成功不是业务完成，未关联的结果未知。',
-    本人执行: counts, 本人交件: deliveries.length, 直属分工执行: reports.length, 关联结果: outcomes.length, 其中例外: outcomes.filter(e => e.exception).length,
+    本人执行: counts, 本人交件: deliveries.filter(d => d.agentId === agentId).length, 直属分工执行: reports.length,
+    负责子项: children.size, 子项等待: waiting.length, 关联结果: outcomes.length, 其中例外: outcomes.filter(e => e.exception).length,
     明细: lines, 省略: 0 }
   let bytes = Buffer.byteLength(JSON.stringify(result)) + 12
   function add(line: object) {
@@ -38,13 +40,17 @@ export function memberSummary(view: OwnerView, agentId: number, includeOwnedChil
   for (const { runId, agentId: author, status, handback } of reports.slice(-4).reverse()) add({ 直属回报: runId, author, status, handback })
   for (const e of outcomes.toReversed().sort((a, b) => Number(!!b.exception) - Number(!!a.exception)).slice(0, 8)) {
     const { taskId, runId, kind, objectId, revision, status, ref, source, exception } = e
-    add({ taskId, runId, kind, objectId, revision, status, ref, source, exception, 关联: runId && reported.has(runId) ? '直属分工' : '本人' })
+    const relation = children.has(taskId) ? '负责子项' : runId && reported.has(runId) ? '直属分工' : '本人'
+    add({ taskId, runId, kind, objectId, revision, status, ref, source, exception, 关联: relation })
   }
-  for (const { taskId, runId, status, currentCycle, revision } of deliveries.slice(0, 3)) add({ taskId, runId, status, currentCycle, revision })
+  for (const wait of waiting.slice(0, 3)) add(wait)
+  for (const { taskId, runId, agentId: author, status, currentCycle, revision } of deliveries.slice(0, 3)) {
+    add({ taskId, runId, author, status, currentCycle, revision })
+  }
   for (const { taskId, runId, status, mode, cycle, retryOf, resumedFrom, handback } of runs.slice(-6).reverse()) {
     add({ taskId, runId, status, mode, cycle, retryOf, resumedFrom, handback })
   }
-  result.省略 = reports.length + outcomes.length + deliveries.length + runs.length - lines.length
+  result.省略 = waiting.length + reports.length + outcomes.length + deliveries.length + runs.length - lines.length
   return JSON.stringify(result)
 }
 

@@ -93,6 +93,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     const refs = facts ? JSON.parse(facts).明细.filter((item: { ref?: string }) => item.ref) : []
     return stop('模拟转述：' + (facts ? JSON.stringify(refs) : '未收到职责事实'))
   }
+  if (history.includes('工作目标：子项交接演练')) {
+    if (result) return stop('下属答复：' + text(result.content))
+    return invoke('consult', { agentId: 2, question: '你负责的部分进展怎么样' })
+  }
   if (history.includes('工作目标：协作归集演练')) {
     if (result) return stop('已收到：' + text(result.content))
     if (prompt.includes('本轮分工：第二轮互查')) return invoke('consult', { agentId: 2, question: '你负责的部分进展怎么样' })

@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { calls, launch } from './fixture.ts'
+import { calls, launch, waitRun } from './fixture.ts'
 import { receiptSource } from './owner-receipt-fixture.ts'
 import { ownerView } from '../src/owner-view.ts'
 import type { Mail } from '../src/mail.ts'
 import type { Task } from '../src/model.ts'
+
+function wire(dir: string) {
+  return readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).messages)
+}
 
 const question = '你负责的部分进展怎么样'
 const marker = '本轮职责事实：'
@@ -55,6 +60,13 @@ test('同一签收贯穿公开分工、私下分工、成员互询与负责人�
   assert.deepEqual(mail.filter(m => m.question === question).map(m => m.fromId).sort(), [1,3])
   assert.equal(contacts.length, 3)
   assert.equal(requests.length, 10)
+  const all = wire(app.dir)
+  assert.equal(all.length, 14) // 10 initial requests, two dispatches and two returned consultations
+  assert.equal(all.filter(messages => messages.at(-1).role === 'tool').length, 4)
+  assert.equal(all.filter(messages => messages[0].content.includes(marker)).length, 8)
+  assert.equal(all.filter(messages => messages[0].content.includes('本人署名成功')).length, 6)
+  assert.match(JSON.stringify(all.at(-1).at(-1)), /ledger:aa/)
+  assert.doesNotMatch(JSON.stringify(all.at(-1).at(-1)), /ledger:other|ledger:unassigned/)
   assert.equal(new Set(task.reviews.filter(r => r.agentId === 2).map(r => r.sessionId)).size, 2)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
   t.after(() => db.close())
@@ -81,4 +93,44 @@ test('同一签收贯穿公开分工、私下分工、成员互询与负责人�
   assert.match(last, /差异待核 1/)
   assert.match(last, /源文件缺失/)
   assert.doesNotMatch(last, /正在自动推进|本轮职责事实：/)
+})
+
+test('父项负责人只问一句，子项接手人能核实原交件和异常，不读取自己在兄弟任务的历史', async t => {
+  const app = await launch()
+  t.after(app.close)
+  for (const name of ['主管','接手人','原作者']) await app.request('/agents', { name, role: '核对报表', provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal: '子项交接演练' })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
+  async function deliver(goal: string, agentId: number) {
+    const child = await app.request('/tasks/1/children', { goal, ownerAgentId: agentId })
+    const { id } = await app.request(`/tasks/${child.id}/runs`, { agentId, requestId: crypto.randomUUID() })
+    await waitRun(app, id, r => r.status === 'succeeded')
+    const task = (await app.request('/tasks') as Task[]).find(t => t.id === child.id)!
+    await app.request(`/tasks/${child.id}/team`, { revision: task.teamChanges.at(-1)!.id, ownerAgentId: agentId === 2 ? 3 : 2, participantIds: [] })
+    return { taskId: child.id, runId: id }
+  }
+  const a = await deliver('核实汇总表', 3)
+  const b = await deliver('核实明细表', 2)
+  const event = { at: Date.now(), sequence: 1, revision: 'v3', kind: '报表', status: '金额有差异', exception: true }
+  await receiptSource(app.dir, 1, null)(app.url, { rootId: 1, source: 'sample', projectId: null, coverage: 'partial', watermark: 1, events: [
+    { ...a, ...event, eventId: 'a', objectId: 'a', ref: 'file:overview' },
+    { ...b, ...event, eventId: 'b', objectId: 'b', ref: 'file:other' },
+  ] })
+  const { id } = await app.request('/tasks/1/runs', { agentId: 1, consultantIds: [2], requestId: 'consult', transferId: team.teamChanges[0].id, autonomous: true })
+  const final = await waitRun(app, id, r => r.status === 'succeeded')
+  assert.match(final.output, /file:overview/)
+  assert.doesNotMatch(final.output, /file:other/)
+  const requests = calls(app.dir)
+  const inquiry = requests.find(c => c.input === '本次问题：' + question)!
+  const data = JSON.parse(inquiry.messages[0].content.split(marker)[1])
+  assert.equal(data.本人交件, 0)
+  assert.equal(data.负责子项, 1)
+  assert.equal(data.其中例外, 1)
+  assert.ok(data.明细.some((r: { runId: string; author: number }) => r.runId === a.runId && r.author === 3))
+  assert.ok(!JSON.stringify(inquiry).includes(b.runId))
+  assert.doesNotMatch(JSON.stringify(inquiry), /file:other|核实明细表/)
+  const forwarded = wire(app.dir)
+  assert.equal(forwarded.length, 5)
+  assert.match(forwarded.at(-1)[0].content, /金额有差异 2/)
+  assert.match(JSON.stringify(forwarded.at(-1).at(-1)), /file:overview/)
 })
