@@ -11,7 +11,20 @@ import type { Workspace } from './development.ts'
 import type { sessionRuntime } from './network.ts'
 
 type Runtime = Awaited<ReturnType<typeof sessionRuntime>>
-type Network = Pick<Runtime, 'withNetwork'> & Partial<Pick<Runtime, 'getAuth' | 'getProvider'>>
+type Network = Pick<Runtime, 'withNetwork'> | Pick<Runtime, 'withNetwork' | 'getAuth' | 'getProvider' | 'getRegisteredProviderIds'>
+
+// The runner's registry is shared with extensions. Never send the host login to an extension's endpoint.
+function imageRegistry(network: Network, signal?: AbortSignal) {
+  if (!('getAuth' in network)) throw Error('生图需要受管模型运行时')
+  const codex = 'openai-codex'
+  const overridden = () => network.getRegisteredProviderIds().includes(codex)
+  if (overridden()) throw Error('受管生图不能使用扩展注册的 openai-codex 提供方')
+  const provider = network.getProvider(codex)
+  return {
+    getProviderAuth: async (name: string) => name === codex && !overridden() ? network.getAuth(codex, { signal }) : undefined,
+    getProvider: (name: string) => name === codex ? provider : undefined,
+  }
+}
 
 // Pi's extension accepts host filenames. Only give it copies of images read
 // through the same isolated filesystem as read, never a model-supplied host path.
@@ -61,19 +74,13 @@ export function projectImageTool(workspace: Workspace, network: Network, provide
         const result = await network.withNetwork(() => {
           signal?.throwIfAborted()
           journal?.check(key)
+          const context = provider === imageGenTool
+            ? { sessionManager: ctx.sessionManager, modelRegistry: imageRegistry(network, signal) }
+            : ctx
           ticket?.claim(prompt, references, transparent_background)
           finish = journal?.reserveExternal(key, { server: 'Pi', tool: 'image_gen', connection: 'openai-codex', effect })
           if (finish === null) throw Error('上次生图结果未知，待核对，未重复发送')
-          // The runner's registry is shared with extensions. Only the bundled tool gets this private view.
-          const params = { prompt, transparent_background, referenced_image_paths: paths }
-          if (provider !== imageGenTool) return provider.execute(id, params, signal, update, ctx)
-          return imageGenTool.execute(id, params, signal, update, {
-            sessionManager: ctx.sessionManager,
-            modelRegistry: {
-              getProviderAuth: async name => name === 'openai-codex' ? network.getAuth?.(name, { signal }) : undefined,
-              getProvider: name => name === 'openai-codex' ? network.getProvider?.(name) : undefined,
-            },
-          })
+          return provider.execute(id, { prompt, transparent_background, referenced_image_paths: paths }, signal, update, context)
         }, ticket?.expires, signal)
         if (result.isError) {
           const message = result.content.filter(c => c.type === 'text').map(c => c.text).join('\n')
