@@ -36,6 +36,7 @@ function register(dir: string, version: string, requirements?: MethodSource['req
     writeFileSync(join(root, 'rules/check.md'), '核对原件')
     writeFileSync(join(root, 'rules/report.md'), '交回报告')
     writeFileSync(join(root, 'rules/notes.md'), '普通手册')
+    writeFileSync(join(root, 'rules/two\nlines.md'), '跨行文件名')
   }
   const [{ name, revision }] = registerMethods(dir, [{ kind: 'directory', root, entry, source: 'examples/check', version, requirements }])
   return { name, revision }
@@ -245,17 +246,16 @@ async function checkReturn(t: TestContext, declared: boolean) {
   assert.equal(new Set([resourceAt(original), ...reads]).size, 3)
 }
 
-for (const worker of ['rules/missing.md', 'rules/review.md']) {
-  const missing = worker === 'rules/missing.md'
-  test(`约定${missing ? '缺失' : '冲突'}只阻断子执行，父分支仍能读取其他手册`, { timeout: 30000 }, async t => {
+for (const [problem, worker] of [['缺失', 'rules/missing.md'], ['冲突', 'rules/review.md'], ['路径跨行', 'rules/two\nlines.md']]) {
+  test(`约定${problem}只阻断子执行，父分支仍能读取其他手册`, { timeout: 30000 }, async t => {
     const requirements: MethodSource['requirements'] = { 'rules/check.md': { worker }, 'rules/notes.md': {} }
-    if (!missing) requirements['rules/report.md'] = { worker: 'skills/check/worker.md' }
+    if (problem === '冲突') requirements['rules/report.md'] = { worker: 'skills/check/worker.md' }
     const { child, results, childEntry } = await handoff(t, requirements, '../../rules/notes.md')
     assert.equal(child.status, 'failed')
     assert.equal(child.promptDeliveryState, 'unsent')
     assert.ok(child.error)
-    assert.ok(child.error.includes('rules/check.md') && child.error.includes(worker), child.error)
-    if (!missing) assert.match(child.error, /rules\/report\.md.*skills\/check\/worker\.md/)
+    assert.ok(child.error.includes('rules/check.md') && child.error.includes(worker.replace('\n', '\\n')), child.error)
+    if (problem === '冲突') assert.match(child.error, /rules\/report\.md.*skills\/check\/worker\.md/)
     assert.equal(childEntry, undefined)
     assert.equal(results[0], '普通手册')
   })
