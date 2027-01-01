@@ -3,8 +3,9 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
-import { renameSync, writeFileSync, readFileSync } from 'node:fs'
+import { renameSync } from 'node:fs'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { mcpHttp } from './mcp-http.ts'
 import type { Mail } from '../src/mail.ts'
 import type { Task } from '../src/model.ts'
 import { handoffCommand } from '../src/handoff-command.ts'
@@ -145,11 +146,9 @@ test('写入边界：旧版本、普通问答、引用、无关收件人、工�
   const copied = await ask(app, id, '整封复制测试 比较离线方案，私下的备注不要转发。')
   assert.equal(copied.handoff, undefined)
   assert.match(copied.answer!, /不能整封复制/)
-  writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
-    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs'), '确认交办'], readOnly: ['lookup'],
-  } } }))
+  const service = await mcpHttp(t, app.dir, { mode: '确认交办' })
   const card = await ask(app, id, '工具提议测试')
-  assert.equal(JSON.parse(readFileSync(join(app.dir, 'calls.jsonl'), 'utf8')).name, 'lookup')
+  assert.deepEqual(service.calls().map(c => c.name), ['lookup'])
   assert.equal(card.answer, '确认交办')
   assert.equal(card.handoff?.status, 'pending')
   assert.deepEqual(await app.request('/tasks'), [])
@@ -177,6 +176,7 @@ test('写入边界：旧版本、普通问答、引用、无关收件人、工�
   await app.request(`/agents/${id}/delete`, {})
   await assert.rejects(app.request(path(deleted), action(deleted)))
   assert.deepEqual(await app.request('/tasks'), [])
+  assert.deepEqual(service.calls().map(c => c.name), ['lookup'])
   for (const question of ['成员 #3', '项目 #3', 'GitHub #3', 'issue #3', '工单 #3', 'GitHub Issue #2、#3', '工单：#2，#3 和 #4']) {
     assert.deepEqual(workReference(question, undefined, () => undefined).ids, [])
   }
