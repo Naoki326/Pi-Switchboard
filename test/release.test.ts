@@ -17,7 +17,7 @@ function fixture() {
   const db = new DatabaseSync(':memory:')
   db.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY,name);
     CREATE TABLE project_resources(id INTEGER PRIMARY KEY,projectId,revision,path,identity,removed DEFAULT 0);
-    CREATE TABLE tasks(id,projectId,acceptedAt); INSERT INTO tasks VALUES(5,1,NULL),(6,2,NULL);
+    CREATE TABLE tasks(id,projectId,acceptedAt,closedAt TEXT); INSERT INTO tasks(id,projectId) VALUES(5,1),(6,2);
     CREATE TABLE runs(id TEXT PRIMARY KEY,taskId,revision,access,rejectedAt,startedAt);
     CREATE VIEW deliveries AS SELECT * FROM runs WHERE id<>'not-a-delivery';
     CREATE TABLE revisions(runId); CREATE TABLE board(taskId,runId,kind,author,text,createdAt);
@@ -59,8 +59,8 @@ test('仅明确授权才交给当前负责人，重放不加授权，验收后�
   assert.match(String(db.prepare('SELECT answer FROM mail').get()?.answer), /已启动补充/)
   db.exec("INSERT INTO team_changes VALUES(2,5,'transfer',2)")
   assert.throws(() => store.enqueue(5,'a','12345678','x',undefined,1), /负责人/)
-  db.exec("UPDATE tasks SET acceptedAt='now'")
-  assert.throws(() => store.enqueue(5,'a','12345678','x',undefined,2), /验收/)
+  db.exec("UPDATE tasks SET acceptedAt='now',closedAt='now' WHERE id=5")
+  assert.throws(() => store.enqueue(5,'a','12345678','x',undefined,2), /已结束的工作不能启动冲突补充/)
   store.enqueue(5,'a','12345678','x')
   assert.equal(store.next()?.repairTransferId,null)
   db.close()

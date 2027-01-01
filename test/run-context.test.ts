@@ -15,19 +15,21 @@ function fixture(t: TestContext) {
   db.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY,path TEXT);
     CREATE TABLE run_sources(runId,id,path);
     CREATE TABLE agents(id INTEGER PRIMARY KEY,name TEXT,role TEXT,provider TEXT,model TEXT);
-    CREATE TABLE tasks(id INTEGER PRIMARY KEY,projectId INTEGER,parentTaskId INTEGER,goal TEXT,criteria TEXT,cycle INTEGER DEFAULT 1);
-    CREATE TABLE runs(id TEXT PRIMARY KEY,taskId INTEGER,cycle INTEGER DEFAULT 1,executor TEXT DEFAULT '甲',parentRunId TEXT,
+    CREATE TABLE tasks(id INTEGER PRIMARY KEY,projectId INTEGER,parentTaskId INTEGER,goal TEXT,criteria TEXT,
+      workRevision INTEGER NOT NULL DEFAULT 0,closedAt TEXT);
+    CREATE TABLE runs(id TEXT PRIMARY KEY,taskId INTEGER,workRevision INTEGER NOT NULL DEFAULT 0,executor TEXT DEFAULT '甲',parentRunId TEXT,
       assignment TEXT,output TEXT,status TEXT DEFAULT 'succeeded',revision TEXT,startedAt TEXT,sessionId TEXT,cwd TEXT,
       sourceRunId TEXT,replyTo INTEGER,question TEXT,error TEXT,rejectedAt TEXT);
-    CREATE VIEW deliveries AS SELECT * FROM runs WHERE status='succeeded' AND parentRunId IS NULL;
+    CREATE VIEW deliveries AS SELECT * FROM runs WHERE id IN ('owner','child','other','manual','old');
     INSERT INTO projects VALUES (1,'a'),(2,'b');
     INSERT INTO agents VALUES (1,'甲','调查','lab','scout');
     INSERT INTO tasks(id,projectId,parentTaskId,goal,criteria) VALUES
       (1,1,NULL,'总目标','不可上线'),(2,1,1,'子任务','核实'),(3,1,NULL,'另一项','隔离'),(4,1,1,'未列入计划','隔离');
-    INSERT INTO runs(id,taskId,output) VALUES ('owner',1,'非调查'),('child',2,'短报告'),('other',3,'外部报告'),('manual',4,'其他交付');
-    INSERT INTO runs(id,taskId,parentRunId,assignment,output) VALUES
-      ('survey',1,'owner','核对','短调查'),('foreign',3,'other','范围外','不共享'),('review',2,'child','复核','不共享');
-    INSERT INTO runs(id,taskId,cycle,output) VALUES ('old',2,0,'旧周期');`)
+    UPDATE tasks SET workRevision=1 WHERE id=2;
+    INSERT INTO runs(id,taskId,output) VALUES ('owner',1,'非调查'),('other',3,'外部报告'),('manual',4,'其他交付');
+    INSERT INTO runs(id,taskId,workRevision,output) VALUES ('old',2,0,'旧修订'),('child',2,1,'短报告');
+    INSERT INTO runs(id,taskId,workRevision,parentRunId,assignment,output) VALUES
+      ('survey',1,0,'owner','核对','短调查'),('foreign',3,0,'other','范围外','不共享'),('review',2,1,'child','复核','不共享');`)
   const teams = taskTeam(db)
   const needs = requirements(db)
   teams.update(1, { ownerAgentId: 1, participantIds: [], revision: 0 })
@@ -56,6 +58,7 @@ test('read_plan 保留短报告、每份交付的要求收据和调查原文', a
   assert.equal(requirements[1].text, '不可上线')
   assert.equal(investigations[0].assignment, '核对')
   assert.equal(investigations[0].output, '短调查')
+  assert.equal(plans[0].deliveries.length, 1)
   assert.equal(plans[0].deliveries[0].output, '短报告')
   assert.equal(plans[0].deliveries[0].checks[0].received, true)
   assert.deepEqual(plans[1].deliveries, [])
@@ -101,7 +104,7 @@ test('read_plan 对多份长报告共享预览预算，按编号连续取回原�
     promotion: { runId: 'survey', quote: '结尾证据' } }).planId)
 })
 
-test('read_plan 原文只来自当前清单，不能越过项目、父子关系、周期或负责人变更', async t => {
+test('read_plan 原文只来自当前清单，不能越过项目、父子关系、工作修订或负责人变更', async t => {
   const { db, read } = fixture(t)
   for (const runId of ['owner', 'other', 'manual', 'foreign', 'review', 'old', 'missing']) await assert.rejects(read({ runId }))
   await assert.rejects(read({ runId: 'child', field: 'assignment' }))
