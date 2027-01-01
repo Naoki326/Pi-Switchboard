@@ -217,10 +217,12 @@ test('显式工作缺本地模型配置时不领写者，补回后同号重试�
   assert.doesNotMatch(calls(dir)[1].input, /<skill name=|核对手册/)
 })
 
-async function retryClaim(t: TestContext, scenario: 'refused' | 'rollback' | 'legacy' | 'entered') {
+async function retryClaim(t: TestContext, scenario: 'key' | 'missing' | 'invalid' | 'rollback' | 'entered', legacy = false) {
   const dir = temporaryRoot('method-claim-')
   const lab = await simulator(dir)
-  const preload = scenario === 'entered' ? undefined : new URL('./drop-method-config.mjs', import.meta.url)
+  const refused = scenario === 'key' || scenario === 'missing'
+  const fault = scenario === 'rollback' ? 'key' : scenario
+  const preload = scenario === 'entered' ? undefined : new URL(`./drop-method-config.mjs?fault=${fault}`, import.meta.url)
   let app = await serve(dir, lab.agentDir, true, false, undefined, preload)
   const db = new DatabaseSync(join(dir, 'board.sqlite'), { timeout: 1500 })
   t.after(async () => {
@@ -242,7 +244,8 @@ async function retryClaim(t: TestContext, scenario: 'refused' | 'rollback' | 'le
   await app.request('/tasks', { goal: '先不上线，引用 /skill:check' })
   const { id } = await app.request('/tasks/1/runs', { agentId, method, requestId: 'choose' })
   const failed = await waitRun(app, id, r => r.status === 'failed')
-  assert.equal(failed.error, scenario === 'rollback' ? '拒写未启动证明' : '回环模型不可用')
+  const error = scenario === 'missing' || scenario === 'invalid' ? 'Pi 执行仅开放本地回环验证，当前模型无法接入' : '回环模型不可用'
+  assert.equal(failed.error, scenario === 'rollback' ? '拒写未启动证明' : error)
   assert.equal(failed.promptDeliveryState, 'unsent')
   assert.ok(failed.sessionId)
   const claim = () => db.prepare("SELECT sessionId,file,scope,receipt FROM session_handoffs WHERE kind='run' AND owner=?").get(id)!
@@ -250,11 +253,11 @@ async function retryClaim(t: TestContext, scenario: 'refused' | 'rollback' | 'le
   assert.equal(pending.sessionId, failed.sessionId)
   assert.equal(pending.receipt, null)
   const proof = () => db.prepare("SELECT methodConfigRefused FROM session_handoffs WHERE kind='run' AND owner=?").get(id)!.methodConfigRefused
-  assert.equal(proof(), scenario === 'refused' || scenario === 'legacy' ? 1 : null)
+  const initialProof = proof()
   assert.deepEqual((await app.request(`/usage/run/${id}`)).requests, [])
   await app.close()
   // Recreate the old handoff schema, keeping the exact unconfirmed writer and failed run.
-  if (scenario === 'legacy') db.exec('ALTER TABLE session_handoffs DROP COLUMN methodConfigRefused')
+  if (legacy) db.exec('ALTER TABLE session_handoffs DROP COLUMN methodConfigRefused')
   const tables = () => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()
   const before = tables()
   writeFileSync(file, original)
@@ -262,7 +265,7 @@ async function retryClaim(t: TestContext, scenario: 'refused' | 'rollback' | 'le
   app = await serve(dir, lab.agentDir, true)
   assert.deepEqual(tables(), before)
   assert.deepEqual(claim(), pending)
-  assert.equal(proof(), scenario === 'refused' ? 1 : null)
+  assert.equal(proof(), legacy ? null : initialProof)
   assert.equal(readFileSync(join(dir, 'requests.jsonl'), 'utf8'), '')
   const retry = () => app.request(`/runs/${id}/retry`, { requestId: 'repair' })
   const [a, b] = await Promise.all([retry(), retry()])
@@ -277,9 +280,10 @@ async function retryClaim(t: TestContext, scenario: 'refused' | 'rollback' | 'le
   assert.equal(wire.length, 1)
   const input = wire[0].input
   const block = parseSkillBlock(input)
-  if (scenario === 'refused') {
+  if (refused && !legacy) {
     assert.equal(block?.name, 'check', input)
     assert.match(block.content, /核对手册 alpha/)
+    assert.doesNotMatch(input, /核对手册 beta/)
   } else {
     assert.equal(block, null)
     assert.doesNotMatch(input, /核对手册/)
@@ -287,11 +291,15 @@ async function retryClaim(t: TestContext, scenario: 'refused' | 'rollback' | 'le
   const text = block?.userMessage ?? input
   assert.match(text, /先不上线，引用 \/skill:check/)
   assert.equal(receipt(sent.id), sha(text))
+  assert.equal(initialProof, refused ? 1 : null)
 }
 
-test('领写者后配置消失，明确拒发的委托重试首展原修订，不确认旧交接', { timeout: 20000 }, t => retryClaim(t, 'refused'))
+test('领写者后整段模型消失，重试首展原修订一次，不确认旧交接', { timeout: 20000 }, t => retryClaim(t, 'missing'))
+test('领写者后模型配置解析失败，重试不展开', { timeout: 20000 }, t => retryClaim(t, 'invalid'))
+test('旧库领写者后整段模型消失，升级不补录拒发证明', { timeout: 20000 }, t => retryClaim(t, 'missing', true))
+test('领写者后密钥消失，明确拒发的委托重试首展原修订，不确认旧交接', { timeout: 20000 }, t => retryClaim(t, 'key'))
 test('拒发证明写入失败，失败收尾和重启不补录，重试不展开', { timeout: 20000 }, t => retryClaim(t, 'rollback'))
-test('旧库交接无拒发证明，升级保留占用，不根据失败文案重展', { timeout: 20000 }, t => retryClaim(t, 'legacy'))
+test('旧库交接无拒发证明，升级保留占用，不根据失败文案重展', { timeout: 20000 }, t => retryClaim(t, 'key', true))
 test('已入箱但零出口、同文案失败，重启重试仍不展开', { timeout: 20000 }, t => retryClaim(t, 'entered'))
 
 test('关闭 read 挡住首投，恢复后同一委托只展开原修订一次，字面命令保留原文', { timeout: 20000 }, async t => {

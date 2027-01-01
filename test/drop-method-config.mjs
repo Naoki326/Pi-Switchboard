@@ -14,8 +14,10 @@ DatabaseSync.prototype.prepare = function (sql) {
     const result = run(...args)
     const file = join(dir, 'pi-config', 'models.json')
     const config = JSON.parse(readFileSync(file, 'utf8'))
-    delete config.providers.lab.apiKey
-    writeFileSync(file, JSON.stringify(config))
+    const fault = new URL(import.meta.url).searchParams.get('fault')
+    if (fault === 'missing') delete config.providers.lab
+    else if (fault === 'key') delete config.providers.lab.apiKey
+    writeFileSync(file, fault === 'invalid' ? '{' : JSON.stringify(config))
     return result
   }
   return statement
