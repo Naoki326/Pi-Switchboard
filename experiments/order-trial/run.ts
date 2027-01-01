@@ -43,6 +43,7 @@ function copyA(a: string, project: string) {
 async function pin(dir: string, root: string, manifest: string, roles: Record<string, string>) {
   const { readMethodSources, checkHandbook } = await import('../../src/method-package.ts')
   const { registerMethods, selectMethod } = await import('../../src/method-catalog.ts')
+  const { methodSnapshot } = await import('../../src/pi-method-box.ts')
   const sources = readMethodSources(root, manifest)
   const skill = 'skills/pstack-poteto-mode'
   const book = `${skill}/playbooks/bug-fix.md`
@@ -59,6 +60,8 @@ async function pin(dir: string, root: string, manifest: string, roles: Record<st
   if (!needs.roles?.['bug-fix']) throw Error(`${book} 未声明修复角色模型`)
   const { blockers } = checkHandbook(pkg, book, { roles }, 'denied')
   if (blockers.length) throw Error(blockers.join('；'))
+  const { workerError } = methodSnapshot(pkg)
+  if (workerError) throw Error(workerError)
   return method
 }
 
@@ -109,13 +112,16 @@ async function trial(args: string[]) {
   if (models.some(id => !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(id))) throw Error('模型 ID 无效')
   if (process.platform !== 'darwin') throw Error('仅在 macOS 原生隔离环境试用')
   const [a, pkg, source] = [input, root, manifest].map(publicPath)
+  if (source.startsWith(pkg + sep)) throw Error('来源清单须放在方法包外')
+  const scratch = realpathSync(tmpdir())
+  if ([a, pkg].some(path => (scratch + sep).startsWith(path + sep))) throw Error('临时目录须在 A 和方法包外')
   const browsers = process.env.SWITCHBOARD_MAC_BROWSERS
   if (!browsers || !isAbsolute(browsers)) throw Error('缺少受管离线浏览器目录 SWITCHBOARD_MAC_BROWSERS')
   const bundle = realpathSync(browsers)
   const chrome = join(bundle, 'chromium_headless_shell-1260/chrome-headless-shell-mac-arm64/chrome-headless-shell')
   if (!lstatSync(chrome).isFile() || realpathSync(chrome) !== chrome) throw Error('受管浏览器包不能是链接')
   accessSync(chrome, constants.X_OK)
-  const temp = realpathSync(mkdtempSync(join(tmpdir(), 'order-trial-')))
+  const temp = mkdtempSync(join(scratch, 'order-trial-'))
   const dir = join(temp, 'workbench')
   const agentDir = join(temp, 'pi')
   let retain = false
@@ -133,11 +139,16 @@ async function trial(args: string[]) {
     writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }), { mode: 0o600 })
     const { serve } = await import('../../test/fixture.ts')
     const app = await serve(dir, agentDir, true)
+    let receipt
     try {
       const [selected] = await app.request('/methods')
       if (selected?.name !== method.name || selected.revision !== method.revision) throw Error('方法修订不符')
       const { id: projectId } = await app.request('/projects', { path: project })
-      const member = (name: string, model: string) => app.request('/agents', { name, role: name, provider: 'lab', model })
+      const member = (name: string, model: string) => {
+        const reused = [lead, developer, reviewer].filter(id => id === model).length > 1
+        const role = `${name}，${reused ? '复用' : '配置'} lab/${model}，未核实异构或实际能力`
+        return app.request('/agents', { name, role, provider: 'lab', model })
+      }
       const { id: agentId } = await member('负责人', lead)
       await member('开发者', developer)
       await member('核对者', reviewer)
@@ -147,11 +158,11 @@ async function trial(args: string[]) {
       const team = await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
       const run = await app.request(`/tasks/${id}/runs`, { agentId, transferId: team.teamChanges[0].id,
         requestId: crypto.randomUUID(), method })
-      const receipt = await observe(app, id, run.id)
-      retain = true
-      console.log('UNVERIFIED', JSON.stringify({ dir, ...receipt, lead, developer, reviewer }))
-      process.exitCode = 2
+      receipt = await observe(app, id, run.id)
     } finally { await app.close() }
+    retain = true
+    console.log('UNVERIFIED', JSON.stringify({ dir, ...receipt, lead, developer, reviewer }))
+    process.exitCode = 2
   } finally {
     if (!retain) {
       for (const item of readdirSync(temp, { recursive: true, withFileTypes: true })) {

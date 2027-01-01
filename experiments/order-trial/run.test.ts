@@ -25,6 +25,8 @@ function trial(t: TestContext) {
       .catch(error => error)
     assert.equal(result.code, 1, result.stderr + result.stdout)
     assert.match(result.stderr, /BLOCKED/)
+    assert.doesNotMatch(result.stdout, /UNVERIFIED/)
+    if (!result.stderr.includes('未交回代码')) assert.doesNotMatch(result.stdout, /http:\/\/127\.0\.0\.1:/)
     assert.deepEqual(readdirSync(temp), [])
     assert.deepEqual(readdirSync(home), [])
     return result.stderr as string
@@ -46,9 +48,9 @@ async function fixture(t: TestContext) {
   writeFileSync(join(pkg, skill, 'worker.md'), '合成约定')
   const book = `${skill}/playbooks/bug-fix.md`
   writeFileSync(join(pkg, book), '合成手册')
-  function declare(model: string) {
+  function declare(model: string, reviewer = 'lab/local-review') {
     writeFileSync(manifest, JSON.stringify([{ source: 'test/fixture', version: '1', entry: `${skill}/SKILL.md`,
-      requirements: { [book]: { worker: `${skill}/worker.md`, roles: { 'bug-fix': model, reviewer: 'lab/local-review' } } },
+      requirements: { [book]: { worker: `${skill}/worker.md`, roles: { 'bug-fix': model, reviewer } } },
     }]))
   }
   declare('lab/local-fix')
@@ -82,8 +84,8 @@ async function fixture(t: TestContext) {
   const address = server.address()
   assert(address && typeof address !== 'string')
   const base = `http://127.0.0.1:${address.port}/v1`
-  const run = (project = a) => blocked(project, pkg, manifest, base, 'local-fix', 'local-fix', 'local-review')
-  return { run, declare, requests, pkg, ids, turns, a, modes, env }
+  const run = (project = a, source = manifest) => blocked(project, pkg, source, base, 'local-fix', 'local-fix', 'local-review')
+  return { run, declare, requests, pkg, ids, turns, a, modes, env, manifest }
 }
 
 test('缺少显式角色 ID，不能默认选择模型或启动工作台', async t => {
@@ -105,6 +107,25 @@ test('修复手册的角色未核实，不查询模型、不建工作', async t 
   const { run, declare, requests } = await fixture(t)
   declare('本机配置的修复模型')
   assert.match(await run(), /bug-fix.*角色模型/)
+  declare('lab/local-fix', 'lab/other-review')
+  assert.match(await run(), /角色模型 reviewer lab\/other-review/)
+  assert.deepEqual(requests, [])
+})
+
+test('来源清单不能混入交给模型的包', async t => {
+  const { pkg, manifest, requests, run } = await fixture(t)
+  const nested = join(pkg, 'manifest.json')
+  writeFileSync(nested, readFileSync(manifest))
+  assert.match(await run(undefined, nested), /清单.*包外/)
+  assert.deepEqual(requests, [])
+})
+
+test('手册间 worker 路径冲突，在向模型发请求前阻断', async t => {
+  const { manifest, requests, run } = await fixture(t)
+  const sources = JSON.parse(readFileSync(manifest, 'utf8'))
+  sources[0].requirements['other.md'] = { worker: 'other-worker.md' }
+  writeFileSync(manifest, JSON.stringify(sources))
+  assert.match(await run(), /工作者约定冲突/)
   assert.deepEqual(requests, [])
 })
 
@@ -135,11 +156,17 @@ test('原生 Pi 一次收到显式方法和目标，纯文本拒答不产生交�
   const before = original()
   const reason = await run()
   assert.match(reason, /未交回代码/)
+  assert.match(reason, /"status":"succeeded"/)
+  assert.match(reason, /"invoke":true/)
   assert.match(reason, /"submission":null/)
   assert.match(reason, /"reviews":0/)
   assert.match(reason, /"events":0/)
   assert.deepEqual(requests, ['GET /v1/models', 'POST /v1/chat/completions'])
   assert.equal(turns[0].model, 'local-fix')
+  const system = turns[0].messages.filter(message => message.role === 'system' || message.role === 'developer')
+  assert.match(JSON.stringify(system), /复用 lab\/local-fix/)
+  assert.match(JSON.stringify(system), /lab\/local-review/)
+  assert.match(JSON.stringify(system), /未核实异构/)
   const [user] = turns[0].messages.filter(message => message.role === 'user')
   const prompt = JSON.stringify(user.content)
   assert.match(prompt, /合成拒答测试材料/)
