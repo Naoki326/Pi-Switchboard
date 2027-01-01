@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
-import type { AssistantMessage, Context, ImageContent } from '@earendil-works/pi-ai'
+import type { AssistantMessage, Context, ImageContent, Usage } from '@earendil-works/pi-ai'
 import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentToolUpdateCallback,
   type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
@@ -34,10 +34,12 @@ export type PiExecutionOptions = {
   onEvent?(event: JsonAgentSessionEvent): void
 }
 type Delivery = 'steer' | 'followUp'
+type OnInput = (snapshot: Reply<'get_entries'>['data']) => void
 type Turn = {
   settled: PromiseWithResolvers<void>
   streaming: boolean
   input: Input & { skill?: string }
+  onInput?: OnInput
   queued: Record<Delivery, Input[]>
   answer?: AssistantMessage
 }
@@ -93,6 +95,10 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const jobs = new Set<Promise<void>>()
     let turn: Turn | undefined
     let compacting = false
+    let inFlightUsage: Usage | undefined
+    function failedUsage() {
+      return signal.aborted && inFlightUsage ? structuredClone(inFlightUsage) : undefined
+    }
     function current() {
       signal.throwIfAborted()
       check()
@@ -162,14 +168,16 @@ export async function openPiExecution(options: PiExecutionOptions) {
         // Project fresh host facts only into this request, never into the private branch or its summary.
         if (project) context.messages = project(context.messages)
         verifyInput(context, active)
+        if (!active.answer && active.onInput) active.onInput(await entries())
         current()
       }
       const attempts = outbound(db).history(owner).length
+      inFlightUsage = undefined
       const stream = runtime.streamSimple(target, context, { signal, maxRetries })
       for await (const event of stream) {
         signal.throwIfAborted()
-        if (event.type === 'error') throw Error('Pi 回环模型流中断')
         if (event.type === 'done') {
+          inFlightUsage = undefined
           const result = await stream.result()
           const history = outbound(db).history(owner).slice(attempts)
           const last = history.at(-1)
@@ -178,6 +186,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
             throw Error('Pi 模型请求缺少受管出口回执')
           current()
           if (active && !summary) active.answer = event.message
+        } else {
+          // Pi reports cumulative usage, sometimes only on the error that never reaches RPC.
+          const usage = event.type === 'error' ? event.error.usage : event.partial.usage
+          if (usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0 || usage.cost.totalFromProvider)
+            inFlightUsage = usage
+          if (event.type === 'error') throw Error('Pi 回环模型流中断')
         }
         await write(box.bridge, { type: 'model', event })
         if (event.type === 'done') return
@@ -259,12 +273,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
       if (response.data.disposition !== 'handled') throw Error('Pi 未接收追加消息')
     }
-    async function prompt(input: Input & { skill?: string }) {
+    async function prompt(input: Input & { skill?: string }, onInput?: OnInput) {
       current()
       checkImages(input)
       if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
       if (turn || compacting) throw Error('Pi 正在处理上一条消息')
-      const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }
+      const active: Turn = { settled: Promise.withResolvers<void>(), input, onInput, streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {
         const command = input.skill ? { message: `/skill:${input.skill} ${input.text}`, images: input.images }
@@ -302,7 +316,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         stop.abort()
         return closing ??= Promise.all([box.close(), runtime.dispose(), ...jobs]).then(() => {})
       }
-      return { prompt, send, entries, append, stats, compact, close }
+      return { prompt, send, entries, append, stats, compact, failedUsage, close }
     } catch (error) {
       fail(error)
       await box.close()

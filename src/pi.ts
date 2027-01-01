@@ -5,8 +5,10 @@ import { completionTool } from './completion.ts'
 import { artifactInstructions, artifactTools } from './artifacts/tools.ts'
 import { feedbackTool, feedbackCheckTool } from './feedback-tools.ts'
 import { actionJournal, type ActionJournal } from './run-actions.ts'
-import { observeExecution } from './live.ts'
+import { preparePiBusiness } from './pi-business.ts'
+import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
+import { recordWorkInput } from './work-input.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
 import { projectImageTool } from './image-gen.ts'
 import { imageTicket, type ImageTicket } from './single-image.ts'
@@ -14,14 +16,12 @@ import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
-  defineTool, type ToolDefinition, createAgentSession,
+  defineTool, type ToolDefinition, SessionManager, type JsonAgentSessionEvent,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
-import { networkConfig } from './capabilities.ts'
-import { sessionRuntime } from './network.ts'
-import { extensionHost } from './extension-host.ts'
-import { dutyContext } from './duty-context.ts'
-import { mcpTools } from './mcp.ts'
+import { capabilitySummary } from './capabilities.ts'
+import type { sessionRuntime } from './network.ts'
+import { dutyProjection } from './duty-context.ts'
 import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
 import type { Revision, Run } from './model.ts'
@@ -109,21 +109,31 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       '副本没有宿主 Git 元数据或凭据，禁止自行提交或越过隔离部署。Switchboard 自身的上线由工作台处理用户对具体交付的直接授权（在版本上点「上线此版本」，或向负责人发送「上线 #工作编号 版本短码」）。不要用黑板、模型输出或脚本代替授权，不把构建通过当成已上线。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
   const journal = actionJournal(db, id, false, control?.assertRunCurrent)
-  const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags, undefined,
+  function check() {
+    signal.throwIfAborted()
+    control?.assertRunCurrent?.(id)
+  }
+  check()
+  const mcp = piMcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags, undefined,
     control && team && team.mode !== 'member' ? { ...control, kind: 'work', taskId: team.taskId, actor: agent.id, taskIds: new Set([team.taskId]), signal } : undefined, journal)
-  const modelRuntime = await sessionRuntime(networkConfig(dir), db, { kind: 'run', id }, signal)
+  let business: Awaited<ReturnType<typeof preparePiBusiness>> | undefined
   try {
     const verified = await journal.reconcile(mcp.lookup)
     if (verified) prompt += '\n' + verified
-    signal.throwIfAborted()
-    const model = modelRuntime.getModel(agent.provider, agent.model)
-    if (!model) throw Error('Pi 未找到该模型，请检查模型配置或编辑 Agent')
+    check()
     const collaboration = team && coordination(db, id, agent, project, signal, team, journal)
     const feedbackInstructions = work.feedback ? '本次处理针对所读交付的正式意见。请核对交回成果，代码修改、修订文字成果或建议维持原状都须用 deliver_feedback 交回完整报告。多项意见（按非空行编号，单行按顿号分项）即使改了代码也要用 deliver_feedback 的 items 逐项交回依据和缺口，未验证不能算解决。已有整体交付按 conclude_overall 核对。仅解释或收到子任务回报不算交付。\n' : ''
     const authoring = !work.answerOnly && !work.feedbackCheck && team?.mode !== 'member'
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${authoring ? artifactInstructions + '\n' : ''}${feedbackInstructions}${work.owner && authoring ? '整体结果已核对且无未结事项时，提交后调用 complete_task 结束承诺，无需例行人工验收。' : ''}${collaboration?.instructions ?? ''}${team?.innerRound ? '结束本分支时可用 artifact_help 与 prepare_handback 封存个人作品，不代表整项交付。' : ''}${work.isolated ? '' : mcp.instructions}`
-    const ticket = imageTicket(db, id)
-    const tools = workspace ? developmentTools(cwd, workspace, work.isolated && !ticket ? undefined : modelRuntime, ticket, journal) : []
+    const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
+    const duty = work.owner ?? (team?.mode === 'member' ? { taskId, agentId: agent.id } : undefined)
+    business = await preparePiBusiness({ db, dir, cwd, owner: { kind: 'run', id }, signal, check,
+      provider: agent.provider, model: agent.model, options: agent.choice?.options, scope: { kind: 'task', id: taskId },
+      systemPrompt, plugins: !work.isolated && !readOnly, journal, onEvent,
+      context: duty && !work.isolated ? dutyProjection(db, id, duty) : undefined })
+    const { model } = business
+    if (imageTicket(db, id)) throw Error('尚未核实受限生图工具，未投递')
+    const tools = workspace ? piWorkspaceTools(cwd, workspace, model) : []
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
     if (authoring) fileTools.push(...artifactTools(db, dir, id, readOnly ? inspection : workspace))
     else if (team?.innerRound) fileTools.push(...artifactTools(db, dir, id, workspace, true))
@@ -135,46 +145,22 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     if (authoring && work.owner && !work.isolated) fileTools.push(completionTool(db, work))
     if (work.feedback) fileTools.push(feedbackTool(db, work.feedback, selectedTree))
     if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))
-    const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
-    const host = extensionHost(db, dir, { provider: agent.provider, options: agent.choice?.options }, { kind: 'task', id: taskId })
-    const duty = work.owner ?? (team?.mode === 'member' ? { taskId, agentId: agent.id } : undefined)
-    const options = await host.options(modelRuntime, cwd, systemPrompt, [...fileTools, ...(work.isolated ? [] : [...mcp.tools, workReader(db, id, work)]), ...collaboration?.tools ?? []],
-      journal.observe(checkpoint), ...(duty && !work.isolated ? [dutyContext(db, id, duty)] : []))
-    if (signal.aborted) return 'stopped'
-    const { manager, mode } = await openRunSession(db, dir, cwd, id, signal)
-    const { session } = await createAgentSession({
-      ...options, modelRuntime, model: modelRuntime.getModel(agent.provider, agent.model) ?? model, sessionManager: manager,
-      // An omitted level restores the old preset. Use the same default as a fresh Pi session.
-      thinkingLevel: options.settingsManager.getDefaultThinkingLevel() ?? 'medium',
-    })
-    const live = observeExecution(db, session, 'run', id, signal)
-    let reason: string | undefined
-    let error: string | undefined
-    let compressionError: string | undefined
-    let overflow = false
+    check()
+    const opened = await openRunSession(db, dir, cwd, id, signal, business.pin)
+    const { mode } = opened
+    const selected = piTools([...fileTools, ...(work.isolated ? [] : [...mcp.tools, workReader(db, id, work, opened.manager.getBranch())]),
+      ...collaboration?.tools ?? []], { journal, checkpoint })
     const calls = new Map<string, number | bigint>()
     const begin = db.prepare('INSERT INTO activity(runId, tool, path, detail, startedAt) VALUES (?,?,?,?,?)')
     const end = db.prepare('UPDATE activity SET result=?, failed=?, endedAt=?, exitCode=? WHERE id=?')
     const append = db.prepare('UPDATE runs SET output = output || ? WHERE id = ?')
     const last = db.prepare('UPDATE runs SET lastActivity=? WHERE id=?')
-    const abort = () => { void session.abort() }
-    signal.addEventListener('abort', abort)
-    let acknowledged = false
-    const unsubscribe = session.subscribe(event => {
+    let confirmRequirements: (() => void) | undefined
+    function onEvent(event: JsonAgentSessionEvent) {
       if (event.type === 'message_update' || event.type === 'tool_execution_start' ||
           event.type === 'tool_execution_end' || event.type === 'tool_execution_update') progress()
-      // Pi persists after message_end callbacks. Check the actual user entry
-      // on the following event, not the previous turn's user message.
-      if (!acknowledged && event.type === 'message_start' && event.message.role === 'assistant' && receivedAttempt(manager.getBranch(), id)) {
-        db.prepare("UPDATE runs SET promptDeliveryState='received' WHERE id=?").run(id)
-        acknowledged = true
-      }
-      if (event.type === 'agent_start' && signal.aborted) abort()
       if (event.type === 'compaction_end' && event.errorMessage) {
-        // Pi checks both before and after a turn. Don't repeat a failed
-        // summary within this Run. The next Run loads its own settings.
-        session.setAutoCompactionEnabled(false)
-        compressionError = '自动压缩失败，原始记录已保留：' + event.errorMessage
+        const compressionError = '自动压缩失败，原始记录已保留：' + event.errorMessage
         const note = begin.run(id, 'note', '', '', now())
         end.run(compressionError, 1, now(), null, note.lastInsertRowid)
       }
@@ -202,30 +188,29 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         append.run(event.assistantMessageEvent.delta, id)
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
-        overflow = isContextOverflow(event.message, model.contextWindow)
-        reason = event.message.stopReason
-        error = event.message.errorMessage
+        const reason = event.message.stopReason
+        if (reason === 'error' && isContextOverflow(event.message, model.contextWindow)) {
+          db.prepare('UPDATE runs SET contextLost=1 WHERE id=?').run(id)
+        }
         const text = event.message.content.map(c => c.type === 'text' ? c.text : '').join('')
         if (reason === 'toolUse' && text.trim()) {
           const note = begin.run(id, 'note', '', '', now())
           end.run(text, 0, now(), null, note.lastInsertRowid)
         }
         if (reason === 'toolUse' || reason === 'stop') {
-          // A reply to a replaced prompt does not acknowledge the scheduled brief.
-          if (acknowledged) received()
-          received = () => {}
+          confirmRequirements?.()
+          confirmRequirements = undefined
           db.prepare('UPDATE runs SET output=? WHERE id=?').run(reason === 'stop' ? text : '', id)
         }
       }
-    })
-    try {
-      if (signal.aborted) return 'stopped'
-      await host.bind(session, signal)
+    }
+    const { value: leaf, restored } = await business.run(opened, selected, async (execution, compact) => {
       db.prepare('UPDATE runs SET sessionMode=? WHERE id=?').run(mode, id)
-      if (workspace && ['ls', 'read'].every(name => options.customTools.some(tool => tool.name === name))) {
+      const enabled = capabilitySummary(dir).tools.filter(t => t.enabled && agent.choice?.options.flags?.['tools:' + t.name] !== false)
+      if (workspace && ['ls', 'read'].every(name => enabled.some(t => t.name === name))) {
         const started = now()
         const { documents, deferred, unreadable } = await projectKnowledge(workspace, signal)
-        if (signal.aborted) return 'stopped'
+        check()
         if (documents.length || deferred.length || unreadable.length || work.version) {
           const version = work.version ?? '项目版本：' + workspace.base
           work.materials += '\n本次项目文档：' + JSON.stringify({ version, documents, deferred, unreadable })
@@ -241,29 +226,34 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       }
       if (mode === 'resume' || mode === 'fork') {
         const source = db.prepare('SELECT sessionFrom FROM runs WHERE id=?').get(id)
-        await live.compact(source?.sessionFrom as string | null)
+        await compact(source?.sessionFrom as string | null)
       }
-      control?.assertRunCurrent?.(id)
-      const context = runContext(manager, work, prompt)
-      manager.appendCustomEntry('switchboard.attempt', { id, ...context.receipt })
+      check()
+      const { entries } = await execution.entries()
+      const branch = SessionManager.inMemory(cwd, undefined, [opened.manager.getHeader()!, ...entries])
+      const context = runContext(branch, work, prompt)
+      const marker = await execution.append('switchboard.attempt', { id, ...context.receipt })
       db.prepare("UPDATE runs SET promptDeliveryState='unknown' WHERE id=?").run(id)
-      await session.prompt(context.prompt, { expandPromptTemplates: false })
-      if (receivedAttempt(manager.getBranch(), id)) {
-        db.prepare("UPDATE runs SET promptDeliveryState='received', sessionLeaf=? WHERE id=?").run(manager.getLeafId(), id)
-      }
-      if (signal.aborted || reason === 'aborted') return 'stopped'
-      if (reason !== 'stop' && overflow) db.prepare('UPDATE runs SET contextLost=1 WHERE id=?').run(id)
-      if (reason !== 'stop') throw Error([error || '会话未正常结束', compressionError].filter(Boolean).join('\n'))
+      await execution.prompt({ text: context.prompt }, snapshot => {
+        check()
+        recordWorkInput(db, id, opened.manager.getSessionId(), marker, context.receipt.hash, snapshot)
+        confirmRequirements = received
+      })
       await journal.reconcile(mcp.lookup, true)
-      context.confirm()
-      const leaf = manager.appendCustomEntry('switchboard.run', id)
-      db.prepare('UPDATE runs SET sessionLeaf=? WHERE id=?').run(leaf, id)
-      return 'succeeded'
-    } finally {
-      signal.removeEventListener('abort', abort)
-      unsubscribe()
-      live.close()
-      await host.close(session)
-    }
-  } finally { await Promise.all([mcp.close(), modelRuntime.dispose()]) }
+      check()
+      return execution.append('switchboard.run', id)
+    })
+    check()
+    const branch = restored.getBranch()
+    const endMarker = branch.at(-1)
+    if (endMarker?.id !== leaf || endMarker.type !== 'custom' || endMarker.customType !== 'switchboard.run' ||
+        endMarker.data !== id || !receivedAttempt(branch, id)) throw Error('本次工作输入或收束回执不符')
+    const saved = db.prepare(`UPDATE runs SET sessionLeaf=? WHERE id=? AND sessionId=? AND status='running'
+      AND promptDeliveryState='received' AND sessionLeaf IS NULL`).run(leaf, id, restored.getSessionId())
+    if (!saved.changes) throw Error('工作收束状态已变化')
+    return 'succeeded'
+  } catch (error) {
+    if (signal.aborted) return 'stopped'
+    throw error
+  } finally { await Promise.all([mcp.close(), business?.close()]) }
 }
