@@ -87,6 +87,10 @@ export async function sessionRuntime(config: Network, db: DatabaseSync, owner: R
   runtime.streamDeferred = (model, handle, options) => route.run(managed(options?.signal), () => deferred(model, handle, options))
   const cancel = runtime.cancelDeferred.bind(runtime)
   runtime.cancelDeferred = (model, handle, options) => route.run(managed(options?.signal), () => cancel(model, handle, options))
+  const images = runtime.generateImages.bind(runtime)
+  runtime.generateImages = (model, context, options) => route.run(managed(options?.signal), () => images(model, context, options))
+  const classify = runtime.classify.bind(runtime)
+  runtime.classify = (model, context, options) => route.run(managed(options?.signal), () => classify(model, context, options))
   const dispose = runtime.dispose.bind(runtime)
   runtime.dispose = async () => {
     lifetime.abort()

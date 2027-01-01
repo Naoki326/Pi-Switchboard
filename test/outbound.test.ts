@@ -6,9 +6,10 @@ import { join } from 'node:path'
 import { createServer, type RequestListener } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
+import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { managedFetch } from '../src/network.ts'
+import { managedFetch, sessionRuntime } from '../src/network.ts'
 import { outbound } from '../src/outbound.ts'
 
 const run = { kind: 'run', id: 'job' } as const
@@ -33,6 +34,64 @@ function studio(t: TestContext, path = ':memory:') {
   t.after(() => { if (db.isOpen) db.close() })
   return db
 }
+
+test('原生 Pi 同次调用内重试；图像与后台分类分别按服务端收到的请求记账', { timeout: 10000 }, async t => {
+  const db = studio(t)
+  const observed: string[] = []
+  const url = await provider(t, async (req, res) => {
+    observed.push(req.url!)
+    const input = await json(req) as { content: string }
+    if (req.url === '/tokenize') {
+      const tokens = input.content === '\n' ? [0] : [0, input.content.endsWith('Yes') ? 1 : 2]
+      return res.end(JSON.stringify({ tokens }))
+    }
+    if (req.url === '/apply-template') return res.end(JSON.stringify({ prompt: 'probe' }))
+    if (req.url === '/completion') return res.end(JSON.stringify({ completion_probabilities: [
+      { top_logprobs: [{ id: 1, logprob: -1 }, { id: 2, logprob: -2 }] },
+    ] }))
+    if (observed.length === 1) return res.writeHead(503, { 'retry-after-ms': '10' }).end('busy')
+    if (req.url === '/images') return res.end(JSON.stringify({ data: [{ b64_json: 'YWJj', media_type: 'image/png' }] }))
+    if (req.url !== '/chat/completions') return res.writeHead(400).end('unsupported')
+    res.writeHead(200, { 'content-type': 'text/event-stream',
+      'x-ratelimit-remaining-requests': '-1', 'x-ratelimit-reset-requests': 'secret-marker' })
+    const chunk = { id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model: 'probe',
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }
+    res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+  })
+  const runtime = await sessionRuntime(direct, db, run)
+  t.after(() => runtime.dispose())
+  const common = { name: 'loopback', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+  runtime.registerProvider('outbound-test', { baseUrl: url, apiKey: 'loopback-only', models: [
+    { ...common, id: 'probe', input: ['text'], reasoning: false, contextWindow: 10000, maxTokens: 20, api: 'openai-completions' },
+    { ...common, id: 'picture', input: ['text'], type: 'image', output: ['image'], api: 'openrouter-images' },
+    { ...common, id: 'review', input: ['text'], type: 'classifier', contextWindow: 10000, api: 'llama-cpp-classify' },
+  ] })
+  const model = runtime.getModel('outbound-test', 'probe')!
+  assert.equal(model.baseUrl, url)
+  const result = await runtime.completeSimple(model, { messages: [{ role: 'user', content: 'probe', timestamp: 1 }] }, { maxRetries: 1 })
+  assert.equal(result.stopReason, 'stop', result.errorMessage)
+  const [first, second] = outbound(db).report(run)
+  assert.deepEqual(observed, ['/chat/completions', '/chat/completions'])
+  assert.deepEqual([first.status, second.status], [503, 200])
+  assert.equal(first.requestId, second.requestId)
+  assert.notEqual(first.attemptId, second.attemptId)
+  assert.equal(second.reset, null)
+  assert.equal(second.remaining, null)
+  const [image] = await runtime.getAvailableOfType('image', 'outbound-test')
+  assert.equal(image.baseUrl, url)
+  const output = await runtime.generateImages(image, { input: [{ type: 'text', text: 'probe' }] })
+  assert.equal(output.stopReason, 'stop', output.errorMessage)
+  assert.equal(observed[2], '/images')
+  const [classifier] = await runtime.getAvailableOfType('classifier', 'outbound-test')
+  assert.equal(classifier.baseUrl, url)
+  const review = await runtime.classify(classifier, { state: { probe: true },
+    questions: { known: { type: 'bool', instructions: 'known?', criteria: { true: 'yes', false: 'no' } } } })
+  assert.equal(review.stopReason, 'stop', review.errorMessage)
+  assert.equal(observed.at(-1), '/completion')
+  const rows = outbound(db).history(run)
+  assert.deepEqual(rows.map(r => r.status), observed.map((_, i) => i === 0 ? 503 : 200))
+  assert.equal(new Set(rows.map(r => r.requestId)).size, 3)
+})
 
 test('模型返回首段不腾出名额。私信等到流结束，独立提供方看到的在途峰值为一', async t => {
   const db = studio(t)
