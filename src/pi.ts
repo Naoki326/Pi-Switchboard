@@ -111,7 +111,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
   const journal = actionJournal(db, id, false, control?.assertRunCurrent)
   const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags, undefined,
     control && team && team.mode !== 'member' ? { ...control, kind: 'work', taskId: team.taskId, actor: agent.id, taskIds: new Set([team.taskId]), signal } : undefined, journal)
-  const modelRuntime = await sessionRuntime(networkConfig(dir))
+  const modelRuntime = await sessionRuntime(networkConfig(dir), db, { kind: 'run', id }, signal)
   try {
     const verified = await journal.reconcile(mcp.lookup)
     if (verified) prompt += '\n' + verified
