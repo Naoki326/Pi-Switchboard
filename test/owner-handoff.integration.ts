@@ -8,6 +8,7 @@ import type { Task } from '../src/model.ts'
 import { taskTeam } from '../src/team.ts'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
 import { receiptSource } from './owner-receipt-fixture.ts'
+import { sameProvider } from './work-provider.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
 const role = '只核对材料，禁止启动制作或发布。历史记录称全部暂停。'
@@ -38,6 +39,17 @@ async function run(app: App, input: object, sourceRunId?: string, question?: str
   return done
 }
 
+function handoffRecord(app: App, id: string) {
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  try {
+    const row = db.prepare(`SELECT r.sessionId, r.sessionLeaf, r.file, h.receipt FROM runs r
+      JOIN session_handoffs h ON h.kind='run' AND h.owner=r.id AND h.sessionId=r.sessionId AND h.file=r.file
+      WHERE r.id=?`).get(id)
+    assert.ok(row)
+    return row
+  } finally { db.close() }
+}
+
 function current(app: App, member: number, success: number, workRevision = 0) {
   const [system, ...history] = calls(app.dir).at(-1)!.messages
   assert.equal(system.role, 'system')
@@ -55,8 +67,8 @@ function current(app: App, member: number, success: number, workRevision = 0) {
 }
 
 test('转交后按原署名接手，压缩、重启、转回和验收后重开只发送当前事实', async t => {
-  const app = await launch(undefined, { contextWindow: 43000 })
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t, { contextWindow: 43000 })
+  const app = await launchWorkbench()
   const first = await setup(app)
   const post = receiptSource(app.dir, 1, null)
   const receipt = (url: string, sequence: number, status: string) => post(url, {
@@ -76,9 +88,16 @@ test('转交后按原署名接手，压缩、重启、转回和验收后重开�
   const summaries = calls(app.dir).filter(c => c.messages[0].content.includes('context summarization assistant'))
   assert.equal(summaries.length, 1)
   assert.doesNotMatch(JSON.stringify(summaries), facts)
+  assert.doesNotMatch(JSON.stringify(summaries), /对账 待核对/)
+  const record = handoffRecord(app, large.id)
+  assert.ok(record.receipt)
+  const native = readFileSync(sessionFile(app.dir, large.sessionId!), 'utf8')
+  const entries = native.trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(entries.at(-1).id, record.sessionLeaf)
+  assert.deepEqual(entries.filter(e => e.type === 'compaction').map(e => e.summary), ['模拟摘要：早期核对完毕'])
+  assert.doesNotMatch(native, /对账 待核对/)
   await app.close()
-  const next = await launch(app.dir)
-  t.after(next.close)
+  const next = await launchWorkbench()
   await receipt(next.url, 2, '确认差异')
   const resumed = await run(next, second, large.id, '压缩后继续')
   assert.equal(resumed.sessionMode, 'resume')
