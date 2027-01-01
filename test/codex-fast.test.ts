@@ -84,7 +84,7 @@ test('Fast 隔离私聊话题与整项工作，执行中切换从下次请求生
   const first = await ask('第一题', { codexFast: true })
   const other = await ask('另一题')
   const follow = await ask('追问', { replyTo: first.id })
-  assert.notEqual(first.sessionId, follow.sessionId)
+  assert.equal(first.sessionId, follow.sessionId)
   assert.equal(other.codexFast, false)
   await assert.rejects(request(`/mail/${follow.id}/codex-fast`, { codexFast: false }))
   const result = await request(`/mail/${first.id}/extensions`, { command: '/codex-fast' })

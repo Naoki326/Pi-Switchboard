@@ -127,6 +127,9 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
   }
   const { artifact, text } = useSource({ run, data })
   const live = run.status === 'running'
+  if (live && run.agentId && run.sessionId) {
+    return <section className="delivery art-site"><Records run={run} data={data} compact/></section>
+  }
   const title = asked ? '提问时的说明'
     : run.status !== 'succeeded' || run.nextStep || (run.feedback && !run.feedback.response) ? '阶段说明'
     : run.feedback?.response?.kind === 'unchanged' ? '维持原状报告 · 未改代码'

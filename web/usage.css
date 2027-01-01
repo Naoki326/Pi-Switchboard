@@ -1,0 +1,26 @@
+.sb-usage {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.sb-usage > summary { cursor: pointer; padding-block: 4px; width: fit-content; }
+.sb-usage[open] > summary { color: var(--ink); }
+.sb-usage .usage-scopes { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.sb-usage .usage-scopes button {
+  font: inherit; background: transparent; border: 1px solid transparent;
+  color: inherit; padding: 3px 8px; border-radius: 6px; cursor: pointer;
+}
+.sb-usage .usage-scopes button[aria-pressed=true] { color: var(--ink); border-color: var(--line); font-weight: 600; }
+.sb-usage > p { margin: 5px 0; font-size: inherit; color: inherit; }
+.sb-usage > dl {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 4px 16px; margin: 6px 0; padding-block: 6px; border-block: 1px solid var(--line);
+}
+.sb-usage > dl > div { display: flex; justify-content: space-between; gap: 6px; }
+.sb-usage dt { flex-shrink: 0; }
+.sb-usage dd { margin: 0; color: var(--ink); text-align: right; }

@@ -1,0 +1,39 @@
+.project-quote-trigger {
+  min-height: 44px;
+  padding-inline: 10px;
+  color: var(--blue);
+  white-space: nowrap;
+}
+.project-quote {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.project-quote .pq-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.project-quote button, .project-quote input, .project-quote select { min-height: 44px; width: 100%; }
+.project-quote button[aria-pressed=true] {
+  color: var(--accent);
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.project-quote small:not([role=alert]) { color: var(--body); }
+.project-quote pre {
+  margin: 0;
+  padding: 12px;
+  max-height: min(26dvh, 240px);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+  border-radius: 10px;
+  font: 13px/1.6 ui-monospace, monospace;
+  tab-size: 2;
+}
+@media (max-width: 480px) {
+  .project-quote { gap: 9px; }
+  .project-quote-trigger { gap: 4px; padding-inline: 7px; }
+}

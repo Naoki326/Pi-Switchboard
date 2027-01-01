@@ -6,6 +6,8 @@
 
 [浅色、深色与手机截图](docs/evidence/light/README.md) · [协作模型](docs/collaboration.md) · [领域词表](GLOSSARY.md) · [架构](docs/architecture.md) · [路线图](docs/roadmap.md)
 
+**连续对话** 可从指定回答继续，保留同一分支的工具历史。运行中能纠正方向或排队跟进，完成后可查看用量、引用交付和安排压缩。见[接着上次的对话做事](docs/continuous-conversations.md)和[实测对照](evidence/continuous/README.md)。
+
 ## 使用统一入口
 
 已有部署请从本机门户的 **Pi Switchboard** 链接或原书签进入。更新时沿用该机器已有的地址、路径和登录方式，不另起服务。如何核对入口和后端监听地址，见[统一入口部署](docs/agents/deployment.md)。

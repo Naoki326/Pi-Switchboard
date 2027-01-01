@@ -3,6 +3,7 @@ import { extname } from 'node:path'
 import { artifactInstructions, artifactTools } from './artifacts/tools.ts'
 import { feedbackTool, feedbackCheckTool } from './feedback-tools.ts'
 import { actionJournal } from './run-actions.ts'
+import { observeExecution } from './live.ts'
 import { openRunSession } from './run-session.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
 import { projectImageTool } from './image-gen.ts'
@@ -130,6 +131,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       // An omitted level restores the old preset. Use the same default as a fresh Pi session.
       thinkingLevel: options.settingsManager.getDefaultThinkingLevel() ?? 'medium',
     })
+    const live = observeExecution(db, session, 'run', id, signal)
     let reason: string | undefined
     let error: string | undefined
     let compressionError: string | undefined
@@ -221,6 +223,10 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
           }
         }
       }
+      if (mode === 'resume' || mode === 'fork') {
+        const source = db.prepare('SELECT sessionFrom FROM runs WHERE id=?').get(id)
+        await live.compact(source?.sessionFrom as string | null)
+      }
       const context = runContext(manager, work, prompt)
       manager.appendCustomEntry('switchboard.attempt', { id, ...context.receipt })
       db.prepare("UPDATE runs SET promptDeliveryState='unknown' WHERE id=?").run(id)
@@ -239,6 +245,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     } finally {
       signal.removeEventListener('abort', abort)
       unsubscribe()
+      live.close()
       await host.close(session)
     }
   } finally { await Promise.all([mcp.close(), modelRuntime.dispose()]) }

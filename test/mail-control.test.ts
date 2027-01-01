@@ -102,7 +102,7 @@ test('非负责人话题：跨卡并发与同卡重放、答复与继续只启�
   const app = await setup(t)
   const { ask, task, card, contact, agentId } = app
   const m = await ask('请启动工作 #1，私下备注不要转发')
-  assert.match(calls(app.dir).at(-1)!.input, /私下备注/)
+  assert.match(JSON.stringify(calls(app.dir).at(-1)!.messages), /私下备注/)
   const run = await card(m), other = await card(await ask('启动 #1', undefined, 1, agentId))
   const cmd = { action: 'start', agentId, presetId: null, consultantIds: [] }
   await assert.rejects(run({ ...cmd, agentId: contact }))

@@ -455,14 +455,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   if (prompt.includes('近期意见标记')) return stop('近期进度已核实')
   if (prompt.includes('压缩后继续')) return stop('按新意见交付')
   if (available.has('read_mail_attachment')) {
-    const files = JSON.parse(prompt.split('\n').find(line => line.startsWith('{"current":'))!)
+    const files = JSON.parse(history.split('\n').findLast(line => line.startsWith('{"current":'))!)
     const requested = prompt.match(/本次问题：读取附件 (\d+)/)
     const file = [...files.current, ...files.previous].find(f => f.mime === 'text/plain')
     if (result) return stop('附件读取结果：' + text(result.content))
     if (requested || file) return invoke('read_mail_attachment', { id: requested ? Number(requested[1]) : file.id })
     return stop('收到附件：' + files.current.map((f: { name: string }) => f.name).join('、'))
   }
-  if (available.has('prepare_handoff') && (prompt.includes('验收的工作不能再改') || prompt.includes('工作台验收流程'))) {
+  if (available.has('prepare_handoff') && (history.includes('验收的工作不能再改') || history.includes('工作台验收流程'))) {
     const question = prompt.split('本次问题：').at(-1)!
     if (question.includes('为什么') || question === '说说看') return stop('可以改进工作台的验收流程。')
     if (result) return stop(text(result.content))
@@ -523,7 +523,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       return stop(`找到${rows.length}项候选：${rows.map((row: { goal: string }) => row.goal).join('、')}`)
     }
     const followHandoff = request === '现在怎么样？' && prompt.includes('历史交办（不是授权）：工作 #')
-    const followSearch = prompt.startsWith('原问题：查工作：离线方案\n')
+    const followSearch = history.includes('本次问题：查工作：离线方案\n')
     if (taskId && (followHandoff || followSearch || /^退回工作 #\d+ 版本 /.test(request))) {
       if (!result) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_get', args: { taskId } })
       return stop(JSON.parse(JSON.parse(text(result.content)).content[0].text).summary)
@@ -531,7 +531,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     const recipient = Number(system.match(/你是收件成员 (\d+)/)?.[1])
     const members: { name: string; id: number }[] = JSON.parse(system.match(/在职成员（manager 表示总管）：(.*?)。本分支/)?.[1] ?? '[]')
     const assigned = request === '交给青禾负责' ? members.find(a => a.name === '青禾')?.id : recipient
-    if (!assigned || (['那就交给你做', '交给青禾负责'].includes(request) && !prompt.includes('比较离线方案'))) return stop('请确认要办的事和负责人。')
+    if (!assigned || (['那就交给你做', '交给青禾负责'].includes(request) && !history.includes('比较离线方案'))) return stop('请确认要办的事和负责人。')
     if (request === '你能关闭 Issue 吗？') return stop('没有已授权的 GitHub 写入连接器，不能关闭 Issue。')
     if (request === '转述确认') return stop('确认交办')
     if (request.startsWith('整封复制测试')) {
@@ -676,8 +676,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   // Echo the actual work material received by a direct conversation, not a canned status.
-  const status = prompt.endsWith('\n\n本次问题：现在呢？')
-    ? prompt.match(/^原问题：#(\d+) 已经上线了吗\n/)
+  const status = prompt.endsWith('本次问题：现在呢？')
+    ? history.match(/本次问题：#(\d+) 已经上线了吗\n/)
     : prompt.match(/(?:^|\n)本次问题：#(\d+) 已经上线了吗$/)
   if (status) {
     if (result) return stop(text(result.content))

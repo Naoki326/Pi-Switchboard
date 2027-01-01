@@ -38,6 +38,16 @@ export function performer(db: DatabaseSync, agent: Agent, presetId?: string | nu
   return { ...agent, ...preset?.model, choice: { id, name: preset?.name ?? '成员基础', options: overlay(profile.base, preset?.options) } }
 }
 
+const replySettings = Type.Object({ model: Type.Optional(model), thinking: Type.Optional(thinkingLevel) }, { additionalProperties: false })
+
+export function replyPerformer(db: DatabaseSync, agent: Agent, preset: string | undefined, overrides: unknown) {
+  const member = performer(db, agent, preset)
+  if (overrides === undefined) return member
+  if (!Value.Check(replySettings, overrides)) throw Error('请核对本次回复的模型与思考强度')
+  if (overrides.thinking) member.choice!.options.thinking = overrides.thinking
+  return { ...member, ...overrides.model }
+}
+
 export function mountProfiles(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T) {
   function current(id: number): MemberProfile {
     const agent = db.prepare('SELECT provider,model FROM active_agents WHERE id=?').get(id)

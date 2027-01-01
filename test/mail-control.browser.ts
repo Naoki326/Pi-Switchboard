@@ -103,8 +103,8 @@ for (const [width, height] of [[1360,900],[390,844],[320,640]]) {
     assert.deepEqual(mail.map(c => c.input.split('本次问题：').at(-1)), [
       '查工作：离线方案', '工作 #1 的进度', '请启动', privateQuestion, '验收成果', '归档', '恢复工作',
     ])
-    const allowed = mail.slice(3).map(({ input }, i) => {
-      assert.ok(input.split('\n').includes(`${i ? '原问题' : '本次问题'}：${privateQuestion}`))
+    const allowed = mail.slice(3).map(({ input, messages }) => {
+      assert.ok(JSON.stringify(messages).includes('本次问题：' + privateQuestion))
       return input
     })
     const log = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')

@@ -128,6 +128,22 @@
 .mail-question, .mail-record { white-space: pre-wrap }
 .mail-model { display: block; margin-top: 7px; line-height: 1.5 }
 .mail-tools { margin-top: 10px }
+.mail-tools button:last-child:has(svg.lucide-ellipsis) { margin-left: auto }
+.mail-panel .mail-side-back { align-self: start; border: 0; color: var(--accent); font-size: 13px }
+::highlight(mail-hit) { background-color: #ffe077; color: #241f12 }
+.mail-history, .mail-history-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px }
+.mail-history :is(button, input, textarea) { width: 100%; min-width: 0; min-height: 44px; white-space: normal }
+.mail-history small { color: var(--muted); font-size: 13px }
+.mail-history textarea { max-height: 32dvh; resize: vertical }
+.mail-history blockquote { margin: 0; border-left: 3px solid var(--accent); padding: 6px 10px; max-height: 24dvh; overflow: auto; white-space: pre-wrap }
+.mail-history-results { max-height: 56dvh; overflow: auto; overscroll-behavior: contain }
+.mail-history-results button { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; text-align: left; overflow-wrap: anywhere; justify-items: start; padding: 9px }
+.mail-history-results button span { white-space: pre-wrap }
+@media (max-width: 480px) {
+  dialog:has(> .mail-history) { padding: 14px; max-height: 94dvh }
+  .mail-panel .mail-tools { gap: 4px }
+  .mail-panel .mail-tools button { padding-inline: 5px }
+}
 .mail-receipt { margin-top: 10px; padding: 8px 10px; background: var(--green-bg); border-left: 3px solid var(--green); justify-content: space-between; font-size: 13px }
 .mail-panel :is(.mail-tools .mail-share, .mail-receipt button):not(:disabled) { background: var(--green); border-color: var(--green); color: light-dark(white, #151412); font-weight: 600 }
 .mail-work {

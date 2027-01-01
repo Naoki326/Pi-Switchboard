@@ -83,6 +83,37 @@ test('同一执行者连续补充，正常重启后仍有首轮私有尝试，�
   }
 })
 
+for (const status of ['stopped', 'failed']) test(`负责人执行 ${status} 后选阶段版本补充，保留私有尝试，旧位置再补充时分叉`, async t => {
+  let turns = 0
+  const app = await launch(undefined, { async beforeReply() {
+    if (++turns !== 4) return
+    if (status === 'failed') throw Error('写入阶段版本后请求失败')
+    await new Promise(() => {})
+  } })
+  t.after(app.close)
+  await setup(app)
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
+  const { id } = await app.request('/tasks/1/runs', { agentId: 1, transferId: team.teamChanges[0].id, autonomous: false, requestId: 'start' })
+  if (status === 'stopped') {
+    await waitRun(app, id, () => turns === 4)
+    await app.request(`/runs/${id}/stop`, {})
+  }
+  const stage = await waitRun(app, id, r => r.status === status)
+  assert.ok(stage.revision)
+  assert.equal(stage.promptDeliveryState, 'received')
+  const b = await deliver(app, 'B', id)
+  assert.equal(b.sessionMode, 'resume')
+  assert.equal(b.sessionId, stage.sessionId)
+  assert.match(JSON.stringify(calls(app.dir).at(-1)!.messages), /私有尝试-A/)
+  const x = await deliver(app, 'X', id)
+  assert.equal(x.sessionMode, 'fork')
+  assert.notEqual(x.sessionId, stage.sessionId)
+  const history = JSON.stringify(calls(app.dir).at(-1)!.messages)
+  assert.match(history, /私有尝试-A/)
+  assert.doesNotMatch(history, /私有尝试-B/)
+  assert.equal((await report(app, x.id)).events[1].result, 'A')
+})
+
 test('接续只追加未收到的工作材料；重启和分叉按各自结束位置同步', async t => {
   const app = await launch()
   t.after(app.close)

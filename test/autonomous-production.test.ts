@@ -39,6 +39,8 @@ test('只交代一次，子任务并行调用本地程序，负责人自动返�
   const task = await until(app, t => t.runs.some(r => !!r.overall?.candidateId), 60000)
   const [final] = task.runs
   assert.equal(final.resumedFrom, root)
+  assert.equal(final.sessionMode, 'resume')
+  assert.equal(final.sessionId, first.sessionId)
   assert.equal(task.runs.length, 2)
   assert.equal(task.acceptedAt, null)
   assert.deepEqual(final.overall?.gaps, [])

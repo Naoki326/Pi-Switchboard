@@ -1,9 +1,10 @@
 import { type ReactNode, type RefObject, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowDown, ArrowLeft, ArrowUpRight, LockKeyhole, Plus, Quote, Reply, Send, Square, X,
+  ArrowDown, ArrowLeft, ArrowUpRight, Ellipsis, LockKeyhole, Plus, Quote, Reply, Search, Send, Square, X,
 } from 'lucide-react'
 import type { Mail, MailContext } from '../src/mail.ts'
 import { DraftAnchor, SentAnchor } from './MailContext.tsx'
+import { MailHistory, locateMessage, readMailDrafts, sideOrigin, useSaveMailDrafts, type HistoryStart, type HistoryTarget } from './MailHistory.tsx'
 import { AttachButton, DraftFiles, SentFiles, sendMail, subject } from './MailAttachments.tsx'
 import { HandoffCard } from './HandoffCard.tsx'
 import { handoffCommand } from '../src/handoff-command.ts'
@@ -17,6 +18,8 @@ import { ApprovalRequest } from './ApprovalRequest.tsx'
 import { api, FastButton } from './forms.tsx'
 import { ExtensionCommands, type DraftOperation, type ExtensionResult } from './ExtensionCommands.tsx'
 import { Formatted } from './history.tsx'
+import { Execution, Guide, TurnPicker, type TurnOptions } from './Execution.tsx'
+import { ProjectQuote } from './ProjectQuote.tsx'
 import { OpenSharedWork, Share } from './share.tsx'
 import { deliveries, mailStatus, taskLink, time } from './work.ts'
 import './mail.css'
@@ -207,6 +210,7 @@ function Topics({ desk, topics, select, index, drafts, active, query = '', filte
 
 type Draft = {
   text: string
+  turn?: TurnOptions
   context?: MailContext
   dismissedTaskId?: number
   files?: File[]
@@ -402,11 +406,15 @@ function Composer({
           : files.length ? <small className="mail-cost">图片随消息发给模型，文本按需读取，其他格式仅供下载。{lab ? '模拟演练，不计费。' : '可能产生费用。'}</small>
           : confirm ? <small className="mail-cost"><strong>{confirmationHint}</strong></small>
           : command ? <ReleaseHint command={command}/>
-          : <Activation model={selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} />}
+          : <Activation model={draft.turn?.model ?? selected(agent, draft.presetId)?.model ?? agent} prior={!!prior} lab={lab} />}
       </div>
       {draft.error && <div role="alert">{draft.error}</div>}
       <div className="mail-send-row">
         <AttachButton disabled={!!draft.sending} add={add}/>
+        {!confirm && !command && !draft.sending && <>
+          {!draft.context?.selection && <ProjectQuote desk={desk} insert={context => update({ context })}/>}
+          <TurnPicker value={draft.turn} change={turn => update({ turn })}/>
+        </>}
         {work?.taskId && !draft.context && <button type="button" disabled={draft.sending}
           onClick={() => update({ context: { taskId: work.taskId, runId: work.runId }, dismissedTaskId: undefined })}>
           ＋ #{work.taskId}
@@ -424,8 +432,8 @@ type Action = { command: 'wake' | 'stop'; error?: string }
 
 type Positions = Map<number, { top: number; following: boolean }>
 
-function ReadingPane({ current, positions, newReceipt, children }: {
-  current?: Mail; positions: Positions; newReceipt: RefObject<number | undefined>; children: ReactNode
+function ReadingPane({ current, positions, newReceipt, target, children }: {
+  current?: Mail; positions: Positions; newReceipt: RefObject<number | undefined>; target?: HistoryTarget; children: ReactNode
 }) {
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -439,10 +447,11 @@ function ReadingPane({ current, positions, newReceipt, children }: {
     const isReply = current.replyTo !== null
     let opened = false
     let following = false
+    let clearHighlight: (() => void) | undefined
     function track() {
       if (!scroll.clientHeight) return
       const distance = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop
-      following = distance <= 1
+      following = distance <= 12
       positions.set(id, { top: scroll.scrollTop, following })
       setAway(distance > 80)
     }
@@ -455,8 +464,9 @@ function ReadingPane({ current, positions, newReceipt, children }: {
         receipt.scrollIntoView({ block: 'nearest' })
       } else if (!opened) {
         // 打开原信先读本轮开头；收起的侧栏等重新可见后再定位。
-        if (saved) scroll.scrollTop = saved.following ? scroll.scrollHeight : saved.top
-        else if (current?.handoff?.status === 'pending') scroll.scrollTop = scroll.scrollHeight
+        if (target && target.id === id) clearHighlight = locateMessage(scroll, target)
+        else if (saved) scroll.scrollTop = saved.following ? scroll.scrollHeight : saved.top
+        else if (current?.handoff?.status === 'pending' || current?.status === 'running' || current?.status === 'queued') scroll.scrollTop = scroll.scrollHeight
         else if (isReply) {
           const turn = scroll.querySelector<HTMLElement>('.mail-turn:last-of-type')!
           scroll.scrollTop = turn.offsetTop
@@ -474,10 +484,11 @@ function ReadingPane({ current, positions, newReceipt, children }: {
     observer.observe(content.current!)
     scroll.addEventListener('scroll', track)
     return () => {
+      clearHighlight?.()
       observer.disconnect()
       scroll.removeEventListener('scroll', track)
     }
-  }, [current?.id, current?.replyTo, positions, newReceipt])
+  }, [current?.id, current?.replyTo, positions, newReceipt, target])
 
   function jumpToLatest() {
     const scroll = viewport.current!
@@ -514,6 +525,7 @@ function Thread({
   reload,
   reply,
   focus,
+  history,
 }: Pick<Props, 'desk' | 'refresh' | 'select' | 'currentTaskId'> & {
   receipts: Record<number, Shared[]>
   record: (id: number, result: Shared) => void
@@ -523,6 +535,7 @@ function Thread({
   index: ReturnType<typeof indexMail>
   reply?: (m: Mail) => void
   focus?: (id: number) => void
+  history?: (start: HistoryStart) => void
 }) {
   const [sharing, share] = useState<{ mail: Mail; excerpt?: string }>()
   const open = useContext(OpenSharedWork)
@@ -576,7 +589,7 @@ function Thread({
                 <SentAt iso={m.createdAt} />
               </div>
               {m.context && <SentAnchor desk={desk} context={m.context} />}
-              {m.question && <p className="mail-question">{m.question}</p>}
+              {m.question && <p className="mail-question" data-mail-id={m.id}>{m.question}</p>}
               <SentFiles mail={m}/>
             </div>
           </div>
@@ -587,6 +600,8 @@ function Thread({
                 <MailState desk={desk} mail={m} />
               </div>
               {!m.sessionId && m.work && !m.work.candidates && !!m.work.ids.length && <small>查询时的记录</small>}
+              {m.recovery && <small className="mail-model">{m.recovery}</small>}
+              {m.status === 'running' && <Execution kind="mail" id={m.id} active/>}
               {m.answer && <div className="mail-answer" data-mail-id={m.id}>
                 {m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}
               </div>}
@@ -600,10 +615,16 @@ function Thread({
               {m.status === 'succeeded' && !m.sessionId ? <small className="mail-model">工作台回执 · 未调用模型</small> : m.status !== 'queued' && (
                 <small className="mail-model">{m.presetName && m.presetId !== 'base' && m.presetName + ' · '}{m.provider} / {m.model}{desk.lab && ' · 模拟演练'}</small>
               )}
+              {m.sessionId && m.status !== 'running' && <Execution kind="mail" id={m.id} active={false}
+                compact={m.status === 'succeeded' && m.fromId === null}/>}
               {m.answer && (
                 <div className="mail-tools">
                   <button className="mail-share" onPointerDown={e => e.preventDefault()} onClick={() => beginShare(m)}><Quote /> 带到工作</button>
                   {m.fromId === null && reply && <button aria-label="追问" onClick={() => reply(m)}><Reply /> 从此轮追问</button>}
+                  {history && <button aria-label="消息操作" title="编辑、重新生成、引用或侧聊" onPointerDown={e => e.preventDefault()}
+                    onClick={() => history({ kind: 'menu', message: { mail: m, part: 'answer', excerpt: selection?.id === m.id ? selection.excerpt : undefined } })}>
+                    <Ellipsis />
+                  </button>}
                 </div>
               )}
               {receipts[m.id]?.map(({ taskId, postId }) => <div className="mail-receipt" data-receipt={postId} key={postId} role="status">
@@ -631,7 +652,10 @@ function Thread({
 export function Conversations({ desk, refresh, mail, chat, select, visible, full, context, currentTaskId, close }: Props & { visible: boolean; close: () => void }) {
   const { letters, offline, reload } = mail
   const index = useMemo(() => indexMail(letters ?? []), [letters])
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(readMailDrafts)
+  useSaveMailDrafts(drafts)
+  const [history, openHistory] = useState<HistoryStart>()
+  const [target, locate] = useState<HistoryTarget>()
   const [actions, setActions] = useState<Record<number, Action | undefined>>({})
   const [receipt, setReceipt] = useState<Mail>()
   const [receipts, setReceipts] = useState<Record<number, Shared[]>>({})
@@ -641,6 +665,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
   const [topicError, setTopicError] = useState<{ topic: number; message: string }>()
   const key = chat.kind === 'people' ? 'people' : `${chat.kind}:${chat.id}`
   const view = useRef(0)
+  const historyOrigin = view.current
   const panel = useRef<HTMLDivElement>(null)
   const newReceipt = useRef<number | undefined>(undefined)
   const focusReply = useRef(false)
@@ -649,6 +674,8 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
   }
   useLayoutEffect(() => {
     view.current++
+    openHistory(undefined)
+    if (chat.kind !== 'thread' || chat.id !== target?.id) locate(undefined)
     if (chat.kind === 'person' || focusReply.current) focusEditor()
     focusReply.current = false
   }, [key, visible])
@@ -668,8 +695,8 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
   } : undefined
   const retry = current && ['failed', 'stopped', 'interrupted'].includes(current.status) && current.fromId === null
   const prior = retry ? index.byId.get(current.replyTo ?? -1) : current
-  const draft = drafts[key] ?? { text: retry ? current.question : '', presetId: current?.presetId ?? undefined,
-    context: retry ? current.context : undefined }
+  const draft: Draft = { presetId: current?.presetId ?? undefined, context: retry ? current.context : undefined,
+    ...(drafts[key] ?? { text: retry ? current.question : '' }) }
   const writable = visible && agent && !taskMail && (chat.kind === 'person' || current?.answer || retry)
   useLayoutEffect(() => {
     if (!visible || chat.kind === 'people') return
@@ -687,7 +714,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
     if (!selection && draft.context?.taskId === incoming.taskId && draft.context?.runId === incoming.runId) return
     setDrafts(all => ({ ...all, [key]: { ...draft, context: incoming, dismissedTaskId: undefined, requestId: undefined } }))
   }, [visible, writable, context, key, chat.kind, draft, retry])
-  const canFast = agent && desk.codexFastProviders?.includes((selected(agent, draft.presetId)?.model ?? agent).provider)
+  const canFast = agent && desk.codexFastProviders?.includes((draft.turn?.model ?? selected(agent, draft.presetId)?.model ?? agent).provider)
   const write = (value: Draft) => setDrafts((all) => ({ ...all, [key]: value }))
 
   function reply(m: Mail) {
@@ -717,7 +744,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
     try {
       if (inquiry) {
         const { id } = await api(`/tasks/${inquiry.taskId}/inquiry`, {
-          requestId, runId: inquiry.runId, replyTo: prior?.id, question: draft.text,
+          requestId, runId: inquiry.runId, replyTo: prior?.id, question: draft.text, turn: draft.turn,
           anchor: retry ? inquiry.anchor : undefined,
         })
         write({ text: '' })
@@ -725,7 +752,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
         if (origin === view.current) select({ kind: 'thread', id })
         return
       }
-      sent = await sendMail({ requestId, agentId, presetId: draft.presetId, question: draft.text, replyTo: prior?.id,
+      sent = await sendMail({ requestId, agentId, presetId: draft.presetId, question: draft.text, turn: draft.turn, replyTo: prior?.id,
         context: commandOnly(draft) ? undefined : draft.context,
         codexFast: !prior && canFast ? (retry ? current.codexFast : draft.codexFast) : undefined,
         extensionDraft: current ? undefined : draft.extension?.id,
@@ -736,6 +763,10 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
       return
     }
     write({ text: '' })
+    receive(sent, origin)
+  }
+
+  function receive(sent: Mail, origin: number) {
     // 迟到的回执不能切走用户正在编辑的其他话题。
     if (origin === view.current) {
       setReceipt(sent)
@@ -800,6 +831,8 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
   const action = pending?.command === (current?.status === 'queued' ? 'wake' : 'stop') ? pending : undefined
   const topics = index.topics.filter(([m]) => m.taskId === null && m.agentId === (agent?.id ?? current?.agentId))
   const turns = topic ? index.members.get(topic.id) ?? [] : []
+  const sideFrom = topic && sideOrigin(topic)
+  const sourceMail = sideFrom ? index.byId.get(sideFrom) : undefined
   const branches = turns.filter(m => !index.children.has(m.id) || hasDraft(drafts[`thread:${m.id}`])).toReversed()
   const versions = task ? deliveries(task) : []
   const version = versions.findIndex(run => run.id === inquiry?.runId)
@@ -823,6 +856,8 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
             </h3>
             {inquiry && source ? <small>{version >= 0 && `第 ${versions.length - version} 版${version ? ' · 历史旧版' : ''} · `}<a href={source.href}>{inquiry.anchor ? '回到所读片段' : '回到原交付'}</a></small>
               : <small className="mail-tag">{taskMail ? `${taskTopic(current)} · 只读` : '独立咨询'}</small>}
+            {current && !taskMail && <button aria-label="搜索历史" title="搜索本话题的所有分支" onClick={() => openHistory({ kind: 'search' })}><Search /></button>}
+            {chat.kind === 'person' && agent && !draft.context?.selection && !draft.sending && <button aria-label="引用其他话题" title="引用其他话题" onClick={() => openHistory({ kind: 'other' })}><Quote /></button>}
             {current && !taskMail && agent && <button onClick={() => select({ kind: 'person', id: current.agentId })}>
               <Plus />另起话题
             </button>}
@@ -859,9 +894,41 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
             status={topic ? topic.extensionStatus : draft.extension?.status} flags={topic ? topic.extensionFlags : draft.extension?.flags}
             disabled={savingTopic || draft.sending || draft.extension?.running} runDraft={runDraft}/>}
           {topicError && topic?.id === topicError.topic && <div role="alert">{topicError.message}</div>}
-          <ReadingPane key={key} current={current} newReceipt={newReceipt} positions={full ? positions.wide : positions.single}>
+          {sourceMail && sourceMail.taskId === null && sourceMail.agentId === current?.agentId &&
+            <button className="mail-side-back" onClick={() => select({ kind: 'thread', id: sourceMail.id })}><ArrowLeft />侧聊 · 返回原话题</button>}
+          {visible && history && <MailHistory start={history} turns={turns} lab={desk.lab}
+            others={(letters ?? []).filter(m => m.taskId === null && m.fromId === null && index.roots.get(m.id)?.id !== topic?.id)}
+            canQuote={!!writable && !draft.sending && !draft.context?.selection}
+            close={() => openHistory(undefined)}
+            locate={hit => {
+              openHistory(undefined)
+              locate(hit)
+              select({ kind: 'thread', id: hit.id })
+            }}
+            quote={reference => {
+              if (!writable || draft.sending || draft.context?.selection) return
+              write({ ...draft, context: reference, requestId: undefined, error: undefined })
+              openHistory(undefined)
+              requestAnimationFrame(focusEditor)
+            }}
+            sent={sent => {
+              if (historyOrigin === view.current) openHistory(undefined)
+              receive(sent, historyOrigin)
+            }} />}
+          <ReadingPane key={key} current={current} newReceipt={newReceipt} target={target} positions={full ? positions.wide : positions.single}>
             {current && !taskMail && !agent && <p className="mail-scope"><LockKeyhole /> 成员已删除，对话仅供查看。</p>}
-            {retry && agent && <p className="mail-scope">可编辑原问题后重新发送。{current.attachments?.length ? '请重新添加所需附件。' : ''}</p>}
+            {retry && agent && <div className="mail-scope">
+              {current.sessionId && !unavailable && <button disabled={draft.sending} onClick={async () => {
+                const origin = view.current
+                write({ ...draft, sending: true })
+                try {
+                  const next = await api(`/mail/${current.id}/continue`, {})
+                  write({ ...draft, sending: false })
+                  receive(next, origin)
+                } catch (error) { write({ ...draft, sending: false, error: String(error) }) }
+              }}>接着上次继续</button>}
+              可编辑原问题后重新发送。{current.attachments?.length ? '重新发送请再次添加所需附件。' : ''}
+            </div>}
             {current && (
               <Thread
                 desk={desk}
@@ -878,6 +945,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
                 reload={reload}
                 select={select}
                 reply={agent && !unavailable ? reply : undefined}
+                history={agent && !taskMail ? openHistory : undefined}
                 focus={!draft.text && !draft.sending ? id => { write({ ...draft, text: `工作 #${id} 的进度` }); focusEditor() } : undefined}
               />
             )}
@@ -905,9 +973,10 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
             <form className="mail-composer" onSubmit={e => { e.preventDefault(); void send(agent.id) }}>
               <div className="mail-editor">
                 <textarea aria-label="追问内容" placeholder="继续追问这份成果，不安排修改" rows={2} required
-                  value={draft.text} disabled={draft.sending} onChange={e => write({ text: e.target.value })} />
+                  value={draft.text} disabled={draft.sending} onChange={e => write({ ...draft, text: e.target.value, requestId: undefined })} />
               </div>
-              <Activation model={selected(agent)?.model ?? agent} prior lab={desk.lab} />
+              <Activation model={draft.turn?.model ?? selected(agent)?.model ?? agent} prior lab={desk.lab} />
+              <TurnPicker value={draft.turn} change={turn => write({ ...draft, turn, requestId: undefined })}/>
               {draft.error && <div role="alert">{draft.error}</div>}
               <button className="primary mail-send" disabled={draft.sending || !draft.text.trim()}><Send /> 发送追问</button>
             </form>
@@ -937,11 +1006,12 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
               </button>
             </div>
           )}
-          {current && (approvals.length > 0 || (current.status === 'running' && !taskMail)) && (
+          {current && (approvals.length > 0 || (current.status === 'running' && current.fromId === null)) && (
             <div className="mail-pending">
               {approvals.map(item => <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
               {action?.error && <div role="alert">{action.error}</div>}
-              {!taskMail && <button disabled={!!action && !action.error} onClick={() => act(current, 'stop')}>
+              {current.fromId === null && <Guide key={current.id} kind="mail" id={current.id}/>}
+              {current.fromId === null && <button disabled={!!action && !action.error} onClick={() => act(current, 'stop')}>
                 <Square /> 停止回复
               </button>}
             </div>

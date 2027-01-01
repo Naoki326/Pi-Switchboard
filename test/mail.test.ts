@@ -67,10 +67,11 @@ test('独立邮件离线收件，重启与重复投递不唤醒；追问只传�
   await Promise.all([wake(next.id), wake(unrelated.id)])
   const answers = await Promise.all([finished(app, next.id), finished(app, unrelated.id)])
   assert.ok(answers.every(m => m.status === 'succeeded' && m.answer && m.sessionId))
-  assert.equal(new Set([original.sessionId, ...answers.map(m => m.sessionId)]).size, 3)
+  assert.equal(answers[0].sessionId, original.sessionId)
+  assert.notEqual(answers[1].sessionId, original.sessionId)
   const inputs = calls(app.dir)
   assert.equal(inputs.length, 3)
-  const continuation = inputs.find(call => call.input.includes(follow.question))!.input
+  const continuation = JSON.stringify(inputs.find(call => call.input.includes(follow.question))!.messages)
   assert.ok(continuation.includes(original.question) && continuation.includes(original.answer))
   assert.ok(!continuation.includes(unrelated.question))
   const separate = inputs.find(call => call.input.includes(unrelated.question))!.input

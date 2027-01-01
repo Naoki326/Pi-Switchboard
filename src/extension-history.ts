@@ -6,8 +6,8 @@ import { readSession } from './run-session.ts'
 
 export function mailBranch(db: DatabaseSync, id: number) {
   const branch = db.prepare(`WITH RECURSIVE branch AS (
-    SELECT id,agentId,replyTo,sessionId,question,status FROM mail WHERE id=? AND taskId IS NULL AND runId IS NULL AND fromId IS NULL
-    UNION ALL SELECT m.id,m.agentId,m.replyTo,m.sessionId,m.question,m.status FROM mail m JOIN branch b ON m.id=b.replyTo
+    SELECT id,agentId,replyTo,sessionId,sessionLeaf,question,status FROM mail WHERE id=? AND taskId IS NULL AND runId IS NULL AND fromId IS NULL
+    UNION ALL SELECT m.id,m.agentId,m.replyTo,m.sessionId,m.sessionLeaf,m.question,m.status FROM mail m JOIN branch b ON m.id=b.replyTo
   ) SELECT * FROM branch ORDER BY id`).all(id)
   if (!branch.length || branch[0].replyTo !== null) throw Error('请选择独立对话')
   return branch
@@ -16,7 +16,7 @@ export function mailBranch(db: DatabaseSync, id: number) {
 type History = { id: string; entry: Extract<SessionEntry, { type: 'message' | 'custom' }> }[]
 
 // Copy finalized messages, never open a second writable Session or follow a later
-// branch of a reused run file. Private mail prompts already quote their ancestors.
+// branch of a reused file. Each letter owns only the entries between two mail markers.
 export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, agentId?: number | null, branch?: ReturnType<typeof mailBranch>) {
   const messages: History = []
   function copy(sessionId: unknown, entries: SessionEntry[], question?: string) {
@@ -30,6 +30,7 @@ export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, a
       } else if (entry.type === 'message' || entry.type === 'custom') {
         if (entry.type === 'message' && entry.message.role === 'user' && question !== undefined) {
           entry.message = { ...entry.message, content: question }
+          question = undefined
         }
         messages.push({ id: `${sessionId}:${entry.id}`, entry })
       }
@@ -48,13 +49,31 @@ export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, a
   } else if (branch?.some(m => m.sessionId && m.status === 'succeeded')) {
     const folder = join(dir, 'sessions')
     const files = readdirSync(folder)
+    const loaded = new Map<string, Map<string, SessionEntry>>()
     for (const mail of branch) {
       if (!mail.sessionId || mail.status !== 'succeeded') continue
       const file = files.find(name => name.endsWith(`_${mail.sessionId}.jsonl`))
       if (!file) throw Error('原会话缺失')
-      const entries = readSession(join(folder, file), mail.sessionId, dir)
-      if (typeof entries === 'string') throw Error(entries)
-      copy(mail.sessionId, entries, String(mail.question))
+      const key = String(mail.sessionId)
+      let entries = loaded.get(key)
+      if (!entries) {
+        const log = readSession(join(folder, file), key, dir)
+        if (typeof log === 'string') throw Error(log)
+        entries = new Map(log.map(e => [e.id, e]))
+        loaded.set(key, entries)
+      }
+      if (!mail.sessionLeaf) {
+        copy(key, [...entries.values()], String(mail.question))
+        continue
+      }
+      const marker = entries.get(String(mail.sessionLeaf))
+      if (marker?.type !== 'custom' || marker.customType !== 'switchboard.mail' || marker.data !== mail.id) throw Error('原回信位置不可用')
+      const turn = []
+      for (let e = entries.get(String(marker.parentId)); e; e = entries.get(String(e.parentId))) {
+        if (e.type === 'custom' && (e.customType === 'switchboard.mail' || e.customType === 'switchboard.mail.begin')) break
+        turn.push(e)
+      }
+      copy(key, turn.reverse(), String(mail.question))
     }
   }
   return messages

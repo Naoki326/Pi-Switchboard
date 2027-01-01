@@ -3,6 +3,15 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 export const busyTimeout = 150
 
+// Telemetry cannot use the business write timeout on every event. Restore the
+// connection's previous policy synchronously, even inside test/maintenance hosts.
+export function sampleNow(db: DatabaseSync, write: () => void) {
+  const previous = Number(db.prepare('PRAGMA busy_timeout').get()!.timeout)
+  db.exec('PRAGMA busy_timeout=0')
+  try { write() }
+  finally { db.exec(`PRAGMA busy_timeout=${previous}`) }
+}
+
 export function isSqliteBusy(error: unknown) {
   if (!(error instanceof Error) || !('errcode' in error) || typeof error.errcode !== 'number') return false
   const primary = error.errcode & 0xff

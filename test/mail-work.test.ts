@@ -37,11 +37,12 @@ test('上线按钮咨询与连续追问都交给成员；升级前被拦截的�
   const fourth = await ask(original, third.id)
   assert.ok(fourth.sessionId)
   assert.equal(calls(app.dir).length, 4)
-  for (const { input } of calls(app.dir)) {
+  for (const { messages } of calls(app.dir)) {
+    const input = JSON.stringify(messages)
     assert.ok(input.includes(original))
     assert.doesNotMatch(input, /不相关的工作标题|项候选/)
   }
-  assert.ok(calls(app.dir)[2].input.includes(second.answer!))
+  assert.ok(calls(app.dir)[2].messages.some((m: { content: string }) => m.content === second.answer))
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
   db.prepare('UPDATE mail SET sessionId=NULL,work=?,answer=? WHERE id=?')

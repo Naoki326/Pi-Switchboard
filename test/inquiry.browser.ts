@@ -81,8 +81,11 @@ for (const width of [1440, 390, 320]) test(`历史双稿选末段，分支追问
   assert.deepEqual(b.anchor, root.anchor)
   const prompts = calls(app.dir)
   assert.equal(prompts.length, 3)
-  for (const { input } of prompts) assert.ok(input.includes(expected) && !input.includes(second.id))
-  assert.ok(!prompts.at(-1)!.input.includes('第一分支'))
+  for (const { messages } of prompts) {
+    const transcript = JSON.stringify(messages)
+    assert.ok(transcript.includes(expected) && !transcript.includes(second.id))
+  }
+  assert.ok(!JSON.stringify(prompts.at(-1)!.messages).includes('第一分支'))
   await press(page.getByRole('link', { name: '回到所读片段' }))
   await main.locator('[data-located]').waitFor()
   assert.equal(await selected.getAttribute('data-section'), sectionId)
@@ -266,7 +269,7 @@ for (const width of [1360, 320]) test(`同一话题：切到同人同树的另�
   const [second, first] = await app.request('/mail')
   assert.equal(second.replyTo, first.id)
   assert.equal(second.runId, codeId)
-  const { input } = calls(app.dir).at(-1)!
+  const input = calls(app.dir).at(-1)!.messages.map((m: { content: string }) => m.content).join("\n")
   assert.ok(input.includes(first.answer) && input.includes('修复导出') && input.includes(revision.tree))
   assert.doesNotMatch(input, /同树版不需重试/)
   assert.ok(!input.includes(latest.output))
@@ -308,7 +311,7 @@ for (const width of [1360, 320]) test(`已验收的独立、子任务及整体�
     await page.locator('.mail-answer').nth(1).filter({ hasText: '上一封的判断' }).waitFor()
     const [reply, original] = await request('/mail')
     assert.equal(reply.runId, report.id)
-    assert.ok(calls(app.dir).at(-1)!.input.includes(original.answer))
+    assert.ok(calls(app.dir).at(-1)!.messages.some((m: { content: string }) => m.content === original.answer))
     await press(page.getByRole('button', { name: '收起对话' }))
     await page.getByRole('button', { name: '重新打开' }).waitFor()
     assert.equal(await page.locator('nav b').count(), 0)

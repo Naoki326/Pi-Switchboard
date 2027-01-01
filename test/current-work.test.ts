@@ -32,7 +32,7 @@ test('原对话保留旧目标；重启后按编号查到现行目标和新负�
   t.after(restarted.close)
   const before = await restarted.request('/tasks')
   const reply = await ask(restarted, '核对现行工作 task_get 1', first.id)
-  assert.match(calls(app.dir).at(-1)!.input, /导出全部，私下讨论样本/)
+  assert.match(JSON.stringify(calls(app.dir).at(-1)!.messages), /导出全部，私下讨论样本/)
   assert.match(reply.answer!, /工作 #1 · 只导出筛选结果/)
   assert.match(reply.answer!, /负责人：青禾/)
   assert.doesNotMatch(reply.answer!, /导出全部|私下讨论样本/)

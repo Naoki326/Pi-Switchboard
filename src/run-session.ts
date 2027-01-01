@@ -88,7 +88,7 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
     return reserve(SessionManager.create(cwd, folder), 'rebuild')
   }
   const source = db.prepare(`SELECT r.sessionFrom, r.retryOf, s.status, s.contextLost, s.id, s.file, s.sessionId, s.sessionLeaf,
-      s.ownerChangeId IS r.ownerChangeId AS samePeriod, s.ownerChangeId, s.promptDeliveryState
+      s.ownerChangeId IS r.ownerChangeId AS samePeriod, s.ownerChangeId, s.promptDeliveryState, s.id=r.sourceRunId AS selected
     FROM runs r LEFT JOIN runs s ON s.id=r.sessionFrom AND s.taskId=r.taskId
       AND s.agentId=r.agentId
       AND s.access IS r.access AND s.cwd IS r.cwd AND s.parentRunId IS NULL
@@ -115,7 +115,10 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
   const manager = SessionManager.open(file, folder)
   const end = manager.getEntry(leaf)
   const branch = manager.getBranch(leaf)
-  const verified = recovering ? receivedAttempt(branch, String(source.id)) :
+  // A stopped or failed snapshot can have a recorded prompt but no success marker.
+  const staged = source.selected && source.promptDeliveryState === 'received' &&
+    (source.status === 'stopped' || source.status === 'failed')
+  const verified = recovering || staged ? receivedAttempt(branch, String(source.id)) :
     end?.type === 'custom' && end.customType === 'switchboard.run' && end.data === source.id
   if (!verified || !branch.some(e => e.type === 'message' && e.message.role === 'user')) {
     return rebuild('无法核实原会话或执行结束位置')

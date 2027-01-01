@@ -86,7 +86,7 @@ test('模拟模型收到原信分支的所读交付标识、现行标题和选�
   assert.match(brief.answer!, /比较财务导出格式/)
   assert.match(brief.answer!, /只能查看本分支用户指明的工作/)
   assert.doesNotMatch(brief.answer!, /未选中的内部备注|样本来源与边界|另一项工作/)
-  const follow = calls(app.dir).at(-1)!.input
+  const follow = JSON.stringify(calls(app.dir).at(-1)!.messages)
   assert.match(follow, /所读交付.*report/)
   assert.ok(follow.includes(selection.sourceLabel))
   assert.doesNotMatch(follow, /仅看这一条|另一项工作/)

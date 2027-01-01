@@ -1,0 +1,190 @@
+{
+  "provider": "loopback/openai-completions",
+  "tool": {
+    "id": "call_probe",
+    "type": "function",
+    "index": 0,
+    "function": {
+      "name": "mcp_list",
+      "arguments": "{\"server\":\"pi-switchboard\"}"
+    }
+  },
+  "resultMarker": "task_search",
+  "simulatedUsagePerRequest": {
+    "prompt_tokens": 100,
+    "completion_tokens": 10,
+    "total_tokens": 110,
+    "prompt_tokens_details": {
+      "cached_tokens": 40
+    }
+  },
+  "actualUsage": {
+    "tokens": null,
+    "cache": null,
+    "cost": null
+  },
+  "distinctSessions": 1,
+  "simulatedTotals": {
+    "requests": 4,
+    "promptTokens": 400,
+    "cachedTokens": 160,
+    "outputTokens": 40
+  },
+  "turns": [
+    {
+      "turn": 1,
+      "id": 1,
+      "replyTo": null,
+      "question": "请列出工作台可用的查询工具。",
+      "sessionId": "01a2ce36-3cea-73d2-ac2f-c1dc0af0feca",
+      "requests": [
+        {
+          "retainedRequestPrefix": null,
+          "sameTools": true,
+          "cacheKey": "01a2ce36-3cea-73d2-ac2f-c1dc0af0feca",
+          "messageBytes": 3146,
+          "roles": [
+            "system",
+            "user"
+          ],
+          "users": [
+            [
+              {
+                "type": "text",
+                "text": "本次问题：请列出工作台可用的查询工具。"
+              }
+            ]
+          ],
+          "firstToolCall": false,
+          "exactFirstToolResult": false
+        },
+        {
+          "retainedRequestPrefix": true,
+          "sameTools": true,
+          "cacheKey": "01a2ce36-3cea-73d2-ac2f-c1dc0af0feca",
+          "messageBytes": 24471,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "users": [
+            [
+              {
+                "type": "text",
+                "text": "本次问题：请列出工作台可用的查询工具。"
+              }
+            ]
+          ],
+          "firstToolCall": true,
+          "exactFirstToolResult": true
+        }
+      ],
+      "liveBeforeFinish": {
+        "status": 200,
+        "text": "第1轮回复，",
+        "visible": true
+      },
+      "answer": "第1轮回复，完成。"
+    },
+    {
+      "turn": 2,
+      "id": 2,
+      "replyTo": 1,
+      "question": "刚才查到了什么？",
+      "sessionId": "01a2ce36-3cea-73d2-ac2f-c1dc0af0feca",
+      "requests": [
+        {
+          "retainedRequestPrefix": true,
+          "sameTools": true,
+          "cacheKey": "01a2ce36-3cea-73d2-ac2f-c1dc0af0feca",
+          "messageBytes": 24623,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "user"
+          ],
+          "users": [
+            [
+              {
+                "type": "text",
+                "text": "本次问题：请列出工作台可用的查询工具。"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "本次问题：刚才查到了什么？"
+              }
+            ]
+          ],
+          "firstToolCall": true,
+          "exactFirstToolResult": true
+        }
+      ],
+      "liveBeforeFinish": {
+        "status": 200,
+        "text": "第2轮回复，",
+        "visible": true
+      },
+      "answer": "第2轮回复，完成。"
+    },
+    {
+      "turn": 3,
+      "id": 3,
+      "replyTo": 2,
+      "question": "请用一句话概括。",
+      "sessionId": "01a2ce36-3cea-73d2-ac2f-c1dc0af0feca",
+      "requests": [
+        {
+          "retainedRequestPrefix": true,
+          "sameTools": true,
+          "cacheKey": "01a2ce36-3cea-73d2-ac2f-c1dc0af0feca",
+          "messageBytes": 24775,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "user",
+            "assistant",
+            "user"
+          ],
+          "users": [
+            [
+              {
+                "type": "text",
+                "text": "本次问题：请列出工作台可用的查询工具。"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "本次问题：刚才查到了什么？"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "本次问题：请用一句话概括。"
+              }
+            ]
+          ],
+          "firstToolCall": true,
+          "exactFirstToolResult": true
+        }
+      ],
+      "liveBeforeFinish": {
+        "status": 200,
+        "text": "第3轮回复，",
+        "visible": true
+      },
+      "answer": "第3轮回复，完成。"
+    }
+  ]
+}

@@ -1,0 +1,162 @@
+{
+  "provider": "loopback/openai-completions",
+  "tool": {
+    "id": "call_probe",
+    "type": "function",
+    "index": 0,
+    "function": {
+      "name": "mcp_list",
+      "arguments": "{\"server\":\"pi-switchboard\"}"
+    }
+  },
+  "resultMarker": "task_search",
+  "simulatedUsagePerRequest": {
+    "prompt_tokens": 100,
+    "completion_tokens": 10,
+    "total_tokens": 110,
+    "prompt_tokens_details": {
+      "cached_tokens": 40
+    }
+  },
+  "actualUsage": {
+    "tokens": null,
+    "cache": null,
+    "cost": null
+  },
+  "distinctSessions": 3,
+  "simulatedTotals": {
+    "requests": 4,
+    "promptTokens": 400,
+    "cachedTokens": 160,
+    "outputTokens": 40
+  },
+  "turns": [
+    {
+      "turn": 1,
+      "id": 1,
+      "replyTo": null,
+      "question": "请列出工作台可用的查询工具。",
+      "sessionId": "01a2ce36-39ab-73bc-944a-2663dfafeaf3",
+      "requests": [
+        {
+          "retainedRequestPrefix": null,
+          "sameTools": true,
+          "cacheKey": "01a2ce36-39ab-73bc-944a-2663dfafeaf3",
+          "messageBytes": 3146,
+          "roles": [
+            "system",
+            "user"
+          ],
+          "users": [
+            [
+              {
+                "type": "text",
+                "text": "本次问题：请列出工作台可用的查询工具。"
+              }
+            ]
+          ],
+          "firstToolCall": false,
+          "exactFirstToolResult": false
+        },
+        {
+          "retainedRequestPrefix": true,
+          "sameTools": true,
+          "cacheKey": "01a2ce36-39ab-73bc-944a-2663dfafeaf3",
+          "messageBytes": 24471,
+          "roles": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "users": [
+            [
+              {
+                "type": "text",
+                "text": "本次问题：请列出工作台可用的查询工具。"
+              }
+            ]
+          ],
+          "firstToolCall": true,
+          "exactFirstToolResult": true
+        }
+      ],
+      "liveBeforeFinish": {
+        "status": 404,
+        "text": null,
+        "visible": false
+      },
+      "answer": "第1轮回复，完成。"
+    },
+    {
+      "turn": 2,
+      "id": 2,
+      "replyTo": 1,
+      "question": "刚才查到了什么？",
+      "sessionId": "01a2ce36-3a30-73bc-944a-26648118edf6",
+      "requests": [
+        {
+          "retainedRequestPrefix": false,
+          "sameTools": true,
+          "cacheKey": "01a2ce36-3a30-73bc-944a-26648118edf6",
+          "messageBytes": 3222,
+          "roles": [
+            "system",
+            "user"
+          ],
+          "users": [
+            [
+              {
+                "type": "text",
+                "text": "原问题：请列出工作台可用的查询工具。\n回复：第1轮回复，完成。\n\n本次问题：刚才查到了什么？"
+              }
+            ]
+          ],
+          "firstToolCall": false,
+          "exactFirstToolResult": false
+        }
+      ],
+      "liveBeforeFinish": {
+        "status": 404,
+        "text": null,
+        "visible": false
+      },
+      "answer": "第2轮回复，完成。"
+    },
+    {
+      "turn": 3,
+      "id": 3,
+      "replyTo": 2,
+      "question": "请用一句话概括。",
+      "sessionId": "01a2ce36-3a67-73bc-944a-26668afba6de",
+      "requests": [
+        {
+          "retainedRequestPrefix": false,
+          "sameTools": true,
+          "cacheKey": "01a2ce36-3a67-73bc-944a-26668afba6de",
+          "messageBytes": 3298,
+          "roles": [
+            "system",
+            "user"
+          ],
+          "users": [
+            [
+              {
+                "type": "text",
+                "text": "原问题：请列出工作台可用的查询工具。\n回复：第1轮回复，完成。\n\n原问题：刚才查到了什么？\n回复：第2轮回复，完成。\n\n本次问题：请用一句话概括。"
+              }
+            ]
+          ],
+          "firstToolCall": false,
+          "exactFirstToolResult": false
+        }
+      ],
+      "liveBeforeFinish": {
+        "status": 404,
+        "text": null,
+        "visible": false
+      },
+      "answer": "第3轮回复，完成。"
+    }
+  ]
+}

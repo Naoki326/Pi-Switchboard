@@ -242,7 +242,7 @@ for (const width of [1440, 390, 320]) {
     assert.equal(await editor.inputValue(), draft)
     const reply = await send(draft)
     assert.equal(reply.replyTo, original.id)
-    const { input } = calls(app.dir).at(-1)!
+    const input = JSON.stringify(calls(app.dir).at(-1)!.messages)
     assert.ok(input.includes(conclusion))
     assert.doesNotMatch(input, /库存周会安排|周会议程草稿/)
     assert.deepEqual(await tasks(), published)

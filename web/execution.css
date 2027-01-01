@@ -1,0 +1,24 @@
+.sb-execution, .sb-guide, .sb-options { color:var(--ink); min-width:0; overflow-wrap:anywhere }
+.sb-execution { display:flex; align-items:start; flex-wrap:wrap; gap:4px 14px; margin-block:6px; font-size:13px }
+.sb-execution > * { min-width:0; max-width:100% }
+.sb-execution > :is(.sb-process,.sb-guide,details[open]) { flex-basis:100% }
+.sb-execution summary { cursor:pointer; color:var(--muted); padding-block:5px; line-height:1.5 }
+.sb-execution summary:hover { color:var(--accent) }
+.sb-events { border-left:2px solid var(--line); padding-left:10px; margin-block:4px }
+.sb-events pre { font:inherit; white-space:pre-wrap; padding:7px; background:var(--soft); max-height:220px; overflow:auto }
+.sb-stream { font-size:15px; line-height:1.65; padding-block:6px }
+.sb-process > [role=status] { color:var(--accent) }
+.sb-guide, .sb-compact, .sb-options, .sb-options label { display:grid; gap:7px; grid-template-columns:minmax(0,1fr) }
+.sb-guide textarea { min-height:43px; width:100%; font:inherit; padding:9px; resize:vertical }
+.sb-guide > div { display:flex; gap:6px; flex-wrap:wrap }
+.sb-compact button { justify-self:start }
+.sb-compact { margin-block:8px }
+.sb-options select { max-width:100%; min-height:40px }
+.sb-options { gap:16px; padding-block:14px }
+.sb-tune { gap:4px; padding-inline:6px }
+.sb-tune svg { width:15px; height:15px }
+@media (max-width:600px) {
+  .mail-send-row { gap:5px }
+  .mail-send-row button { font-size:12px; padding-inline:6px }
+  .sb-execution summary { min-height:32px }
+}

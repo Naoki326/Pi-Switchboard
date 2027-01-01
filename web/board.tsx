@@ -1,3 +1,4 @@
+import { Execution } from './Execution.tsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Archive,
@@ -411,6 +412,8 @@ export function Board({
                   当前查看较早记录，查看最近启动的执行 <ArrowRight />
                 </a>
               )}
+              {run.agentId && !queued(run) && <Execution key={run.id} kind="run" id={run.id} active={run.status === 'running'}
+                compact={run.status === 'succeeded' && !run.parentRunId && !!run.sessionId}/>}
               {run.sessionFrom && run.sessionMode && <div className="connection">
                 <a href={taskLink(task, run.sessionFrom)}>
                   {run.sessionMode === 'resume' ? `已恢复并续用${attempt(task, run.sessionFrom)}执行的会话`
