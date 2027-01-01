@@ -51,7 +51,7 @@ export function ReviewOpinion({ task, desk, run, remaining, anchor, refresh, clo
   }, [scope, task.id])
   const [assignment, assign] = useState(() => initialAssignment(task.ownerAgentId, transfer?.presetId))
   const [mode, choose] = useState<Mode>('modify')
-  const [text, write] = useState(remaining ? '补齐剩余项' : '')
+  const [text, write] = useState(remaining ? run.rejectedAt ? '按原意见返修' : '补齐剩余项' : '')
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState('')
   const [receipt, saved] = useState<Receipt>()
@@ -146,7 +146,8 @@ export function ReviewOpinion({ task, desk, run, remaining, anchor, refresh, clo
       </div>
     </div> : <form className="opinion" onSubmit={e => { e.preventDefault(); void submit() }}>
       <fieldset disabled={busy || !!blocked}>
-        {remaining ? <p>从此版补齐剩余项：{outstandingFeedback(run).join('、')}。沿用原意见和已核实的结果。</p>
+        {remaining ? <p>{run.rejectedAt ? '此版已退回，按原意见返修并重新核对。' :
+          `从此版补齐剩余项：${outstandingFeedback(run).join('、')}。沿用原意见和已核实的结果。`}</p>
           : <label>你的意见<textarea data-initial-focus={focusText || undefined} required rows={3} value={text} onChange={e => write(e.target.value)}
             placeholder="哪些地方需要调整？多个问题请一行写一项。"/></label>}
         <div role="radiogroup" aria-label="处理方式">

@@ -12,7 +12,7 @@ export function FeedbackItems({ task, run, onReview }: {
   if (!items && !count) return null
   const latest = task.runs.find(r => r.feedback?.id === run.feedback!.id)
   return <div className="feedback-items">
-    <strong>{count ? `阶段交付 · 仍有 ${count} 项待补` : '逐项回应'}</strong> · {attempt(task, run.id)}成果
+    <strong>{run.rejectedAt ? '回应已退回' : count ? `阶段交付 · 仍有 ${count} 项待补` : '逐项回应'}</strong> · {attempt(task, run.id)}成果
     {run.revision && <small> · 代码版本 {run.revision}</small>}
     {items && <ol>{items.map((item, index) => <li key={index}>
       <b>{item.issue}</b> · {status[item.status]}
@@ -23,6 +23,7 @@ export function FeedbackItems({ task, run, onReview }: {
           : item.next && <p>下一步：{item.next}</p>}
       </>}
     </li>)}</ol>}
-    {!!count && latest?.id === run.id && task.workRevision === run.workRevision && onReview && <button onClick={() => onReview(run, true)}>补齐剩余项</button>}
+    {!!count && latest?.id === run.id && task.workRevision === run.workRevision && onReview &&
+      <button onClick={() => onReview(run, true)}>{run.rejectedAt ? '按原意见返修' : '补齐剩余项'}</button>}
   </div>
 }
