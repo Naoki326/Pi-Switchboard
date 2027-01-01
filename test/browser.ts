@@ -842,6 +842,12 @@ test('会话搜索按内容定位，长消息独立滚动，手机追问时底�
   assert.equal(await topics.count(),1)
   await topics.getByText('订单范围',{exact:true}).waitFor()
   await topics.first().click()
+  assert.ok(await side.locator(`.mail-question[data-mail-id="${letter.id}"]`).evaluate(el => {
+    const text = new Range()
+    text.selectNodeContents(el)
+    const line = text.getClientRects()[0]
+    return el.contains(document.elementFromPoint(line.x + line.width / 2, line.y + line.height / 2))
+  }), '打开搜索结果就能读到首行的「订单范围」')
   const latest = side.getByRole('button',{name:'回到最新消息'})
   await latest.waitFor()
   const scrollTop = () => side.locator('.mail-detail').evaluate(el=>el.scrollTop)
