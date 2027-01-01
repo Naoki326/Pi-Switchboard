@@ -621,7 +621,7 @@ function Thread({
               {!m.sessionId && m.work && !m.work.candidates && !!m.work.ids.length && <small>查询时的记录</small>}
               {m.recovery && <small className="mail-model">{m.recovery}</small>}
               {m.investment && <small className="mail-model">{investmentNote(m.investment)}</small>}
-              {m.status === 'running' && <Execution kind="mail" id={m.id} active modelQueued={m.modelQueued} onSettled={reload}/>}
+              {m.status === 'running' && <Execution kind="mail" id={m.id} lab={desk.lab} active modelQueued={m.modelQueued} onSettled={reload}/>}
               {m.answer && <div className="mail-answer" data-mail-id={m.id}>
                 {m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}
               </div>}
@@ -637,7 +637,7 @@ function Thread({
               {m.status === 'succeeded' && !m.sessionId ? <small className="mail-model">工作台回执 · 未调用模型</small> : m.status !== 'queued' && (
                 <small className="mail-model">{m.presetName && m.presetId !== 'base' && m.presetName + ' · '}{m.provider} / {m.model}{desk.lab && ' · 模拟演练'}</small>
               )}
-              {m.sessionId && m.status !== 'running' && <Execution kind="mail" id={m.id} active={false}
+              {m.sessionId && m.status !== 'running' && <Execution kind="mail" id={m.id} lab={desk.lab} active={false}
                 compact={m.status === 'succeeded' && m.fromId === null}/>}
               {m.answer && (
                 <div className="mail-tools">

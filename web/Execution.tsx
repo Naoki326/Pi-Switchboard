@@ -125,7 +125,7 @@ function Compact({ path }: { path: string }) {
   </div>
 }
 
-export function Execution(props: Target & { active: boolean; compact?: boolean; onSettled?: () => void }) {
+export function Execution(props: Target & { active: boolean; lab: boolean; compact?: boolean; onSettled?: () => void }) {
   const [open, expand] = useState(false)
   const path = endpoint(props)
   return <div className="sb-execution">

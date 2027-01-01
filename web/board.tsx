@@ -440,7 +440,8 @@ export function Board({
                 </a>
               )}
               <RunSchedule run={run}/>
-              {run.agentId && !run.slot?.queued && <Execution key={`execution:${run.id}`} kind="run" id={run.id} active={run.status === 'running'} modelQueued={run.modelQueued}
+              {run.agentId && !run.slot?.queued && <Execution key={`execution:${run.id}`} kind="run" id={run.id} lab={desk.lab}
+                active={run.status === 'running'} modelQueued={run.modelQueued}
                 compact={run.status === 'succeeded' && !run.parentRunId && !!run.sessionId}/>}
               {run.sessionFrom && run.sessionMode && <div className="connection">
                 <a href={taskLink(task, run.sessionFrom)}>
