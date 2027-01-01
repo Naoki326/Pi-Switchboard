@@ -13,6 +13,7 @@ export interface FeedbackWork {
   items?: FeedbackItem[]
   context: string
   opinion: string
+  supplement: boolean
   original: string
   originalReport: string
   originalArtifact?: Snapshot
@@ -98,7 +99,7 @@ export function feedbackRecords(db: DatabaseSync) {
       }
     }
     record(id, attempt)
-    return { attempt, runId: id, opinion, items, context: context.join('\n'), original: String(source.output),
+    return { attempt, runId: id, opinion, supplement, items, context: context.join('\n'), original: String(source.output),
       originalArtifact, originalTree: first.tree ? String(first.tree) : undefined,
       originalReport: String(first.output) }
   }

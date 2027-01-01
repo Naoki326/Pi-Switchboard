@@ -2137,7 +2137,13 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     job.prompt = intent.prompt
   }
   if (origin.promptDeliveryState === 'received') {
-    job.work.priorRequest += job.prompt
+    if (job.work.feedback) {
+      // Supplement context already names the original opinion. Read answers from the board, not the old prompt.
+      job.work.priorRequest = job.work.feedback.supplement
+        ? `针对原回应 ${origin.sourceRunId} 已收到的补充要求：${origin.question}`
+        : job.work.feedback.opinion
+      job.work.requestEntry = undefined
+    } else job.work.priorRequest += job.prompt
     if (!handover && origin.output) job.work.priorRequest += `\n阶段输出（不是交付）：${origin.output}`
     job.prompt = `接续执行 ${id}，依据已收到的要求和已核实结果，只处理剩余事项。`
   }
