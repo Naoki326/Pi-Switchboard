@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
@@ -186,4 +186,63 @@ test('握手期间取消保留原始原因，未启动时不留派发', { skip, 
   controller.abort(Error('停止试单'))
   await assert.rejects(opening, error => error === controller.signal.reason)
   await assert.rejects(openPiIsolation(controller.signal), error => error === controller.signal.reason)
+})
+
+function parent(pid: number) {
+  assert.ok(alive(pid))
+  return Number(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'ppid='], { timeout: 1000 }))
+}
+
+test('回收进程停滞时限时报告未确认，不删除或复用旧副本', { skip, timeout: 12000 }, async t => {
+  const { load } = install(t)
+  const { openPiIsolation } = await load()
+  const box = await openPiIsolation(t.signal)
+  box.bridge.write('{}\n')
+  const { cwd, pid } = await line(box.bridge)
+  const supervisor = parent(parent(pid))
+  assert.equal(parent(parent(supervisor)), process.pid)
+  const root = dirname(cwd)
+  assert.match(basename(root), /^sb-pi-[a-zA-Z0-9]{6}$/)
+  const resume = () => { if (alive(supervisor)) process.kill(supervisor, 'SIGCONT') }
+  const fallback = setTimeout(resume, 5000)
+  try {
+    process.kill(supervisor, 'SIGSTOP')
+    process.kill(pid, 'SIGKILL')
+    await assert.rejects(box.close(), /回收未能确认/)
+    assert.ok(existsSync(cwd))
+    const other = await openPiIsolation(t.signal)
+    try {
+      other.bridge.write('{}\n')
+      assert.notEqual((await line(other.bridge)).cwd, cwd)
+    } finally { await other.close() }
+  } finally {
+    clearTimeout(fallback)
+    resume()
+    await box.close().catch(() => {})
+    await until(() => !alive(pid) && !alive(supervisor))
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('守护本身停滞，调用方关闭也有独立上限且不能把超时当作回收成功', { skip, timeout: 14000 }, async t => {
+  const { load } = install(t)
+  const { openPiIsolation } = await load()
+  const box = await openPiIsolation(t.signal)
+  box.bridge.write('{}\n')
+  const { cwd, pid } = await line(box.bridge)
+  const keeper = parent(parent(parent(pid)))
+  assert.equal(parent(keeper), process.pid)
+  const resume = () => { if (alive(keeper)) process.kill(keeper, 'SIGCONT') }
+  const fallback = setTimeout(resume, 7500)
+  try {
+    process.kill(keeper, 'SIGSTOP')
+    await assert.rejects(box.close(), /回收未能确认/)
+    assert.ok(box.bridge.destroyed && box.input.destroyed)
+    assert.equal(await box.exited, null)
+    await assert.rejects(box.close(), /回收未能确认/)
+  } finally {
+    clearTimeout(fallback)
+    resume()
+    await until(() => !alive(keeper) && !alive(pid) && !existsSync(cwd))
+  }
 })
