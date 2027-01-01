@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { calls, launch, prepare } from './fixture.ts'
 import { reply } from './quote-journey.ts'
 import { installDispositions } from '../src/mail-disposition.ts'
 
-// mkdir -p .scratch/f97 && git archive f97f2b6 src web scripts test package.json | tar -x -C .scratch/f97
-test('旧库升级中断和再次打开不重派旧交办，所选历史引用仍可读', { timeout: 45000 }, async t => {
-  const old = await import(new URL('../.scratch/f97/test/fixture.ts', import.meta.url).href)
-  const app: Awaited<ReturnType<typeof launch>> = await old.launch()
+// MAIL_UPGRADE_BASE=<旧版源码目录> node --test test/mail-disposition-upgrade.integration.ts
+const base = process.env.MAIL_UPGRADE_BASE
+const fixture = base && resolve(base, 'test/fixture.ts')
+test('旧库升级中断和再次打开不重派旧交办，所选历史引用仍可读', {
+  timeout: 45000,
+  skip: !fixture || !existsSync(fixture) ? '请设置 MAIL_UPGRADE_BASE 指向含 test/fixture.ts 的旧版源码目录' : false,
+}, async t => {
+  const old: typeof import('./fixture.ts') = await import(pathToFileURL(fixture!).href)
+  const app = await old.launch()
   t.after(app.close)
   const { agentId } = await prepare(app)
   const question = '月付621元，其他内容不转发。'
