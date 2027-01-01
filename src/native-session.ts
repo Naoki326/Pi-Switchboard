@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import type { Choice } from './choices.ts'
 import { CURRENT_SESSION_VERSION, SessionManager, type SessionEntry } from '@earendil-works/pi-coding-agent'
 
 // Pi skips malformed lines, migrates old files in place and follows parentId
@@ -136,8 +137,11 @@ function binding(db: DatabaseSync, owner: Owner, pin: SessionPin) {
       (SELECT max(id) FROM team_changes WHERE taskId=m.taskId AND kind='transfer') AS ownerChangeId
       FROM mail m WHERE id=? AND status='running'`).get(owner.id)
   if (!row) throw Error('本次会话已停止或负责人任期已变更')
-  const { sessionId, file, anchor, ...scope } = row
-  return { sessionId, file, anchor, scope: digest([pin.environment, pin.method, scope]) }
+  const { sessionId, file, anchor, choice, ...scope } = row
+  // Compare the full choice during handoff, but not the preset label or per-turn compression across turns.
+  const preset: Choice | undefined = choice == null ? undefined : JSON.parse(String(choice))
+  const { compaction, ...options } = preset?.options ?? {}
+  return { sessionId, file, anchor, choice, scope: digest([pin.environment, pin.method, scope, options]) }
 }
 
 export function compatibleSession(db: DatabaseSync, owner: Owner, source: string | number, file: string,
