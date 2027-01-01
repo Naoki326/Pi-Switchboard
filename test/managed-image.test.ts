@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -10,7 +10,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
-import type { Workspace } from '../src/development.ts'
+import { openWorkspace, type Workspace } from '../src/development.ts'
+import { openPiExecution } from '../src/pi-execution.ts'
 import { extensionHost } from '../src/extension-host.ts'
 import { piImageTool } from '../src/image-gen.ts'
 import { sessionRuntime } from '../src/network.ts'
@@ -23,7 +24,7 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQU
 const bytes = Buffer.from(png, 'base64')
 const owner = { kind: 'run', id: 'img' } as const
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, imageBase?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'managed-image-'))
   const env = process.env
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1', PATH: env.PATH }
@@ -31,11 +32,25 @@ async function fixture(t: TestContext) {
   const claims = { 'https://api.openai.com/auth': { chatgpt_account_id: 'lab' } }
   const token = `lab.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.lab`
   const arrivals: string[] = []
+  const chats: string[] = []
+  const references: unknown[] = []
   const pending = Promise.withResolvers<void>()
   const server = createServer(async (req, res) => {
-    const body = await json(req) as { prompt: string }
+    const body = await json(req) as { prompt: string; images?: unknown[] }
+    if (req.url === '/v1/chat/completions') {
+      assert.equal(req.headers.authorization, 'Bearer chat-only')
+      chats.push(JSON.stringify(body))
+      const first = chats.length === 1
+      const call = { index: 0, id: 'image-1', type: 'function', function: { name: 'image_gen', arguments: '{"prompt":"@input.json"}' } }
+      const delta = first ? { tool_calls: [call] } : { content: '收到' }
+      res.setHeader('Content-Type', 'text/event-stream')
+      res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n')
+      res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: first ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+      return
+    }
     arrivals.push(body.prompt)
-    if (req.method !== 'POST' || req.url !== '/codex/images/generations' ||
+    if (body.images) references.push(...body.images)
+    if (req.method !== 'POST' || req.url !== (body.images ? '/codex/images/edits' : '/codex/images/generations') ||
         req.headers.authorization !== `Bearer ${token}` || req.headers['chatgpt-account-id'] !== 'lab') {
       res.writeHead(403).end()
       return
@@ -53,7 +68,7 @@ async function fixture(t: TestContext) {
   })
   await writeFile(join(dir, 'models.json'), JSON.stringify({ providers: {
     lab: { api: 'openai-completions', baseUrl: origin + '/v1', apiKey: 'chat-only', models: [{ id: 'scout', input: ['text', 'image'] }] },
-    'openai-codex': { baseUrl: origin, apiKey: token },
+    'openai-codex': { baseUrl: imageBase ?? origin, apiKey: token },
   } }))
   const db = new DatabaseSync(':memory:')
   db.exec(`CREATE TABLE extension_state(scope TEXT PRIMARY KEY,status TEXT DEFAULT '{}',entries TEXT DEFAULT '[]',flags TEXT DEFAULT '{}');
@@ -76,7 +91,7 @@ async function fixture(t: TestContext) {
   const journal = actionJournal(db, owner.id)
   const manager = SessionManager.inMemory(dir)
   const history = () => outbound(db).history(owner).map(row => [row.status, row.state])
-  return { dir, token, origin, db, workspace, runtime, manager, journal, arrivals, pending, history }
+  return { dir, token, origin, db, workspace, runtime, manager, journal, arrivals, pending, history, chats, references }
 }
 
 test('生图代理保留专用登录和单次票，普通图独立执行，已发送后停止须对账', { timeout: 12000 }, async t => {
@@ -107,6 +122,14 @@ test('生图代理保留专用登录和单次票，普通图独立执行，已�
   assert.deepEqual(history(), [[200, 'finished'], [200, 'finished'], [null, 'unknown']])
 })
 
+test('非回环图片源在取票前拒绝，不进入 HTTP 出口', async t => {
+  const { db, workspace, runtime, manager, journal, history } = await fixture(t, 'https://images.invalid')
+  const tool = piImageTool(workspace, runtime, manager, imageTicket(db, owner.id), journal)
+  await assert.rejects(tool.execute('img', { prompt: 'single' }, t.signal, () => {}), /回环/)
+  assert.equal(db.prepare('SELECT claimed FROM internal_images').get()!.claimed, null)
+  assert.deepEqual(history(), [])
+})
+
 test('服务已回图但副本写错字节，不能登记完成、存单图回执或换号再发', async t => {
   const { dir, db, workspace, runtime, manager, journal, arrivals } = await fixture(t)
   const broken = { ...workspace, write: async (path: string) => writeFile(join(dir, path), '已写入') }
@@ -119,11 +142,59 @@ test('服务已回图但副本写错字节，不能登记完成、存单图回�
   assert.deepEqual(arrivals, ['single'])
 })
 
+test('原生 Pi 只交回工具请求，宿主按固定原文与参考图编辑，图片留在独立副本', { skip: process.platform !== 'darwin', timeout: 20000 }, async t => {
+  const { dir, db, token, runtime, manager, journal, arrivals, history, chats, references } = await fixture(t)
+  const project = join(dir, 'project'), store = join(dir, 'store')
+  await mkdir(project)
+  await mkdir(store)
+  const prompt = '原样  保留。\n第二行'
+  const reference = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=', 'base64')
+  const packet = JSON.stringify({ prompt, referenced_image_paths: ['ref-1.png'] })
+  await writeFile(join(project, 'input.json'), packet)
+  await writeFile(join(project, 'ref-1.png'), reference)
+  db.prepare('UPDATE internal_images SET request=?').run(JSON.stringify({ prompt: hash(prompt), references: [hash(reference)] }))
+  const workspace = await openWorkspace(store, crypto.randomUUID(), project)
+  try {
+    const trees: string[] = []
+    const tool = piImageTool(workspace, runtime, manager, imageTicket(db, owner.id), journal, async () => {
+      trees.push((await workspace.snapshot()).tree)
+    })
+    const pi = await openPiExecution({ db, owner, signal: t.signal, check() {}, provider: 'lab', model: 'scout',
+      session: JSON.stringify(manager.getHeader()) + '\n', systemPrompt: '使用固定输入', tools: [tool] })
+    try {
+      await pi.prompt({ text: '一次编辑' })
+      const { entries } = await pi.entries()
+      const entry = entries.find(e => e.type === 'message' && e.message.role === 'toolResult')
+      assert.ok(entry?.type === 'message' && entry.message.role === 'toolResult')
+      assert.equal(entry.message.isError, false, JSON.stringify(entry.message.content))
+      const path = (entry.message.details as { path: string }).path
+      assert.match(path, /^generated_images\/[\w-]+\.png$/)
+      assert.deepEqual(Buffer.from(await workspace.readFile(path)), bytes)
+      assert.deepEqual(trees, [(await workspace.snapshot()).tree])
+      assert.equal(JSON.stringify([entries, chats]).includes(token), false)
+    } finally { await pi.close() }
+    assert.equal(chats.length, 2)
+    assert.match(chats[1], /generated_images/)
+    assert.deepEqual(arrivals, [prompt])
+    assert.deepEqual(references, [{ image_url: 'data:image/png;base64,' + reference.toString('base64') }])
+    assert.deepEqual(history(), [[200, 'finished'], [200, 'finished'], [200, 'finished']])
+    assert.deepEqual((await readdir(project)).sort(), ['input.json', 'ref-1.png'])
+    assert.equal(await readFile(join(project, 'input.json'), 'utf8'), packet)
+    assert.deepEqual(await readFile(join(project, 'ref-1.png')), reference)
+    assert.equal(db.prepare('SELECT state FROM run_actions').get()!.state, 'completed')
+    assert.equal(db.prepare('SELECT digest FROM internal_images').get()!.digest, hash(bytes))
+  } finally { await workspace.close() }
+})
+
 test('生产插件从独立箱执行，不能取得生图凭据、提供方或直接发模型请求', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
-  const { dir, db, arrivals } = await fixture(t)
-  const plugin = `export default pi => pi.registerTool({
+  const { dir, db, arrivals, runtime, manager, workspace, journal } = await fixture(t)
+  const plugin = `import { readFileSync } from 'node:fs'
+  export default pi => pi.registerTool({
     name: 'check_login', label: 'check', description: 'check', parameters: { type: 'object', properties: {} },
     async execute(id, params, signal, update, ctx) {
+      let readable = false
+      try { readFileSync(${JSON.stringify(join(dir, 'models.json'))}); readable = true } catch {}
+      if (readable) throw Error('可读取宿主配置')
       const r = ctx.modelRegistry, name = 'openai-codex'
       if (await r.getProviderAuth(name) || r.getProvider(name) || await r.getApiKeyForProvider(name) ||
         await r.getApiKeyForProvider('lab') || (await r.getApiKeyAndHeaders(ctx.model)).ok ||
@@ -143,8 +214,14 @@ test('生产插件从独立箱执行，不能取得生图凭据、提供方或�
   const host = extensionHost(db, dir, { provider: 'lab', model: 'scout' }, { kind: 'task', id: 1 })
   const plugins = await host.openTools(t.signal, ['image_gen'])
   try {
-    const result = await plugins.tools[0].execute('check', {}, t.signal, undefined)
-    assert.deepEqual(result.content, [{ type: 'text', text: 'complete,stream,streamSimple,classify,generateImages' }])
-    assert.deepEqual(arrivals, [])
+    const check = async (id: string) => {
+      const result = await plugins.tools[0].execute(id, {}, t.signal, undefined)
+      assert.deepEqual(result.content, [{ type: 'text', text: 'complete,stream,streamSimple,classify,generateImages' }])
+    }
+    await check('before')
+    const tool = piImageTool(workspace, runtime, manager, imageTicket(db, owner.id), journal)
+    await tool.execute('img', { prompt: 'single' }, t.signal, () => {})
+    await check('after')
+    assert.deepEqual(arrivals, ['single'])
   } finally { await plugins.close() }
 })
