@@ -15,6 +15,7 @@ import {
   createAgentSession, defineTool,
 } from '@earendil-works/pi-coding-agent'
 import type { WorkSlots } from './work-slots.ts'
+import { installInvestments, investMail, modelQueued, type Investment } from './investment.ts'
 import type { Agent, Revision, RunSummary } from './model.ts'
 import type { Choice, Performer } from './choices.ts'
 import { replyPerformer } from './profiles.ts'
@@ -67,6 +68,8 @@ export interface Mail {
   model: string
   question: string
   answer: string | null
+  investment?: Investment
+  modelQueued?: boolean
   status: 'queued' | RunSummary['status']
   createdAt: string
   sessionId: string | null
@@ -257,6 +260,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   if (!db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name='citations'").get()) {
     db.exec('ALTER TABLE mail ADD COLUMN citations TEXT')
   }
+  installInvestments(db)
   installDispositions(db)
   installMailSessions(db)
   installMailActions(db)
@@ -267,12 +271,15 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   const fields = `(SELECT json_group_array(json(receipt) ORDER BY start) FROM mail_dispositions WHERE mailId=mail.id) AS dispositions,
     id, anchor, contextJson, citations, work, repairTaskId, handoff, replyTo, taskId, runId, fromId, fromName, agentId, toName, provider, model, confirmTools, codexFast,
     json_extract(choice,'$.id') AS presetId, json_extract(choice,'$.name') AS presetName,
+    (SELECT data FROM investments WHERE mailId=mail.id) AS investment,
     question, answer, status, createdAt, sessionId, sessionMode, recovery, error`
   const get = db.prepare(`SELECT ${fields} FROM mail WHERE id=?`)
   function decode({ contextJson, citations, dispositions, ...row }: Record<string, unknown>): Mail {
     const context = contextJson ? JSON.parse(String(contextJson)) : undefined
     const state = row.replyTo === null && row.taskId === null ? extensionState(db, 'mail:' + row.id) : undefined
-    return { ...row, dispositions: dispositions === '[]' ? undefined : JSON.parse(String(dispositions)), context, citations: citations ? JSON.parse(String(citations)) : undefined,
+    return { ...row, investment: row.investment ? JSON.parse(String(row.investment)) : undefined,
+      modelQueued: row.status === 'running' && modelQueued(db, 'mail', Number(row.id)) || undefined,
+      dispositions: dispositions === '[]' ? undefined : JSON.parse(String(dispositions)), context, citations: citations ? JSON.parse(String(citations)) : undefined,
       anchor: row.anchor ? JSON.parse(String(row.anchor)) : undefined, codexFast: !!row.codexFast, ...state, attachments: attachments.list(Number(row.id)), work: row.work ? JSON.parse(String(row.work)) : undefined, handoff: row.handoff ? JSON.parse(String(row.handoff)) : undefined } as Mail
   }
   function find(id: number) {
@@ -291,6 +298,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
       .get(key, replyTo, source?.taskId ?? null, source?.runId ?? null, source?.from?.id ?? null,
         source?.from?.name ?? '我', to.id, to.name, to.role, to.provider, to.model, question, new Date().toISOString(),
         JSON.stringify(to.choice ?? null), Number(confirmTools), Number(codexFast), JSON.stringify(context) ?? null, JSON.stringify(source?.anchor) ?? null)
+    if (row) investMail(db, Number(row.id), replyTo, source)
     const id = row?.id ?? db.prepare('SELECT id FROM mail WHERE requestId=?').get(key)!.id
     return find(Number(id))!
   }

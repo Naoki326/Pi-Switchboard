@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { investRun, readInvestment } from './investment.ts'
 import type { Express } from 'express'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -93,7 +94,7 @@ export function mountInternal(app: Express, db: DatabaseSync, transaction: <T>(f
     const row = lookup.get(id)
     if (!row) throw Error('没有这次内部执行')
     const {request,expires,claimed,digest,...record} = row
-    return {...record,taskId:Number(row.taskId),runId:String(row.runId),seq:Number(row.seq),singleImage: request ? {request:JSON.parse(String(request)),expires,claimed,digest} : undefined}
+    return {...record,investment:readInvestment(db,'run',id),taskId:Number(row.taskId),runId:String(row.runId),seq:Number(row.seq),singleImage: request ? {request:JSON.parse(String(request)),expires,claimed,digest} : undefined}
   }
   function start(taskId:number, p: Packet, local?: LocalStep) {
     const { requestId,label,agentId,presetId,instruction,singleImage } = p
@@ -119,6 +120,7 @@ export function mountInternal(app: Express, db: DatabaseSync, transaction: <T>(f
         collaborate,consultants,autonomous,access,choice) VALUES(?,?,?,?,?,?,'running',?,?,?,?,?,0,'[]',0,'develop',?)`)
         .run(id,taskId,t.workRevision,requestId,agent.name,new Date(now).toISOString(),agentId,agent.role,
           local?'local':agent.provider,local?'program':agent.model,cwd,JSON.stringify(agent.choice ?? null))
+      investRun(db, id, taskId)
       if (local) pinResource(db, id, local.projectId, resource)
       db.prepare('INSERT INTO internal_runs(runId,label,fingerprint,projectId,workflowId,revision,origin) VALUES(?,?,?,?,?,?,?)')
         .run(id,label,fingerprint,local?.projectId??null,local?.workflow.id??null,local?.workflow.revision??null,local?.origin??null)

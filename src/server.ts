@@ -19,6 +19,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
+import { investRun, investTask, modelQueued, type Investment } from './investment.ts'
 import { checkRound, finalReports } from './team-rounds.ts'
 import { continuations, installContinuations, type WorkWait } from './continuations.ts'
 import { supervision } from './supervision.ts'
@@ -740,6 +741,7 @@ function listTasks(summary: boolean, only?: number) {
     (SELECT inputTree FROM run_resources WHERE runId=runs.id) AS inputTree,
     (SELECT gaps FROM delivery_documentation WHERE runId=runs.id) AS documentGaps,
     (SELECT fact FROM delivery_submissions WHERE runId=runs.id) AS submission,
+    (SELECT data FROM investments WHERE runId=runs.id) AS investment,
     (SELECT group_concat(label, '、') FROM run_actions WHERE runId=runs.id AND state IS NULL) AS pendingActions,
     CASE WHEN feedback IS NOT NULL THEN (SELECT group_concat(label, '、') FROM run_actions
       WHERE runId=runs.id AND state='completed') END AS confirmedActions
@@ -760,7 +762,9 @@ function listTasks(summary: boolean, only?: number) {
       }
       const isolatedAcceptance = run.cwd && run.revision && run.workRevision !== task.workRevision && !run.resourceId &&
         legacyAcceptance(db, String(run.id), task.projectId as number | null)
-      return { ...run, completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
+      return { ...run, investment: run.investment ? JSON.parse(String(run.investment)) : undefined,
+        modelQueued: run.status === 'running' && modelQueued(db, 'run', String(run.id)) || undefined,
+        completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
         feedback: run.feedback ? { ...JSON.parse(String(run.feedback)), ownerChangeId, confirmedActions } : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
@@ -784,7 +788,9 @@ function listTasks(summary: boolean, only?: number) {
       questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
       ...adoptions.summary(Number(task.id), Number(task.workRevision), !!task.parentTaskId),
       candidates: task.projectId && !task.parentTaskId ? candidates.list(Number(task.id)) : undefined,
-      acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
+      acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id).map(m => ({
+        ...m, modelQueued: m.status === 'running' && modelQueued(db, 'mail', Number(m.id)) || undefined,
+      })),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
   })
 }
@@ -814,7 +820,7 @@ app.get('/api/desk', (_, res) => {
     agents: db.prepare('SELECT * FROM active_agents ORDER BY id').all().map(row => withPresets(db, row as unknown as Agent)),
   })
 })
-function createTask(input: { goal: string; projectId?: number | null; agentId?: number | null; presetId?: string; context?: string; criteria?: string; priority?: string; codexFast?: boolean }, creator: string, start?: CodeStart & { root: string }) {
+function createTask(input: { goal: string; investment?: Investment; projectId?: number | null; agentId?: number | null; presetId?: string; context?: string; criteria?: string; priority?: string; codexFast?: boolean }, creator: string, start?: CodeStart & { root: string }) {
   const goal = input?.goal
   if (typeof goal !== 'string' || !goal.trim()) throw Error('请填写工作目标')
   const { projectId = null, agentId = null, context = '', criteria = '', priority = '普通', codexFast = false } = input
@@ -828,7 +834,9 @@ function createTask(input: { goal: string; projectId?: number | null; agentId?: 
     startTaskId,startRunId,startTree,startRoot,codexFast) VALUES (?, ?, '我', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(goal.trim(), creator, new Date().toISOString(), projectId, agentId, context.trim(), criteria.trim(), priority, input.presetId ?? null,
       start?.taskId ?? null, start?.runId ?? null, start?.tree ?? null, start?.root ?? null, Number(codexFast))
-  return Number(record.lastInsertRowid)
+  const id = Number(record.lastInsertRowid)
+  if (input.investment !== undefined) investTask(db, id, input.investment)
+  return id
 }
 app.post('/api/tasks/:id/children', async (req, res) => {
   const parentTaskId = Number(req.params.id)
@@ -849,6 +857,7 @@ app.post('/api/tasks/:id/children', async (req, res) => {
       if (history && startCandidateId) db.prepare('UPDATE tasks SET startTaskId=?,startCandidateId=?,startTree=?,startRoot=? WHERE id=?')
         .run(parentTaskId, startCandidateId, source!.tree, history.root, id)
       db.prepare('UPDATE tasks SET parentTaskId=? WHERE id=?').run(parentTaskId, id)
+      investTask(db, id, undefined, parentTaskId)
       crews.inherit(parentTaskId, id)
       teams.update(id, { revision: 0, ownerAgentId, participantIds: [] })
       return id
@@ -869,7 +878,7 @@ app.post(['/api/tasks', '/api/tasks/advance'], async (req, res) => {
   if (advance ? typeof requestId !== 'string' || !requestId.trim() || !Number.isSafeInteger(input.agentId) : requestId !== undefined) {
     invalid('请核对请求标识和负责人')
   }
-  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent', 'codexFast', 'crewId', 'crewRevision', 'singleImage']
+  const fields = ['goal', 'context', 'criteria', 'priority', 'investment', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent', 'codexFast', 'crewId', 'crewRevision', 'singleImage']
   if (advance) fields.push('resource')
   if ('singleImage' in input && (advance || input.crewId || input.startFrom)) invalid('单图工作需要直接委派')
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error('请核对工作信息，不能指定路径或自定义快照')
@@ -1560,6 +1569,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
       Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null),
       transfer?.id ?? null, sessionFrom, task.workRevision)
+  investRun(db, id, taskId, retryOf ?? resumedFrom ?? assignment?.parentRunId ?? review?.parentRunId)
   pinResource(db, id, projectId, selectedResource)
   bindImage(db, taskId, id)
   const job: Job = { id, items, prompt, work, agent, cwd, access, prior, priorRunId, relocateFrom: acceptedFork, review, assignment: assignment?.question }
