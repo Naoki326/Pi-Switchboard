@@ -176,8 +176,15 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     assert.ok(target && typeof target !== 'string')
     const baseUrl = `http://127.0.0.1:${target.port}/v1`
     writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: { ...lab, baseUrl } } }))
-    try { await assert.rejects(run(), /未完成|完整回答/) }
-    finally { writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } })) }
+    let message = ''
+    try {
+      await assert.rejects(run(), error => {
+        assert.ok(error instanceof Error)
+        message = error.message
+        assert.match(message, /未完成|完整回答/)
+        return true
+      })
+    } finally { writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } })) }
     assert.equal(requests.length, before + 1)
     const current = ledger().at(-1)!
     assert.notEqual(current.owner, attempt.owner)
@@ -187,6 +194,25 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     assert.equal(report.single.cost, failure === '无用量 EOF' ? null : 0.0005)
     assert.equal(report.single.replies, 0)
     assert.equal(report.requests[0].state, 'unknown')
+    assert.ok(message.includes(`/api/usage/trial/${current.owner}`))
+    assert.doesNotMatch(message, /半截|lab-test-key|试单\u2028引文/)
+  })
+
+  await t.test('建员附带试单被拒时仍可核对这次派发，不复述上游错误', async () => {
+    respond = res => res.writeHead(401, { 'Content-Type': 'application/json' }).end('{"error":{"message":"lab-test-key 私密诊断"}}')
+    const created = await command('agent_create', { name: '接待', role: '对照', instructions: '查重', trial: question }) as
+      { id: number; trialError: string; trial?: Receipt }
+    assert.equal(host.teams.member(created.id).name, '接待')
+    assert.equal(created.trial, undefined)
+    assert.match(created.trialError, /成员已创建/)
+    assert.doesNotMatch(created.trialError, /lab-test-key|私密诊断/)
+    const path = `/api/usage/trial/${ledger().at(-1)!.owner}`
+    assert.ok(created.trialError.includes(path))
+    const report = await usage(path)
+    assert.equal(report.requests[0].status, 401)
+    assert.equal(report.single.total, null)
+    assert.equal(report.single.cost, null)
+    assert.equal(report.single.replies, 0)
   })
 
   await t.test('试单期间重配成员，旧回执不能验证新配置', async () => {
@@ -224,7 +250,7 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
       live = await usage(path)
     }
     stop.abort()
-    await assert.rejects(result, { name: 'AbortError' })
+    await assert.rejects(result, { name: 'AbortError', message: new RegExp(active.owner as string) })
     assert.equal(live.single.total, 29)
     assert.equal(live.single.running, 1)
     assert.equal(live.single.replies, 0)
