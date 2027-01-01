@@ -10,7 +10,7 @@ import { openRunSession } from './run-session.ts'
 import { runMethod } from './team-rounds.ts'
 import { recordWorkInput } from './work-input.ts'
 import { runContext, workReader, type MethodInput, type WorkContext } from './run-context.ts'
-import { piImageTool } from './image-gen.ts'
+import { localImageProvider, piImageTool } from './image-gen.ts'
 import { imageTicket } from './single-image.ts'
 import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
 import type { DatabaseSync } from 'node:sqlite'
@@ -102,10 +102,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     if (workspace && !readOnly && (!work.isolated || ticket) && enabled('image_gen') && process.env.SWITCHBOARD_LAB === '1') {
       images = await sessionRuntime({ mode: 'direct' }, db, { kind: 'run', id }, signal)
     }
-    const imageSource = images?.getProvider('openai-codex')?.baseUrl
-    const imageAuth = imageSource && /^http:\/\/127\.0\.0\.1:\d+(?:\/codex)?$/.test(imageSource)
-      ? images?.getProviderAuthStatus('openai-codex') : undefined
-    const localImages = imageAuth?.configured && imageAuth.source === 'models_json_key'
+    const localImages = images && localImageProvider(images)
     if (ticket && !localImages) throw Error('未核实单图工作的本地回环图片服务，未投递')
     const tools = workspace ? piWorkspaceTools(cwd, workspace, model) : []
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
