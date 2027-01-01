@@ -10,7 +10,19 @@ import { pinFile, readPinnedFile, type ExtensionEntry } from './extension-snapsh
 const fast = '@calesennett/pi-codex-fast'
 type ExtensionPackage = { item: LocalExtension; entries: ExtensionEntry[] }
 
-// Parse imports as data. Never resolve against the host, follow package scripts or copy an entire directory.
+function dependencyPath(root: string, source: string, name: string) {
+  if (/^\.\/[\w-][\w.-]*\.[cm]?[jt]s$/.test(name)) return join(dirname(source), name)
+  if (dirname(source) !== root || isBuiltin(name) || !/^(?:@[\w-][\w.-]*\/)?[\w-][\w.-]*$/.test(name)) return
+  const folder = join(root, 'node_modules', name)
+  const manifest = join(folder, 'package.json')
+  if (existsSync(manifest)) {
+    const pkg = JSON.parse(readPinnedFile(pinFile(manifest)).toString())
+    if (pkg.exports !== undefined || pkg.main !== undefined && !['index.js', './index.js'].includes(pkg.main)) return
+  }
+  return join(folder, 'index.js')
+}
+
+// Parse imports as data. Never resolve against the host, run package scripts or copy an entire directory.
 async function packageDependencies(root: string, path: string, bytes: Buffer, declared: Set<string>, hash: ReturnType<typeof createHash>) {
   const { default: ts } = await import('typescript')
   const sources = new Map([[path, bytes]])
@@ -22,12 +34,8 @@ async function packageDependencies(root: string, path: string, bytes: Buffer, de
       const specifier = statement.moduleSpecifier
       if (!specifier || !ts.isStringLiteral(specifier)) continue
       if (ts.isImportDeclaration(statement) ? statement.importClause?.isTypeOnly : statement.isTypeOnly) continue
-      const name = specifier.text
-      let target: string
-      if (/^\.\/[\w-][\w.-]*\.[cm]?[jt]s$/.test(name)) target = join(dirname(source), name)
-      else if (!isBuiltin(name) && /^(?:@[\w-][\w.-]*\/)?[\w-][\w.-]*$/.test(name)) target = join(root, 'node_modules', name, 'index.js')
-      else continue
-      if (sources.has(target) || declared.has(target) || !existsSync(target)) continue
+      const target = dependencyPath(root, source, specifier.text)
+      if (!target || sources.has(target) || declared.has(target) || !existsSync(target)) continue
       const file = pinFile(target)
       const data = readPinnedFile(file)
       sources.set(target, data)
