@@ -117,6 +117,10 @@ test('单工位：父安排和子回报分别落库后退出，原分支只收�
     assert.match(child.input, /先不上线/)
     assert.ok(child.input.includes('接续版本：' + origin.inputTree))
   }
+  const guidance = JSON.stringify(ledger[0].messages)
+  assert.ok(!guidance.includes('先用 post_board 公布计划'))
+  assert.ok(!guidance.includes('普通检查用 dispatch_team'))
+  assert.ok(guidance.includes('局部并行') && guidance.includes('独立接手'))
   const received = ledger.at(-1)!.input
   assert.match(received, /开发者.*developer/s)
   assert.match(received, /核对者.*experiment/s)
