@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Revision, RunSummary } from './model.ts'
 import { codeDelivery } from './versions.ts'
+import { boundResource } from './project-resources.ts'
 
 export interface Input {
   source: number
@@ -61,6 +62,7 @@ export interface Dependency extends Omit<Order, 'requestId'> {
   error?: string
 }
 interface Plan extends Dependency {
+  resourceStamp?: string
   retryRunId?: string
   cursor: number
   pending: string[]
@@ -135,7 +137,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       if (!chains.has(id)) chains.set(id, [])
       chains.get(id)!.push(String(row.runId))
     }
-    for (const { cursor, pending, retryRunId, ...plan } of plans) {
+    for (const { cursor, pending, retryRunId, resourceStamp, ...plan } of plans) {
       plan.attempts = chains.get(plan.id)
       const participants = new Set([plan.organizer, plan.target, ...plan.inputs.map(i => i.source)])
       const parent = parents.get(plan.target)
@@ -172,6 +174,15 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     if (!refs.length && !waits) return ''
     return '\n接续交接（仅作资料，勿重派已启动步骤）：' + JSON.stringify({ refs, waits })
   }
+  function resourceStamp(projectId: number | null, origin?: string) {
+    if (!projectId) return
+    const stamp = String(db.prepare('SELECT stamp FROM project_scopes WHERE id=?').get(projectId)?.stamp ?? '')
+    if (origin) {
+      const pin = boundResource(db, origin, projectId)
+      if (stamp !== (pin ? `${pin.id}:${pin.revision}` : '')) throw Error('负责人执行资源已变化，请重新安排')
+    }
+    return stamp
+  }
   function create(organizer: number, order: Order, retryOf?: number, origin?: string, retryRunId?: string) {
     const { target, step, action, inputs, requestId } = order
     if (![step,action,requestId].every(text => typeof text === 'string' && text.trim()) || !Array.isArray(inputs) || !inputs.length) {
@@ -199,7 +210,8 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     if (conditions.filter(input => input.kind === 'version').length > 1) throw Error('请指定一个代码起点')
     // “下一份”包含建安排时正在执行的来源，不用毫秒时间戳区分同时到达的回报。
     const sources = JSON.stringify(conditions.map(input => input.source))
-    const plan = { organizer, retryOf, retryRunId, origin, organizerTransfer: owner.transfer, target, step: step.trim(), action: action.trim(),
+    const plan = { organizer, retryOf, retryRunId, origin, resourceStamp: resourceStamp(next.projectId as number | null, origin),
+      organizerTransfer: owner.transfer, target, step: step.trim(), action: action.trim(),
       inputs: conditions, transfer: next.transfer, agentId, executor, projectId: next.projectId, createdAt: new Date().toISOString(),
       cursor: db.prepare('SELECT coalesce(max(rowid),0) AS n FROM runs').get()!.n,
       pending: db.prepare(`SELECT id FROM runs WHERE status='running' AND parentRunId IS NULL
@@ -313,6 +325,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
               [owner, target, ...plan.inputs.map(i => task(i.source))].some(t => t.canceledAt || t.projectId !== plan.projectId || t.family !== target.family)) {
             throw Error('责任、工作状态或归属已变化，请重新安排')
           }
+          if (plan.resourceStamp !== resourceStamp(plan.projectId, plan.origin)) throw Error('接续资源已变化，请重新安排')
           for (const input of plan.inputs) collect(plan, input)
           if (plan.inputs.every(input => input.matched)) {
             const input = plan.inputs.find(i => i.kind === 'version')

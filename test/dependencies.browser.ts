@@ -324,6 +324,20 @@ test('停止、失败和取消保留证据，重新开启后的结果不能恢�
   assert.ok((await f.task(f.parent)).dependencies![0].withdrawn)
 })
 
+test('等待普通交付的安排不能在换仓后自动获得新根', { timeout: 30000 }, async t => {
+  const f = await family(t, true)
+  const projectId = (await f.task(f.source)).projectId
+  await f.plan({ inputs: [{ source: f.source, kind: 'delivery' }] })
+  await f.request(`/projects/${projectId}/resources`, { id: 1, revision: 1, path: f.app.second })
+  await f.run(f.source)
+  await t.waitFor(async () => {
+    const plan = (await f.task(f.parent)).dependencies![0]
+    assert.ok(plan.runId || plan.error)
+  })
+  assert.equal((await f.task(f.target)).runs.length, 0)
+  assert.match((await f.task(f.parent)).dependencies![0].error!, /资源/)
+})
+
 test('已选交付接入第二目录后仍从原树开发；接续不能将第二目录的输入标成第一目录', { timeout: 55000 }, async t => {
   const f = await family(t, true)
   const first = await f.run(await f.child('隔离发布演练：启用A'))

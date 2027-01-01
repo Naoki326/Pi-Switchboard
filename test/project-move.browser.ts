@@ -215,7 +215,7 @@ test('独立作品验收后重开并移入项目，旧版仍可读，只有新�
   assert.equal((await request(current + '/views/target')).digest, view.pin.digest)
   assert.deepEqual(await request(original), before)
   assert.deepEqual(await request(original + '/views'), { runId: before.runId, digest: before.digest,
-    matches: [{ projection: 0, ids: [], selected: null }], views: [] })
+    matches: [{ projection: 0, ids: [], selected: null }], views: [], issues: [] })
   assert.equal((await fetch(app.url + '/api' + original + '/views/target')).status, 404)
   assert.deepEqual(await request(original + '/sections/s?digest=' + before.digest), {
     id: 's', title: '正文', blocks: [{ id: 'b', kind: 'text', text: '目录隔离正文' }],
