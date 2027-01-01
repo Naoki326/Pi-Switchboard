@@ -20,7 +20,7 @@ import { ApprovalRequest } from './ApprovalRequest.tsx'
 import { api, FastButton } from './forms.tsx'
 import { ExtensionCommands, type DraftOperation, type ExtensionResult } from './ExtensionCommands.tsx'
 import { Formatted } from './history.tsx'
-import { Execution, Guide, TurnPicker, type TurnOptions } from './Execution.tsx'
+import { Execution, executionError, Guide, TurnPicker, type TurnOptions } from './Execution.tsx'
 import { ProjectQuote } from './ProjectQuote.tsx'
 import { OpenSharedWork, Share } from './share.tsx'
 import { deliveryFacts, isStage } from '../src/delivery-facts.ts'
@@ -632,7 +632,7 @@ function Thread({
                   onInquiry={id => { reload(); select({ kind: 'thread', id }) }}
                   active={!!reply && m === current && !index.children.has(m.id)} focus={focus && refs.length > 1 ? () => focus(id) : undefined}/>
               })}
-              {m.error && <div role="alert">{m.error}</div>}
+              {m.error && <div role="alert">{executionError(m.error)}</div>}
               {m.status === 'succeeded' && !m.sessionId ? <small className="mail-model">工作台回执 · 未调用模型</small> : m.status !== 'queued' && (
                 <small className="mail-model">{m.presetName && m.presetId !== 'base' && m.presetName + ' · '}{m.provider} / {m.model}{desk.lab && ' · 模拟演练'}</small>
               )}
