@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseSync } from 'node:sqlite'
 import type { IncomingHttpHeaders } from 'node:http'
 import type { Dispatcher } from 'undici'
-import { outboundSource } from './outbound-source.ts'
+import { mergeMappedSources, outboundSource } from './outbound-source.ts'
 
 export type RequestOwner = { kind: 'run' | 'mail' | 'trial' | 'extension'; id: string | number }
 type Waiting = { attemptId: string; owner: RequestOwner; queuedAt: number }
@@ -61,6 +61,7 @@ class Outbound {
     CREATE INDEX IF NOT EXISTS outbound_backoff ON outbound_attempts(source,retryAt) WHERE retryAt IS NOT NULL;
     UPDATE outbound_attempts SET state='unknown' WHERE state IN ('sending','sent');
     UPDATE outbound_attempts SET state='cancelled',endedAt=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE state='waiting'`)
+    mergeMappedSources(db)
   }
 
   history(owner: RequestOwner) {
@@ -75,6 +76,8 @@ class Outbound {
 
   // Host-only. A provider adapter must independently verify terminal status before calling.
   confirmEnd(attemptId: string, source: string, providerRef: string) {
+    if (URL.parse(source)?.origin !== source) return false
+    source = outboundSource(source)
     const result = this.#db.prepare(`UPDATE outbound_attempts SET state='finished',endedAt=?
       WHERE attemptId=? AND source=? AND providerRef=? AND state='unknown'`)
       .run(Date.now(), attemptId, source, providerRef)
