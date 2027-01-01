@@ -108,11 +108,19 @@ async function trial(ctx: ControlSession, agentId: number, question: string, rev
     return member.agent
   }
   let receipt: { trialId: string; usagePath: string } | undefined
-  const answer = await ctx.trial(current(), question, ctx.signal, trialId => {
-    receipt = { trialId, usagePath: `/api/usage/trial/${trialId}` }
-  })
-  ctx.signal.throwIfAborted()
-  return { agentId, name: current().name, answer, simulation: true, ...receipt }
+  try {
+    const answer = await ctx.trial(current(), question, ctx.signal, trialId => {
+      receipt = { trialId, usagePath: `/api/usage/trial/${trialId}` }
+    })
+    ctx.signal.throwIfAborted()
+    return { agentId, name: current().name, answer, simulation: true, ...receipt }
+  } catch (cause) {
+    if (!receipt) throw cause
+    const reason = cause instanceof TrialBlocked ? cause.message : '模拟接单未完成'
+    const failure = new TrialBlocked(`${reason}。本次用量：${receipt.usagePath}`, { cause })
+    if (cause instanceof DOMException) failure.name = cause.name
+    throw failure
+  }
 }
 function automation(db: DatabaseSync, table: 'workflows' | 'event_sources') {
   return db.prepare(`SELECT id,revision,json_extract(config,'$.name') AS name,json_extract(config,'$.enabled') AS enabled FROM ${table}`).all()
