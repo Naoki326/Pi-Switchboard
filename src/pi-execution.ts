@@ -10,6 +10,7 @@ import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
 import { readMethodResource, type MethodPackage } from './method-package.ts'
+import { methodRead } from './pi-method-read.ts'
 import { imageType } from './report-image.ts'
 
 export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'description' | 'parameters' | 'outputSchema' |
@@ -318,6 +319,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
       } finally { turn = undefined }
     }
     try {
+      if (methodPackage && method) tools.set('read', methodRead(methodPackage, method.root, tools.get('read')))
       const { input, contextWindow, maxTokens, reasoning, cost } = model
       const declarations = [...tools.values()].map(({ name, label, description, parameters, outputSchema, executionMode,
         promptSnippet, promptGuidelines }) => ({ name, label, description, parameters, outputSchema, executionMode,

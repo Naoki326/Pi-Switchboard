@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -19,7 +19,7 @@ function reply(res: ServerResponse) {
 }
 
 async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => void = reply) {
-  const dir = mkdtempSync(join(tmpdir(), 'pi-method-execution-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pi-method-execution-')))
   const db = new DatabaseSync(':memory:')
   const env = process.env
   process.env = { HOME: dir, TMPDIR: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
@@ -56,8 +56,66 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   const methodPackage = pinMethodPackage(join(dir, 'store'), { kind: 'directory', source: '手册', version: '1', root, entry })
   const options: PiExecutionOptions = { db, signal: AbortSignal.any([t.signal, AbortSignal.timeout(12000)]),
     owner: { kind: 'run', id: crypto.randomUUID() }, provider: 'lab', model: 'selected', systemPrompt: '复核', check() {}, methodPackage }
-  return { requests, options, openPiExecution, methodPackage }
+  return { requests, options, openPiExecution, methodPackage, root, dir }
 }
+
+function requestRead(res: ServerResponse, id: number, args: object) {
+  const call = { index: 0, id: `read-${id}`, type: 'function', function: { name: 'read', arguments: JSON.stringify(args) } }
+  res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] } }] }) + '\n\n')
+  res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+}
+
+test('独立执行只开放方法 read，原件换版后仍能按箱内路径读工作者约定和相邻技能的一页', darwin, async t => {
+  const reads: object[] = []
+  const { requests, options, openPiExecution, root } = await lab(t, (res, n) => {
+    if (n <= reads.length) requestRead(res, n, reads[n - 1])
+    else reply(res)
+  })
+  const pi = await openPiExecution(options)
+  try {
+    assert.ok(pi.method?.worker)
+    writeFileSync(join(root, 'manuals/check/worker.md'), '新版约定')
+    reads.push({ path: pi.method.worker }, { path: `${dirname(pi.method.entry)}/../other/SKILL.md`, offset: 5, limit: 1 })
+    await pi.prompt({ text: `Read ${pi.method.worker} before anything else.\n${pi.method.entry}` })
+    assert.deepEqual(requests[0].tools?.map((tool: any) => tool.function.name), ['read'])
+    assert.deepEqual(requests.slice(1).map(r => r.messages.at(-1).content), ['核对原始编号', '仅供相邻引用'])
+    assert.doesNotMatch(JSON.stringify(requests), /新版约定/)
+  } finally { await pi.close() }
+})
+
+test('同一 read 读取项目副本相对路径和方法绝对路径，其他绝对路径和越界请求不交给项目', darwin, async t => {
+  const paths: string[] = []
+  const { requests, options, openPiExecution, dir } = await lab(t, (res, n) => {
+    if (n <= paths.length) requestRead(res, n, { path: paths[n - 1] })
+    else reply(res)
+  })
+  const { openWorkspace } = await import('../src/development.ts')
+  const { createReadTool } = await import('@earendil-works/pi-coding-agent')
+  const project = join(dir, 'project')
+  mkdirSync(project)
+  mkdirSync(join(dir, 'work'))
+  writeFileSync(join(project, 'worker.md'), '项目原文')
+  const workspace = await openWorkspace(join(dir, 'work'), crypto.randomUUID(), project)
+  try {
+    await workspace.write('worker.md', '项目副本')
+    const read = createReadTool(project, { operations: { access: workspace.access, readFile: workspace.readFile } })
+    const pi = await openPiExecution({ ...options, tools: [read] })
+    try {
+      assert.ok(pi.method?.worker)
+      paths.push('worker.md', pi.method.worker, join(project, 'worker.md'), `file://${project}/worker.md`,
+        `${pi.method.root}/../work/worker.md`, `${pi.method.root}-other/worker.md`)
+      await pi.prompt({ text: '核对两个版本', skill: 'check' })
+      assert.deepEqual(requests[0].tools.map((tool: any) => tool.function.name), ['read'])
+      const results = requests.slice(1).map(r => r.messages.at(-1).content)
+      assert.deepEqual(results.slice(0, 2), ['项目副本', '核对原始编号'])
+      assert.equal(results.length, paths.length)
+      for (const failure of results.slice(2)) {
+        assert.match(failure, /方法包/)
+        assert.ok(!failure.includes(dir))
+      }
+    } finally { await pi.close() }
+  } finally { await workspace.close() }
+})
 
 test('只有显式选中的入口由 Pi 展开，首发前核实原生消息、原要求和图片，重放仍为原文', darwin, async t => {
   const { requests, options, openPiExecution, methodPackage } = await lab(t)
