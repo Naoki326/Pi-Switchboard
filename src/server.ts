@@ -21,7 +21,7 @@ import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
 import { backfillInvestments, exclusiveKeys, investRun, investTask, modelQueued, readExclusive, readInvestment, sourceGate, type Investment } from './investment.ts'
 import { bindRunMethod, checkRound, finalReports, installRunMethods, runMethod } from './team-rounds.ts'
-import { selectMethod, type MethodChoice } from './method-catalog.ts'
+import { selectMethod, StaleMethodSelection, type MethodChoice } from './method-catalog.ts'
 import { continuations, installContinuations, type WorkWait } from './continuations.ts'
 import { supervision } from './supervision.ts'
 import { workPlans } from './work-plan.ts'
@@ -2301,6 +2301,7 @@ mountMailControl(app, db, {
 })
 app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (isSqliteBusy(error)) return res.status(503).type('text').send('工作台数据库繁忙，请稍后核对操作结果')
+  if (error instanceof StaleMethodSelection) res.set('X-Switchboard-Error-Code', 'METHOD_SELECTION_STALE')
   res.status('status' in error && typeof error.status === 'number' ? error.status : 400).type('text').send(error.message)
 })
 app.use(express.static(join(runtime,'dist')))
