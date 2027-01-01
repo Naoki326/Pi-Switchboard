@@ -45,6 +45,8 @@ for (const width of [390, 1360]) test(`在技能页核对方法修订和各手�
   await methods.getByText(/check.md.*bun 1.3.5/).waitFor()
   const text = await methods.innerText()
   assert.match(text, /export-guide.*完整包.*仅手动/s)
+  assert.match(text, /手册缺口：check.md.*bun 1.3.5/)
+  assert.doesNotMatch(text, /实际 不可用|其余.*可用/)
   assert.match(text, /proof.*仅单文件/s)
   for (const method of [guide, proof]) {
     assert.ok(text.includes(method.source))
@@ -92,6 +94,8 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   await picker.selectOption({ label: await option.innerText() })
   await dialog.getByText(/check.md.*bun 1.3.5/).waitFor()
   const selection = await dialog.getByRole('status').filter({ hasText: 'check.md' }).innerText()
+  assert.match(selection, /手册缺口：check.md.*bun 1.3.5/)
+  assert.doesNotMatch(selection, /实际 不可用|其余.*可用/)
   assert.ok(selection.includes(guide.source))
   assert.ok(selection.includes(guide.revision.slice(0, 8)))
   assert.ok(await button('委派工作').isEnabled())
