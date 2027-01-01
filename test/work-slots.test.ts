@@ -29,7 +29,43 @@ test('a release immediately refills one slot without waiting for the other runs'
   slots.release('d')
 })
 
-test('root tasks take turns, including the last admitted root, with FIFO within each root', async () => {
+test('an exclusive edit retains its device; a waiting unblock cannot block an idle device or preempt it', async () => {
+  const slots = new WorkSlots(2)
+  const request = (id: string, device: string, urgent = false) => slots.acquire(id, {
+    account: 'animation', urgency: urgent ? 'unblock' : 'commitment', exclusive: [device],
+  }, new AbortController().signal, () => assert.fail('unexpected timeout'))
+  await request('editing', 'studio')
+  const waiting = request('repair', 'studio', true)
+  assert.equal(slots.inspect('repair')?.queued, true)
+  assert.equal(slots.inspect('repair')?.position, undefined)
+  const independent = request('record', 'mic')
+  assert.equal(slots.inspect('record')?.queued, false)
+  slots.release('record')
+  assert.equal(slots.inspect('editing')?.queued, false)
+  assert.equal(slots.inspect('repair')?.queued, true)
+  slots.release('editing')
+  await Promise.all([independent, waiting])
+  slots.release('repair')
+})
+
+test('borrowing another device does not reset whose turn it is on the busy one', async () => {
+  const slots = new WorkSlots(2)
+  const use = (id: string, account: string, device: string) => slots.acquire(id,
+    { account, urgency: 'commitment', exclusive: [device] }, new AbortController().signal, () => assert.fail())
+  await use('a1', 'animation', 'renderer')
+  const a2 = use('a2', 'animation', 'renderer')
+  const research = use('b1', 'research', 'renderer')
+  await use('other', 'studio', 'mic')
+  slots.release('other')
+  slots.release('a1')
+  assert.equal(slots.inspect('b1')?.queued, false)
+  assert.equal(slots.inspect('a2')?.queued, true)
+  slots.release('b1')
+  await Promise.all([a2, research])
+  slots.release('a2')
+})
+
+test('investments take turns, including the last admitted account, with FIFO within each account', async () => {
   const slots = new WorkSlots(1)
   await acquire(slots, 'a1', 1)
   const a2 = acquire(slots, 'a2', 1)
@@ -47,7 +83,23 @@ test('root tasks take turns, including the last admitted root, with FIFO within 
   await Promise.all([a2, a3, b1, b2, c1])
 })
 
-test('abort rejects before admission, removes queued runs immediately and preserves other roots', async () => {
+test('a newly ready investment follows the current editor, even with a backlog of edits', async () => {
+  const slots = new WorkSlots(1)
+  await acquire(slots, 'held', 9)
+  const first = acquire(slots, 'a1', 1)
+  const next = acquire(slots, 'a2', 1)
+  slots.release('held')
+  await first
+  const research = acquire(slots, 'b1', 2)
+  assert.equal(slots.inspect('b1')?.position, 1)
+  slots.release('a1')
+  assert.equal(slots.inspect('b1')?.queued, false)
+  slots.release('b1')
+  await Promise.all([research, next])
+  slots.release('a2')
+})
+
+test('abort rejects before admission, removes queued runs immediately and preserves other accounts', async () => {
   const slots = new WorkSlots(1)
   const cancel = new AbortController()
   const reason = Error('stopped')

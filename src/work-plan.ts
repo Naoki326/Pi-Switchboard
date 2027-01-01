@@ -6,9 +6,20 @@ import type { CodeStart } from './model.ts'
 import { codeDelivery, forkHistory } from './versions.ts'
 import type { requirements, proofSchema, Requirement } from './requirements.ts'
 import { requirementChecks } from './requirement-checks.ts'
+import { investTask, readInvestment } from './investment.ts'
 
 const text = Type.String({ pattern: '\\S' })
+export const scheduling = {
+  exclusive: Type.Optional(Type.Array(Type.String({ pattern: '\\S', maxLength: 160 }), { maxItems: 16,
+    description: '仅列本次确须独占的设备或工程稳定标识。同一资源沿用同一标识，独立副本无需独占。' })),
+  timing: Type.Optional(Type.Object({
+    urgency: Type.Union([Type.Literal('unblock'), Type.Literal('commitment'), Type.Literal('background')]),
+    reason: Type.String({ pattern: '\\S', maxLength: 1000 }), deferUntil: Type.Optional(Type.String({ format: 'date-time' })),
+  }, { additionalProperties: false, description: '默认沿用原投入。解阻可有限先行；调整时说明理由、推迟哪件事及最迟时机。' })),
+}
+export type Scheduling = Pick<Static<typeof briefSchema>, 'timing' | 'exclusive'>
 export const briefSchema = Type.Object({
+  ...scheduling,
   key: Type.String({ pattern: '\\S', description: '本工作内稳定的分工标识，同一安排重试沿用' }),
   goal: text, ownerAgentId: Type.Integer(), criteria: text,
   requirementKeys: Type.Array(Type.String(), { description: '从 read_plan 明确选择与本分工相关的现行要求编号，必须包含适用的用户限制；没有相关项时传 []。' }),
@@ -237,6 +248,8 @@ export function workPlans(db: DatabaseSync, host: Host) {
             /(?:https?|file):\/\//i.test(materials) && '材料缺口：隔离环境未核实链接可读性，仅凭链接不能作为证据，缺少正文时需补充摘录。'].filter(Boolean).join('\n')
           const taskId = host.create({ goal, criteria, projectId, context }, String(db.prepare('SELECT executor FROM runs WHERE id=?').get(run)!.executor), start)
           if (!brief.related) db.prepare('UPDATE tasks SET parentTaskId=? WHERE id=?').run(source.parentTaskId ?? sourceId, taskId)
+          investTask(db, taskId, { sourceId, investment: readInvestment(db, 'run', promotion?.runId ?? run),
+            timing: brief.timing, exclusive: brief.exclusive })
           host.inheritCrew(sourceId, taskId)
           if (promotion) host.stop(promotion.runId, after)
           if (projectId === null) db.prepare('INSERT INTO independent_choices VALUES (?)').run(taskId)

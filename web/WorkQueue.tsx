@@ -5,7 +5,7 @@ import { Avatar } from './avatar.tsx'
 import { guild } from './guild.ts'
 import type { Chat } from './mail.tsx'
 import { brief } from './today.tsx'
-import { prioritized, taskLink } from './work.ts'
+import { activeRuns, prioritized, queueReason, taskLink } from './work.ts'
 import './work-queue.css'
 
 type Props = {
@@ -66,8 +66,10 @@ export function WorkQueue({ desk, current, scoped, openChat, onNavigate }: Props
   }
 
   function link({ task, phase, count, project, review }: Row, child = false) {
+    const [live] = activeRuns(task)
+    const wait = phase === '进行中' && live && queueReason(live)
     const status = count > 1 ? `${count} 项待办`
-      : review ? '约定验收' : count && task.workflowStatus === 'approval' ? '待确认' : phase
+      : review ? '约定验收' : count && task.workflowStatus === 'approval' ? '待确认' : wait || phase
     const description = `${prefix}-${task.id}`
     return <a key={task.id} className="wq-link" href={taskLink(task)} onClick={() => onNavigate()}
       aria-current={current.id === task.id ? 'page' : undefined}
