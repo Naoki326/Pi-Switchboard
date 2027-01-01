@@ -278,7 +278,8 @@ export function Board({
                   {r.executor} · {attempt(task,r.parentRunId ?? r.id)}{r.parentRunId ? '协作' : '执行'}失败
                 </a>)}
                 {previous && previous !== run && <a href={taskLink(task, previous.id)}>
-                  {isStage(previous) ? '阶段稿（有缺口）' : '已有成果'} · {attempt(task, previous.id)} · {previous.executor}
+                  {!delivery && '查看已有成果：'}
+                  {isStage(previous) ? '阶段稿（有缺口）' : runLabel(task, previous)} · {attempt(task, previous.id)} · {previous.executor}
                 </a>}
               </div>
             </section>}
