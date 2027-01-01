@@ -93,10 +93,12 @@ export function sessionPreferences(dir: string, overrides: Options = {}, trial =
     retry: { enabled: retry }, compaction: { enabled: compaction },
   })
   const enabled = trial ? [] : profile.skills.filter(s => s.enabled && flags['skills:' + s.name] !== false)
+  const singleFiles = enabled.filter(s => s.source !== '本机 Pi')
+  const skillRevision = createHash('sha256').update(JSON.stringify(singleFiles)).digest('hex')
   const tools: ToolDefinition[] = enabled.length ? [defineTool({
     name: 'load_skill', label: '读取单文件技能',
     description: '只提供单文件正文，不加载方法包、配套材料或脚本。可用单文件：' +
-      JSON.stringify(enabled.filter(s => s.source !== '本机 Pi').map(({ name, description }) => ({ name, description }))),
+      JSON.stringify(singleFiles.map(({ name, description }) => ({ name, description }))),
     parameters: Type.Object({ name: text }, { additionalProperties: false }),
     async execute(_, { name }) {
       const selected = enabled.find(s => s.name === name)
@@ -109,7 +111,7 @@ export function sessionPreferences(dir: string, overrides: Options = {}, trial =
     const resourceLoader = await loadResources(dir, cwd, settingsManager, !trial && !disabled.includes('codemode'), systemPrompt, instructions, observers)
     return { cwd, agentDir: join(dir, 'agent'), resourceLoader, settingsManager, ...toolSelection([...custom, ...tools], disabled) }
   }
-  return { settingsManager, instructions, tools, options, verify: () => extensionPaths(dir, extensions), hasExtensions: extensions.some(item => item.enabled) }
+  return { settingsManager, instructions, tools, skillRevision, options, verify: () => extensionPaths(dir, extensions), hasExtensions: extensions.some(item => item.enabled) }
 }
 
 export function extensionCatalog(dir: string) {

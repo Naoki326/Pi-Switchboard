@@ -121,7 +121,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
   const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
     capabilities.tools, capabilities.services, serviceIdentities(dir, options), options?.flags,
     prefs.instructions, settings.getRetryEnabled(), !!structured, codemode, plugins,
-    plugins && extensionCatalog(dir)])
+    plugins && extensionCatalog(dir), ...(skillTools.length ? [prefs.skillRevision] : [])])
   const pin: SessionPin = Object.freeze({ environment, method: skill ? fingerprint(input.method) : 'none' })
   const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')
   let done: Promise<void> | undefined
