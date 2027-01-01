@@ -241,6 +241,27 @@ test('插件不能在加载或会话启动时用自定义传输接管工作模�
   assert.match(extensionStatus.join(' '), /live.ts.*session_start.*lab.*受管/)
 })
 
+test('插件可通过 Pi 虚拟模型选择实际模型，受管请求与回环收包逐项相符', async t => {
+  const app = await setup(`export default pi => {
+    pi.registerProvider('lab', { name: '扩展回环' })
+    pi.registerVirtualModel({ provider: 'lab', id: 'route', name: '选用推理模型',
+      route: (_, ctx) => ({ model: ctx.modelRegistry.find('lab', 'reason'), thinkingLevel: 'off' })
+    })
+    pi.on('session_start', async (_, ctx) => { await pi.setModel(ctx.modelRegistry.find('lab', 'route')) })
+    pi.on('before_provider_request', ({ payload }, ctx) => ({ ...payload, label: ctx.modelRegistry.getProviderDisplayName('lab') }))
+  }`)
+  t.after(app.close)
+  const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'extension-route' })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  const bodies = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(bodies.map(r => [r.label, r.model, r.messages.at(-1).role]), [
+    ['扩展回环', 'reason', 'user'], ['扩展回环', 'reason', 'tool'],
+  ])
+  const { requests } = await app.request(`/usage/run/${run.id}`)
+  assert.deepEqual(requests.map((r: { state: string }) => r.state), ['finished', 'finished'])
+  assert.equal(requests[0].source, requests[1].source)
+})
+
 test('会话绑定前的模型注册错误能定位到插件和注册事件', async t => {
   const app = await setup(`export default pi => {
     pi.registerProvider('broken', { streamSimple() {} })
