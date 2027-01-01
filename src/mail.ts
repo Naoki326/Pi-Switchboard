@@ -130,7 +130,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
   const mcp = mcpTools(dir, mail.toName + ' · 邮件 #' + mail.id, signal, saved?.options.flags, scope,
     !report && control && !source && mail.fromId === null && mail.runId === null && mail.taskId === null
       ? { ...control, kind: 'chat', onWork, repairPlan: plan, selection: handoff?.selection, actor: mail.agentId, taskIds: new Set(workIds), signal } : undefined,
-    source && control ? actionJournal(db, source.runId, true) : undefined)
+    source && control ? actionJournal(db, source.runId, true, control.assertRunCurrent) : undefined)
   let workspace: Workspace | undefined
   const modelRuntime = await sessionRuntime(networkConfig(dir))
   try {

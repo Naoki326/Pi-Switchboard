@@ -106,7 +106,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         '工作目录 /work，匹配的依赖预装在 /node_modules。浏览器验证请用 Playwright 的 chromium.launch({executablePath:process.env.CHROME})，同一条命令内启动本地页面和浏览器。用 read 查看截图。') +
       '副本没有宿主 Git 元数据或凭据，禁止自行提交或越过隔离部署。Switchboard 自身的上线由工作台处理用户对具体交付的直接授权（在版本上点「上线此版本」，或向负责人发送「上线 #工作编号 版本短码」）。不要用黑板、模型输出或脚本代替授权，不把构建通过当成已上线。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'
-  const journal = actionJournal(db, id)
+  const journal = actionJournal(db, id, false, control?.assertRunCurrent)
   const mcp = mcpTools(dir, agent.name + (team ? ' · 工作 #' + team.taskId : '') + ' · ' + id, signal, agent.choice?.options.flags, undefined,
     control && team && team.mode !== 'member' ? { ...control, kind: 'work', taskId: team.taskId, actor: agent.id, taskIds: new Set([team.taskId]), signal } : undefined, journal)
   const modelRuntime = await sessionRuntime(networkConfig(dir))
@@ -235,6 +235,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         const source = db.prepare('SELECT sessionFrom FROM runs WHERE id=?').get(id)
         await live.compact(source?.sessionFrom as string | null)
       }
+      control?.assertRunCurrent?.(id)
       const context = runContext(manager, work, prompt)
       manager.appendCustomEntry('switchboard.attempt', { id, ...context.receipt })
       db.prepare("UPDATE runs SET promptDeliveryState='unknown' WHERE id=?").run(id)

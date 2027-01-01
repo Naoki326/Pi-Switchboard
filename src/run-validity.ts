@@ -1,0 +1,37 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { mountDependencies } from './dependencies.ts'
+import { verifyInputRoot } from './project-resources.ts'
+import type { Requirement, requirements } from './requirements.ts'
+
+export function decisionStamp(items: Requirement[]) {
+  return items.map(item => `${item.key}@${item.decision}`).sort().join(',')
+}
+
+export function runValidity(db: DatabaseSync, needs: ReturnType<typeof requirements>, dependencies: ReturnType<typeof mountDependencies>) {
+  const current = db.prepare(`SELECT r.taskId,r.status,r.revokedAt,r.cwd,r.transferId,r.parentRunId,r.assignment,
+      json_extract(r.intent,'$.decisions') AS decisions, t.canceledAt, t.cycle<>r.cycle AS expired,
+      b.projectId IS NOT t.projectId AS relocated, b.runId AS pinned,
+      (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer') AS owner
+    FROM runs r JOIN tasks t ON t.id=r.taskId LEFT JOIN run_resources b ON b.runId=r.id WHERE r.id=?`)
+  const dependency = db.prepare(`SELECT p.id,p.runId FROM dependency_runs d
+    JOIN task_dependencies p ON p.id=d.planId WHERE d.runId=?`)
+  const waiting = db.prepare('SELECT 1 FROM pending_rounds WHERE id=?')
+  function assertDecisions(taskId: number, stamp: unknown) {
+    if (stamp !== decisionStamp(needs.read(taskId))) throw Error('现行要求已变化，原安排失效，请按新决定重新安排')
+  }
+  function assertRunCurrent(id: string, consultation = false) {
+    const row = current.get(id)
+    if (!row || row.revokedAt || row.canceledAt || row.expired ||
+        (row.status !== 'running' && !(consultation && waiting.get(id)))) throw Error('原安排已停止或失效')
+    if (row.transferId && row.transferId !== row.owner) throw Error('负责人已变更，原安排失效')
+    if (row.parentRunId && row.assignment && !waiting.get(row.parentRunId)) throw Error('原分工已撤下')
+    if (row.pinned) {
+      if (row.relocated) throw Error('项目已变化，原安排失效')
+      if (row.cwd) verifyInputRoot(db, id, String(row.cwd))
+      assertDecisions(Number(row.taskId), row.decisions)
+    }
+    const plan = dependency.get(id)
+    if (plan) dependencies.requireInputs(Number(plan.id), String(plan.runId))
+  }
+  return { assertDecisions, assertRunCurrent }
+}

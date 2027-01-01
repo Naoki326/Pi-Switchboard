@@ -46,6 +46,7 @@ import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard } from './board.ts'
 import { fingerprint, installActionReferences, type ActionJournal } from './run-actions.ts'
 import { reconcileMessages } from './run-session.ts'
+import { decisionStamp, runValidity } from './run-validity.ts'
 import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
@@ -188,7 +189,7 @@ function saveIntent(job: Job, pending?: Omit<Job, 'team' | 'overall'>) {
   const { id, prompt, work, prior, priorRunId, relocateFrom, overall } = job
   const { selected, priorRequest, requestEntry } = work
   db.prepare('UPDATE runs SET intent=? WHERE id=?').run(JSON.stringify({
-    prompt, selected, priorRequest, requestEntry, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
+    decisions: decisionStamp(job.items), prompt, selected, priorRequest, requestEntry, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
     candidateId: overall?.candidate?.id, program: job.program, pending,
   }), id)
 }
@@ -223,6 +224,7 @@ async function execute(job: Job, parent?: AbortSignal) {
       })
       signal.throwIfAborted()
     }
+    assertRunCurrent(id)
     let workspace: Workspace | undefined
     function save(result: Revision) {
       // An explanation can deliver the same code again. Keep its Git parent
@@ -274,6 +276,7 @@ async function execute(job: Job, parent?: AbortSignal) {
     try {
       if (job.program) {
         if (!workspace || !cwd) throw Error('本地程序需要独立项目副本')
+        assertRunCurrent(id)
         verified = await runProgram(db, dir, id, cwd, workspace, job.program, signal, () => slots.touch(id))
         status = 'succeeded'
       } else {
@@ -348,6 +351,7 @@ async function execute(job: Job, parent?: AbortSignal) {
     if (isSqliteBusy(error)) throw error
     const message = error === null ? null : error instanceof Error ? error.message : String(error)
     transaction(() => {
+      if (status === 'succeeded') assertRunCurrent(id)
       if (status === 'succeeded' && team?.questions.size) {
         const question = post(db, id, 'question', [...team.questions.keys()].join('\n'))
         const choices = [...team.questions.values()].flat()
@@ -528,6 +532,9 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='recovery'")
   db.exec('ALTER TABLE runs RENAME COLUMN deliveryState TO promptDeliveryState')
 }
 installActionReferences(db)
+if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='revokedAt'").get()) {
+  db.exec('ALTER TABLE runs ADD COLUMN revokedAt TEXT')
+}
 const feedback = feedbackRecords(db)
 installArtifacts(db)
 installInternal(db)
@@ -913,6 +920,8 @@ const dependencies = mountDependencies(app, db, {
     return ready(job, 'dependency', String(plan.id))
   },
 })
+const { assertRunCurrent, assertDecisions } = runValidity(db, needs, dependencies)
+control.assertRunCurrent = assertRunCurrent
 const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: requestStop, transfer: changeTeam,
   create: createTask, inheritCrew: crews.inherit, withdrawFor: dependencies.withdrawFor,
   start(taskId, input, after, leader, program) {
@@ -962,6 +971,7 @@ const queue = continuations(db, transaction, maintenance, request => {
     const task = openTask(taskId)
     const cwd = origin.cwd as string | null
     if (cwd) checkContinuationResource(task, runId, cwd)
+    assertRunCurrent(runId, true)
     return mail.claim(request.mailId, request.scope, { runId, taskId, cwd, prior: revisionFor(db, runId, taskId) })
   }
   const { runId, scope } = request
@@ -1917,6 +1927,7 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
   if (!handover) teams.member(Number(origin.agentId))
   if (!origin.intent) invalid('原执行缺少请求依据，请按所选成果重新安排', 409)
   const intent = JSON.parse(String(origin.intent))
+  if (!handover) assertDecisions(taskId, intent.decisions)
   // Only a failure before opening the copy can fall back to the recorded
   // input tree. A lost checkpoint after execution is a different failure.
   const beforeOpen = origin.promptDeliveryState === 'unsent' && origin.access && !origin.sessionId && !origin.revision &&
@@ -2041,7 +2052,11 @@ function requestStop(id: string, after: Effect[]) {
   const flow = row && flows.instance(Number(row.taskId))
   if (flow?.status === 'running' && flow.runId === id) flows.withdraw(flow.taskId, '已手动停止本次执行')
   supervisor.mark(id, 'done')
-  if (controller) after.push(() => controller.abort())
+  if (controller) {
+    db.prepare('UPDATE runs SET revokedAt=? WHERE id=?').run(new Date().toISOString(), id)
+    db.prepare("UPDATE continuations SET state='withdrawn' WHERE runId=? AND state='claimed'").run(id)
+    after.push(() => controller.abort())
+  }
   return true
 }
 app.get('/api/tasks/:id/single-image', (req, res) => {
