@@ -3,16 +3,18 @@ import type { Mail } from './mail.ts'
 import { isMailContext } from './mail-context.ts'
 import { workReference } from './mail-work.ts'
 
+export type OwnerFocus = { taskId: number; cycle: number; transferId: number | null }
 type Binding = { taskId: number; transferId: number; cycle: number }
 type Scope =
   | { kind: 'none' }
   | { kind: 'choices'; titles: string[] }
-  | { kind: 'selected'; goal: string; via: string } & Binding
+  | { kind: 'selected'; goal: string; via: string; focus?: OwnerFocus } & Binding
   | { kind: 'stale' }
 
 type Responsibility = Binding & {
   goal: string; parentTaskId: number | null; active: number; transferredAt: string
 }
+type Candidate = Responsibility & { focus?: OwnerFocus }
 
 // Keep former responsibilities for matching an old title, never for suggestions.
 function responsibilities(db: DatabaseSync, agentId: number) {
@@ -27,10 +29,30 @@ function responsibilities(db: DatabaseSync, agentId: number) {
     ) ORDER BY t.id`).all(agentId, agentId) as Responsibility[]
 }
 
+function children(db: DatabaseSync, byId: Map<number, Responsibility>): Candidate[] {
+  const parents = [...byId.values()].filter(t => t.active && t.parentTaskId === null)
+  const rows = db.prepare(`SELECT t.id,t.parentTaskId,t.cycle,c.id transferId,coalesce(c.createdAt,t.createdAt) transferredAt,
+      coalesce((SELECT replacement FROM requirement_changes WHERE item=t.id||':0'
+        ORDER BY decision DESC LIMIT 1),t.goal) goal
+    FROM tasks t JOIN tasks p ON p.id=t.parentTaskId AND p.projectId IS t.projectId
+    LEFT JOIN team_changes c ON c.id=(SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
+    WHERE t.parentTaskId IN (SELECT value FROM json_each(?)) AND t.archivedAt IS NULL AND t.canceledAt IS NULL
+    ORDER BY t.id`).all(JSON.stringify(parents.map(t => t.taskId)))
+  return rows.map(row => {
+    const parent = byId.get(Number(row.parentTaskId))!
+    const transferredAt = String(row.transferredAt)
+    return { ...parent, goal: String(row.goal), transferredAt: transferredAt > parent.transferredAt ? transferredAt : parent.transferredAt,
+      focus: { taskId: Number(row.id), cycle: Number(row.cycle), transferId: row.transferId === null ? null : Number(row.transferId) } }
+  })
+}
+
 function previousAnswers(db: DatabaseSync, branch: Mail[]) {
-  const answers = new Map<number, Binding>()
-  if (!branch.length || !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='owner_answers'").get()) return answers
-  const rows = db.prepare(`SELECT mailId,taskId,transferId,cycle FROM owner_answers
+  const answers = new Map<number, Binding & { focusJson?: string | null }>()
+  if (!branch.length) return answers
+  const columns = db.prepare("SELECT name FROM pragma_table_info('owner_answers')").all()
+  if (!columns.length) return answers
+  const focus = columns.some(c => c.name === 'focusJson') ? ',focusJson' : ''
+  const rows = db.prepare(`SELECT mailId,taskId,transferId,cycle${focus} FROM owner_answers
     WHERE mailId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(branch.map(m => m.id)))
   for (const row of rows) answers.set(Number(row.mailId), row as Binding)
   return answers
@@ -48,11 +70,11 @@ const continuation = /详细点|具体点|说详细|详细说|展开说|再说�
 const operation = /^(?:启动|开工|执行|归档|取消|转交|委派|分派|派发|重试|重开|验收|上线|发布|修改|修复|创建|新建|交办|停止|暂停|推进|恢复|重启|更新|写|做一下)(?!了|到哪|过)/
 function command(text: string) {
   if (/\btask_\w+|^\//i.test(text)) return true
-  const address = text.replace(/(?:工作|任务)?\s*[#＃]\s*[0-9０-９]+/g, '')
+  const address = text.replace(/(?:工作|子?任务|子项)?\s*[#＃]\s*[0-9０-９]+/g, '')
   return address.split(/[，,。；;]|然后|顺便|并且/).some(part => operation.test(part.replace(
     /^(?:请|帮我|麻烦|你|先|马上|现在|直接|把|将|给我|去|再|继续|立即|\s)+/, '')))
 }
-const unrelated = /进度条|翻译|用英语|怎么(?:写|读|说)|是什么意思|举例|造句|天气|换个话题|不聊工作/
+const unrelated = /进度条|翻译|用英语|怎么(?:写|读|说)|是什么意思|举例|造句|天气|(?:切换|换|另起|另开)(?:一?个)?新?话题|另一个话题|说点别的|不聊工作/
 const followTitle = /^(?:换成|换到|我问的是|我是说)|(?:怎么样|如何|呢|情况|状态|怎样了|到哪了)[？?。]*$/
 
 function direct(m: Mail) {
@@ -63,7 +85,7 @@ function questionText(question: string) {
   return question.trim().replace(/^>.*$/gm, '').replace(/```[\s\S]*?```|`[^`]*`|[“「『"][^”」』"]*[#＃][^”」』"]*[”」』"]/g, '').trim()
 }
 
-function named(text: string, tasks: Responsibility[]) {
+function named(text: string, tasks: Candidate[]) {
   const matches = tasks.filter(t => text.includes(t.goal))
   if (matches.length) return matches.filter(t => !matches.some(other => other.goal !== t.goal && other.goal.includes(t.goal)))
   const topic = text.split(/进度|进展|怎么样|如何|情况|状态|呢|[，,？?]/, 1)[0]
@@ -73,16 +95,16 @@ function named(text: string, tasks: Responsibility[]) {
   return tasks.filter(t => t.goal.includes(topic))
 }
 
-function resolve(tasks: Responsibility[], via: string, prior?: Mail): Scope {
+function resolve(tasks: Candidate[], via: string, prior?: Mail): Scope {
   const active = tasks.filter(t => t.active)
   if (!active.length) return { kind: 'stale' }
   if (active.length > 1) {
     const titles = active.slice(0, 5).map(t => Array.from(t.goal.replace(/\s+/g, ' ')).slice(0, 32).join(''))
     return { kind: 'choices', titles }
   }
-  const { taskId, transferId, cycle, goal, transferredAt } = active[0]
+  const { taskId, transferId, cycle, goal, transferredAt, focus } = active[0]
   if (prior && Date.parse(transferredAt) > Date.parse(prior.createdAt)) return { kind: 'stale' }
-  return { kind: 'selected', taskId, transferId, cycle, goal, via }
+  return { kind: 'selected', taskId, transferId, cycle, goal, via, ...(focus && { focus }) }
 }
 
 export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope {
@@ -106,15 +128,31 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   const tasks = responsibilities(db, mail.agentId)
   if (!tasks.length) return none
   const byId = new Map(tasks.map(t => [t.taskId, t]))
+  let childTasks: Candidate[] | undefined
+  const focused = () => childTasks ??= children(db, byId)
   function selection(m: Mail, question: string): Scope | undefined {
     const prior = m === mail ? undefined : m
     const { ids } = workReference(question, undefined, () => undefined)
+    const child = /子任务|子项/.test(question)
     if (ids.length) {
-      const selected = tasks.filter(t => t.active && ids.includes(t.taskId))
+      const selected = ids.map(id => {
+        const own = byId.get(id)
+        if (!child) return own
+        return focused().find(t => t.focus?.taskId === id) ?? (own?.parentTaskId ? own : undefined)
+      }).filter((t): t is Candidate => !!t?.active)
       if (selected.length !== ids.length) return stale
       return resolve(selected, prior ? 'branch' : 'number', prior)
     }
     if (/[#＃]\s*[0-9０-９]/.test(question)) return none
+    if (child) {
+      const title = question.match(/(?:子任务|子项)\s*[『「“《"]([^』」”》"]+)[』」”》"]/)?.[1].trim()
+      const candidates = focused()
+      const ids = new Set(candidates.map(t => t.focus?.taskId))
+      const all = [...candidates, ...tasks.filter(t => t.parentTaskId !== null && !ids.has(t.taskId))]
+      const matches = title ? all.filter(t => t.goal === title) : named(question, all)
+      if (title || matches.length) return resolve(matches, prior ? 'branch' : 'title', prior)
+      if (/(?:只|仅)(?:问|看)子(?:任务|项)/.test(question)) return stale
+    }
     const titles = named(question, tasks)
     if (titles.length) return resolve(titles, prior ? 'branch' : 'title', prior)
     if (!prior && !inquiry && !follow) return none
@@ -130,15 +168,22 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   const answers = previousAnswers(db, branch)
   for (const [index, prior] of branch.entries()) {
     if (prior.agentId !== mail.agentId) return none
+    const question = questionText(prior.question)
+    if (unrelated.test(question)) return none
     const answer = answers.get(prior.id)
     if (!direct(prior) && !answer) return none
     if (answer) {
       const task = byId.get(answer.taskId)
       if (!task || task.transferId !== answer.transferId || task.cycle !== answer.cycle) return stale
+      if (answer.focusJson != null) {
+        let saved: OwnerFocus
+        try { saved = JSON.parse(answer.focusJson) } catch { return stale }
+        const match = focused().find(t => t.taskId === task.taskId && t.focus && t.focus.taskId === saved?.taskId &&
+          t.focus.cycle === saved.cycle && t.focus.transferId === saved.transferId)
+        return match ? resolve([match], 'answer') : stale
+      }
       return resolve([task], 'answer')
     }
-    const question = questionText(prior.question)
-    if (unrelated.test(question)) return none
     if (command(question)) continue
     if (!prior.context && !progress(question) && !followTitle.test(question) && !/[#＃]/.test(question) &&
         !progress(branch[index + 1]?.question ?? '')) continue

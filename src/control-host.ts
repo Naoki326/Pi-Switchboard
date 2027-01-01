@@ -7,30 +7,50 @@ import type { ControlHost } from './management.ts'
 import { ownerView, type OwnerWindow } from './owner-view.ts'
 import { ownerSummary } from './owner-summary.ts'
 import { evidencePage, type EvidenceQuery } from './owner-evidence.ts'
+import type { OwnerFocus } from './owner-scope.ts'
 
-export type OwnerBinding = { taskId: number; agentId: number; transferId: number; cycle: number }
+export type OwnerBinding = { taskId: number; agentId: number; transferId: number; cycle: number; focus?: OwnerFocus }
 
-export function stillResponsible(db: ControlHost['db'], binding: OwnerBinding) {
-  const { taskId, agentId, transferId, cycle } = binding
+export function stillResponsible(db: ControlHost['db'], binding: OwnerBinding, asOf?: number) {
+  const { taskId, agentId, transferId, cycle, focus } = binding
   return !!db.prepare(`SELECT 1 FROM tasks t JOIN team_changes c ON c.taskId=t.id
-    WHERE t.id=? AND t.cycle=? AND t.archivedAt IS NULL AND t.canceledAt IS NULL AND c.agentId=? AND c.id=?
-      AND c.id=(SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')`)
-    .get(taskId, cycle, agentId, transferId)
+    WHERE t.id=:taskId AND t.cycle=:cycle AND t.archivedAt IS NULL AND t.canceledAt IS NULL AND c.agentId=:agentId AND c.id=:transferId
+      AND (:at IS NULL OR c.createdAt<=:at)
+      AND c.id=(SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
+      AND (:child IS NULL OR EXISTS (SELECT 1 FROM tasks child
+        WHERE child.parentTaskId=t.id AND child.projectId IS t.projectId AND child.id=:child AND child.cycle=:childCycle
+          AND child.archivedAt IS NULL AND child.canceledAt IS NULL
+          AND (SELECT max(id) FROM team_changes WHERE taskId=child.id AND kind='transfer') IS :childTransfer))`)
+    .get({ taskId, cycle, agentId, transferId, at: asOf === undefined ? null : new Date(asOf).toISOString(),
+      child: focus?.taskId ?? null, childCycle: focus?.cycle ?? null, childTransfer: focus?.transferId ?? null })
+}
+
+function readingSummary(view: ReturnType<typeof ownerView>, agentId: number) {
+  const { facts, period, window } = view
+  if (facts.ownerAgentId === agentId) return ownerSummary(view)
+  const personal = facts.runs.filter(r => r.agentId === agentId && r.status === 'succeeded')
+  const from = new Date(window.from).toISOString(), end = new Date(window.asOf).toISOString()
+  const recent = personal.filter(r => r.endedAt && from <= r.endedAt && r.endedAt < end)
+  // Attribute contributions to the recipient, but keep the child's actual owner in the scope line.
+  return ownerSummary({ ...view, period: { ...period, selfSuccess: recent.length },
+    facts: { ...facts, ownerAgentId: agentId, counts: { ...facts.counts, selfSuccess: personal.length } } }, facts.ownerAgentId)
 }
 
 export function ownerReading(db: ControlHost['db'], binding: OwnerBinding, branch: string, window: OwnerWindow) {
   const check = () => {
-    if (!stillResponsible(db, binding)) throw Error('工作责任或周期已变更，旧读取已失效')
+    if (!stillResponsible(db, binding, window.asOf)) throw Error('工作责任或周期已变更，旧读取已失效')
   }
   check()
-  const view = ownerView(db, binding.taskId, window)
-  if (view.facts.transferId !== binding.transferId) throw Error('读取时点不属于本次交接')
-  return { ...ownerSummary(view), binding, window, version: view.version,
+  const target = binding.focus ?? binding
+  const view = ownerView(db, target.taskId, window)
+  if (view.facts.transferId !== target.transferId || view.facts.cycle !== target.cycle) throw Error('读取时点不属于本次交接')
+  const source = binding.focus ? JSON.stringify([branch, binding.taskId, binding.transferId, binding.cycle]) : branch
+  return { ...readingSummary(view, binding.agentId), binding, window, version: view.version,
     page(query: EvidenceQuery) {
       check()
-      const now = ownerView(db, binding.taskId, { from: window.from })
+      const now = ownerView(db, target.taskId, { from: window.from })
       if (now.version !== view.version) throw Error('工作事实已变化，请重新读取')
-      return evidencePage(view, branch, query)
+      return evidencePage(view, source, query)
     } }
 }
 

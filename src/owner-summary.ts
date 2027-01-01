@@ -61,7 +61,7 @@ function contributions({ facts, receipts }: OwnerView) {
   return lines
 }
 
-export function ownerSummary(view: OwnerView) {
+export function ownerSummary(view: OwnerView, responsible = view.facts.ownerAgentId) {
   const { facts, receipts, native, window, period } = view
   const { taskId, counts, runs } = facts
   const { byStatus: s } = counts
@@ -73,7 +73,7 @@ export function ownerSummary(view: OwnerView) {
   const exceptions = receipts.current.filter(e => e.exception)
   const lines: [string, string][] = []
   const add = (section: string, text: string) => lines.push([section, text])
-  add('范围', `#${taskId} ${short(facts.goal, 64)} · 负责人 ${facts.ownerAgentId === null ? '用户' : `成员 #${facts.ownerAgentId}`} · 周期 ${facts.cycle + 1} · 本级${native.phase}。截至 ${stamp(window.asOf)} ${window.zone}。`)
+  add('范围', `#${taskId} ${short(facts.goal, 64)} · 负责人 ${responsible === null ? '用户' : `成员 #${responsible}`} · 周期 ${facts.cycle + 1} · 本级${native.phase}。截至 ${stamp(window.asOf)} ${window.zone}。`)
   add('执行', `按当前归组回看，关联执行 ${counts.total} 次，本级直接 ${top}，归入历史 ${history}，内部 ${internal}。成功 ${s.succeeded}，失败 ${s.failed}，停止 ${s.stopped}，中断 ${s.interrupted}，进行中 ${s.running}。本人署名成功 ${counts.selfSuccess} 次。次数不代表成果或亲自派发。`)
   const created = Date.parse(facts.createdAt)
   add('期间', `[${stamp(window.from)}, ${stamp(window.asOf)})，${created > window.from ? `仅自 ${stamp(created)} 建档起有记录${window.asOf - created < 72 * 3600000 ? '，不足三天' : ''}，` : ''}结束的执行中成功 ${period.succeeded}（本人 ${period.selfSuccess}），失败 ${period.failed}，中断 ${period.interrupted}，停止 ${period.stopped}。${period.undated ? `另有 ${period.undated} 次缺时间。` : ''}`)

@@ -111,7 +111,10 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     const unbound = letter(overview, { id: 4 })
     selected(ask(other, [unbound]), 100)
     selected(ask(follow, [letter(other, { id: 5, replyTo: 4 }), unbound]), 100)
-    assert.deepEqual(ask(follow, [letter('换个话题', { id: 4 }), source]), none)
+    for (const change of ['换个话题', '另起话题', '换一个话题', '切换话题', '另起一个新话题', '说点别的']) {
+      assert.deepEqual(ask(`${change}，你最近做了什么？`, [source]), none, change)
+      assert.deepEqual(ask(follow, [letter(change, { id: 4 }), source]), none, change)
+    }
   })
   await t.test('选区、附件、模型答复与单次工具读取不表示用户选择', () => {
     const mention = letter('好的', { id: 2, replyTo: 1, answer: '工作 #100 财务导出', work: { ids: [100] },
@@ -150,6 +153,32 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     assert.deepEqual(ask(follow, [source]), stale)
     selected(ask('工作 #7 进展如何', [source], { createdAt: times[3] }), 7)
     db.exec('ROLLBACK TO former; RELEASE former')
+  })
+  await t.test('父责任和指定子项分别核对归属、周期和交接；无交接时子项仍可读', () => {
+    db.exec(`SAVEPOINT child;
+      UPDATE tasks SET goal='核实汇总表' WHERE id=8;
+      DROP TABLE IF EXISTS owner_answers;
+      CREATE TABLE owner_answers(mailId INTEGER PRIMARY KEY, taskId INTEGER, transferId INTEGER, cycle INTEGER, focusJson TEXT)`)
+    const question = '只问子任务 #8 的进展'
+    const focus = { taskId: 8, cycle: 0, transferId: null }
+    assert.deepEqual(selected(ask(question), 7).focus, focus)
+    transfer(8, 4)
+    const current = { ...focus, transferId: 4 }
+    assert.deepEqual(selected(ask('只问子任务『核实汇总表』的进展如何？'), 7).focus, current)
+    assert.deepEqual(selected(ask(question), 7).focus, current)
+    assert.deepEqual(ask('只问子任务『不存在』的进展'), stale)
+    assert.deepEqual(ask('子任务 #8 转交给成员1，然后告诉我进展'), none)
+    db.prepare('INSERT INTO owner_answers VALUES(1,7,1,0,?)').run(JSON.stringify(current))
+    assert.deepEqual(selected(ask(follow, [source]), 7).focus, current)
+    for (const change of ['cycle=1', 'projectId=NULL', 'parentTaskId=NULL', "archivedAt='x'", "canceledAt='x'"]) {
+      db.exec(`SAVEPOINT move; UPDATE tasks SET ${change} WHERE id=8`)
+      assert.deepEqual(ask(follow, [source]), stale, change)
+      db.exec('ROLLBACK TO move; RELEASE move')
+    }
+    transfer(8, null)
+    transfer(8, 4)
+    assert.deepEqual(ask(follow, [source]), stale)
+    db.exec('ROLLBACK TO child; RELEASE child')
   })
   await t.test('200 封分支只批量读取关联，核对最近一次选择的交接世代和验收周期', () => {
     db.exec(`DROP TABLE IF EXISTS owner_answers;

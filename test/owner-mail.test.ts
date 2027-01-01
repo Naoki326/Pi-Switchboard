@@ -25,6 +25,24 @@ function conversation(t: TestContext, app: App) {
   return { ask, queue, finish }
 }
 
+test('回看原答只引用同分支当时可见依据；补录不倒灌，换回当前能看到新事实', { timeout: 30000 }, async t => {
+  const { app, post } = await replayLab()
+  t.after(app.close)
+  const { ask } = conversation(t, app)
+  const old = await ask('整体进展如何')
+  assert.match(old.answer!, /业务结果未知/)
+  await post(app.url, replayBatch(true))
+  const before = productionRows(app.dir)
+  const history = await ask('请核对上一次回信当时的进展，不要报最新数据', old.id)
+  assert.match(history.answer!, /当时/)
+  assert.ok(history.answer!.includes(old.answer!))
+  assert.doesNotMatch(history.answer!, /通过 258/)
+  assert.equal(requestCount(app.dir), 1)
+  const current = await ask('现在进展如何？', history.id)
+  assert.match(current.answer!, /通过 258/)
+  assert.deepEqual(productionRows(app.dir), before)
+})
+
 test('每次刷新当前事实；原回信保留旧版，历史回答和普通闲聊不反复注入', { timeout: 35000 }, async t => {
   const { app, post } = await replayLab()
   t.after(app.close)
