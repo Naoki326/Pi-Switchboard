@@ -19,32 +19,55 @@ function finished(t: TestContext, app: App, id: number, status = 'succeeded') {
   }, { timeout: 12000 })
 }
 
-for (const crash of [false, true]) test(`私聊${crash ? '中途重启' : '停止'}后显式接续保留工具结果，重放不重复唤醒`, { timeout: 25000 }, async t => {
+for (const crash of [false, true]) test(`私聊${crash ? '中途重启' : '停止'}后按原话题重建，工具结果留在原会话，重复接续只唤醒一次`, { timeout: 25000 }, async t => {
   const app = await continuousFixture()
   t.after(app.close)
   const first = await finished(t, app, await send(app, '列出工具'))
+  assert.ok(first.answer)
+  const other = await finished(t, app, await send(app, '另一话题的下一步'))
   const id = await send(app, '展开说明', first.id)
   await t.waitFor(async () => assert.match((await app.request(`/live/mail/${id}`)).text, /原始记录/))
+  assert.equal(app.requests.length, 4)
+  assert.match(app.requests[3], /call_list/)
   let next: App = app
   try {
     if (crash) {
       await app.shutdown()
       next = await serve(app.dir, join(app.dir, 'pi-config'), true)
     } else await app.request(`/mail/${id}/stop`, {})
-    await finished(t, next, id, crash ? 'interrupted' : 'stopped')
+    const old = await finished(t, next, id, crash ? 'interrupted' : 'stopped')
+    assert.equal(old.replyTo, first.id)
+    assert.equal(old.sessionId, first.sessionId)
+    assert.equal(old.answer, null)
     app.release()
-    const [a, b] = await Promise.all([1,2].map(() => next.request(`/mail/${id}/continue`, {})))
+    const resume = () => next.request(`/mail/${id}/continue`, {})
+    const [a, b] = await Promise.all([resume(), resume()])
     assert.equal(a.id, b.id)
     const result = await finished(t, next, a.id)
-    if (crash) {
-      assert.equal(result.sessionMode, 'fork')
-      assert.notEqual(result.sessionId, first.sessionId)
-    } else assert.equal(result.sessionId, first.sessionId)
+    assert.equal((await resume()).id, result.id)
+    assert.equal(result.replyTo, id)
+    assert.equal(result.sessionMode, 'rebuild')
+    assert.match(result.recovery!, crash ? /写入者状态未知.*重建/ : /没有会话位置.*重建/)
+    assert.notEqual(result.sessionId, first.sessionId)
+    assert.equal(app.requests.length, 5)
+    const input = app.requests[4]
+    for (const text of [first.question, first.answer, old.question, result.question]) {
+      assert.equal(input.split(text).length - 1, 1, text)
+    }
+    assert.doesNotMatch(input, /原始记录|另一话题|call_list|"role":"tool"/)
+    assert.ok(!input.includes(other.answer!))
     const transcript = messages(app.dir, result.sessionId!)
-    assert.equal(transcript.filter(m => m.role === 'toolResult').length, 1)
-    assert.equal(transcript.filter(m => m.role === 'user' && JSON.stringify(m).includes('展开说明')).length, 1)
+    assert.equal(transcript.filter(m => m.role === 'user').length, 1)
+    assert.ok(!transcript.some(m => m.role === 'toolResult'))
     const follow = await finished(t, next, await send(next, '最后一问', a.id))
+    assert.equal(follow.sessionMode, 'resume')
     assert.equal(follow.sessionId, result.sessionId)
+    assert.equal(app.requests.length, 6)
+    assert.ok(app.requests[5].includes(result.answer!))
+    assert.doesNotMatch(app.requests[5], /原始记录|另一话题|call_list/)
+    assert.equal(messages(app.dir, first.sessionId!).filter(m => m.role === 'toolResult').length, 1)
+    assert.deepEqual(await finished(t, next, id, old.status), old)
+    assert.deepEqual(await finished(t, next, first.id), first)
   } finally {
     if (next !== app) await next.close()
   }
