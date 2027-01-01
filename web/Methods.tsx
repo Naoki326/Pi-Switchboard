@@ -4,24 +4,56 @@ import { api } from './forms.tsx'
 
 type Methods = ReturnType<typeof listMethods>
 
-function useMethods() {
+export function useMethods(active = true) {
   const [methods, setMethods] = useState<Methods | null>()
+  const [attempt, retry] = useState(0)
   useEffect(() => {
+    if (!active) return
     let live = true
     api('/methods').then(rows => {
       if (live) setMethods(rows)
     }, () => { if (live) setMethods(null) })
     return () => { live = false }
-  }, [])
-  return methods
+  }, [active, attempt])
+  function reload() {
+    setMethods(undefined)
+    retry(n => n + 1)
+  }
+  return { methods, reload }
 }
 
 function format(method: Methods[number]) {
   return (method.kind === 'directory' ? '完整包' : '仅单文件') + (method.disableModelInvocation ? ' · 仅手动' : '')
 }
 
+function Origin({ method }: { method: Methods[number] }) {
+  return <>来源 {method.source} · {method.version} · 修订 <code title={method.revision}>{method.revision.slice(0, 8)}</code></>
+}
+
+export function MethodPicker({ methods, selected, change, busy }: {
+  methods: Methods | null | undefined; selected?: Methods[number]; change: (revision: string) => void; busy: boolean
+}) {
+  if (methods === null) return <small role="status">无法读取方法目录，仍可正常委派。</small>
+  if (!methods?.length) return null
+  return <div className="method-picker">
+    <label>本次专业方法（可选）
+      <select value={selected?.revision ?? ''} disabled={busy} onChange={e => change(e.target.value)}>
+        <option value="">不指定（默认）</option>
+        {methods.map(m => <option key={m.revision} value={m.revision}>
+          {m.name} · {format(m)}
+        </option>)}
+      </select>
+    </label>
+    {selected && <div role="status">
+      <small><Origin method={selected}/></small>
+      <small>仅本次指定。正文、引用和纠偏不会触发调用。</small>
+      {selected.blockers.map((gap, i) => <small className="method-gap" key={i}>{gap}</small>)}
+    </div>}
+  </div>
+}
+
 export function MethodCatalog() {
-  const methods = useMethods()
+  const { methods } = useMethods()
   return <section aria-label="专业方法" className="panel cap-list method-catalog">
     <h2>专业方法</h2>
     {methods === undefined ? <p>正在读取方法目录…</p> : methods === null ? <p>无法读取方法目录，仍可正常委派。</p> :
@@ -30,7 +62,7 @@ export function MethodCatalog() {
         {methods.map(method => <div className="cap-item" key={method.revision}>
           <div>
             <h3>{method.name} <small>{format(method)}</small></h3>
-            <p>来源 {method.source} · {method.version} · 修订 <code title={method.revision}>{method.revision.slice(0, 8)}</code></p>
+            <p><Origin method={method}/></p>
             {method.blockers.map((gap, i) => <div className="cap-warning" key={i}>{gap}</div>)}
           </div>
         </div>)}

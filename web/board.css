@@ -301,6 +301,11 @@ dialog:has(.brief-materials) > header {
 .action p {
   white-space: pre-wrap;
 }
+.run-method { font-size: 14px; overflow-wrap: anywhere; }
+.method-picker { min-width: 0; }
+.method-picker select { width: 100%; }
+.method-picker small { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+.method-picker .method-gap { color: var(--amber); }
 .reading {
   border-top: 1px solid var(--line);
   padding-top: 22px;
