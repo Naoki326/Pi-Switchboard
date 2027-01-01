@@ -1,0 +1,7 @@
+发送时选中 621 所见 [('591', 277.80000001192093), ('621', 224.69999998807907)]
+main-only 旧结果相同，工程规则 CREATE VIEW report AS SELECT * FROM samples WHERE recover >= 200 加入样本后 ['new', '591', '621']
+late 旧结果相同，工程规则 CREATE VIEW report AS SELECT * FROM samples WHERE recover >= 200 加入样本后 ['new', '591', '621']
+pinned 旧结果相同，工程规则 CREATE VIEW report AS SELECT * FROM samples ORDER BY recover DESC, id LIMIT 2 加入样本后 ['new', '591']
+同一动画工作，按任务族 动画甲 → 研究甲 → 动画乙 → 研究乙 → 动画丙 → 动画丁
+拆成独立工作，按任务族 动画甲 → 动画乙 → 动画丙 → 动画丁 → 研究甲 → 研究乙
+拆成独立工作，沿用原投入归属 动画甲 → 研究甲 → 动画乙 → 研究乙 → 动画丙 → 动画丁

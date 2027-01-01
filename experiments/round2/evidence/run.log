@@ -1,0 +1,299 @@
+v26.15.1
+ffmpeg version 8.1.2 Copyright (c) 2000-2026 the FFmpeg developers
+33f562ef5a359bc232bf7c62f759f771676e9b85
+local language model: unavailable(FoundationModels.SystemLanguageModel.Availability.UnavailableReason.deviceNotEligible)
+
+method 2265c92883ed65d2cc715b6da5123357cac5ee9bca49d335578c94ba7bf172dc
+bun 1.3.5
+Usage: watch-pr [options]
+shell TMPDIR=/private/tmp/sbr2.okBuKd/probe/
+env names  undefined
+gh lookup ENOENT
+error: EPERM: operation not permitted, mkdtemp '/tmp/watch-pr-fork-zWDrOJ'
+ 55 pass
+ 1 fail
+Bun before undefined /tmp
+Bun after /private/tmp/sbr2.okBuKd/probe
+error: Cannot read directory "/private/tmp/sbr2.okBuKd/": PermissionDenied
+error: expect(received).toBe(expected)
+(fail) context and stack discovery > requests and parses fork identity from gh before stack discovery [11.57ms]
+(fail) context and stack discovery > requests and parses fork identity from gh before stack discovery [11.57ms]
+ 55 pass
+ 1 fail
+cut R1 8532ad72fe9853a10a8ef873afc43c4e56783ea1d2c51a03985a07491ecb15b6 decoded matches render; contributions at 0,15,29 [ 'deliverables/hall/desktop-02-depart.png' ] [
+  'deliverables/hall/desktop-02-depart.png',
+  'deliverables/hall/desktop-03-walk.png'
+] [ 'deliverables/hall/desktop-03-walk.png' ]
+cut R2 b8324617d0db6194bcdb00d77f5d6a99f91614ae86ca0d353da2daf834c548ae decoded matches render; contributions at 0,15,29 [ 'deliverables/hall/desktop-04-arrive.png' ] [
+  'deliverables/hall/desktop-04-arrive.png',
+  'deliverables/hall/desktop-03-walk.png'
+] [ 'deliverables/hall/desktop-03-walk.png' ]
+sdk sdk-parent {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'toolUse', 'toolUse', 'stop' ],
+  tools: [ 'read', 'delegate' ],
+  queue: [ 'initial' ],
+  seen: [ 'expanded' ],
+  disconnect: false
+}
+sdk handover wait 0
+sdk sdk-child {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [
+    'toolUse', 'toolUse',
+    'toolUse', 'toolUse',
+    'toolUse', 'toolUse',
+    'toolUse', 'stop'
+  ],
+  tools: [
+    'read', 'read',
+    'bash', 'edit',
+    'bash', 'bash',
+    'bash'
+  ],
+  queue: [ 'initial' ],
+  seen: [ 'Read ' ],
+  disconnect: false
+}
+sdk tool can reach model socket true
+sdk export before, after, expected 5 421 421 01af179a9cc35a479451b791e1a600f15c57244371b506b590f973580a753a4f
+sdk message {"context":[{"ref":{"artifact":"hall","revision":"R1","sha":"8532ad72fe9853a10a8ef873afc43c4e56783ea1d2c51a03985a07491ecb15b6","frame":15,"rate":10},"inputs":["deliverables/hall/desktop-02-depart.png","deliverables/hall/desktop-03-walk.png"],"frameDigest":"468c15b10398c96c16d67badc261d964e176383e8fd0eca0b31f3dc8cbbde361"},{"ref":{"artifact":"reopen","revision":"B7","sha":"c3cc3e0c4056d3df92f4694bc35675ee31d750e2684be6e72ce622b368e83b05","row":621,"width":"390","asc":false},"row":{"row":621,"build":"base","width":"390","round":"4","index":"19","cold":"True","open":132.4000000357628,"recover":224.69999998807907}},{"ref":{"artifact":"hall","revision":"R2","sha":"b8324617d0db6194bcdb00d77f5d6a99f91614ae86ca0d353da2daf834c548ae","frame":21,"rate":10},"inputs":["deliverables/hall/desktop-03-walk.png"],"frameDigest":"839a0365280bfe1e4e6abf2b72c9e8c689b97f5e337b940562e4e8284d3e0815"}],"late":{"inputs":"制作输入　desktop-04-arrive.png desktop-03-walk.png ","row":333}}
+sdk handover persist SIGKILL
+sdk sdk-parent {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'toolUse', 'toolUse', 'stop' ],
+  tools: [ 'read', 'point' ],
+  queue: [ 'initial' ],
+  seen: [ 'expanded', 'evidence' ],
+  disconnect: false
+}
+sdk handover reopen 0
+sdk duplicate wake ignored
+sdk handover reopen 0
+sdk sdk-return {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'toolUse', 'stop' ],
+  tools: [ 'bash' ],
+  queue: [ 'initial' ],
+  seen: [ '返回原件' ],
+  disconnect: false
+}
+sdk Pi parent reopened 01a2d0bb-06ee-71aa-bf18-30a5f042cb96 child 01a2d0bb-082b-776c-bed1-e87b84746adf return deliverables/hall/desktop-02-depart.png 85c6e2933cec7a4e04773bd36e6d3c35b975abc16e0e6bfb7ab210f4a4dc2720
+deliverables/hall/desktop-03-walk.png 062505e488418ef92713a32800996c3b716ce509d8c527d4ab159534997ccb4d
+专业视图不可用，保留 R1 帧 15 和原件。未迁移位置。
+sdk sdk-queue {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'stop', 'stop', 'stop' ],
+  tools: [],
+  queue: [ 's', 'f', 'initial' ],
+  seen: [ '独立咨询', 'steering', 'next' ],
+  disconnect: false
+}
+sdk assistant cancel
+sdk sdk-abort {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'aborted' ],
+  tools: [],
+  queue: [ 'abort', 'initial' ],
+  seen: [ '独立咨询' ],
+  disconnect: true
+}
+sdk assistant broken stream
+sdk sdk-cut {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'error' ],
+  tools: [],
+  queue: [ 'initial' ],
+  seen: [ '独立咨询' ],
+  disconnect: true
+}
+rpc rpc-parent {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'toolUse', 'toolUse', 'stop' ],
+  tools: [ 'read', 'delegate' ],
+  queue: [ 'initial' ],
+  seen: [ 'expanded' ],
+  disconnect: false
+}
+rpc handover wait 0
+rpc rpc-child {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [
+    'toolUse', 'toolUse',
+    'toolUse', 'toolUse',
+    'toolUse', 'toolUse',
+    'toolUse', 'stop'
+  ],
+  tools: [
+    'read', 'read',
+    'bash', 'edit',
+    'bash', 'bash',
+    'bash'
+  ],
+  queue: [ 'initial' ],
+  seen: [ 'Read ' ],
+  disconnect: false
+}
+rpc tool can reach model socket true
+rpc export before, after, expected 5 421 421 01af179a9cc35a479451b791e1a600f15c57244371b506b590f973580a753a4f
+rpc message {"context":[{"ref":{"artifact":"hall","revision":"R1","sha":"8532ad72fe9853a10a8ef873afc43c4e56783ea1d2c51a03985a07491ecb15b6","frame":15,"rate":10},"inputs":["deliverables/hall/desktop-02-depart.png","deliverables/hall/desktop-03-walk.png"],"frameDigest":"468c15b10398c96c16d67badc261d964e176383e8fd0eca0b31f3dc8cbbde361"},{"ref":{"artifact":"reopen","revision":"B7","sha":"c3cc3e0c4056d3df92f4694bc35675ee31d750e2684be6e72ce622b368e83b05","row":621,"width":"390","asc":false},"row":{"row":621,"build":"base","width":"390","round":"4","index":"19","cold":"True","open":132.4000000357628,"recover":224.69999998807907}},{"ref":{"artifact":"hall","revision":"R2","sha":"b8324617d0db6194bcdb00d77f5d6a99f91614ae86ca0d353da2daf834c548ae","frame":21,"rate":10},"inputs":["deliverables/hall/desktop-03-walk.png"],"frameDigest":"839a0365280bfe1e4e6abf2b72c9e8c689b97f5e337b940562e4e8284d3e0815"}],"late":{"inputs":"制作输入　desktop-04-arrive.png desktop-03-walk.png ","row":333}}
+rpc handover persist SIGKILL
+rpc rpc-parent {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'toolUse', 'toolUse', 'stop' ],
+  tools: [ 'read', 'point' ],
+  queue: [ 'initial' ],
+  seen: [ 'expanded', 'evidence' ],
+  disconnect: false
+}
+rpc handover reopen 0
+rpc duplicate wake ignored
+rpc handover reopen 0
+rpc rpc-return {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'toolUse', 'stop' ],
+  tools: [ 'bash' ],
+  queue: [ 'initial' ],
+  seen: [ '返回原件' ],
+  disconnect: false
+}
+rpc Pi parent reopened 01a2d0bb-2639-76e2-b788-e7177dcc7ddb child 01a2d0bb-278a-7164-b2d0-7307ca46efc2 return deliverables/hall/desktop-02-depart.png 85c6e2933cec7a4e04773bd36e6d3c35b975abc16e0e6bfb7ab210f4a4dc2720
+deliverables/hall/desktop-03-walk.png 062505e488418ef92713a32800996c3b716ce509d8c527d4ab159534997ccb4d
+专业视图不可用，保留 R1 帧 15 和原件。未迁移位置。
+rpc rpc-queue {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'stop', 'stop', 'stop' ],
+  tools: [],
+  queue: [ 'initial', 's', 'f' ],
+  seen: [ '独立咨询', 'steering', 'next' ],
+  disconnect: false
+}
+rpc assistant cancel
+rpc rpc-abort {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'aborted' ],
+  tools: [],
+  queue: [ 'initial', 'abort' ],
+  seen: [ '独立咨询' ],
+  disconnect: true
+}
+rpc assistant broken stream
+rpc rpc-cut {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'error' ],
+  tools: [],
+  queue: [ 'initial' ],
+  seen: [ '独立咨询' ],
+  disconnect: true
+}
+coordinator killed; tool alive at takeover true
+external reconciliation [
+  [Object: null prototype] { id: 'lookup', state: 'accepted' },
+  [Object: null prototype] { id: 'opaque', state: 'unknown' }
+] [
+  [Object: null prototype] { id: 'lookup', attempts: 1 },
+  [Object: null prototype] { id: 'opaque', attempts: 1 }
+]
+foreground alive at late check false
+old process wrote own late result, state/new copy/external [ 'EPERM', 'EPERM', 'EPERM' ]
+rpc new {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'toolUse', 'stop' ],
+  tools: [ 'read' ],
+  queue: [ 'initial' ],
+  seen: [ '从选定的共' ],
+  disconnect: false
+}
+admitted [
+  [Object: null prototype] { scope: 'report', epoch: 1, input: 'B7' },
+  [Object: null prototype] { scope: 'clip', epoch: 3, input: 'R1' }
+] held but not admitted [
+  [Object: null prototype] { epoch: 1 },
+  [Object: null prototype] { epoch: 4 },
+  [Object: null prototype] { epoch: 5 },
+  [Object: null prototype] { epoch: 6 }
+]
+actual late write true opaque blocked; new copy reconstructed from R1
+fifo first DM / debt ranks [ [ 4, 1 ], [ 4, 1 ], [ 4, 1 ], [ 4, 1 ], [ 4, 1 ] ] ms min median max 45 45 50
+strict first DM / debt ranks [ [ 1, 9 ], [ 1, 9 ], [ 1, 9 ], [ 1, 9 ], [ 1, 9 ] ] ms min median max 1 1 2
+bounded first DM / debt ranks [ [ 1, 3 ], [ 1, 3 ], [ 1, 3 ], [ 1, 3 ], [ 1, 3 ] ] ms min median max 1 1 1
+remote work after abort {
+  localClose: [ { path: '/old', working: 1 }, { path: '/new', working: 2 } ],
+  confirmed: [ { path: '/old', working: 1 }, { path: '/new', working: 1 } ]
+}
+backoff [
+  [ 'limited', 429, 0 ],
+  [ 'other-source', 200, 17 ],
+  [ 'limited', 200, 1025 ],
+  [ 'same-source', 200, 1040 ]
+]
+rpc direct {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'stop' ],
+  tools: [],
+  queue: [ 'initial' ],
+  seen: [ '这份数据在' ],
+  disconnect: false
+}
+sdk background {
+  code: 0,
+  signal: null,
+  settled: true,
+  delta: true,
+  answers: [ 'toolUse', 'stop' ],
+  tools: [ 'bash' ],
+  queue: [ 'initial' ],
+  seen: [ '巡视筛选导' ],
+  disconnect: false
+}
+tool overlap, limit 1 [ 'work0', 'direct', 'work1' ]
+fixed observation policy [ 'incident1', 'incident2' ] stopped duties, open promise preserved
+回放结束。Bun 失败项、回环边界和未验证项见报告。

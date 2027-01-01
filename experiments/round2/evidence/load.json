@@ -1,0 +1,1999 @@
+{
+  "trials": [
+    {
+      "policy": "fifo",
+      "peak": 2,
+      "firstDM": 4,
+      "debt": 1,
+      "wait": 48,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 6,
+          "start": 1798798265601,
+          "status": 200,
+          "finish": 1798798265788
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798265610,
+          "status": 200,
+          "finish": 1798798265623
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 4,
+          "start": 1798798265625,
+          "status": 200,
+          "finish": 1798798265640
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 19,
+          "start": 1798798265640,
+          "status": 200,
+          "finish": 1798798265654
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 33,
+          "start": 1798798265655,
+          "status": 200,
+          "finish": 1798798265669
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 48,
+          "start": 1798798265670,
+          "status": 200,
+          "finish": 1798798265684
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 63,
+          "start": 1798798265685,
+          "status": 200,
+          "finish": 1798798265699
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 78,
+          "start": 1798798265699,
+          "status": 200,
+          "finish": 1798798265713
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 92,
+          "start": 1798798265714,
+          "status": 200,
+          "finish": 1798798265728
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 108,
+          "start": 1798798265729,
+          "status": 200,
+          "finish": 1798798265743
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 122,
+          "start": 1798798265744,
+          "status": 200,
+          "finish": 1798798265758
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 137,
+          "start": 1798798265759,
+          "status": 200,
+          "finish": 1798798265773
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 152,
+          "start": 1798798265774,
+          "status": 200,
+          "finish": 1798798265788
+        }
+      ]
+    },
+    {
+      "policy": "strict",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 9,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 0,
+          "start": 1798798265790,
+          "status": 200,
+          "finish": 1798798265984
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798265803,
+          "status": 200,
+          "finish": 1798798265814
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798265815,
+          "status": 200,
+          "finish": 1798798265829
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 16,
+          "start": 1798798265829,
+          "status": 200,
+          "finish": 1798798265844
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 31,
+          "start": 1798798265845,
+          "status": 200,
+          "finish": 1798798265859
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 47,
+          "start": 1798798265860,
+          "status": 200,
+          "finish": 1798798265875
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 62,
+          "start": 1798798265876,
+          "status": 200,
+          "finish": 1798798265890
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 77,
+          "start": 1798798265891,
+          "status": 200,
+          "finish": 1798798265904
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 92,
+          "start": 1798798265906,
+          "status": 200,
+          "finish": 1798798265920
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 107,
+          "start": 1798798265921,
+          "status": 200,
+          "finish": 1798798265935
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 122,
+          "start": 1798798265936,
+          "status": 200,
+          "finish": 1798798265950
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 139,
+          "start": 1798798265953,
+          "status": 200,
+          "finish": 1798798265967
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 156,
+          "start": 1798798265969,
+          "status": 200,
+          "finish": 1798798265982
+        }
+      ]
+    },
+    {
+      "policy": "bounded",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 3,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798265986,
+          "status": 200,
+          "finish": 1798798266176
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798265998,
+          "status": 200,
+          "finish": 1798798266009
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266011,
+          "status": 200,
+          "finish": 1798798266025
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 17,
+          "start": 1798798266026,
+          "status": 200,
+          "finish": 1798798266040
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 32,
+          "start": 1798798266042,
+          "status": 200,
+          "finish": 1798798266054
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 46,
+          "start": 1798798266056,
+          "status": 200,
+          "finish": 1798798266070
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 62,
+          "start": 1798798266071,
+          "status": 200,
+          "finish": 1798798266085
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 77,
+          "start": 1798798266086,
+          "status": 200,
+          "finish": 1798798266100
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 92,
+          "start": 1798798266101,
+          "status": 200,
+          "finish": 1798798266115
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 107,
+          "start": 1798798266116,
+          "status": 200,
+          "finish": 1798798266130
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 123,
+          "start": 1798798266132,
+          "status": 200,
+          "finish": 1798798266146
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 138,
+          "start": 1798798266147,
+          "status": 200,
+          "finish": 1798798266161
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 153,
+          "start": 1798798266163,
+          "status": 200,
+          "finish": 1798798266176
+        }
+      ]
+    },
+    {
+      "policy": "fifo",
+      "peak": 2,
+      "firstDM": 4,
+      "debt": 1,
+      "wait": 50,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798266178,
+          "status": 200,
+          "finish": 1798798266373
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266191,
+          "status": 200,
+          "finish": 1798798266203
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 2,
+          "start": 1798798266205,
+          "status": 200,
+          "finish": 1798798266219
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 19,
+          "start": 1798798266221,
+          "status": 200,
+          "finish": 1798798266236
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 34,
+          "start": 1798798266237,
+          "status": 200,
+          "finish": 1798798266251
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 50,
+          "start": 1798798266253,
+          "status": 200,
+          "finish": 1798798266267
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 65,
+          "start": 1798798266268,
+          "status": 200,
+          "finish": 1798798266282
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 81,
+          "start": 1798798266283,
+          "status": 200,
+          "finish": 1798798266298
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 96,
+          "start": 1798798266299,
+          "status": 200,
+          "finish": 1798798266313
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 111,
+          "start": 1798798266314,
+          "status": 200,
+          "finish": 1798798266328
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 127,
+          "start": 1798798266329,
+          "status": 200,
+          "finish": 1798798266342
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 141,
+          "start": 1798798266344,
+          "status": 200,
+          "finish": 1798798266358
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 156,
+          "start": 1798798266359,
+          "status": 200,
+          "finish": 1798798266373
+        }
+      ]
+    },
+    {
+      "policy": "strict",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 9,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798266375,
+          "status": 200,
+          "finish": 1798798266567
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266386,
+          "status": 200,
+          "finish": 1798798266397
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266399,
+          "status": 200,
+          "finish": 1798798266413
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 17,
+          "start": 1798798266415,
+          "status": 200,
+          "finish": 1798798266429
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 34,
+          "start": 1798798266431,
+          "status": 200,
+          "finish": 1798798266444
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 49,
+          "start": 1798798266447,
+          "status": 200,
+          "finish": 1798798266461
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 65,
+          "start": 1798798266462,
+          "status": 200,
+          "finish": 1798798266476
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 80,
+          "start": 1798798266477,
+          "status": 200,
+          "finish": 1798798266492
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 95,
+          "start": 1798798266493,
+          "status": 200,
+          "finish": 1798798266507
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 111,
+          "start": 1798798266508,
+          "status": 200,
+          "finish": 1798798266521
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 125,
+          "start": 1798798266522,
+          "status": 200,
+          "finish": 1798798266537
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 140,
+          "start": 1798798266538,
+          "status": 200,
+          "finish": 1798798266552
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 155,
+          "start": 1798798266553,
+          "status": 200,
+          "finish": 1798798266567
+        }
+      ]
+    },
+    {
+      "policy": "bounded",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 3,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798266569,
+          "status": 200,
+          "finish": 1798798266755
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266580,
+          "status": 200,
+          "finish": 1798798266591
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266592,
+          "status": 200,
+          "finish": 1798798266606
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 16,
+          "start": 1798798266607,
+          "status": 200,
+          "finish": 1798798266622
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 32,
+          "start": 1798798266623,
+          "status": 200,
+          "finish": 1798798266636
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 46,
+          "start": 1798798266637,
+          "status": 200,
+          "finish": 1798798266651
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 61,
+          "start": 1798798266652,
+          "status": 200,
+          "finish": 1798798266665
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 75,
+          "start": 1798798266666,
+          "status": 200,
+          "finish": 1798798266681
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 90,
+          "start": 1798798266682,
+          "status": 200,
+          "finish": 1798798266696
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 106,
+          "start": 1798798266697,
+          "status": 200,
+          "finish": 1798798266709
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 119,
+          "start": 1798798266710,
+          "status": 200,
+          "finish": 1798798266725
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 134,
+          "start": 1798798266726,
+          "status": 200,
+          "finish": 1798798266740
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 150,
+          "start": 1798798266741,
+          "status": 200,
+          "finish": 1798798266754
+        }
+      ]
+    },
+    {
+      "policy": "fifo",
+      "peak": 2,
+      "firstDM": 4,
+      "debt": 1,
+      "wait": 45,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798266756,
+          "status": 200,
+          "finish": 1798798266946
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266768,
+          "status": 200,
+          "finish": 1798798266780
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266781,
+          "status": 200,
+          "finish": 1798798266794
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 16,
+          "start": 1798798266795,
+          "status": 200,
+          "finish": 1798798266809
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 30,
+          "start": 1798798266810,
+          "status": 200,
+          "finish": 1798798266823
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 45,
+          "start": 1798798266825,
+          "status": 200,
+          "finish": 1798798266839
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 62,
+          "start": 1798798266841,
+          "status": 200,
+          "finish": 1798798266855
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 77,
+          "start": 1798798266856,
+          "status": 200,
+          "finish": 1798798266871
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 93,
+          "start": 1798798266873,
+          "status": 200,
+          "finish": 1798798266886
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 107,
+          "start": 1798798266887,
+          "status": 200,
+          "finish": 1798798266901
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 122,
+          "start": 1798798266902,
+          "status": 200,
+          "finish": 1798798266915
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 137,
+          "start": 1798798266916,
+          "status": 200,
+          "finish": 1798798266931
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 152,
+          "start": 1798798266931,
+          "status": 200,
+          "finish": 1798798266946
+        }
+      ]
+    },
+    {
+      "policy": "strict",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 9,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798266947,
+          "status": 200,
+          "finish": 1798798267137
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266958,
+          "status": 200,
+          "finish": 1798798266969
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798266970,
+          "status": 200,
+          "finish": 1798798266985
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 16,
+          "start": 1798798266985,
+          "status": 200,
+          "finish": 1798798266999
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 30,
+          "start": 1798798267000,
+          "status": 200,
+          "finish": 1798798267013
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 45,
+          "start": 1798798267014,
+          "status": 200,
+          "finish": 1798798267029
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 61,
+          "start": 1798798267030,
+          "status": 200,
+          "finish": 1798798267045
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 77,
+          "start": 1798798267046,
+          "status": 200,
+          "finish": 1798798267059
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 92,
+          "start": 1798798267061,
+          "status": 200,
+          "finish": 1798798267074
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 107,
+          "start": 1798798267076,
+          "status": 200,
+          "finish": 1798798267090
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 122,
+          "start": 1798798267091,
+          "status": 200,
+          "finish": 1798798267105
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 137,
+          "start": 1798798267106,
+          "status": 200,
+          "finish": 1798798267121
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 152,
+          "start": 1798798267122,
+          "status": 200,
+          "finish": 1798798267136
+        }
+      ]
+    },
+    {
+      "policy": "bounded",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 3,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798267138,
+          "status": 200,
+          "finish": 1798798267325
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267149,
+          "status": 200,
+          "finish": 1798798267159
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267160,
+          "status": 200,
+          "finish": 1798798267174
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 16,
+          "start": 1798798267175,
+          "status": 200,
+          "finish": 1798798267189
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 31,
+          "start": 1798798267190,
+          "status": 200,
+          "finish": 1798798267204
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 46,
+          "start": 1798798267205,
+          "status": 200,
+          "finish": 1798798267219
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 61,
+          "start": 1798798267220,
+          "status": 200,
+          "finish": 1798798267234
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 76,
+          "start": 1798798267235,
+          "status": 200,
+          "finish": 1798798267249
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 91,
+          "start": 1798798267250,
+          "status": 200,
+          "finish": 1798798267264
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 106,
+          "start": 1798798267265,
+          "status": 200,
+          "finish": 1798798267280
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 122,
+          "start": 1798798267281,
+          "status": 200,
+          "finish": 1798798267294
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 136,
+          "start": 1798798267296,
+          "status": 200,
+          "finish": 1798798267310
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 151,
+          "start": 1798798267310,
+          "status": 200,
+          "finish": 1798798267325
+        }
+      ]
+    },
+    {
+      "policy": "fifo",
+      "peak": 2,
+      "firstDM": 4,
+      "debt": 1,
+      "wait": 45,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798267327,
+          "status": 200,
+          "finish": 1798798267516
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267340,
+          "status": 200,
+          "finish": 1798798267351
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267352,
+          "status": 200,
+          "finish": 1798798267365
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 15,
+          "start": 1798798267366,
+          "status": 200,
+          "finish": 1798798267380
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 30,
+          "start": 1798798267381,
+          "status": 200,
+          "finish": 1798798267396
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 45,
+          "start": 1798798267396,
+          "status": 200,
+          "finish": 1798798267411
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 61,
+          "start": 1798798267412,
+          "status": 200,
+          "finish": 1798798267426
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 76,
+          "start": 1798798267427,
+          "status": 200,
+          "finish": 1798798267441
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 91,
+          "start": 1798798267442,
+          "status": 200,
+          "finish": 1798798267454
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 104,
+          "start": 1798798267455,
+          "status": 200,
+          "finish": 1798798267470
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 120,
+          "start": 1798798267471,
+          "status": 200,
+          "finish": 1798798267485
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 135,
+          "start": 1798798267486,
+          "status": 200,
+          "finish": 1798798267500
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 150,
+          "start": 1798798267502,
+          "status": 200,
+          "finish": 1798798267516
+        }
+      ]
+    },
+    {
+      "policy": "strict",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 9,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798267517,
+          "status": 200,
+          "finish": 1798798267706
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267529,
+          "status": 200,
+          "finish": 1798798267540
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267541,
+          "status": 200,
+          "finish": 1798798267554
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 15,
+          "start": 1798798267555,
+          "status": 200,
+          "finish": 1798798267569
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 30,
+          "start": 1798798267570,
+          "status": 200,
+          "finish": 1798798267584
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 45,
+          "start": 1798798267585,
+          "status": 200,
+          "finish": 1798798267599
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 60,
+          "start": 1798798267600,
+          "status": 200,
+          "finish": 1798798267614
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 75,
+          "start": 1798798267615,
+          "status": 200,
+          "finish": 1798798267629
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 91,
+          "start": 1798798267632,
+          "status": 200,
+          "finish": 1798798267645
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 107,
+          "start": 1798798267647,
+          "status": 200,
+          "finish": 1798798267661
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 122,
+          "start": 1798798267662,
+          "status": 200,
+          "finish": 1798798267675
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 136,
+          "start": 1798798267676,
+          "status": 200,
+          "finish": 1798798267690
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 151,
+          "start": 1798798267691,
+          "status": 200,
+          "finish": 1798798267705
+        }
+      ]
+    },
+    {
+      "policy": "bounded",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 3,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798267707,
+          "status": 200,
+          "finish": 1798798267899
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267719,
+          "status": 200,
+          "finish": 1798798267731
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267732,
+          "status": 200,
+          "finish": 1798798267746
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 16,
+          "start": 1798798267747,
+          "status": 200,
+          "finish": 1798798267761
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 32,
+          "start": 1798798267763,
+          "status": 200,
+          "finish": 1798798267778
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 48,
+          "start": 1798798267779,
+          "status": 200,
+          "finish": 1798798267793
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 63,
+          "start": 1798798267794,
+          "status": 200,
+          "finish": 1798798267809
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 78,
+          "start": 1798798267810,
+          "status": 200,
+          "finish": 1798798267824
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 93,
+          "start": 1798798267825,
+          "status": 200,
+          "finish": 1798798267839
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 109,
+          "start": 1798798267840,
+          "status": 200,
+          "finish": 1798798267852
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 122,
+          "start": 1798798267853,
+          "status": 200,
+          "finish": 1798798267868
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 138,
+          "start": 1798798267869,
+          "status": 200,
+          "finish": 1798798267884
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 154,
+          "start": 1798798267885,
+          "status": 200,
+          "finish": 1798798267899
+        }
+      ]
+    },
+    {
+      "policy": "fifo",
+      "peak": 2,
+      "firstDM": 4,
+      "debt": 1,
+      "wait": 45,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798267900,
+          "status": 200,
+          "finish": 1798798268086
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267912,
+          "status": 200,
+          "finish": 1798798267924
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798267925,
+          "status": 200,
+          "finish": 1798798267939
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 16,
+          "start": 1798798267940,
+          "status": 200,
+          "finish": 1798798267954
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 31,
+          "start": 1798798267955,
+          "status": 200,
+          "finish": 1798798267968
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 45,
+          "start": 1798798267969,
+          "status": 200,
+          "finish": 1798798267982
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 59,
+          "start": 1798798267983,
+          "status": 200,
+          "finish": 1798798267997
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 75,
+          "start": 1798798267998,
+          "status": 200,
+          "finish": 1798798268012
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 89,
+          "start": 1798798268013,
+          "status": 200,
+          "finish": 1798798268027
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 104,
+          "start": 1798798268028,
+          "status": 200,
+          "finish": 1798798268042
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 119,
+          "start": 1798798268043,
+          "status": 200,
+          "finish": 1798798268057
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 134,
+          "start": 1798798268058,
+          "status": 200,
+          "finish": 1798798268070
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 148,
+          "start": 1798798268071,
+          "status": 200,
+          "finish": 1798798268086
+        }
+      ]
+    },
+    {
+      "policy": "strict",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 9,
+      "wait": 2,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798268087,
+          "status": 200,
+          "finish": 1798798268276
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798268100,
+          "status": 200,
+          "finish": 1798798268112
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 2,
+          "start": 1798798268113,
+          "status": 200,
+          "finish": 1798798268128
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 17,
+          "start": 1798798268129,
+          "status": 200,
+          "finish": 1798798268143
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 32,
+          "start": 1798798268144,
+          "status": 200,
+          "finish": 1798798268158
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 48,
+          "start": 1798798268160,
+          "status": 200,
+          "finish": 1798798268174
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 63,
+          "start": 1798798268175,
+          "status": 200,
+          "finish": 1798798268189
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 78,
+          "start": 1798798268190,
+          "status": 200,
+          "finish": 1798798268204
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 93,
+          "start": 1798798268205,
+          "status": 200,
+          "finish": 1798798268219
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 108,
+          "start": 1798798268220,
+          "status": 200,
+          "finish": 1798798268232
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 121,
+          "start": 1798798268233,
+          "status": 200,
+          "finish": 1798798268247
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 137,
+          "start": 1798798268249,
+          "status": 200,
+          "finish": 1798798268261
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 151,
+          "start": 1798798268262,
+          "status": 200,
+          "finish": 1798798268276
+        }
+      ]
+    },
+    {
+      "policy": "bounded",
+      "peak": 2,
+      "firstDM": 1,
+      "debt": 3,
+      "wait": 1,
+      "records": [
+        {
+          "id": "held",
+          "provider": "A",
+          "inFlight": 1,
+          "waitMs": 1,
+          "start": 1798798268277,
+          "status": 200,
+          "finish": 1798798268461
+        },
+        {
+          "id": "busy",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798268289,
+          "status": 200,
+          "finish": 1798798268300
+        },
+        {
+          "id": "dm1",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 1,
+          "start": 1798798268301,
+          "status": 200,
+          "finish": 1798798268314
+        },
+        {
+          "id": "dm2",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 16,
+          "start": 1798798268315,
+          "status": 200,
+          "finish": 1798798268329
+        },
+        {
+          "id": "debt",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 31,
+          "start": 1798798268330,
+          "status": 200,
+          "finish": 1798798268344
+        },
+        {
+          "id": "dm3",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 46,
+          "start": 1798798268345,
+          "status": 200,
+          "finish": 1798798268358
+        },
+        {
+          "id": "dm4",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 60,
+          "start": 1798798268359,
+          "status": 200,
+          "finish": 1798798268373
+        },
+        {
+          "id": "background",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 74,
+          "start": 1798798268374,
+          "status": 200,
+          "finish": 1798798268386
+        },
+        {
+          "id": "dm5",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 87,
+          "start": 1798798268387,
+          "status": 200,
+          "finish": 1798798268400
+        },
+        {
+          "id": "dm6",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 102,
+          "start": 1798798268401,
+          "status": 200,
+          "finish": 1798798268416
+        },
+        {
+          "id": "review",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 118,
+          "start": 1798798268418,
+          "status": 200,
+          "finish": 1798798268432
+        },
+        {
+          "id": "dm7",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 134,
+          "start": 1798798268433,
+          "status": 200,
+          "finish": 1798798268446
+        },
+        {
+          "id": "dm8",
+          "provider": "A",
+          "inFlight": 2,
+          "waitMs": 148,
+          "start": 1798798268447,
+          "status": 200,
+          "finish": 1798798268461
+        }
+      ]
+    }
+  ],
+  "cancellation": {
+    "localClose": [
+      {
+        "path": "/old",
+        "working": 1
+      },
+      {
+        "path": "/new",
+        "working": 2
+      }
+    ],
+    "confirmed": [
+      {
+        "path": "/old",
+        "working": 1
+      },
+      {
+        "path": "/new",
+        "working": 1
+      }
+    ]
+  },
+  "extras": [
+    {
+      "id": "limited",
+      "provider": "A",
+      "inFlight": 1,
+      "waitMs": 1,
+      "start": 1798798268526,
+      "status": 429,
+      "finish": 1798798268541
+    },
+    {
+      "id": "other-source",
+      "provider": "B",
+      "inFlight": 1,
+      "waitMs": 18,
+      "start": 1798798268543,
+      "status": 200,
+      "finish": 1798798268557
+    },
+    {
+      "id": "limited",
+      "provider": "A",
+      "inFlight": 1,
+      "waitMs": 1026,
+      "start": 1798798269551,
+      "status": 200,
+      "finish": 1798798269564
+    },
+    {
+      "id": "same-source",
+      "provider": "A",
+      "inFlight": 1,
+      "waitMs": 1041,
+      "start": 1798798269566,
+      "status": 200,
+      "finish": 1798798269580
+    },
+    {
+      "id": "work0",
+      "provider": "A",
+      "inFlight": 1,
+      "waitMs": 0,
+      "start": 1798798269909,
+      "status": 200,
+      "finish": 1798798269921
+    },
+    {
+      "id": "direct",
+      "provider": "A",
+      "inFlight": 1,
+      "waitMs": 0,
+      "start": 1798798270226,
+      "status": 200,
+      "finish": 1798798270240
+    },
+    {
+      "id": "work1",
+      "provider": "A",
+      "inFlight": 1,
+      "waitMs": 1,
+      "start": 1798798270443,
+      "status": 200,
+      "finish": 1798798270456
+    },
+    {
+      "id": "incident1",
+      "provider": "A",
+      "inFlight": 1,
+      "waitMs": 1,
+      "start": 1798798270497,
+      "status": 200,
+      "finish": 1798798270511
+    },
+    {
+      "id": "incident2",
+      "provider": "A",
+      "inFlight": 1,
+      "waitMs": 1,
+      "start": 1798798270514,
+      "status": 200,
+      "finish": 1798798270529
+    }
+  ]
+}

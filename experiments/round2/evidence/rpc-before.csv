@@ -1,0 +1,6 @@
+build,width,round,i,cold,open,recover,frames,workers,messages,long
+base-interrupted,1440,0,0,False,177.30000001192093,26.5,0,0,6,0
+base-interrupted,1440,0,0,True,166.30000001192093,19.400000035762787,0,0,6,0
+base-interrupted,1440,0,1,True,193.4000000357628,23,0,0,6,0
+base-interrupted,1440,0,1,False,178.19999998807907,20.099999964237213,0,0,6,0
+base-interrupted,1440,0,2,False,57.69999998807907,99.5,0,0,6,0

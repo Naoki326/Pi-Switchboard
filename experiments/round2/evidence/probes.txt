@@ -1,0 +1,11 @@
+回放定稿前的两次独立观察。只用于核对判断记录，不作为最终链的通过依据。
+
+前台工具对照，未启动独立后台子进程。原输出摘录：
+coordinator killed; tool alive at takeover true
+old tool exited before release; late submission not demonstrated
+actual late write false opaque blocked; new copy reconstructed from R1
+
+一次性的 Bun 版本对照。另一个独立临时目录仅放 @oven/bun-darwin-aarch64 1.3.14 的 bun。
+复用 box.mjs 的 Seatbelt 规则。脚本 p.js 只打印 TMPDIR 与 PATH。
+执行 bun p.js 看到 Trace/BPT trap: 5。最后一条 bun -e 'console.log(process.env.TMPDIR)' 返回 133。
+这不是原包测试结果。原因未查明，未在最终回放安装此版本。

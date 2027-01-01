@@ -1,0 +1,138 @@
+<!doctype html><html lang=zh><meta charset=utf-8><title>公会大厅 · 对照台</title>
+<style>
+*{box-sizing:border-box}body{margin:25px auto;max-width:1150px;background:#f5f4ef;color:#183634;font:16px/1.5 system-ui}
+main{display:grid;grid-template-columns: 60% 1fr;gap:20px}section,aside{background:white;padding:16px;border-radius:12px}
+button,select,a{font:inherit;background:#dcebe6;color:#104f41;border:none;padding:6px 12px;border-radius:6px;cursor:pointer}
+button:hover,a:hover{background:#add8ca}video{width:100%;background:#222}h2{margin:0 0 14px}table{width:100%;text-align:right}
+td{padding:5px}tr[draggable],#shot{cursor:grab;background:#edf4f2}tr.chosen{background:#ffdda8}
+#drop{border:2px dashed #3a8a75;border-radius:8px;padding:16px;min-height:64px;margin:14px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.55 system-ui}#shot{padding:8px}#proof{color:#135d50}
+@media(max-width:800px){main{display:block}body{margin:10px}}
+</style>
+<h2>公会大厅　/　审片与读者数据　<small>可丢弃实验 · 不联网</small></h2>
+<main><section id=player>
+<video id=film muted playsinline controls></video>
+<div><button id=v1>初剪 R1</button> <button id=v2>重剪 R2</button> <button id=middle>转场中点</button> <span id=status></span></div>
+<p draggable=true id=shot>正在解码</p>
+<div id=inputs></div><dialog id=original><button onclick="this.parentElement.close()">关闭原图</button> <span id=which></span><br><img id=photo style="max-width:76vw"></dialog></section>
+<aside>AR-18 · B7　视口 <select id=widths><option>390</option><option>1440</option><option>320</option></select>
+<button id=sort>反转排序</button>
+<table><thead><tr><th>原行</th><th>构建</th><th>打开 ms</th><th>恢复 ms</th></tr></thead><tbody id=list></tbody></table>
+<div id=drop>拖入画面标签、数据行。留空则问当前帧。</div>
+<button id=send>发送「这里呢」并切版</button> <button id=unplug>移除视图</button>
+<pre id=msg></pre><div id=reply></div></aside></main>
+<pre id=proof></pre><div id=raw></div>
+<script>
+const {catalog,table,originals}=/*DATA*/
+const $=s=>document.getElementById(s)
+const v=$('film')
+let rev, frame, generation=0, asc=false, picks=[], selected, offline=false
+function shot(){
+ if(!Number.isInteger(frame))throw Error('还没有解码帧')
+ return {artifact:'hall',revision:rev,sha:catalog[rev].sha,frame,rate:10}
+}
+function show(r,f=0){
+ const token=++generation
+ rev=r;frame=null;v.pause()
+ $('send').disabled=true
+ $('shot').textContent='正在解码'
+ $('inputs').textContent=''
+ v.onloadedmetadata=()=>{if(token===generation)v.currentTime=(f+.15)/10}
+ v.src=catalog[r].src
+ function presented(t,meta){
+  if(token!==generation)return
+  const n=Math.round(meta.mediaTime*10)
+  if(frame!==null||n===f){
+   frame=n
+   $('send').disabled=false
+   $('status').textContent=r+'　帧 '+frame
+   $('shot').textContent='拖入对话　'+r+' · '+frame+' / 29'
+   $('inputs').replaceChildren('制作输入　')
+   for(const path of catalog[r].map[n]){
+    const b=document.createElement('button')
+    b.textContent=path.split('/').pop()
+    b.onclick=()=>{
+     $('photo').src=originals[path]
+     $('which').textContent=path
+     $('original').showModal()
+    }
+    $('inputs').append(b,' ')
+   }
+  }
+  v.requestVideoFrameCallback(presented)
+ }
+ v.requestVideoFrameCallback(presented)
+}
+function rows(){
+ const width=$('widths').value
+ return table.rows.filter(r=>r.width===width).sort((a,b)=>(asc?1:-1)*(a.recover-b.recover)||a.row-b.row)
+}
+function drag(node,make){
+ node.draggable=true
+ node.ondragstart=e=>e.dataTransfer.setData('text/plain',JSON.stringify(make()))
+}
+function draw(){
+ const items=rows()
+ const start=Math.max(0,items.findIndex(r=>r.row===selected)-2)
+ $('list').replaceChildren()
+ for(const r of items.slice(start,start+5)){
+  const tr=$('list').insertRow()
+  for(const t of [r.row,r.build,r.open.toFixed(2),r.recover.toFixed(2)])tr.insertCell().textContent=t
+  if(r.row===selected)tr.className='chosen'
+  drag(tr,()=>({artifact:table.artifact,revision:table.revision,sha:table.sha,row:r.row,width:r.width,asc}))
+ }
+}
+$('sort').onclick=()=>{asc=!asc;selected=null;draw()}
+$('widths').onchange=()=>{selected=null;draw()}
+$('v1').onclick=()=>show('R1')
+$('v2').onclick=()=>show('R2')
+$('middle').onclick=()=>show(rev,15)
+drag($('shot'),shot)
+$('drop').ondragover=e=>e.preventDefault()
+$('drop').ondrop=e=>{
+ e.preventDefault()
+ const ref=JSON.parse(e.dataTransfer.getData('text/plain'))
+ picks.push(ref)
+ $('drop').textContent=picks.map(label).join('　+　')
+}
+function label(x){return x.revision+(x.artifact==='hall'?' 帧 '+x.frame:' 原行 '+x.row)}
+$('send').onclick=()=>{
+ const refs=picks.length?picks:[shot()]
+ const body=JSON.stringify({text:'这里呢',kind:picks.length?'explicit':'implicit',refs})
+ picks=[]
+ $('drop').textContent='可再次拖入'
+ show(rev==='R1'?'R2':'R1',15)
+ $('widths').value='1440';asc=!asc;selected=null;draw()
+ setTimeout(()=>{$('msg').textContent=body},0)
+}
+function locate(r){
+ if(offline){
+  $('proof').textContent='专业视图不可用，保留 '+label(r)+' 和原件。未迁移位置。'
+  return
+ }
+ if(r.artifact==='hall')show(r.revision,r.frame)
+ else{selected=r.row;$('widths').value=r.width;asc=r.asc;draw()}
+ $('proof').textContent='已请求定位 '+label(r)
+}
+$('unplug').onclick=()=>{
+ offline=true;v.pause();$('player').remove();$('list').parentElement.remove()
+ $('send').disabled=true;$('unplug').disabled=true
+}
+window.restore=data=>{
+ $('reply').replaceChildren('Pi 工具指回 · 固定驱动 ')
+ for(const r of data){
+  const btn=document.createElement('button')
+  btn.textContent=label(r);btn.onclick=()=>locate(r)
+  $('reply').append(btn)
+ }
+}
+for(const r of Object.values(catalog)){
+ const a=document.createElement('a');a.href=r.src;a.download=r.revision+'.webm';a.textContent='原片 '+r.revision
+ $('raw').append(a,' ')
+}
+const b=document.createElement('a')
+b.href=URL.createObjectURL(new Blob([table.csv]));b.download='reopen-b7.csv';b.textContent='原表 B7';$('raw').append(b)
+draw();show('R1',15)
+const recorded=/*REPLY*/null
+if(recorded)window.restore(recorded)
+</script></html>

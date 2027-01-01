@@ -1,0 +1,108 @@
+{
+  "evidence": {
+    "selected": {
+      "text": "这里呢",
+      "kind": "explicit",
+      "refs": [
+        {
+          "artifact": "hall",
+          "revision": "R1",
+          "sha": "8532ad72fe9853a10a8ef873afc43c4e56783ea1d2c51a03985a07491ecb15b6",
+          "frame": 15,
+          "rate": 10
+        },
+        {
+          "artifact": "reopen",
+          "revision": "B7",
+          "sha": "c3cc3e0c4056d3df92f4694bc35675ee31d750e2684be6e72ce622b368e83b05",
+          "row": 621,
+          "width": "390",
+          "asc": false
+        }
+      ]
+    },
+    "late": {
+      "inputs": "制作输入　desktop-04-arrive.png desktop-03-walk.png ",
+      "row": 333
+    },
+    "implicit": {
+      "text": "这里呢",
+      "kind": "implicit",
+      "refs": [
+        {
+          "artifact": "hall",
+          "revision": "R2",
+          "sha": "b8324617d0db6194bcdb00d77f5d6a99f91614ae86ca0d353da2daf834c548ae",
+          "frame": 21,
+          "rate": 10
+        }
+      ]
+    }
+  },
+  "context": [
+    {
+      "ref": {
+        "artifact": "hall",
+        "revision": "R1",
+        "sha": "8532ad72fe9853a10a8ef873afc43c4e56783ea1d2c51a03985a07491ecb15b6",
+        "frame": 15,
+        "rate": 10
+      },
+      "inputs": [
+        "deliverables/hall/desktop-02-depart.png",
+        "deliverables/hall/desktop-03-walk.png"
+      ],
+      "frameDigest": "468c15b10398c96c16d67badc261d964e176383e8fd0eca0b31f3dc8cbbde361"
+    },
+    {
+      "ref": {
+        "artifact": "reopen",
+        "revision": "B7",
+        "sha": "c3cc3e0c4056d3df92f4694bc35675ee31d750e2684be6e72ce622b368e83b05",
+        "row": 621,
+        "width": "390",
+        "asc": false
+      },
+      "row": {
+        "row": 621,
+        "build": "base",
+        "width": "390",
+        "round": "4",
+        "index": "19",
+        "cold": "True",
+        "open": 132.4000000357628,
+        "recover": 224.69999998807907
+      }
+    },
+    {
+      "ref": {
+        "artifact": "hall",
+        "revision": "R2",
+        "sha": "b8324617d0db6194bcdb00d77f5d6a99f91614ae86ca0d353da2daf834c548ae",
+        "frame": 21,
+        "rate": 10
+      },
+      "inputs": [
+        "deliverables/hall/desktop-03-walk.png"
+      ],
+      "frameDigest": "839a0365280bfe1e4e6abf2b72c9e8c689b97f5e337b940562e4e8284d3e0815"
+    }
+  ],
+  "pointed": [
+    {
+      "artifact": "hall",
+      "revision": "R1",
+      "sha": "8532ad72fe9853a10a8ef873afc43c4e56783ea1d2c51a03985a07491ecb15b6",
+      "frame": 15,
+      "rate": 10
+    },
+    {
+      "artifact": "reopen",
+      "revision": "B7",
+      "sha": "c3cc3e0c4056d3df92f4694bc35675ee31d750e2684be6e72ce622b368e83b05",
+      "row": 621,
+      "width": "390",
+      "asc": false
+    }
+  ]
+}
