@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { installInternal, internalHistory, mountInternal } from './internal.ts'
 import { mountOutcomeReceipts } from './outcome-receipts.ts'
 import { bindImage, imageTicket, installSingleImages, singleImage } from './single-image.ts'
-import { busyTimeout, isSqliteBusy, finishFailure } from './sqlite-lock.ts'
+import { busyTimeout, isSqliteBusy, finishFailure, flushLedgerOnShutdown } from './sqlite-lock.ts'
 import express from 'express'
 import { openWorkspace, type Workspace } from './development.ts'
 import { candidateRevision, codeDelivery, forkHistory, initialRevision, revisionFor } from './versions.ts'
@@ -2357,5 +2357,6 @@ if (probation) {
   server.close()
   server.closeAllConnections()
   await closePractice?.()
+  flushLedgerOnShutdown(db)
 })
 }
