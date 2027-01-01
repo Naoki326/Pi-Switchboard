@@ -29,7 +29,13 @@ async function preparation(options?: PiExecutionBox): Promise<'trial' | PiPrepar
   if (methodPackage !== undefined) {
     if (skill !== undefined) throw Error('Pi 只能指定一个方法入口')
     const { methodSnapshot } = await import('./pi-method-box.ts')
-    return { kind, session, methodPackage: methodSnapshot(methodPackage) }
+    try {
+      return { kind, session, methodPackage: methodSnapshot(methodPackage) }
+    } catch {
+      const revision = methodPackage?.revision
+      if (!/^[a-f0-9]{64}$/.test(revision)) throw Error('Pi 方法包修订无效')
+      throw Error(`无法核对 Pi 方法包修订：${revision}`)
+    }
   }
   if (skill === undefined) return { kind, session }
   const { name, content } = skill
