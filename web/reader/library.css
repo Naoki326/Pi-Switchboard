@@ -47,6 +47,10 @@
 .document-editor label { display: grid; gap: 6px; }
 .document-editor :is(input, textarea) { width: 100%; padding: 10px; font-size: 16px; }
 @container (width < 720px) {
+  .version-library > header { padding: 10px 0; }
+  .version-library .line { gap: 8px; }
+  .version-library .chat-return { color: var(--green); font-weight: 650; }
+  .version-spread { margin-top: 12px; }
   .version-list a { grid-template-columns: 1fr auto; padding-inline: 10px; }
   .version-spread { grid-template-columns: minmax(0, 1fr); }
 }
