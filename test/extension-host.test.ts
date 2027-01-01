@@ -33,7 +33,7 @@ export default pi => {
   pi.on('message_end', ({ message }, ctx) => {
     const { role, content } = message
     const text = typeof content === 'string' ? content : content.map(part => part.text).join('')
-    events.push([role, label, text.split('\\n')[0]])
+    events.push([role, label, text])
     if (label === '私聊') ctx.ui.setWidget('info', ['已回复'])
     if (label === '工作 A') throw Error('事件异常')
   })
@@ -118,7 +118,9 @@ test('插件命令在工作和私聊中恢复各自的 Pi 条目，命令不投�
   }
   await app.request(`/mail/${mail.id}/wake`, {})
   for (let i = 0; i < 100 && (await app.request('/mail'))[0].status === 'running'; i++) await new Promise(r => setTimeout(r, 50))
-  const [letter] = await app.request('/mail')
+  const letters = await app.request('/mail')
+  assert.deepEqual(letters.map((m: { id: number }) => m.id), [mail.id])
+  const [letter] = letters
   assert.equal(letter.status, 'succeeded')
   const beforeUpdate = personal.map(file => existsSync(file) ? readFileSync(file) : undefined)
   const updated = await page(child, '/label 更新')
@@ -129,28 +131,36 @@ test('插件命令在工作和私聊中恢复各自的 Pi 条目，命令不投�
   assert.match(status, /message_end.*事件异常/)
   assert.match(status, /session_shutdown.*关闭异常/)
   assert.match(status, /更新/)
-  for (const [id, label, goal] of [[root, '工作 A', '子任务'], [other, '', '工作二']] as const) {
-    lifecycle(taskStatus(id), label, label, [
-      ['user', label, '工作目标：' + goal], ['assistant', label, ''],
-      ['assistant', label, `模拟调研：${goal}。先对照目标和约束，列出可验证的差异。未读取本地文件或联网。`],
-    ])
-  }
   assert.deepEqual(taskStatus(child), taskStatus(root))
-  assert.deepEqual(lifecycle(letter.extensionStatus, '私聊', '私聊', [
-    ['user', '私聊', '保存'], ['assistant', '私聊', '模拟邮件回复：本次问题：保存'],
-  ]), ['私聊', '已回复'])
+
+  // The HTTP receiver sees the tool exchange. The plugin sees only text, including the final report.
   const bodies = readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.deepEqual(bodies.map(row => {
     assert.equal(Object.hasOwn(row, 'label'), false)
     assert.equal(row.model, 'scout')
-    const input = row.messages.find((m: { role: string }) => m.role === 'user')
-    return [input.content[0].text.split('\n')[0], row.messages.at(-1).role]
-  }), [
-    ['工作目标：子任务', 'user'], ['工作目标：子任务', 'tool'],
-    ['工作目标：工作二', 'user'], ['工作目标：工作二', 'tool'], ['本次问题：保存', 'user'],
-  ])
-  assert.deepEqual(bodies.filter(row => row.messages.at(-1).role === 'tool')
-    .map(row => row.messages.at(-2).tool_calls[0].function.name), ['submit_delivery', 'submit_delivery'])
+    return row.messages.at(-1).role
+  }), ['user', 'tool', 'user', 'tool', 'user'])
+  for (const [index, id, label, goal] of [[0, root, '工作 A', '子任务'], [2, other, '', '工作二']] as const) {
+    const first = bodies[index].messages
+    const second = bodies[index + 1].messages
+    const input = first.at(-1).content[0].text
+    assert.equal(input.split('\n')[0], '工作目标：' + goal)
+    assert.deepEqual(second.slice(0, -2), first)
+    const [call] = second.at(-2).tool_calls
+    assert.equal(call.function.name, 'submit_delivery')
+    assert.equal(second.at(-1).tool_call_id, call.id)
+    const { report } = JSON.parse(call.function.arguments)
+    assert.ok(report.includes(goal))
+    const remaining = lifecycle(taskStatus(id), label, label, [
+      ['user', label, input], ['assistant', label, ''], ['assistant', label, report],
+    ])
+    if (id === other) assert.deepEqual(remaining, ['没有标记'])
+  }
+  assert.equal(bodies[4].messages.at(-1).content[0].text, '本次问题：保存')
+  assert.equal(letter.answer, '模拟邮件回复：本次问题：保存')
+  assert.deepEqual(lifecycle(letter.extensionStatus, '私聊', '私聊', [
+    ['user', '私聊', '保存'], ['assistant', '私聊', letter.answer],
+  ]), ['私聊', '已回复'])
   assert.equal(existsSync(hostFile), false)
   personal.forEach((file, i) => assert.ok(beforeUpdate[i] ? beforeUpdate[i].equals(readFileSync(file)) : !existsSync(file)))
 })
