@@ -651,7 +651,8 @@ function listTasks(summary: boolean, only?: number) {
   return tasks.map(({ startTaskId, startRunId, startTree, startRoot, startPath, projectPath, taskFast, ...task }) => {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
     const release = releases.forTask(Number(task.id), runningService)
-    const runs = history.all(task.id).map(({ file, sessionLeaf, contextLost, intent, pendingActions, confirmedActions, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
+    // Keep the history cursor open so per-run lookups share its SQLite read transaction.
+    const runs = Array.from(history.iterate(task.id), ({ file, sessionLeaf, contextLost, intent, pendingActions, confirmedActions, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
       if (pendingActions && run.status !== 'running') {
         run.recovery = `${run.recovery ?? ''}${pendingActions} 结果待核对。请检查实际状态，继续时先查回执。`

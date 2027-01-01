@@ -4,6 +4,31 @@ import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { continuousFixture } from './continuous-fixture.ts'
 
+for (const late of [false, true]) test(`信箱不等下一次轮询就显示完整回信 · ${late ? '订阅前结束' : '订阅后结束'}`, { timeout: 15000 }, async t => {
+  const app = await continuousFixture()
+  t.after(app.close)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.clock.install({ time: new Date(0) })
+  await page.clock.pauseAt(new Date(1000))
+  const { id } = await app.request('/mail', { agentId: 1, question: '请展开说明', requestId: 'live' })
+  await app.request(`/mail/${id}/wake`, {})
+  await t.waitFor(async () => assert.match((await app.request(`/live/mail/${id}`)).text, /先核对原始记录/))
+  if (late) await page.route(`**/api/live/mail/${id}/stream`, async route => {
+    app.release()
+    await t.waitFor(async () => assert.equal((await app.request('/mail'))[0].status, 'succeeded'))
+    await route.continue()
+  })
+  await page.goto(`${app.url}/#mail/${id}`)
+  if (!late) {
+    await page.locator('.sb-stream strong').waitFor({ timeout: 5000 })
+    app.release()
+  }
+  const answer = page.locator(`.mail-answer[data-mail-id="${id}"]`)
+  assert.match(await answer.innerText({ timeout: 5000 }), /接下来会比较两次采样/)
+})
+
 for (const width of [1360, 390]) test(`原生追问、流式纠正、用量和压缩 · ${width}`, { timeout: 50000 }, async t => {
   const app = await continuousFixture()
   t.after(app.close)
