@@ -335,15 +335,16 @@ dialog:has(.brief-materials) > header {
 .delivery-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  align-items: center;
+  gap: 4px 8px;
   font-size: 13px;
   margin-bottom: 12px;
 }
-.delivery-facts a { display: inline-block; padding-block: 4px; }
-.delivery-facts { align-items: center; }
+.delivery-facts a { display: inline-block; padding-block: 6px; }
+.submission-service { flex-basis: 100%; color: var(--muted); }
 .delivery-facts [data-kind="formal"] { color: var(--green); }
 .delivery-facts [data-kind="historical"] { color: var(--muted); }
-.delivery-facts [data-kind="stage"], .submission-gap { color: var(--amber); }
+.delivery-facts [data-kind="stage"], .pill[data-kind="stage"], .submission-gap { color: var(--amber); }
 .submission-gap, .submission-proof { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
 .submission-gap { padding-left: 10px; border-left: 3px solid; }
 .submission-proof summary { cursor: pointer; color: var(--blue); padding-block: 6px; }
