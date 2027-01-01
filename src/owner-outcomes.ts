@@ -67,7 +67,7 @@ export interface OwnerOutcomes {
 
 // The UNIQUE(taskId, requestId) key identifies the same run as id and keeps
 // delivery lookups on the task index already used to scan the group.
-const attempts = `SELECT r.id,d.id IS NOT NULL AS delivered,r.revision,
+const attempts = `SELECT r.id,d.kind AS delivered,r.revision,
     CASE WHEN r.rejectedAt<=:at THEN r.rejectedAt END AS rejectedAt,
     r.nextStep IS NOT NULL AS round,r.transferId,r.ownerChangeId,
     r.feedback IS NOT NULL AS feedback,json_type(r.feedback,'$.response') AS response,
@@ -78,7 +78,7 @@ const attempts = `SELECT r.id,d.id IS NOT NULL AS delivered,r.revision,
     json_extract(o.basis,'$.candidateId') AS candidateId,
     octet_length(r.output)>0 OR EXISTS (SELECT 1 FROM artifacts f
       WHERE f.runId=r.id AND f.taskId=r.taskId AND f.cycle=r.cycle) AS hasMaterial
-  FROM runs r LEFT JOIN deliveries d ON d.taskId=r.taskId AND d.requestId=r.requestId
+  FROM runs r LEFT JOIN delivery_submissions d ON d.runId=r.id
   LEFT JOIN supervised_runs s ON s.runId=r.id AND s.state NOT IN ('active','done','resumed')
   LEFT JOIN agents a ON a.id=r.agentId LEFT JOIN overall_deliveries o ON o.runId=r.id
   LEFT JOIN delivery_documentation g ON g.runId=r.id
@@ -121,6 +121,7 @@ function readRuns(db: DatabaseSync, facts: OwnerFacts, tasks: Map<number, Task>,
     const task = tasks.get(taskId)!
     const currentCycle = cycle === task.cycle
     const run = { id: runId, taskId, cycle, executor, agentId, status, endedAt, parentRunId, resumedFrom,
+      submission: delivered ? { kind: delivered } : undefined,
       transferId, agentDeleted: !!deleted, rejectedAt, nextStep: round ? '接续' : null, documentGaps,
       overall: gaps ? { gaps: ['待补'] } : undefined,
       supervision: state && status !== 'running' ? { state, detail: '' } : undefined,

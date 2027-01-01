@@ -340,6 +340,14 @@ dialog:has(.brief-materials) > header {
   margin-bottom: 12px;
 }
 .delivery-facts a { display: inline-block; padding-block: 4px; }
+.delivery-facts { align-items: center; }
+.delivery-facts [data-kind="formal"] { color: var(--green); }
+.delivery-facts [data-kind="historical"] { color: var(--muted); }
+.delivery-facts [data-kind="stage"], .submission-gap { color: var(--amber); }
+.submission-gap, .submission-proof { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
+.submission-gap { padding-left: 10px; border-left: 3px solid; }
+.submission-proof summary { cursor: pointer; color: var(--blue); padding-block: 6px; }
+.submission-proof div { margin-block: 4px; }
 .connection a,
 .latest {
   font-size: 13px;

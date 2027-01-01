@@ -5,7 +5,9 @@ import { attempt, taskLink } from './work.ts'
 export function DeliveryFacts({ task, desk, reading, summary }: { task: Task; desk: Desk; reading?: string; summary?: boolean }) {
   const parent = desk.tasks.find(t => t.id === task.parentTaskId && t.projectId === task.projectId)
   const { latestDeliveryRunId, acceptedRunId, lastAcceptedRunId, adoptions } = deliveryFacts(task, parent?.overall)
-  if (!adoptions.length && (!latestDeliveryRunId || (task.runs.length === 1 && !lastAcceptedRunId))) return null
+  const run = task.runs.find(r => r.id === reading)
+  const submission = run?.submission
+  if (!adoptions.length && !latestDeliveryRunId && !submission) return null
   function link(label: string, id: string, source = task) {
     const text = `${label} · ${attempt(source, id)}`
     return summary ? <span>{text}</span> : <a href={taskLink(source, id)}>{text}</a>
@@ -13,8 +15,24 @@ export function DeliveryFacts({ task, desk, reading, summary }: { task: Task; de
   // Several requirements can use the same child delivery.
   const choices = new Map(adoptions.map(a => [a.runId + a.decision, a]))
   return <nav className="delivery-facts" aria-label="交付对照">
-    {reading && link('所读交付', reading)}
+    {submission && <strong data-kind={submission.kind}>
+      {submission.kind === 'historical' ? '历史交付' : submission.kind === 'stage' ? '阶段稿 · 有缺口' : '正式交付'}
+    </strong>}
+    {reading && link(submission?.kind === 'stage' ? '所读阶段稿' : '所读交付', reading)}
     {latestDeliveryRunId && link('最新交付', latestDeliveryRunId)}
+    {!summary && run?.revision && <span>{run.release?.relation === 'current' ? '服务运行中' : run.release ? '请核对服务版本' : '服务未切换'}</span>}
+    {!summary && submission && <>
+      {submission.gaps.length > 0 && <div className="submission-gap">{submission.gaps.join('；')}</div>}
+      <details className="submission-proof" key={submission.id}>
+        <summary>查看交付依据</summary>
+        <div>{submission.submitter} 提交{(submission.ownerChangeId != null) && ` · 负责人任期 #${submission.ownerChangeId}`}</div>
+        {submission.kind === 'historical' && <div>按当时的记录保留，未补做核验。</div>}
+        {submission.versions.document && <div>文稿版本 {submission.versions.document.versionId}</div>}
+        {submission.versions.tree && <div>代码版本 {submission.versions.tree}</div>}
+        {submission.requirements.map(item => <div key={item.key}>要求 {item.key} · 修订 {item.decision}　{item.text || '已取消'}</div>)}
+        {submission.verification.map((v, i) => <div key={i}>核对依据　{v}</div>)}
+      </details>
+    </>}
     {[...choices.values()].map(a => {
       const child = desk.tasks.find(t => t.id === a.childTaskId && t.projectId === task.projectId)
       const use = a.decision === 'part' ? '部分采用' : '全部采用'
