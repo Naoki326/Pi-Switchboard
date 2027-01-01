@@ -5,6 +5,7 @@ import { brief } from './handoff-schema.ts'
 import { digest } from './mail-control.ts'
 import { canReview, recordPost } from './board.ts'
 import type { Mail } from './mail.ts'
+import { mailTargets } from './mail-targets.ts'
 import { readVersion } from './artifacts/versions.ts'
 import type { Anchor } from './artifacts/contract.ts'
 import { requirementVersions } from './requirement-checks.ts'
@@ -13,9 +14,9 @@ const strict = { additionalProperties: false }
 const text = Type.String({ pattern: '\\S', maxLength: 600 })
 const id = Type.Integer({ minimum: 1 })
 export const inspection = {
-  reference: Type.Optional(id), task: Type.Optional(id), runId: Type.Optional(text),
+  reference: Type.Optional(id), referenceMailId: Type.Optional(id), task: Type.Optional(id), runId: Type.Optional(text),
 }
-type Inspection = { reference?: number; task?: number; runId?: string }
+type Inspection = { reference?: number; referenceMailId?: number; task?: number; runId?: string }
 const limits = Type.Optional(Type.Array(text, { uniqueItems: true, maxItems: 8 }))
 export const disposition = {
   scope: text, start: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -23,7 +24,7 @@ export const disposition = {
     Type.Object({ kind: Type.Literal('discuss') }, strict),
     Type.Object({ kind: Type.Literal('create'), brief: Type.Omit(brief, ['context','criteria']), reference: Type.Optional(id),
       referenceMailId: Type.Optional(id), limits }, strict),
-    Type.Object({ kind: Type.Literal('feedback'), stamp: text, limits }, strict),
+    Type.Object({ kind: Type.Literal('feedback'), stamp: text, subject: text, limits }, strict),
     Type.Object({ kind: Type.Literal('change'), stamp: text, key: text, text }, strict),
     Type.Object({ kind: Type.Literal('evidence'), stamp: text, text }, strict),
     Type.Object({ kind: Type.Literal('reuse'), stamp: text }, strict),
@@ -53,11 +54,12 @@ export function originalLetter(db: DatabaseSync, mail: Mail, branch: Mail[]) {
 }
 
 export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnType<typeof prepareHandoff>, source: Mail, branch: Mail[]) {
-  const quoted = [...source.question.matchAll(/^\s*>.*$|```[\s\S]*?```|`[^`]*`|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/gm)]
-  function locate(value: string, start?: number) {
+  const targets = mailTargets(db, source, branch)
+  const quoted = [...source.question.matchAll(/^\s*>.*$|(`{3,}|~{3,})[\s\S]*?(?:\1|(?![\s\S]))|`[^`]*`|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/gm)]
+  function locate(value: string, start?: number, discussion = false) {
     const at = start ?? source.question.indexOf(value)
     if (at < 0 || !source.question.startsWith(value, at) || (start === undefined && source.question.lastIndexOf(value) !== at) ||
-        quoted.some(m => at < m.index + m[0].length && m.index < at + value.length)) {
+        !discussion && quoted.some(m => at < m.index + m[0].length && m.index < at + value.length)) {
       throw Error('请从当前原信逐字摘录连续的非引文范围。重名需注明 start（从 0 起的 UTF-16 位置）')
     }
     return at
@@ -67,7 +69,7 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
     let { task: taskId, runId } = input
     let anchor: Anchor | undefined
     if (input.reference) {
-      const ref = source.context?.references?.[input.reference - 1]
+      const ref = targets.reference(input.reference, input.referenceMailId)
       if (ref?.kind === 'document') {
         const version = readVersion(db, ref)
         if (!version.runId) throw Error('此作品不是工作交付')
@@ -84,16 +86,18 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
       } else throw Error('引用没有对应工作')
     }
     if (!taskId) throw Error('请指明工作或选段')
+    targets.check(taskId, runId)
     const { task, progress } = host.workInfo.detail(taskId, runId)
     const resources = db.prepare('SELECT stamp FROM project_scopes WHERE id=?').get(task.projectId)
-    const stamp = digest([source.id, taskId, runId, input.reference, task.projectId, resources, task.teamChanges, task.workRevision,
+    const stamp = digest([source.id, taskId, runId, input.reference, input.referenceMailId, task.projectId, resources, task.teamChanges, task.workRevision,
       task.closedAt, task.canceledAt, task.archivedAt, task.board.at(-1)?.id, requirementVersions(task.requirements!),
       task.runs.map(r => [r.id,r.status,r.rejectedAt])])
     return { stamp, task, runId, progress, anchor }
   }
   function inspect(input: Inspection, allowed: Set<number>) {
-    if (input.reference && (input.task || input.runId)) throw Error('引用与指定工作请分别核对')
-    if (!input.reference && (!input.task || !allowed.has(input.task) && !branch.some(m => m.dispositions?.some(r => r.taskId === input.task))))
+    if (!Object.keys(input).length) return targets.candidates()
+    if ((input.reference && (input.task || input.runId)) || (input.referenceMailId && !input.reference)) throw Error('引用与指定工作请分别核对')
+    if (!input.reference && (!input.task || !allowed.has(input.task) && !targets.explicit.has(input.task) && !branch.some(m => m.dispositions?.some(r => r.taskId === input.task))))
       throw Error('只能核对本话题指定、承接或检索的工作')
     const { task, runId, stamp, progress } = target(input)
     inspected.set(stamp, input)
@@ -101,26 +105,31 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
       requirements: task.requirements?.map(({ key, decision, text }) => ({ key, decision, text })) }
   }
   function dispose({ scope, start, action }: { scope: string; start?: number; action: Action }) {
-    const at = locate(scope, start)
+    const at = locate(scope, start, action.kind === 'discuss')
     const end = at + scope.length
     let launch: (() => void) | undefined
     const result = host.transaction(() => {
       const signature = digest(action)
-      const prior = db.prepare(`SELECT * FROM mail_dispositions WHERE mailId=? AND start<? AND end>?`).get(source.id, end, at)
+      const overlaps = db.prepare('SELECT * FROM mail_dispositions WHERE mailId=? AND start<? AND end>?')
+      const prior = overlaps.get(source.id, end, at)
       if (prior) {
         if (prior.start === at && prior.end === end && prior.signature === signature) return JSON.parse(String(prior.receipt)) as Disposition
         throw Error('该范围已有处置，请重读回执')
       }
       let identity: string | null = null
       const receipt: Disposition = { scope, start: at, kind: action.kind, message: '仅答复，未改工作' }
-      if ('limits' in action) for (const limit of action.limits ?? []) locate(limit)
+      if ('limits' in action) for (const limit of action.limits ?? []) {
+        const pos = locate(limit)
+        if (overlaps.get(source.id, pos + limit.length, pos)) throw Error('不能把其他范围里的文字用作限制')
+      }
+      const subject = action.kind === 'create' ? action.brief.goal.trim() : action.kind === 'feedback' ? action.subject :
+        'text' in action ? action.text : undefined
+      if (subject && (!scope.includes(subject) || !/[\p{L}\p{N}]/u.test(scope.replace(subject, ''))))
+        throw Error('请分别指出原信中的交代和具体对象，不从应答或材料推断')
       if (action.kind === 'create') {
-        const goal = action.brief.goal.trim()
-        if (!scope.includes(goal) || !/[\p{L}\p{N}]/u.test(scope.replace(goal, ''))) throw Error('请分别指出原信中的交代和具体目标，不从应答或材料推断')
-        const origin = action.referenceMailId ? [source, ...branch].find(m => m.id === action.referenceMailId) : source
-        const ref = action.reference ? origin?.context?.references?.[action.reference - 1] : undefined
+        const ref = action.reference ? targets.reference(action.reference, action.referenceMailId) : undefined
         if ((action.reference || action.referenceMailId) && !ref) throw Error('请核对原信材料编号')
-        const { brief, owner } = handoff.prepare({ ...action.brief, goal, context: ref?.excerpt ?? '',
+        const { brief, owner } = handoff.prepare({ ...action.brief, goal: action.brief.goal.trim(), context: ref?.excerpt ?? '',
           criteria: [scope, ...action.limits ?? []].join('\n') })
         receipt.reference = action.reference
         receipt.referenceMailId = action.referenceMailId
@@ -144,8 +153,8 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
         receipt.taskId = task.id
         receipt.sourceRunId = runId
         receipt.reference = input.reference
+        receipt.referenceMailId = input.referenceMailId
         const requestId = `mail:${source.id}:${at}`
-        if ('text' in action && !scope.includes(action.text)) throw Error('只能写入该范围内用户本人的原文')
         switch (action.kind) {
           case 'feedback': {
             if (!runId || handoff.selection.recordOnly) throw Error('无法继续，请核对所读版本和当前状态')

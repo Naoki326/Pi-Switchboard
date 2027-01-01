@@ -7,6 +7,58 @@ import type { Mail } from '../src/mail.ts'
 import { launch, prepare, waitRun, calls } from './fixture.ts'
 import type { Task } from '../src/model.ts'
 
+test('收窄同一条私聊选段后，旧的较长摘录不能被带入新承诺', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  await app.request('/agents', { name: '青禾', role: '研究', provider: 'lab', model: 'scout' })
+  const question = '月付621元，预算底线八万'
+  const original = await app.request('/mail', { requestId: 'private', agentId, question })
+  const context = (excerpt: string) => ({ references: [{ kind: 'message', mailId: original.id, part: 'question', start: 0, excerpt }] })
+  const previous = await reply(app, (await app.request('/mail', { requestId: 'wide', agentId, question: '先读报价不要转交', context: context(question) })).id)
+  const current = await reply(app, (await app.request('/mail', { requestId: 'narrow', replyTo: previous.id, agentId,
+    question: '仅转这段，查全年报价', context: context('月付621元') })).id)
+  assert.ok(current.dispositions?.[0].runId, current.answer!)
+  await waitRun(app, current.dispositions[0].runId!, r => r.status === 'succeeded')
+  const [task]: Task[] = await app.request('/tasks')
+  assert.equal(task.context, '月付621元')
+  assert.equal(task.ownerAgentId, 2)
+  const shared = calls(app.dir).find(c => c.input.includes('工作目标：全年报价'))!
+  assert.match(shared.input, /月付621元/)
+  assert.doesNotMatch(JSON.stringify(shared.messages), /预算底线/)
+})
+
+test('本轮信件中的编号和选段排除旧话题对象；含糊应答不能替换原要求', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  for (const goal of ['新报价','旧报价']) await app.request('/tasks', { goal, criteria: '按年' })
+  const first = await reply(app, (await app.request('/mail', { agentId, requestId: 'old', question: '沿用工作 #2 的核算方式' })).id)
+  assert.equal(first.dispositions?.[0]?.taskId, 2)
+  const next = await reply(app, (await app.request('/mail', { agentId, requestId: 'changed', question: '工作 #1 计价改为按月', replyTo: first.id,
+    context: { references: [{ kind: 'work', taskId: 1, excerpt: '新报价' }] } })).id)
+  assert.ok(!next.dispositions, next.answer!)
+  const ok = await reply(app, (await app.request('/mail', { agentId, requestId: 'bare', question: '好的', replyTo: first.id })).id)
+  assert.ok(!ok.dispositions, ok.answer!)
+  assert.ok((await app.request('/tasks') as Task[]).every(t => t.requirements?.[1].text === '按年' && !t.runs.length))
+})
+
+test('工作页原件可在原分支追问后复用，旧信的含糊应答不能替换要求，也不写其他工作', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '样本用量', criteria: '按年' })
+  const first = await reply(app, (await app.request('/mail', { agentId, requestId: 'source', question: '这个核算口径是什么？', context: { taskId: 1 } })).id)
+  const ok = await reply(app, (await app.request('/mail', { agentId, requestId: 'short', replyTo: first.id, question: '好的' })).id)
+  assert.ok(!ok.dispositions, ok.answer!)
+  const next = await reply(app, (await app.request('/mail', { agentId, requestId: 'reuse', replyTo: ok.id, question: '沿用原信所指的工作' })).id)
+  assert.equal(next.dispositions?.[0]?.taskId, 1, next.answer!)
+  assert.equal(next.dispositions?.[0]?.referenceMailId, first.id)
+  const [task]: Task[] = await app.request('/tasks')
+  assert.deepEqual(task.requirements?.map(r => r.text), ['样本用量','按年'])
+  assert.equal(task.runs.length, 0)
+})
+
 test('核对后新挂载的目录不能随报价复算进入执行范围', async t => {
   let app: App
   let changed = false
