@@ -850,12 +850,15 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!result) return invoke('write', { path, content: excerpt + '\n' })
     if (!owner) return submit('已整理词表')
     if (calls.length === 1) return invoke('read_children', {})
-    if (lastTool === 'read_children') return invoke('review_child', {
-      runId: JSON.parse(text(result.content)).children[0].deliveries[0].id, requirement: '核实缓存词表',
-      decision: 'part', content: '缓存条目', paths: [path], purpose: '项目知识', evidence: excerpt,
-    })
-    if (lastTool === 'review_child') return invoke('conclude_overall', { checks: [
-      { requirement: '核实缓存词表', evidence: '核对词条', documents: [{ path, excerpt }] },
+    const requirement = '核实缓存词表'
+    if (lastTool === 'read_children') {
+      const { items, children } = JSON.parse(text(result.content))
+      const requirementId = items.find((item: { text: string }) => item.text === requirement).id
+      return invoke('review_child', { runId: children[0].deliveries[0].id, requirement, requirementId,
+        decision: 'part', content: '缓存条目', paths: [path], purpose: '项目知识', evidence: excerpt })
+    }
+    if (lastCall?.name === 'review_child') return invoke('conclude_overall', { checks: [
+      { requirement, requirementId: JSON.parse(lastCall.arguments).requirementId, evidence: '核对词条', documents: [{ path, excerpt }] },
     ] })
     if (lastTool === 'conclude_overall' && !advancing) return invoke('write', { path, content: '过时定义\n' })
     return submit('自述已完成')
