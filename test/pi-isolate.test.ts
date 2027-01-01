@@ -83,14 +83,24 @@ async function executionFixture(t: TestContext) {
       })
     }`)
   const { openPiIsolation } = await load()
-  return async () => {
-    const box = await openPiIsolation(t.signal, { kind: 'execution' })
+  return async (session?: string) => {
+    const box = await openPiIsolation(t.signal, { kind: 'execution', session })
     t.after(() => box.close())
     const proof = await line(box.bridge)
-    box.input.write('{"type":"get_state"}\n')
-    const state = await line(box.output)
-    assert.equal(state.success, true)
-    return { box, proof, state: state.data }
+    const lines = createInterface({ input: box.output, signal: t.signal })[Symbol.asyncIterator]()
+    async function rpc(type: string, fields = {}) {
+      box.input.write(JSON.stringify({ type, ...fields }) + '\n')
+      for (;;) {
+        const { value, done } = await lines.next()
+        assert.ok(!done, 'RPC 提前断开')
+        const response = JSON.parse(value)
+        if (response.type !== 'response') continue
+        assert.equal(response.command, type)
+        assert.equal(response.success, true)
+        return response.data
+      }
+    }
+    return { box, proof, state: await rpc('get_state'), rpc }
   }
 }
 
@@ -107,6 +117,42 @@ test('新执行使用本次独立的原生会话文件，空工作目录，关�
   await first.box.close()
   assert.ok(!alive(first.proof.pid) && !existsSync(dirname(first.proof.cwd)))
   assert.ok(alive(second.proof.pid))
+})
+
+test('同一原生会话的两个选枝只读到各自输入，追加只落本次私有文件', { skip, timeout: 12000 }, async t => {
+  const open = await executionFixture(t)
+  const timestamp = '2026-12-31T00:00:00.000Z'
+  const header = { type: 'session', version: 3, id: '019fffff-2222-7000-abcd-000000000001', timestamp }
+  const source = { ...header, cwd: '/original/project', parentSession: '/original/other.jsonl' }
+  const root = { type: 'message', id: '00000001', parentId: null, timestamp,
+    message: { role: 'user', content: '开始核对', timestamp: Date.parse(timestamp) } }
+  const order = { type: 'custom', customType: 'example', data: '订单', id: '00000002', parentId: root.id, timestamp }
+  const price = { ...order, data: '报价', id: '00000003' }
+  const branch = (leaf: typeof order) => [source, root, leaf].map(row => JSON.stringify(row)).join('\n') + '\n'
+  const a = await open(branch(order))
+  const b = await open(branch(price))
+  for (const [execution, leaf] of [[a, order], [b, price]] as const) {
+    assert.equal(execution.state.sessionId, header.id)
+    assert.deepEqual(execution.proof.files, [])
+    const snapshot = await execution.rpc('get_entries')
+    assert.deepEqual(snapshot.entries.slice(0, 2), [root, leaf])
+    assert.equal(snapshot.leafId, snapshot.entries.at(-1).id)
+    const saved = readFileSync(execution.state.sessionFile, 'utf8').split('\n')
+    assert.deepEqual(JSON.parse(saved[0]), { ...header, cwd: execution.proof.cwd })
+    assert.equal(saved[2], JSON.stringify(leaf))
+  }
+  const untouched = readFileSync(b.state.sessionFile, 'utf8')
+  await a.rpc('set_session_name', { name: '订单复核' })
+  const { entries, leafId } = await a.rpc('get_entries')
+  assert.equal(entries.at(-1).name, '订单复核')
+  assert.equal(entries.at(-1).id, leafId)
+  const saved = readFileSync(a.state.sessionFile, 'utf8').trimEnd().split('\n')
+  assert.deepEqual(saved.slice(1).map(row => JSON.parse(row)), entries)
+  assert.ok(!JSON.stringify(entries).includes('报价'))
+  await a.box.close()
+  assert.ok(!existsSync(a.state.sessionFile))
+  assert.equal(readFileSync(b.state.sessionFile, 'utf8'), untouched)
+  assert.ok(!untouched.includes('订单'))
 })
 
 test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运行时、连接回环或浏览器', { skip, timeout: 10000 }, async t => {

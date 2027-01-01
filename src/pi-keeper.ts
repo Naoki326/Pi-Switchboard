@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -32,6 +32,17 @@ done
 exit 0
 `
 
+// Pi checks the saved cwd at startup. Neither that path nor parentSession belongs in this box.
+function localSession(session: string, cwd: string) {
+  const end = session.indexOf('\n')
+  try {
+    const { type, version, id, timestamp } = JSON.parse(end < 0 ? session : session.slice(0, end))
+    if (type !== 'session' || version !== 3 || !id || typeof id !== 'string') throw Error()
+    const header = JSON.stringify({ type, version, id, timestamp, cwd })
+    return header + (end < 0 ? '' : session.slice(end).trimEnd()) + '\n'
+  } catch { throw Error('本次 Pi 会话头无效') }
+}
+
 function runtime(root: string, options: 'trial' | PiExecutionBox) {
   function fixed(path: string) {
     if (realpathSync(path) !== path) throw Error('Pi 运行时路径不能是链接')
@@ -61,8 +72,11 @@ function runtime(root: string, options: 'trial' | PiExecutionBox) {
   const home = join(root, 'home')
   mkdirSync(cwd)
   mkdirSync(home)
-  const launch = options === 'trial' ? piArgs(bridge)
-    : piArgs(bridge, { kind: 'execution', sessionFile: join(home, 'session.jsonl') })
+  const sessionFile = join(home, 'session.jsonl')
+  if (options !== 'trial' && options.session !== undefined) {
+    writeFileSync(sessionFile, localSession(options.session, cwd), { flag: 'wx', mode: 0o600 })
+  }
+  const launch = piArgs(bridge, options === 'trial' ? undefined : { kind: 'execution', sessionFile })
   const ancestors = new Set<string>()
   for (const file of [node, ...files, cwd]) {
     for (let dir = dirname(file); dir !== '/'; dir = dirname(dir)) ancestors.add(dir)
