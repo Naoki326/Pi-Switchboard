@@ -5,21 +5,24 @@ import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 import { mcpHttp } from './mcp-http.ts'
+import { oneShotPublisher } from './mcp-publisher.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
+type Service = Awaited<ReturnType<typeof mcpHttp>>
+
 async function setup(t: TestContext, app: App) {
   await prepare(app)
   await app.request('/agents', { name: '南辰', role: '核查报价', provider: 'lab', model: 'scout' })
   await app.request('/tasks', { goal: '换号导出报价' })
   return mcpHttp(t, app.dir)
 }
-type Ledger = ReturnType<Awaited<ReturnType<typeof mcpHttp>>['calls']>
-function assertOriginalReceipt(ledger: Ledger, offset = 1, field = 'operationId') {
+
+function assertOriginalReceipt(ledger: ReturnType<Service['calls']>, offset = 1, field = 'operationId') {
+  assert.ok(ledger.length > offset, '未收到新的原号核查')
   assert.equal(ledger[0].name, 'publish')
   const operationId = ledger[0].arguments[field]
   assert.ok(operationId)
-  assert.ok(ledger.length > offset, '未收到新的原号核查')
-  for (const check of ledger.slice(offset)) {
+  for (const check of ledger.slice(1)) {
     assert.equal(check.name, 'operation_status')
     assert.equal(check.arguments.tool, 'publish')
     assert.equal(check.arguments.operationId, operationId)
@@ -172,6 +175,7 @@ test('停止前已有一次受理，停止后实测原服务进程退出，新�
   const app = await launch()
   t.after(app.close)
   const service = await setup(t, app)
+  const publisher = await oneShotPublisher(t, app.dir, service.root)
   const { id } = await app.request('/tasks/1/runs', { agentId: 1, requestId: 'before-stop' })
   const approval = await until(async () => (await app.request('/desk')).approvals?.[0])
   await app.request(`/approvals/${approval.id}`, { approved: true })
@@ -179,20 +183,25 @@ test('停止前已有一次受理，停止后实测原服务进程退出，新�
   await until(async () => existsSync(pids))
   const pid = Number(readFileSync(pids, 'utf8'))
   assert.ok(Number.isSafeInteger(pid) && pid > 1)
+  assert.equal(pid, publisher.pid)
   process.kill(pid, 0)
-  assert.equal(service.calls().length, 1)
-  assert.equal(service.calls()[0].arguments.operationId, approval.args.operationId)
+  assert.deepEqual(service.calls(), [{ name: 'publish', arguments: approval.args }])
   const start = performance.now()
   assert.equal((await app.request(`/runs/${id}/stop`, {})).requested, true)
   const returned = performance.now()
   await t.waitFor(() => assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }), { interval: 10, timeout: 8000 })
   const exit = performance.now()
+  assert.deepEqual(await publisher.exit, [0, null])
   await waitRun(app, id, r => r.status === 'stopped')
+  assert.equal(service.calls().length, 1)
   service.setState('completed')
   assert.equal((await run(app, 2)).status, 'succeeded')
   assert.deepEqual(service.calls().map(c => c.name), ['publish', 'operation_status'])
   assert.equal(service.calls()[1].arguments.operationId, approval.args.operationId)
-  t.diagnostic(JSON.stringify({ writesBefore: 1, writesAfter: 0, stopMs: returned - start, stopToObservedExitMs: exit - start }))
+  t.diagnostic(JSON.stringify({
+    pid, operationId: approval.args.operationId, writesBefore: 1, writesAfter: 0,
+    stopMs: returned - start, stopToObservedExitMs: exit - start,
+  }))
 })
 
 test('独立服务受理后丢回包，重启、换成员和操作号都不能重发，另一份同名报告仍可导出', async t => {
@@ -203,7 +212,7 @@ test('独立服务受理后丢回包，重启、换成员和操作号都不能�
   const approval = await until(async () => (await app.request('/desk')).approvals?.[0])
   await app.request(`/approvals/${approval.id}`, { approved: true })
   await until(async () => service.calls().length)
-  assert.equal(service.calls()[0].arguments.operationId, approval.args.operationId)
+  assert.deepEqual(service.calls(), [{ name: 'publish', arguments: approval.args }])
   await app.close()
   const next = await launch(app.dir)
   t.after(next.close)
