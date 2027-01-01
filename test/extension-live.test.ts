@@ -218,6 +218,7 @@ test('私聊的执行条目和命令条目只沿所选回信链传递，切回�
 
 test('隔离事件只能观察本轮消息，改写提示词、插入消息和请求改包均不进入模型', async t => {
   const app = await setup(`export default pi => {
+    pi.registerShortcut('ctrl+alt+t', { handler: ctx => ctx.ui.setStatus('key', '快捷键可用') })
     pi.registerCommand('history', { handler: (_, ctx) => {
       const messages = ctx.sessionManager.getBranch().filter(e => e.type === 'message').map(e => e.message)
       ctx.ui.notify(JSON.stringify(messages))
@@ -238,8 +239,11 @@ test('隔离事件只能观察本轮消息，改写提示词、插入消息和�
   t.after(app.close)
   const history = async (interactive: boolean) => JSON.parse((await app.request(app.path, { interactive, command: '/history' })).notices[0])
   assert.deepEqual(await history(true), [])
+  const { shortcuts } = await app.request(app.path, { catalog: true })
   const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'observe' })
   const question = await app.prompt()
+  const shortcut = await app.request(app.path, { interactive: true, shortcut: shortcuts[0].id })
+  assert.deepEqual(shortcut.status, ['快捷键可用'])
   assert.deepEqual(calls(app.dir), [])
   await app.reply(question.id, { value: true })
   const finished = await waitRun(app, run.id, r => r.status === 'succeeded')
@@ -248,7 +252,7 @@ test('隔离事件只能观察本轮消息，改写提示词、插入消息和�
   for (const file of [join(app.dir, 'requests.jsonl'), sessionFile(app.dir, finished.sessionId!)])
     assert.doesNotMatch(readFileSync(file, 'utf8'), /插件替换|插件插入|插件改包|插件污染/)
   const { extensionStatus } = (await app.request('/desk')).tasks[0]
-  assert.deepEqual(extensionStatus, ['已见用户消息', '已见助手消息'])
+  assert.deepEqual(extensionStatus, ['快捷键可用', '已见用户消息', '已见助手消息'])
   assert.deepEqual(await history(false), []) // Same task, but no panel binding.
   const messages = await history(true)
   assert.match(JSON.stringify(messages), /核对插件历史/)
