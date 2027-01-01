@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import express, { type Response } from 'express'
+import { Type } from 'typebox'
 import type { LiveView } from '../src/live.ts'
+import type { PiExecutionTool } from '../src/pi-execution.ts'
 import type { UsageReport } from '../src/usage.ts'
 
 const darwin = { skip: process.platform !== 'darwin', timeout: 15000 }
@@ -17,7 +19,8 @@ function reply(res: Response, content: string, finish = true) {
   if (finish) res.end('data: [DONE]\n\n')
 }
 
-async function board(t: TestContext, respond: (res: Response, n: number) => void) {
+async function board(t: TestContext, respond: (res: Response, n: number) => void,
+  options: { structured?: boolean; tools?: PiExecutionTool[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'live-pi-'))
   const env = process.env
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
@@ -51,9 +54,9 @@ async function board(t: TestContext, respond: (res: Response, n: number) => void
   t.after(async () => {
     try { await pi?.close() } finally { server.closeAllConnections(); server.close(); db.close() }
   })
-  const live = observePiExecution(db, 'mail', 7, signal)
+  const live = observePiExecution(db, 'mail', 7, signal, !options.structured, options.structured)
   pi = await openPiExecution({ db, signal, owner: { kind: 'mail', id: 7 }, check() {}, provider: 'lab', model: 'probe',
-    systemPrompt: '核对报价', onEvent: live.onEvent })
+    systemPrompt: '核对报价', tools: options.tools, onEvent: live.onEvent })
   async function get<T>(path: string): Promise<T> {
     const res = await fetch(url + '/api/' + path, { signal: AbortSignal.timeout(2000) })
     assert.equal(res.status, 200)
@@ -91,6 +94,19 @@ test('绑定前的原生历史不计为本次回复，关闭展示不交还会�
   assert.equal(entries.filter(e => e.type === 'message' && e.message.role === 'assistant').length, 2)
   await pi.close()
   await live.close()
+})
+
+test('读取初始快照时结束，迟到的绑定不能重开展示或留下运行中的时钟', darwin, async t => {
+  const { live, pi, view, usage, inputs } = await board(t, res => reply(res, '不应收到'))
+  const binding = live.bind(pi)
+  const closing = live.close()
+  await binding
+  await closing
+  assert.equal((await view()).done, true)
+  const { single } = await usage()
+  assert.equal(single.running, 0)
+  assert.equal(single.replies, 0)
+  assert.deepEqual(inputs, [])
 })
 
 test('流式回复中停止，保留已报告消耗，未送达的补充和远端请求均为未知', darwin, async t => {
@@ -176,4 +192,34 @@ test('只有继承选定分支的活动会话消耗压缩安排，摘要计用�
   assert.equal(await schedule('POST'), true)
   await live.compact(6)
   assert.equal(await schedule('GET'), true)
+})
+
+test('具名工具读取的附件只到模型，结构化正文和工具原件不进入实时视图与用量', darwin, async t => {
+  const secret = crypto.randomUUID()
+  const name = 'read_mail_attachment'
+  const { live, pi, view, usage, url, inputs } = await board(t, (res, n) => {
+    if (n > 1) return reply(res, JSON.stringify({ price: secret }))
+    const call = { index: 0, id: 'read-price', type: 'function', function: { name, arguments: '{}' } }
+    res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] } }] })}\n\n`)
+    res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+  }, { structured: true, tools: [{ name, label: '附件', description: '读本次报价', parameters: Type.Object({}),
+    async execute() {
+      const text = readFileSync(join(process.env.HOME!, 'price.txt'), 'utf8')
+      return { content: [{ type: 'text', text }], details: undefined }
+    },
+  }] })
+  writeFileSync(join(process.env.HOME!, 'price.txt'), secret)
+  await live.bind(pi)
+  const stream = await fetch(url + '/api/live/mail/7/stream', { signal: AbortSignal.timeout(5000) })
+  const events = stream.text()
+  await pi.prompt({ text: '核对附件' })
+  assert.deepEqual(inputs, ['核对附件', secret])
+  assert.equal((await view()).text, '')
+  await live.close()
+  const sse = await events
+  assert.match(sse, /附件内容保留在原消息/)
+  assert.ok(!sse.includes(secret) && !sse.includes('"canSend":true'))
+  const report = await usage()
+  assert.equal(report.single.replies, 2)
+  assert.ok(!JSON.stringify([await view(), report]).includes(secret))
 })
