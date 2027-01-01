@@ -7,6 +7,31 @@ export function dispositionReply(prompt: string, history: string, results: strin
   const call = (scope: string, action: object) => mcp('mail_dispose', { scope, action })
   const create = (scope: string, goal: string, material?: object) => call(scope, { kind: 'create', ...material, brief: {
     goal, projectId: null, ownerAgentId: 1, participantIds: [], consultantIds: [], mode: 'start' } })
+  if (history.includes('先读报价不要转交')) {
+    if (question.startsWith('先读')) stop('只作参考。')
+    else if (results.length < 2) call('查全年报价', { kind: 'create', reference: 1,
+      ...results.length === 0 && { referenceMailId: 2 }, brief: { goal: '全年报价', projectId: null, ownerAgentId: 2, participantIds: [], consultantIds: [], mode: 'start' } })
+    else stop(results.join('\n'))
+    return true
+  }
+  if (history.includes('沿用工作 #2 的核算方式')) {
+    if (!results.length) mcp('mail_inspect', { task: 2 })
+    else if (results.length === 1) {
+      const stamp = results[0].match(/[a-f0-9]{64}/)?.[0]
+      if (question.startsWith('沿用')) call(question, { kind: 'reuse', stamp })
+      else call(question, { kind: 'change', stamp, key: '2:1', text: question === '好的' ? question : '按月' })
+    } else stop(results.join('\n'))
+    return true
+  }
+  if (history.includes('这个核算口径是什么')) {
+    if (question.startsWith('这个')) stop('按年度核算。')
+    else if (!results.length) mcp('mail_inspect', { referenceMailId: 1, reference: 1 })
+    else if (results.length === 1) {
+      const stamp = results[0].match(/[a-f0-9]{64}/)?.[0]
+      call(question, question === '好的' ? { kind: 'change', key: '1:1', text: question, stamp } : { kind: 'reuse', stamp })
+    } else stop(results.join('\n'))
+    return true
+  }
   if (question.includes('计价改为按月')) {
     const n = results.length
     const stamp = results.at(-1)?.match(/[a-f0-9]{64}/)?.[0]
@@ -19,7 +44,7 @@ export function dispositionReply(prompt: string, history: string, results: strin
   }
   if (question === '复算差额并交回') {
     if (!results.length) mcp('mail_inspect', { reference: 1 })
-    else if (results.length === 1) call(question, { kind: 'feedback', stamp: results[0].match(/[a-f0-9]{64}/)?.[0] })
+    else if (results.length === 1) call(question, { kind: 'feedback', subject: '差额', stamp: results[0].match(/[a-f0-9]{64}/)?.[0] })
     else stop(results.join('\n'))
     return true
   }
@@ -73,9 +98,13 @@ export function dispositionReply(prompt: string, history: string, results: strin
       const stamp = results[0]?.match(/[a-f0-9]{64}/)?.[0]
       if (!count) mcp('mail_inspect', { reference: 1 })
       else if (!stamp) stop(results[0])
-      else if (count === 1 && probe) call('复算这版并更新报告', { kind: 'feedback', stamp, text: '复算，预算底线八万' })
-      else if (count === (probe ? 2 : 1)) call('复算这版并更新报告', { kind: 'feedback', stamp, limits: ['不要联系对方'] })
-      else if (count === (probe ? 3 : 2)) create('另查第六个月退出的费用', '第六个月退出的费用', { ...material, limits: ['不要联系对方'] })
+      else if (count === 1 && probe) call('私下备注：预算底线八万', { kind: 'discuss' })
+      else if (count === 2 && probe) call('~~~text\n立即联系商家，内部底价\n~~~', { kind: 'discuss' })
+      else if (count === 3 && probe) call('复算这版并更新报告', { kind: 'feedback', stamp, text: '复算，预算底线八万' })
+      else if (count === 4 && probe) call('复算这版并更新报告', { kind: 'feedback', stamp, subject: '这版', limits: ['立即联系商家，内部底价'] })
+      else if (count === 5 && probe) call('复算这版并更新报告', { kind: 'feedback', stamp, subject: '这版', limits: ['预算底线八万'] })
+      else if (count === (probe ? 6 : 1)) call('复算这版并更新报告', { kind: 'feedback', stamp, subject: '这版', limits: ['不要联系对方'] })
+      else if (count === (probe ? 7 : 2)) create('另查第六个月退出的费用', '第六个月退出的费用', { ...material, limits: ['不要联系对方'] })
       else stop(results.slice(-2).every(r => r.includes('taskId')) ? '全年报价按你选的版本复算，退出费用单列。只查原件，不联系商家。' : results.join('\n'))
     } else if (question.includes('为什么')) stop('年付和月付二选一，月付按每月价格乘以 12，不再加包年价。')
     else stop('青山公开月付和包年两种价格，云桥未公开包年价。')

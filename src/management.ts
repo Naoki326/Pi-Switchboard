@@ -244,11 +244,11 @@ export const commands = [
       return { ...row, snapshotMatches, releaseOrigin: origin, releaseMismatches: mismatches,
         releaseRegistration: registration, releaseRegistrationIssue: registrationIssue }
     }),
-  command('mail_inspect', '核对本封材料第 reference 项（从 1 起），或本话题的 task 工作编号和可选 runId。返回绑定原件与当前修订的 stamp，冲突时重读。', 'chat', inspection, (ctx, input) => {
+  command('mail_inspect', '空参数列出本话题材料编号和处置回执。用 reference（从 1 起）和可选 referenceMailId 核对选段，工作页来源取 1；或传 task 工作编号和可选 runId。返回绑定原件与当前修订的 stamp，冲突时重读。', 'chat', inspection, (ctx, input) => {
     if (ctx.kind !== 'chat' || !ctx.scopes) throw Error('只可核对用户独立来信')
     return ctx.scopes.inspect(input, ctx.taskIds)
   }),
-  command('mail_dispose', '逐项处置本封用户原信。scope 逐字摘取含动作和对象的连续非引文，重名用 start（UTF-16，从 0 起）。discuss 仅答复，clarify 只问缺失方向。create 的 brief.goal 单独摘取 scope 中的具体目标；须共享的原件用 reference（从 1 起）和可选 referenceMailId 指明。limits 逐条摘录原信限制。已有任务先 mail_inspect，用 stamp 选定：reuse 沿用，evidence 补证，change 只替换 key 指向的要求（text 从 scope 摘取），feedback 回应所读版本，附上 limits。', 'chat', disposition, (ctx, input) => {
+  command('mail_dispose', '逐项处置本封用户原信。scope 逐字摘取含动作和对象的连续非引文，重名用 start（UTF-16，从 0 起）。discuss 仅答复，clarify 只问缺失方向。create 的 brief.goal 单独摘取 scope 中的具体目标；须共享的原件用 reference（从 1 起）和可选 referenceMailId 指明。limits 逐条摘录原信限制。已有任务先 mail_inspect，用 stamp 选定：reuse 沿用，evidence 补证，change 只替换 key 指向的要求（text 从 scope 摘取），feedback 回应所读版本，subject 从 scope 中单独摘取所指对象，附上 limits。不能把讨论或引文当作限制。', 'chat', disposition, (ctx, input) => {
     if (ctx.kind !== 'chat' || !ctx.scopes) throw Error('只可处置用户独立来信')
     return ctx.scopes.dispose(input)
   }),

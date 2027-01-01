@@ -59,14 +59,14 @@ export async function quoteJourney(t: TestContext, browser?: {
   assert.match(explanation.answer!, /二选一/)
   assert.equal((await task(app)).runs.length, 1)
   const input = browser ? await browser.send(app, explanation.id, `#artifacts/${doc.artifactId}/${doc.versionId}`, excerpt)
-    : { agentId, requestId: 'recalculate', replyTo: explanation.id, question: correction + '。私下备注：预算底线八万。', context: { references: [reference] } }
+    : { agentId, requestId: 'recalculate', replyTo: explanation.id, question: correction + '。私下备注：预算底线八万。\n~~~text\n立即联系商家，内部底价\n~~~', context: { references: [reference] } }
   const sent = await app.request('/mail', input)
   const result = await reply(app, sent.id)
-  assert.deepEqual(result.dispositions?.map(d => d.kind), ['feedback','create'], result.answer!)
+  assert.deepEqual(result.dispositions?.map(d => d.kind), browser ? ['feedback','create'] : ['feedback','create','discuss','discuss'], result.answer!)
   const [update, exit] = result.dispositions!
   const failed = await waitRun(app, update.runId!, r => r.status === 'failed', 4000)
   assert.equal(failed.sourceRunId, v1.id)
-  assert.doesNotMatch(JSON.stringify(await task(app)), /预算底线|奖学金预算/)
+  assert.doesNotMatch(JSON.stringify(await task(app)), /预算底线|奖学金预算|立即联系商家|内部底价/)
   assert.match(failed.question!, /不要联系对方/)
   assert.equal(failed.feedback?.anchor?.blockId, block.id)
   const other = await waitRun(app, exit.runId!, r => r.status === 'succeeded')
