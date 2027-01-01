@@ -82,6 +82,32 @@ test('同一执行者连续补充，正常重启后仍有首轮私有尝试，�
   }
 })
 
+test('模型来源改变后按原交付和黑板重建，不把旧私有尝试送到新来源', async t => {
+  const launchWorkbench = await sameProvider(t)
+  const first = await launchWorkbench()
+  await setup(first)
+  const a = await deliver(first)
+  assert.equal((await report(first, a.id)).events[0].result, '私有尝试-A')
+  await first.request('/tasks/1/board', { kind: 'decision', requestId: 'keep', text: '保留首版格式' })
+  await first.close()
+
+  // The original provider still owns its port, so launch must bind a different one.
+  const next = await launch(first.dir)
+  t.after(next.close)
+  const b = await deliver(next, 'B', a.id)
+  assert.equal(b.sessionFrom, a.id)
+  assert.equal(b.sessionMode, 'rebuild')
+  assert.notEqual(b.sessionId, a.sessionId)
+  assert.match(b.recovery!, /环境.*重建.*私有/)
+  const requests = calls(next.dir)
+  assert.equal(requests.length, 2)
+  const rebuilt = requests[1]
+  assert.match(rebuilt.input, /工作目标：接续私有尝试.*交付说明 A.*保留首版格式/s)
+  assert.ok(rebuilt.input.includes(`所选成果：${a.id}\n补充要求：B`))
+  assert.doesNotMatch(JSON.stringify(rebuilt.messages), /私有尝试-A|private-A\.txt/)
+  assert.equal((await report(next, b.id)).events[1].result, 'A')
+})
+
 for (const status of ['stopped', 'failed']) test(`负责人执行 ${status} 后两次选阶段版本补充，各自从共享材料重建，不重放私有尝试`, async t => {
   let turns = 0
   const app = await launch(undefined, { async beforeReply() {
