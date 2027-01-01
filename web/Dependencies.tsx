@@ -73,7 +73,7 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
   const family = desk.tasks.filter(t => t.projectId === task.projectId && (t.parentTaskId ?? t.id) === (task.parentTaskId ?? task.id))
   const find = (id: number) => family.find(t => t.id === id)
   const choices = pendingSelections(task)
-  const plans = (task.dependencies ?? []).toSorted((a, b) => Number(choices.includes(b)) - Number(choices.includes(a)))
+  const plans = [...choices, ...(task.dependencies ?? []).filter(plan => !choices.includes(plan))]
   if (family.length < 2 && !plans.length) return null
   const questions = family.filter(t => t.id !== task.id).flatMap(t => t.board.filter(b => b.kind === 'question' && !b.environmentResolvedAt &&
     !task.questionRefs?.some(q => q.id === b.id)))
@@ -108,10 +108,10 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
           const fact = input.matched ?? input.received
           const report = source?.runs.find(r => r.id === fact?.id)
           return <div key={i}>
-            {input.matched ? '已取得' : plan.withdrawn ? '原等' : '等'} {source ? <a href={taskLink(source)}>{label(source)}</a> : `#${input.source}`} {input.sourceStep} · {kinds[input.kind]}
+            {input.matched ? '已取得' : plan.withdrawn ? '原等' : '等'} {source ? <a href={taskLink(source)}>{label(source)}</a> : `#${input.source}`} {input.sourceStep}{!input.selection && ` · ${kinds[input.kind]}`}
             {input.selection && <div>已为「{input.selection.purpose}」选定{source && attempt(source, input.selection.runId)}交付 · {input.selection.submissionId.slice(0, 8)}</div>}
             {canChange && source && input.kind === 'selection' && !input.selection && !plan.error && <div>
-              <strong>请为「{plan.step}」选择起点</strong>
+              <strong>请为「{plan.step}」选择起点</strong>，条件满足后由{plan.executor}自动接续。
               {deliveries(source).filter(r => r.workRevision === source.workRevision && r.submission?.kind === 'formal' && !r.rejectedAt && (!input.runId || r.id === input.runId)).map(r =>
                 <div key={r.id} className="line selection-option">
                   <a href={taskLink(source, r.id)}>{attempt(source, r.id)} · {r.submission!.submitter} · {r.submission!.id.slice(0, 8)}<br />查看内容 ↗</a>

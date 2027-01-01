@@ -11,11 +11,17 @@ export function Completion({ task, reading, refresh }: { task: Task; reading?: s
   if (!done || task.canceledAt) return null
   const selected = deliveries(task).find(r => r.id === reading && !isStage(r) && !r.rejectedAt)?.id ?? done.runId
   return <section className="sb-origin" aria-label="工作完成依据">
-    <div><strong>已完成 · {time(done.completedAt)}</strong></div>
-    <a href={taskLink(task, done.runId)}>{attempt(task, done.runId)}交付 · {task.runs.find(r => r.id === done.runId)?.executor} 核对</a>
+    <div><strong>已完成 · {time(done.completedAt)}</strong> · 不自动上线</div>
+    <a href={taskLink(task, done.runId)}>{attempt(task, done.runId)}交付 ↗</a>
+    {' · '}负责人{task.runs.find(r => r.id === done.runId)?.executor}已核对整体结果
     <p>{done.conclusion}</p>
-    {task.ownerAgentId && <div className="line"><span>起点：{attempt(task, selected)}交付</span>
-      <button onClick={() => show(true)}>从选定版继续</button></div>}
+    {task.ownerAgentId && <>
+      <div className="line">
+        <span>起点：{attempt(task, selected)}交付</span>
+        <button onClick={() => show(true)}>从选定版继续</button>
+      </div>
+      <p>先填写新要求，提交后才启动执行。保留原完成记录。</p>
+    </>}
     {open && <Continue task={task} selected={selected} close={() => show(false)} refresh={refresh} />}
   </section>
 }
@@ -44,7 +50,7 @@ function Continue({ task, selected, close, refresh }: { task: Task; selected: st
           {attempt(snapshot, r.id)} · {r.executor} · {r.submission!.id.slice(0, 8)}</option>)}
       </select></label>
       <label>新要求<textarea required name="text" /></label>
-      <p>由{snapshot.owner}从指定版本继续。保留原完成记录，不恢复已撤销的安排。</p>
+      <p>提交后，{snapshot.owner}从所选交付继续执行。保留原完成记录，不恢复已撤销的安排，也不自动上线。</p>
       {error && <div role="alert">{error}</div>}
       <button className="primary" disabled={busy}>交给负责人继续</button>
     </form>
