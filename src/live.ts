@@ -33,8 +33,14 @@ export function mountLive(app: Express, db: DatabaseSync) {
     const key = `${req.params.kind}:${req.params.id}`
     const current = active.get(key)
     const view = current?.view ?? snapshot(key)
-    if (view) res.json(view)
-    else res.sendStatus(404)
+    if (view) return res.json(view)
+    // The page can poll between enqueueing a letter and opening its Pi session.
+    if (req.params.kind === 'mail' && /^[1-9]\d*$/.test(req.params.id)) {
+      const pending = db.prepare("SELECT status,createdAt FROM mail WHERE id=? AND status IN ('queued','running')").get(req.params.id)
+      if (pending) return res.json({ text: '', notes: [], started: Date.parse(String(pending.createdAt)),
+        phase: pending.status === 'queued' ? '等待处理' : '正在准备', canSend: false, done: false } satisfies LiveView)
+    }
+    res.sendStatus(404)
   })
   app.get('/api/live/:kind/:id/stream', (req, res) => {
     const current = active.get(`${req.params.kind}:${req.params.id}`)

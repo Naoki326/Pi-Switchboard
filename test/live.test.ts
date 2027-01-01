@@ -23,6 +23,26 @@ async function gated(t: TestContext) {
   return { ...app, entered: entered.promise, release: release.resolve, agentId, send, finished }
 }
 
+test('私聊入队至会话就绪之间有只读等待状态，不把准备中的咨询当成丢失', { timeout: 12000 }, async t => {
+  const app = await gated(t)
+  const { id } = await app.request('/mail', { agentId: app.agentId, requestId: crypto.randomUUID(), question: '核对进展' })
+  const path = `/live/mail/${id}`
+  const queued: LiveView = await app.request(path)
+  assert.equal(queued.phase, '等待处理')
+  assert.equal(queued.canSend, false)
+  assert.equal(queued.done, false)
+  assert.equal(queued.text, '')
+  assert.equal(calls(app.dir).length, 0)
+  const absent = await fetch(app.url + '/api/live/mail/99999', { signal: AbortSignal.timeout(2000) })
+  assert.equal(absent.status, 404)
+  await app.request(`/mail/${id}/wake`, {})
+  await app.entered
+  app.release()
+  await app.finished(id)
+  assert.equal((await app.request(path)).done, true)
+  assert.equal(calls(app.dir).length, 1)
+})
+
 for (const kind of ['mail','run']) test(`执行中纠正、排队按 SDK 顺序送达，重复提交不重复投递 · ${kind}`, { timeout: 25000 }, async t => {
   const app = await gated(t)
   const task = await app.request('/tasks', { goal: '调查等待时间' })
