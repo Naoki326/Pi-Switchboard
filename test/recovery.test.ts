@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSyn
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import type { Run } from '../src/model.ts'
-import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import { calls, launch, messages, prepare, sessionFile, waitRun } from './fixture.ts'
 import { mcpHttp } from './mcp-http.ts'
 import legacy from './legacy-run-input.json' with { type: 'json' }
 
@@ -106,12 +106,52 @@ test('工作流重试不脱离步骤：回执未知时保留失败尝试，核�
   assertReconciled(service, 'repeat', before)
 })
 
-test('本轮私信的写入也要查证，私信正文与回执标识不进共享记录或无关委派', async t => {
+async function privateToolResults(app: App, runId: string) {
+  const [mail] = await app.request('/mail')
+  assert.equal(mail.runId, runId)
+  assert.equal(mail.fromId, 1)
+  assert.equal(mail.agentId, 2)
+  assert.equal(mail.question, '私信回执核对：原信标记')
+  return messages(app.dir, mail.sessionId).filter(m => m.role === 'toolResult')
+}
+
+async function assertPrivateContinuation(app: App) {
+  assert.match(calls(app.dir).at(-1)!.input, /原信标记/)
+  assert.doesNotMatch(calls(app.dir).at(-1)!.input, /private-receipt/)
+  const other = await app.request(path, { ...dispatch, requestId: 'unrelated' })
+  await waitRun(app, other.id, r => r.status === 'succeeded')
+  assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /原信标记|private-receipt/)
+  assert.doesNotMatch(JSON.stringify(await app.request('/tasks')), /原信标记|private-receipt/)
+}
+
+test('无项目的本轮私信直调和脚本都不能发布，不登记外部动作或泄露私信', async t => {
   const app = await launch()
   t.after(app.close)
   await prepare(app)
   const service = await mcpHttp(t, app.dir, { state: 'unknown' })
   const { id } = await startRound(app, '私信回执核对')
+  await until(async () => {
+    const [run] = (await app.request('/tasks'))[0].runs
+    return run.resumedFrom === id && run.status === 'succeeded'
+  })
+  const results = await privateToolResults(app, id)
+  assert.deepEqual(results.map(m => [m.toolName, m.isError]), [['mcp_call', true], ['codemode', true]])
+  assert.match(JSON.stringify(results[0].content), /Tool mcp_call not found/)
+  assert.match(JSON.stringify(results[1].content), /tools\.mcp_call does not exist/)
+  await assertPrivateContinuation(app)
+  assert.deepEqual(service.calls(), [])
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  assert.equal(db.prepare('SELECT 1 FROM run_actions WHERE external IS NOT NULL').get(), undefined)
+  assert.equal(db.prepare('SELECT 1 FROM mail_actions').get(), undefined)
+})
+
+test('项目中本轮私信的写入也要查证，私信正文与回执标识不进共享记录或无关委派', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId } = await prepare(app)
+  const service = await mcpHttp(t, app.dir, { state: 'unknown' })
+  const { id } = await startRound(app, '私信回执核对', projectId)
   const blocked = await until(async () => {
     await approveWrites(app)
     const [run] = (await app.request('/tasks'))[0].runs
@@ -120,17 +160,14 @@ test('本轮私信的写入也要查证，私信正文与回执标识不进共�
   assert.equal(blocked.status, 'failed')
   assert.match(blocked.error, /定向咨询.*待核对/)
   assert.equal(calls(app.dir).length, 2)
+  const results = await privateToolResults(app, id)
+  assert.deepEqual(results.map(m => m.toolName), ['codemode'])
   assertReconciled(service, 'private-receipt')
   const before = service.calls().length
   service.setState('completed')
   const run = await app.request(`/runs/${blocked.id}/retry`, retry)
   await waitRun(app, run.id, r => r.status === 'succeeded')
-  assert.match(calls(app.dir).at(-1)!.input, /原信标记/)
-  assert.doesNotMatch(calls(app.dir).at(-1)!.input, /private-receipt/)
-  const other = await app.request(path, { ...dispatch, requestId: 'unrelated' })
-  await waitRun(app, other.id, r => r.status === 'succeeded')
-  assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /原信标记|private-receipt/)
-  assert.doesNotMatch(JSON.stringify(await app.request('/tasks')), /原信标记|private-receipt/)
+  await assertPrivateContinuation(app)
   assertReconciled(service, 'private-receipt', before)
 })
 
