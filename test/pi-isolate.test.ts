@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { openPiIsolation as openTrial } from '../src/pi-isolate.ts'
+import { openPiIsolation as openTrial, type PiExecutionBox } from '../src/pi-isolate.ts'
 import { trialRpc } from '../src/pi-rpc.ts'
 
 const skip = process.platform !== 'darwin' && '需要 macOS 原生沙盒'
@@ -94,8 +94,8 @@ async function executionFixture(t: TestContext) {
       })
     }`)
   const { openPiIsolation } = await load()
-  return async (session?: string, skill?: { name: string; content: string }) => {
-    const box = await openPiIsolation(t.signal, { kind: 'execution', session, skill })
+  return async (options: Omit<PiExecutionBox, 'kind'> = {}) => {
+    const box = await openPiIsolation(t.signal, { kind: 'execution', ...options })
     t.after(() => box.close())
     const proof = await line(box.bridge)
     const lines = createInterface({ input: box.output, signal: t.signal })[Symbol.asyncIterator]()
@@ -140,8 +140,8 @@ test('同一原生会话的两个选枝只读到各自输入，追加只落本�
   const order = { type: 'custom', customType: 'example', data: '订单', id: '00000002', parentId: root.id, timestamp }
   const price = { ...order, data: '报价', id: '00000003' }
   const branch = (leaf: typeof order) => [source, root, leaf].map(row => JSON.stringify(row)).join('\n') + '\n'
-  const a = await open(branch(order))
-  const b = await open(branch(price))
+  const a = await open({ session: branch(order) })
+  const b = await open({ session: branch(price) })
   for (const [execution, leaf] of [[a, order], [b, price]] as const) {
     assert.equal(execution.state.sessionId, header.id)
     assert.deepEqual(execution.proof.files, [])
@@ -173,16 +173,25 @@ test('执行箱拒绝混入同级分支或损坏的 JSONL，不能按最近一�
   const order = { type: 'custom', customType: 'example', data: '订单', id: '00000001', parentId: null, timestamp }
   const price = { ...order, data: '报价', id: '00000002' }
   const tree = [header, order, price].map(row => JSON.stringify(row)).join('\n') + '\n'
-  await assert.rejects(open(tree), /Pi 会话.*单枝/)
-  await assert.rejects(open(JSON.stringify(header) + '\n{private'), /Pi 会话.*单枝/)
-  await assert.rejects(open('/original/other.jsonl'), /Pi 会话/)
-  await assert.rejects(open(undefined, { name: '../work', content: '未选方法' }), /方法名称无效/)
+  await assert.rejects(open({ session: tree }), /Pi 会话.*单枝/)
+  await assert.rejects(open({ session: JSON.stringify(header) + '\n{private' }), /Pi 会话.*单枝/)
+  await assert.rejects(open({ session: '/original/other.jsonl' }), /Pi 会话/)
+  await assert.rejects(open({ skill: { name: '../work', content: '未选方法' } }), /方法名称无效/)
+})
+
+test('启动只传会话和方法副本，不序列化派发对象上的其余宿主配置', { skip, timeout: 10000 }, async t => {
+  const open = await executionFixture(t)
+  const hostOnly = { toJSON() { throw Error('宿主配置不应过管道') } }
+  const content = '---\nname: test\ndescription: 仅本次使用\ndisable-model-invocation: true\n---\n检查。'
+  const dispatch = { hostOnly, skill: { name: 'test', content, hostOnly } }
+  const { proof } = await open(dispatch)
+  assert.equal(proof.method.content, content)
 })
 
 test('原生 Pi 只发现本次指定的手动方法，箱内不能改权限或覆盖原件', { skip, timeout: 10000 }, async t => {
   const open = await executionFixture(t)
   const content = '---\nname: check-order\ndescription: 核对订单\ndisable-model-invocation: true\n---\n逐条核对。\n'
-  const { box, proof, rpc } = await open(undefined, { name: 'check-order', content })
+  const { box, proof, rpc } = await open({ skill: { name: 'check-order', content } })
   const { commands } = await rpc('get_commands')
   assert.deepEqual(commands.map((c: { name: string }) => c.name), ['skill:check-order'])
   assert.equal(commands[0].source, 'skill')
