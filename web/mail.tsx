@@ -157,7 +157,8 @@ function hasDraft(draft?: Draft) {
 const filters = ['全部', '独立咨询', '工作关联', '待确认与草稿'] as const
 type Filter = typeof filters[number]
 
-type Directory = Pick<Props, 'desk' | 'select'> & {
+type Directory = Pick<Props, 'desk'> & {
+  select: (chat: Chat, match?: HistoryTarget) => void
   index: ReturnType<typeof indexMail>
   drafts: Record<string, Draft>
 }
@@ -176,6 +177,7 @@ function Topics({ desk, topics, select, index, drafts, active, query = '', filte
     const agent = desk.agents.find(a => a.id === first.agentId)
     let target = draft ?? pending ?? last
     let preview = target.answer || subject(target)
+    let match: HistoryTarget | undefined
     if (query) {
       const hit = turns.find(m => {
         const workId = m.taskId ?? m.context?.taskId
@@ -185,12 +187,16 @@ function Topics({ desk, topics, select, index, drafts, active, query = '', filte
         if (text) preview = text
         return !!text
       })
-      if (hit) target = hit
-      else if (matches(agent?.role)) preview = agent!.role
+      if (hit) {
+        target = hit
+        if (preview === hit.question || preview === hit.answer) {
+          match = { id: hit.id, part: preview === hit.question ? 'question' : 'answer', query }
+        }
+      } else if (matches(agent?.role)) preview = agent!.role
       else if (![first.fromName, first.toName, agent?.name].some(matches)) return null
     }
     return <button type="button" className="mail-topic" key={first.id} aria-current={active === first.id}
-      onClick={() => select({ kind: 'thread', id: target.id })}>
+      onClick={() => select({ kind: 'thread', id: target.id }, match)}>
       <span className="mail-line">
         <span className="mail-cut">
           {first.taskId !== null && <><Match text={first.fromName} query={query} /> → </>}
@@ -230,11 +236,19 @@ type Draft = {
   error?: string
 }
 
-function Inbox({ desk, mail, select, index, drafts, chat, shown }: Directory & Pick<Props, 'mail' | 'chat'> & { shown: boolean }) {
+function Inbox({ desk, mail, select, locate, index, drafts, chat, shown }: Directory & Pick<Props, 'mail' | 'chat'> & {
+  shown: boolean; locate: (hit: HistoryTarget) => void
+}) {
   const [search, setSearch] = useState('')
+  const opened = useRef(new Set<number>())
   const [filter, setFilter] = useState<Filter>('全部')
   const list = useRef<HTMLDivElement>(null)
   const offset = useRef(0)
+  function changeSearch(value: string) {
+    offset.current = 0
+    opened.current.clear()
+    setSearch(value)
+  }
   useLayoutEffect(() => {
     if (shown && list.current) list.current.scrollTop = offset.current
   }, [shown])
@@ -259,15 +273,14 @@ function Inbox({ desk, mail, select, index, drafts, chat, shown }: Directory & P
           aria-label="搜索对话"
           placeholder="搜索姓名、职责、正文、附件名…"
           value={search}
-          onChange={e => { offset.current = 0; setSearch(e.target.value) }}
+          onChange={e => changeSearch(e.target.value)}
         />
         {search && (
           <button
             type="button"
             aria-label="清空搜索"
             onClick={() => {
-              offset.current = 0
-              setSearch('')
+              changeSearch('')
               searchBox.current?.focus()
             }}
           >
@@ -295,7 +308,15 @@ function Inbox({ desk, mail, select, index, drafts, chat, shown }: Directory & P
       </div>
       <div className="mail-scroll mail-inbox" key={filter + query} ref={list} onScroll={e => { offset.current = e.currentTarget.scrollTop }}>
         {!mail.letters ? <p className="mail-empty">正在读取对话…</p> :
-          <Topics desk={desk} topics={index.topics} index={index} drafts={drafts} active={active?.id} select={select} query={query} filter={filter} />}
+          <Topics desk={desk} topics={index.topics} index={index} drafts={drafts} active={active?.id} query={query} filter={filter}
+            select={(next, match) => {
+              // 同一搜索结果只定位一次，保留筛选切回时恢复阅读位置。
+              if (match && !opened.current.has(match.id)) {
+                opened.current.add(match.id)
+                locate(match)
+              }
+              select(next)
+            }} />}
       </div>
     </div>
   )
@@ -880,7 +901,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
     <div className="mail-panel" data-full={full} ref={panel}>
       {offline && <div role="alert">对话未同步，正在重连。<button onClick={reload}>立即重连</button></div>}
       <div className="mail-columns">
-      <Inbox desk={desk} mail={mail} index={index} drafts={drafts} select={select} chat={chat} shown={full || chat.kind === 'people'} />
+      <Inbox desk={desk} mail={mail} index={index} drafts={drafts} select={select} locate={locate} chat={chat} shown={full || chat.kind === 'people'} />
       {chat.kind === 'people' ? full && <div className="mail-stage mail-empty">选择联系人或话题开始对话。</div> : (
         <div className="mail-stage">
           <div className="mail-heading">
