@@ -312,6 +312,53 @@ test('同源满载排队时重启，未入箱的委托重试只展开原修订�
   assert.doesNotMatch(inputs[2], /<skill name=|核对手册/)
 })
 
+test('已入箱后取消的准入票，即使没有发送时间和输入回执也不能据此重展', { timeout: 20000 }, async t => {
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const app = await launch(undefined, {
+    preload: new URL('data:text/javascript,process.env.SWITCHBOARD_MODEL_LIMIT="1";process.env.SWITCHBOARD_SLOTS="2"'),
+    beforeReply: async () => { held.resolve(); await release.promise },
+  })
+  const { dir } = app
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { timeout: 1500 })
+  t.after(async () => {
+    release.resolve()
+    db.close()
+    await app.close()
+    cleanup(dir)
+    rmSync(dir + '-samples', { recursive: true, force: true })
+  })
+  const { agentId } = await prepare(app)
+  const method = register(dir, 'alpha')
+  await app.request('/tasks', { goal: '私信回执核对' })
+  await app.request('/tasks/1/runs', { agentId, requestId: 'hold' })
+  await held.promise
+  await app.request('/tasks', { goal: '检查工具名单。引用 /skill:check' })
+  const { id } = await app.request('/tasks/2/runs', { agentId, requestId: 'blocked', method })
+  await waitRun(app, id, r => !!r.modelQueued)
+  const ticket = db.prepare("SELECT attemptId,state,sentAt,status FROM outbound_attempts WHERE kind='run' AND owner=?")
+  const waiting = ticket.get(id)!
+  assert.equal(waiting.state, 'waiting')
+  db.exec(`CREATE TRIGGER refuse_pending BEFORE UPDATE OF promptDeliveryState ON runs
+    WHEN NEW.requestId='blocked' AND NEW.promptDeliveryState='unknown' BEGIN SELECT RAISE(ABORT, '入箱后拒写待发送'); END`)
+  release.resolve()
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  db.exec('DROP TRIGGER refuse_pending')
+  assert.match(failed.error!, /入箱后拒写待发送/)
+  assert.equal(failed.promptDeliveryState, 'unsent')
+  assert.ok(failed.sessionId)
+  assert.ok(db.prepare("SELECT 1 FROM session_handoffs WHERE kind='run' AND owner=?").get(id))
+  assert.equal(db.prepare('SELECT 1 FROM run_input_receipts WHERE runId=?').get(id), undefined)
+  assert.deepEqual({ ...ticket.get(id) }, { attemptId: waiting.attemptId, state: 'cancelled', sentAt: null, status: null })
+  assert.equal(calls(dir).length, 1)
+  const next = await app.request(`/runs/${id}/retry`, { requestId: 'retry' })
+  await waitRun(app, next.id, r => r.status === 'succeeded')
+  const wire = calls(dir)
+  assert.equal(wire.length, 2)
+  assert.match(wire[1].input, /引用 \/skill:check/)
+  assert.doesNotMatch(wire[1].input, /<skill name=|核对手册/)
+})
+
 test('两次未发出后异号并发只首投一次；已送达后再遇未发出也不重展', { timeout: 30000 }, async t => {
   let reject = true
   const { app, dir, read, receipt, method } = await setup(t, async () => { if (reject) throw Error('本地回环拒绝') })
