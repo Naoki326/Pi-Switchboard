@@ -321,10 +321,14 @@ async function execute(job: Job, parent?: AbortSignal) {
             !(team?.work && supervisor.unreviewed(id))
           if (returning) {
             const current = team?.documentation ?? []
-            const records = selected && team ? documents.continued(team.taskId, selected, cwd!, current) : current
+            const taskId = team?.taskId ?? Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
+            const records = selected ? documents.continued(taskId, selected, cwd!, current) : current
             documentation = await documents.verify(output, result, cwd!, records, overall?.deliveryBasis(result.tree))
           }
-          const delivery = returning && (work.submission || work.feedback?.checkpointEvidence) && access === 'develop' && result.files.length
+          const delivery = returning && access === 'develop' && result.files.length &&
+            (work.submission || work.feedback?.changedTree) && !work.submission?.gaps.length &&
+            !work.feedback?.items?.some(item => item.status !== 'verified' && item.status !== 'unchanged') &&
+            !documentation?.gaps.length && !overall?.preview()?.gaps.length
           if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
             db.prepare("UPDATE runs SET lastActivity='正在独立验证冲突处理结果' WHERE id=?").run(id)
             const { verifyRepair } = await import('./release-check.ts')
@@ -1342,9 +1346,9 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const detachedParent = parent && db.prepare("SELECT 1 FROM runs WHERE id=? AND taskId=? AND access='inspect' AND cwd IS NULL").get(parent, taskId)
   // Resolve the accepted input before touching a possibly missing or replaced project directory.
   const latest = !assignment && !review && !prior && candidateId === undefined && !retryOf && !question && !replyTo && !resumedFrom && (transferId || (task.cycle && !source))
-    ? db.prepare(`SELECT d.id,d.cycle,d.executor,d.output,d.cwd,d.access,d.revision FROM deliveries d JOIN runs r ON r.id=d.id
+    ? db.prepare(`SELECT d.id,d.cycle,d.executor,d.output,d.cwd,d.access,d.revision FROM runs d JOIN delivery_submissions s ON s.runId=d.id
       WHERE d.taskId=? AND (d.cycle=? OR d.id=(SELECT runId FROM acceptances WHERE taskId=d.taskId AND cycle=?-1))
-      ORDER BY r.rowid DESC LIMIT 1`).get(taskId, task.cycle, task.cycle) : undefined
+      ORDER BY d.cycle DESC,d.endedAt DESC,d.rowid DESC LIMIT 1`).get(taskId, task.cycle, task.cycle) : undefined
   const legacy = latest && latest.cycle !== task.cycle && latest.revision && legacyAcceptance(db, String(latest.id), projectId)
   if (inspectAcceptedRunId !== undefined && (!legacy || inspectAcceptedRunId !== latest?.id || resource !== undefined)) {
     invalid('指定的旧验收版本或执行范围已变化，请重新核对', 409)
