@@ -22,7 +22,7 @@ async function deliver(app: App, question?: string, sourceRunId?: string, agentI
 
 const report = (app: App, id: string) => app.request(`/runs/${id}/report`)
 
-test('负责人并行从同一交付推进，即使尚未写入新消息也只有一个原会话写入者，停止互不影响', async t => {
+test('负责人并行从同一交付推进，原文件未写入新消息也只有一个写者，停止不影响分支，写者未知时重建', async t => {
   const gate = Promise.withResolvers<void>()
   let hold = false
   const app = await launch(undefined, { async beforeReply() { if (hold) await gate.promise } })
@@ -50,6 +50,21 @@ test('负责人并行从同一交付推进，即使尚未写入新消息也只�
   await waitRun(app, one.id, r => r.status === 'stopped')
   gate.resolve()
   await waitRun(app, two.id, r => r.status === 'succeeded')
+
+  const prior = calls(app.dir)[1]
+  assert.match(JSON.stringify(prior.messages), /已记录本次提交/)
+  await request('/tasks/1/board', { requestId: 'check', kind: 'decision', text: '核对首版清单' })
+  const retry = await deliver(app, '按原清单复查', a.id)
+  assert.equal(retry.sessionMode, 'rebuild')
+  assert.equal(retry.sessionFrom, a.id)
+  assert.match(retry.recovery!, /写入者状态未知.*重建.*私有/)
+  assert.notEqual(retry.sessionId, a.sessionId)
+  assert.notEqual(retry.sessionId, two.sessionId)
+  const { input, messages } = calls(app.dir).at(-1)!
+  assert.ok(input.includes(`已有成果：${a.output}`))
+  assert.match(input, /核对首版清单/)
+  assert.ok(input.includes(`所选成果：${a.id}\n补充要求：按原清单复查`))
+  assert.doesNotMatch(JSON.stringify(messages), /已记录本次提交|从指定交付/)
 })
 
 test('同一执行者连续补充，正常重启后仍有首轮私有尝试，三次执行可分别复核', async t => {
