@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { stripVTControlCharacters as plain } from 'node:util'
 import type { Express } from 'express'
-import type { JsonAgentSessionEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { JsonAgentSessionEvent, SessionEntry, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { extensionCatalog, sessionPreferences } from './capabilities.ts'
 import { extensionDialogs, mountDialogs } from './extension-dialogs.ts'
 import { commandHistory, mailBranch } from './extension-history.ts'
@@ -18,6 +18,15 @@ type Entry = { customType: string; data?: unknown; origin?: string }
 type Channel = Awaited<ReturnType<typeof openExtensions>>
 type Reply = Awaited<ReturnType<Channel['invoke']>>
 type Target = { provider: string; model?: string; options?: Options }
+
+// Live observation and replay share one projection. Never forward Pi's system
+// sections, model metadata, thinking, tool calls/results or attachment bodies.
+function observed(message: Extract<SessionEntry, { type: 'message' }>['message'], question?: string) {
+  if (message.role !== 'user' && message.role !== 'assistant') return
+  const { role, timestamp, content } = message
+  const text = typeof content === 'string' ? content : content.flatMap(c => c.type === 'text' ? [{ type: c.type, text: c.text }] : [])
+  return { role, timestamp, content: role === 'user' ? question ?? text : text }
+}
 
 function draftKey(agentId: number, draftId: unknown) {
   if (typeof draftId !== 'string' || !draftId) throw Error('请指定对话草稿')
@@ -187,13 +196,11 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
       // Keep the execution stream synchronous. Deliver only this turn's completed
       // text messages after Pi has verified the answer, never provider or tool data.
       const observe = channel.entries.some(e => e.events.includes('message_end'))
-      const messages: { role: string; timestamp: number; content: string | { type: 'text'; text: string }[] }[] = []
+      const messages: NonNullable<ReturnType<typeof observed>>[] = []
       function onEvent(event: JsonAgentSessionEvent) {
         if (!observe || event.type !== 'message_end') return
-        if (event.message.role !== 'user' && event.message.role !== 'assistant') return
-        const { role, content, timestamp } = event.message
-        const text = typeof content === 'string' ? content : content.flatMap(c => c.type === 'text' ? [{ type: c.type, text: c.text }] : [])
-        messages.push({ role, timestamp, content: role === 'user' && !messages.length && question !== undefined ? question : text })
+        const message = observed(event.message, messages.length ? undefined : question)
+        if (message) messages.push(message)
       }
       async function afterPrompt() {
         if (messages.length) await invoke({ kind: 'messages', messages: messages.splice(0) })
@@ -281,8 +288,11 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
       if (!channel || !interactive) return { ...result, status: extensionState(db, key).extensionStatus ?? [], notices: [] }
       const entries = visible(stored(db, key), path)
       const rebuild = active?.offset === null || (!!active?.offset && active.path.length !== path.length)
-      const previous = messages.slice(rebuild ? 0 : active?.history.length ?? 0).map(m => m.entry).filter(e => e.type === 'message'
-        ? !['branchSummary', 'compactionSummary'].includes(e.message.role) : !e.customType.startsWith('switchboard.'))
+      const previous = messages.slice(rebuild ? 0 : active?.history.length ?? 0).flatMap<object>(({ entry }) => {
+        if (entry.type === 'custom') return entry.customType.startsWith('switchboard.') ? [] : [{ customType: entry.customType, data: entry.data }]
+        const message = observed(entry.message)
+        return message ? [{ type: 'message', message }] : []
+      })
       const reply = await channel.invoke({ ...action, ...which, editorText, flags: values, rebuild,
         model: target && { provider, id: target.model }, history: [...previous, ...entries.slice(rebuild ? 0 : active?.offset ?? 0)] }, undefined, dialogs)
       signal.throwIfAborted()
