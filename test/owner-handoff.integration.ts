@@ -23,7 +23,8 @@ async function setup(app: App, goal = '压缩演练') {
 }
 
 async function transfer(app: App, agentId: number) {
-  const [task]: Task[] = await app.request('/tasks')
+  const tasks: Task[] = await app.request('/tasks')
+  const task = tasks.find(t => t.id === 1)!
   const team = await app.request(path + '/team', {
     revision: task.teamChanges.at(-1)?.id ?? 0, ownerAgentId: agentId, participantIds: [],
   })
@@ -208,6 +209,46 @@ test('单独委派在转交期间迟到，前任不读概要，接手人看见�
   assert.ok(input.includes(late.output))
   assert.deepEqual(messages.map((m: { role: string }) => m.role), ['system', 'user'])
   assert.doesNotMatch(JSON.stringify(messages), facts)
+})
+
+test('单独委派排队期间转交，出队只派发仍有效的委派', async t => {
+  const gate = Promise.withResolvers<void>()
+  const occupied = Promise.withResolvers<void>()
+  const app = await launch(undefined, { async beforeReply() {
+    occupied.resolve()
+    await gate.promise
+  } })
+  t.after(async () => { gate.resolve(); await app.close() })
+  const owner = await setup(app, '压缩演练·排队核对')
+  const { request } = app
+  const exclusive = ['共用编辑台']
+  const blocker = await request('/tasks', { goal: '压缩演练·占用编辑台' })
+  const start = (taskId: number, requestId: string) => request(`/tasks/${taskId}/runs`, { agentId: 1, exclusive, requestId })
+  const busy = await start(blocker.id, 'occupy')
+  await occupied.promise
+  const keep = await start(1, 'keep')
+  const stop = await start(1, 'stop')
+  const tasks: Task[] = await request('/tasks')
+  const queued = tasks.find(task => task.id === 1)!
+  assert.equal(queued.runs.length, 2)
+  assert.ok(queued.runs.every(r => r.slot?.queued && !r.sessionId && r.promptDeliveryState === 'unsent'))
+  await transfer(app, 2)
+  await request(`/runs/${stop.id}/stop`, {})
+  const stopped = await waitRun(app, stop.id, r => r.status !== 'running')
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(stopped.sessionId, null)
+  assert.equal(calls(app.dir).length, 1)
+  gate.resolve()
+  await waitRun(app, busy.id, r => r.status === 'succeeded')
+  const late = await waitRun(app, keep.id, r => r.status !== 'running')
+  assert.equal(late.status, 'succeeded', late.error ?? undefined)
+  assert.equal(late.promptDeliveryState, 'received')
+  assert.equal(late.submission?.kind, 'formal')
+  assert.equal(late.submission.agentId, 1)
+  assert.equal(late.submission.ownerChangeId, owner.transferId)
+  assert.ok(handoffRecord(app, keep.id).receipt)
+  assert.equal(calls(app.dir).filter(c => c.input.includes('排队核对')).length, 1)
+  assert.doesNotMatch(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8'), facts)
 })
 
 test('执行中归档，旧执行后续请求不再发送事实', async t => {
