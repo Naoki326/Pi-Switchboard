@@ -25,9 +25,9 @@ export function artifactFor(db: DatabaseSync, runId: string): Artifact | undefin
         saved.revision !== internal.revision) throw Error('内部作品与执行不匹配')
     return { ...saved, kind: 'snapshot' }
   }
-  const row = db.prepare(`SELECT d.taskId,d.cycle,d.executor,d.revision,p.id AS projectId,
+  const row = db.prepare(`SELECT d.taskId,d.cycle,d.executor,d.revision,p.projectId AS projectId,
     d.feedback,o.basis,g.gaps,CASE WHEN a.runId IS NULL THEN d.output END AS output
-    FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN projects p ON p.path=d.cwd
+    FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN run_resources p ON p.runId=d.id
     LEFT JOIN overall_deliveries o ON o.runId=d.id LEFT JOIN delivery_documentation g ON g.runId=d.id
     LEFT JOIN artifacts a ON a.runId=d.id WHERE d.id=? AND d.agentId IS NOT NULL`).get(runId)
   if (!row || isStage({
@@ -89,7 +89,7 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
     const { views, matches, issues, alternatives } = await deliveryViews(db, dir, art)
     let suggestion: string | undefined
     if (suggest && !views.length && alternatives.length) {
-      const recent = db.prepare(`SELECT d.id FROM deliveries d JOIN projects p ON p.path=d.cwd
+      const recent = db.prepare(`SELECT d.id FROM deliveries d JOIN run_sources p ON p.runId=d.id
         WHERE p.id=? AND d.taskId=? AND d.id<>? AND d.agentId IS NOT NULL AND length(d.output)<=524288
         ORDER BY d.startedAt DESC LIMIT 24`).all(art.projectId, art.taskId, art.runId)
       for (const { id } of recent) {

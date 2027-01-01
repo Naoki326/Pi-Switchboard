@@ -19,6 +19,17 @@ function action(mail: Mail, action = 'start') {
   return { agentId: mail.agentId, revision: mail.handoff!.revision, action }
 }
 
+test('同根登记在两个项目下，即使其中一个还有素材库也不能推断工作归属', async t => {
+  const app = await instance()
+  t.after(app.close)
+  const project = await app.register()
+  await app.request(`/projects/${project.id}/resources`, { path: app.second })
+  await app.request('/projects', { name: '另一工作室', path: app.project })
+  const first = await (await app.send(discussion))()
+  const card = await (await app.send('好的', first.id))()
+  assert.equal(card.handoff!.brief.projectId, null)
+})
+
 test('分支讨论、短认可、模型 null：只给出本实例登记项目，按卡确认且不公开私聊', async t => {
   const app = await instance()
   t.after(app.close)
@@ -349,7 +360,7 @@ for (const mode of ['交办卡', '自助修复', '答复继续']) {
 test('非固定措辞、同名诱饵、含糊认可和无关主题：只选择已登记真实根', t => {
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
-  db.exec(`CREATE TABLE tasks(id,projectId); CREATE TABLE projects(id,name,path);
+  db.exec(`CREATE TABLE tasks(id,projectId); CREATE TABLE projects(id,name,path); CREATE VIEW project_resources AS SELECT id projectId,path,0 removed FROM projects;
     INSERT INTO projects VALUES(3,'pi-switchboard','not-here')`)
   const shared = '优化工作台手机端交办卡的布局'
   const resolve = (questions: string[], reply = '') => projectSelection(db, questions, [], reply).resolve(null, shared, '')
@@ -402,7 +413,7 @@ for (const [text, bind] of [['改进工作台验收流程，项目先留空', fa
   test(`边界：分支指令 ${text}`, () => {
     const db = new DatabaseSync(':memory:')
     try {
-      db.exec('CREATE TABLE tasks(id,projectId); CREATE TABLE projects(id,name,path)')
+      db.exec('CREATE TABLE tasks(id,projectId); CREATE TABLE projects(id,name,path); CREATE VIEW project_resources AS SELECT id projectId,path,0 removed FROM projects')
       db.prepare('INSERT INTO projects VALUES(17,?,?)').run('自定义名称', projectRoot(process.cwd()))
       assert.equal(projectSelection(db, [text, discussion], [], '可以改进工作台验收流程').resolve(null, goal, ''), bind ? 17 : null)
     } finally { db.close() }

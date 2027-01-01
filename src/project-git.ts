@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { selectResource, type ResourceChoice } from './project-resources.ts'
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -280,19 +281,25 @@ async function matchHead(git: Git, expected: { branch: string | null; head: stri
 
 export function mountProjectGit(app: Express, db: DatabaseSync) {
   const previews = new Map<number, PushPreview>()
-  const busy = new Set<number>()
-  function project(id: string) {
-    const row = db.prepare('SELECT path FROM projects WHERE id=?').get(id)
-    if (!row || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) reject('请先登记项目')
-    return String(row.path)
+  const busy = new Set<string>()
+  function project(id: number, choice?: ResourceChoice) {
+    const resource = selectResource(db, id, choice)
+    if (!resource) reject('请先登记项目并选择资源')
+    return resource
   }
   app.post('/api/projects/:id/git/:operation', async (req, res) => {
     const id = Number(req.params.id), op = req.params.operation
-    if (busy.has(id)) return res.status(409).send('项目正在执行 Git 操作，请稍后核对结果')
-    busy.add(id)
+    if (!/^[1-9]\d*$/.test(req.params.id) || !Number.isSafeInteger(id)) return res.status(400).send('请先登记项目')
+    if (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return res.status(400).send('需要明确的项目操作')
+    const { resource, ...input } = req.body
+    const selected = project(id, resource)
+    if (!resource && (selected.revision !== 1 || db.prepare('SELECT 1 FROM project_resources WHERE projectId=? AND removed=1').get(id))) {
+      return res.status(409).send('项目资源已变更，请核对资源编号和修订后再执行 Git 操作')
+    }
+    const { path } = selected
+    if (busy.has(path)) return res.status(409).send('项目正在执行 Git 操作，请稍后核对结果')
+    busy.add(path)
     try {
-      const path = project(String(req.params.id)), input = req.body
-      if (!req.is('application/json') || !input || typeof input !== 'object' || Array.isArray(input)) reject('需要明确的项目操作')
       if (!Object.hasOwn(parameters, op)) reject('不支持该 Git 操作')
       if (Object.keys(input).some(k => !parameters[op].includes(k))) reject('不允许强推、额外引用或其他参数')
       if (op === 'cancel-preview') {
@@ -315,10 +322,10 @@ export function mountProjectGit(app: Express, db: DatabaseSync) {
       if ('tree' in input && typeof input.tree !== 'string') reject('请选择本机工作树')
       const linked = input.tree !== undefined && input.tree !== path ? await selectWorktree(path, main.git, input.tree) : undefined
       const repo = linked ? await inspect(path, linked.path, linked.dir) : main
-      const key = JSON.stringify([rootKey, linked?.key])
+      const key = JSON.stringify([selected.id, selected.revision, rootKey, linked?.key])
       if (ticket && ticket.key !== key) reject(changed)
       const check = () => {
-        if (project(String(req.params.id)) !== path || repository(path) !== rootKey) reject('项目仓库已变化，请重新核对')
+        if (project(id, selected).path !== path || repository(path) !== rootKey) reject('项目仓库已变化，请重新核对')
         if (linked && (identity(linked.path) !== treeId || identity(linked.dir) !== dirId)) reject(changed)
       }
       const treeId = linked && identity(linked.path), dirId = linked && identity(linked.dir)
@@ -373,9 +380,10 @@ export function mountProjectGit(app: Express, db: DatabaseSync) {
         }))
       }
       if (op === 'fetch' || op === 'pull') return res.json(await fetchBranch(repo, op === 'pull', check))
+      check()
       return res.json(await local(repo, op, typeof input.message === 'string' ? input.message : undefined))
     } catch (error) {
       return res.status(400).send(error instanceof Refusal ? error.message : '无法核对仓库或执行 Git 操作，请检查本机配置')
-    } finally { busy.delete(id) }
+    } finally { busy.delete(path) }
   })
 }

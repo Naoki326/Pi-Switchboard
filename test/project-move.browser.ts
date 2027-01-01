@@ -1,8 +1,143 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright-core'
 import { launch, prepare, waitRun, calls } from './fixture.ts'
 import { packages, sample } from './artifact-catalog-fixture.ts'
+
+test('100 个项目切换到首屏，不访问远端 Git', { timeout: 120000 }, async t => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  async function setup(root?: string) {
+    const fixture = root ? await import(pathToFileURL(join(root, 'test/fixture.ts')).href) : { launch }
+    const app: Awaited<ReturnType<typeof launch>> = await fixture.launch()
+    t.after(app.close)
+    const extra = new Map<number, string>()
+    for (let i = 1; i <= 100; i++) {
+      const path = join(app.dir, '素材' + i), repo = join(app.dir, '源码' + i)
+      mkdirSync(path); mkdirSync(repo)
+      const project = await app.request('/projects', { path })
+      if (project.resources) await app.request(`/projects/${project.id}/resources`, { path: repo })
+      else extra.set(project.id, repo)
+    }
+    const page = await browser.newPage()
+    const errors: string[] = []
+    page.on('pageerror', e => errors.push(e.message))
+    page.on('response', r => { if (!r.ok() || r.url().includes('/git/')) errors.push(r.url()) })
+    // The old API can store only one path. Give both renderers the same two-resource payload.
+    await page.route('**/api/desk', async route => {
+      const response = await route.fetch()
+      const json = await response.json()
+      for (const p of json.projects) {
+        if (!p.resources) p.resources = [p.path, extra.get(p.id)].map((path, n) => ({ id: p.id * 2 - 1 + n, revision: 1, path }))
+        assert.equal(p.resources.length, 2)
+      }
+      await route.fulfill({ response, json })
+    })
+    await page.goto(app.url + '/#project/1')
+    await page.locator('.project-heading h2', { hasText: /^素材1$/ }).waitFor()
+    const samples: number[] = []
+    return { samples, async finish() {
+      await page.unrouteAll({ behavior: 'wait' })
+      await page.close()
+      assert.deepEqual(errors, [])
+    }, async measure(i: number) {
+      const id = i % 2 ? 99 : 100
+      const elapsed = await page.evaluate(async id => {
+        const link = document.querySelector<HTMLAnchorElement>(`.project-card[href="#project/${id}"]`)!
+        const start = performance.now()
+        link.click()
+        while (document.querySelector('.project-heading h2')?.textContent !== `素材${id}`) {
+          if (performance.now() - start > 3000) throw Error('项目未切换')
+          await new Promise(requestAnimationFrame)
+        }
+        await new Promise(requestAnimationFrame)
+        return performance.now() - start
+      }, id)
+      if (i >= 4) samples.push(elapsed)
+      assert.deepEqual(errors, [])
+    }}
+  }
+  const baseline = process.env.PROJECT_BASE && await setup(process.env.PROJECT_BASE)
+  const current = await setup()
+  for (let i = 0; i < 34; i++) {
+    if (baseline) await baseline.measure(i)
+    await current.measure(i)
+  }
+  if (baseline) await baseline.finish()
+  await current.finish()
+  const p95 = (values: number[]) => values.toSorted((a,b) => a-b)[28]
+  console.log({ node: process.version, chrome: browser.version(), baseline: baseline && baseline.samples, baselineP95: baseline && p95(baseline.samples), current: current.samples, p95: p95(current.samples) })
+  if (baseline) assert.ok(p95(current.samples) <= p95(baseline.samples) * 1.2 + 100)
+})
+
+for (const width of [1360, 360]) test(`动画项目先讨论再接入素材和代码，移除代码后回到原讨论 ${width}`, { timeout: 50000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width, height: 860 }, hasTouch: true })
+  page.setDefaultTimeout(6000)
+  const directory = process.env.PROJECT_SHOTS ?? '.scratch/screens'
+  mkdirSync(directory, { recursive: true })
+  const shot = async (step: string) => {
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.screenshot({ path: join(directory, `project-${width}-${step}.png`) })
+  }
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const assets = join(app.dir, '动画素材'), code = join(app.dir, '镜头检索')
+  mkdirSync(assets)
+  execFileSync('git', ['init', '-q', '--template=', code], { timeout: 5000, env: { PATH: process.env.PATH, HOME: app.dir, GIT_CONFIG_NOSYSTEM: '1' } })
+  await app.request('/projects', { name: '研究' })
+  await page.goto(app.url + '/#desk')
+  await button('登记项目').tap()
+  await page.getByLabel('项目名称').fill('动画')
+  await shot('new')
+  await button('添加项目').tap()
+  await page.waitForURL('**/#project/2')
+  const { id } = await app.request('/tasks', { goal: '先讨论转场', projectId: 2 })
+  await app.request(`/tasks/${id}/board`, { kind: 'note', requestId: 'talk', text: '保留初剪的衣服' })
+  await page.reload()
+  await page.getByText('先讨论转场', { exact: true }).first().waitFor()
+  await shot('empty')
+  await button('项目资源').tap()
+  const modal = page.getByRole('dialog', { name: '项目资源' })
+  const add = async (path: string) => {
+    await modal.getByLabel('资源目录').fill(path)
+    await button('接入目录').tap()
+  }
+  await add(join(app.dir, '不存在'))
+  await modal.getByRole('alert').waitFor()
+  await shot('missing')
+  await add(assets)
+  await modal.getByText(assets, { exact: true }).waitFor()
+  await add(code)
+  await modal.getByText(code, { exact: true }).waitFor()
+  await shot('both')
+  await modal.getByRole('button', { name: '关闭', exact: true }).tap()
+  await page.getByLabel('Git 资源').selectOption({ label: code })
+  await button('Git').tap()
+  if (width < 600) await button('工作树与引用').tap()
+  await page.getByText('本机工作树', { exact: true }).waitFor()
+  await shot('git')
+  await page.reload()
+  await button('项目资源').tap()
+  await modal.getByRole('button', { name: `移除 ${code}` }).tap()
+  await modal.getByText(code, { exact: true }).waitFor({ state: 'detached' })
+  await modal.getByText(assets, { exact: true }).waitFor()
+  await shot('remaining')
+  await modal.getByRole('button', { name: '关闭', exact: true }).tap()
+  await page.locator('.project-card[href="#project/1"]').tap()
+  await page.waitForURL('**/#project/1')
+  await page.locator('.project-card[href="#project/2"]').tap()
+  await page.getByText('先讨论转场', { exact: true }).first().tap()
+  await page.getByText('保留初剪的衣服', { exact: true }).first().waitFor()
+  await shot('discussion')
+  assert.deepEqual(calls(app.dir), [])
+})
 
 for (const width of [1360, 320]) test(`工作待答复时从页面移动所属项目，保留草稿与工作现场 ${width}`, async t => {
   const app = await launch()

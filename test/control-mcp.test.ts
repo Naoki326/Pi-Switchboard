@@ -4,6 +4,7 @@ import { backup, DatabaseSync } from 'node:sqlite'
 import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { taskTeam } from '../src/team.ts'
+import { bindRun, registration } from './project-resource-fixture.ts'
 import { seed, codeId, revision } from './artifact-fixture.ts'
 import { releaseStore } from '../src/releases.ts'
 import assert from 'node:assert/strict'
@@ -176,6 +177,7 @@ test('指定交付的版本核对走原报告授权，只返回归属和校验�
   await app.request('/tasks/1/project', { projectId: project.id })
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
+  bindRun(db, codeId, project.id)
   const store = releaseStore(db, project.path)
   const release = String(store.enqueue(1, codeId, revision.tree, 'local'))
   store.update(release, 'switching', '模拟切换')
@@ -205,22 +207,22 @@ test('指定交付的版本核对走原报告授权，只返回归属和校验�
   assert.deepEqual(await check(), expected)
   assert.deepEqual(approvals, [{ tool: 'task_report', args }])
   assert.equal(await check(2), null)
-  db.prepare('UPDATE projects SET path=? WHERE id=?').run(project.path + '-moved', project.id)
+  db.prepare('UPDATE project_resources SET path=? WHERE id=?').run(project.path + '-moved', project.id)
   assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'not-workbench' })
   // Exercise the host-only branch in this test process, never in the real workbench.
   const previous = process.cwd()
   try {
     process.chdir(root)
-    db.prepare('UPDATE projects SET path=? WHERE id=?').run(root, project.id)
+    registration(db, project.id, root)
     assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'verified' })
     db.prepare('UPDATE runs SET cwd=? WHERE id=?').run(join(root, 'other-history'), codeId)
     assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'backup-mismatch',
       releaseMismatches: ['备份与现存记录中的执行目录'] })
     db.prepare('UPDATE runs SET cwd=? WHERE id=?').run(project.path, codeId)
-    db.prepare('UPDATE projects SET path=? WHERE id=?').run(project.path, project.id)
+    registration(db, project.id, project.path)
     const again = String(store.enqueue(1, codeId, revision.tree, 'after-move'))
     store.update(again, 'switching', '模拟切换')
-    db.prepare('UPDATE projects SET path=? WHERE id=?').run(root, project.id)
+    registration(db, project.id, root)
     const second = join(root, '.scratch', 'backups', 'release-' + again, '.switchboard')
     mkdirSync(second, { recursive: true })
     await backup(db, join(second, 'board.sqlite'))
@@ -230,7 +232,7 @@ test('指定交付的版本核对走原报告授权，只返回归属和校验�
     assert.deepEqual(await check(), { ...expected, sourceProjectId: null, releaseOrigin: 'backup-mismatch',
       releaseMismatches: ['发布时的项目目录与执行目录'], releaseRegistrationIssue: '前次成功发布与现存记录不符。' })
   } finally { process.chdir(previous) }
-  db.prepare('UPDATE projects SET path=? WHERE id=?').run(project.path, project.id)
+  registration(db, project.id, project.path)
   await app.request('/tasks/1/project', { fromProjectId: project.id, projectId: other.id })
   assert.deepEqual(await check(), { ...expected, projectId: other.id })
   db.prepare('DELETE FROM revisions WHERE runId=?').run(codeId)

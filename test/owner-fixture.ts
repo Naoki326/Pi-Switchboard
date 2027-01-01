@@ -163,7 +163,9 @@ export function seedOwner(dir: string, size: 'S' | 'L' | 'empty' = 'S'): { taskI
     const actors = new Set([1])
     for (const e of events) if (e.kind === 'run') actors.add(e.actor)
     for (const id of actors) agent.run(id, `成员${id}`, id === 1 ? '统筹工作，核对进展。未经要求不得启动制作。' : '核对材料')
-    db.prepare('INSERT INTO projects(id,name,path) VALUES(1,?,?)').run('样例项目', join(dir + '-samples', '订单看板'))
+    if (db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name='path'").get()) {
+      db.prepare('INSERT INTO projects(id,name,path) VALUES(1,?,?)').run('样例项目', join(dir + '-samples', '订单看板'))
+    } else db.prepare('INSERT INTO projects(id,name) VALUES(1,?)').run('样例项目')
     const task = db.prepare(`INSERT INTO tasks(id,goal,creator,owner,createdAt,projectId,parentTaskId,archivedAt)
       VALUES(?,?,'我','我',?,1,?,?)`)
     task.run(7, '样片制作与编审核对', created, null, null)

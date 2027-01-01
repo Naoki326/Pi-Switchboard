@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { legacyProjects } from './project-resource-fixture.ts'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
@@ -192,6 +193,7 @@ test('升级旧代码交付：保留验收时间和版本，不猜测验收人�
   await app.close()
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
+  legacyProjects(join(app.dir, 'board.sqlite'))
   db.exec(`ALTER TABLE board DROP COLUMN acceptanceId;
     DROP TABLE acceptances;
     DROP INDEX IF EXISTS tasks_by_parent;

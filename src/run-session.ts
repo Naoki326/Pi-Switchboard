@@ -92,6 +92,8 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
     FROM runs r LEFT JOIN runs s ON s.id=r.sessionFrom AND s.taskId=r.taskId
       AND s.agentId=r.agentId
       AND s.access IS r.access AND s.cwd IS r.cwd AND s.parentRunId IS r.parentRunId
+      AND (r.cwd IS NULL OR EXISTS (SELECT 1 FROM run_resources a JOIN run_resources b
+        ON a.resourceId=b.resourceId AND a.revision=b.revision WHERE a.runId=r.id AND b.runId=s.id))
       AND (r.parentRunId IS NULL OR (s.id=r.resumedFrom AND s.assignment=r.assignment AND s.transferId=r.transferId))
     WHERE r.id=?`).get(id)!
   if (!source.id) return reserve(SessionManager.create(cwd, folder), source.sessionFrom ? 'separate' : null)

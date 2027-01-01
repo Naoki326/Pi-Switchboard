@@ -62,7 +62,7 @@ export async function inventory(db: DatabaseSync, project: string, policy: Reten
   const releases = join(scratch,'releases'), backups = join(scratch,'backups')
   const known = new Map(db.prepare('SELECT rowid,id,status,revision,updatedAt,message FROM releases ORDER BY rowid DESC').all()
     .filter(row => uuid.test(String(row.id))).map(row => [String(row.id),row]))
-  const projects = db.prepare('SELECT path FROM projects').all().map(row => String(row.path))
+  const projects = db.prepare('SELECT path FROM project_resources WHERE removed=0').all().map(row => String(row.path))
   const candidates: Candidate[] = []
   const expired = (days: number | null, time: string) => days !== null && (now - Date.parse(time)) / day >= days
   function include(path: string, entry: Entry, manual = false) {

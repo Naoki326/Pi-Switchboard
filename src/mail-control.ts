@@ -67,7 +67,7 @@ export function mountMailControl(app: Express, db: DatabaseSync, host: Host) {
     if (db.prepare('SELECT 1 FROM mail WHERE replyTo=?').get(mailId)) throw Error('已有新追问，请在最新消息重新核对')
     const task = host.task(taskId)
     if (!task) throw Error('找不到这项工作')
-    const project = task.projectId && db.prepare('SELECT name,path FROM projects WHERE id=?').get(task.projectId)
+    const project = task.projectId && db.prepare('SELECT name,stamp FROM project_scopes WHERE id=?').get(task.projectId)
     const members = db.prepare(`SELECT a.*,p.data FROM active_agents a LEFT JOIN agent_profiles p ON p.agentId=a.id ORDER BY a.id`).all()
     // Bind the confirmation to the same work, team, permissions, questions,
     // runs and editions. Streaming progress alone must not prevent a stop.

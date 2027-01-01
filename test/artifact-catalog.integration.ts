@@ -65,7 +65,7 @@ test('按交付预览、并发换代、回退、重启、迁移和撤除均不�
   assert.equal((await fetch(app.url + '/api' + path() + '/first?viewDigest=' + first.pin.digest)).status, 412)
   await publish(start([first]).id)
   assert.equal((await read()).views[0].version, '1.0.0')
-  db.prepare("INSERT INTO projects VALUES(2,'新项目',?)").run(app.second)
+  await app.request('/projects', { name: '新项目', path: app.second })
   db.exec('UPDATE tasks SET projectId=2 WHERE id=1')
   assert.deepEqual((await read()).views, [])
   db.exec('UPDATE tasks SET projectId=NULL WHERE id=1')

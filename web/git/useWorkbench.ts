@@ -41,7 +41,7 @@ function failure(error: unknown, unknown: string) {
   return error instanceof Error && !(error instanceof TypeError || error instanceof SyntaxError) ? error.message : unknown
 }
 
-export function useWorkbench(project: Project) {
+export function useWorkbench(project: Project & { path: string; resource: Project['resources'][number] }) {
   const [snapshot, setSnapshot] = useState<GitSnapshot>()
   const [view, setView] = useState<View>({ files: [] })
   const [file, select] = useState<GitFile | null>(null)
@@ -61,7 +61,8 @@ export function useWorkbench(project: Project) {
   const target = { tree: path, expected }
   const draft = drafts[path] ?? ''
   const describe = (text: string) => setDrafts(old => ({ ...old, [path]: text }))
-  const request = (op: string, body: object) => api(`/projects/${project.id}/git/${op}`, body)
+  const { id, revision: resourceRevision } = project.resource
+  const request = (op: string, body: object) => api(`/projects/${project.id}/git/${op}`, { ...body, resource: { id, revision: resourceRevision } })
 
   // One project has one Git command slot. Hold it through the operation and its read-back.
   async function run(action: () => Promise<void>, unknown = '未取得结果，请核对本机仓库；不会自动重试') {

@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   t.after(async () => { db.close(); await rm(project,{ recursive:true,force:true }) })
   db.exec(`CREATE TABLE releases(id,status,revision,updatedAt,message);
-    CREATE TABLE revisions(data); CREATE TABLE projects(path);`)
+    CREATE TABLE revisions(data); CREATE TABLE project_resources(path,removed DEFAULT 0);`)
   let time = Date.parse('2026-01-01T00:00:00Z')
   const start = () => storageService(db,project,() => '周序',() => time)
   async function add(status = 'succeeded', message = '') {
@@ -85,7 +85,7 @@ test('过期预览、扫描后文件变化、并发清理及发布交接均不�
   const current = await f.add(), linked = await f.add(), registered = await f.add()
   const foreign = join(f.project,'secret'); await mkdir(foreign); await writeFile(join(foreign,'data'),'secret')
   await symlink(foreign,join(linked.source,'redirect'),'junction')
-  f.db.prepare('INSERT INTO projects VALUES(?)').run(registered.source)
+  f.db.prepare('INSERT INTO project_resources(path) VALUES(?)').run(registered.source)
   const scanning = service.run('scan'); await assert.rejects(service.run('scan'),/巡检/)
   const preview = (await scanning).report!
   assert.equal(preview.items,1)

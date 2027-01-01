@@ -11,6 +11,8 @@ import { checkGateway, readGateway, type Gateway } from './release-gateway.ts'
 import { restoreSoftware, runtime, saveSoftware, sourceVersion, verifySoftware } from './service-version.ts'
 import { releaseStore, type Outcome, type ReleaseJob } from './releases.ts'
 
+import { releaseRootMatches } from './project-resources.ts'
+
 // This process is started by the current server, never by the workspace. Keep
 // the old updater loaded until a new single writer has passed probation.
 const project = process.cwd()
@@ -178,10 +180,10 @@ async function rollback(job: ReleaseJob) {
     await exclusive(async () => {
       const db = new DatabaseSync(board,{readOnly:true})
       try {
-        const valid = db.prepare(`SELECT 1 FROM releases r JOIN service_switches s ON s.releaseId=r.expectedId
+        const valid = db.prepare(`SELECT r.runId FROM releases r JOIN service_switches s ON s.releaseId=r.expectedId
           JOIN service_switches t ON t.releaseId=r.rollbackId WHERE r.id=? AND r.status='switching'
           AND s.active=1 AND s.version=? AND t.releaseId=? AND t.version=?`).get(job.id,target.from,target.id,target.version)
-        if (!valid || !verifySoftware(project,target.from,runtime) || !verifySoftware(project,target.version,root)) throw Error('切换前运行版本或历史软件已变化')
+        if (!valid || !releaseRootMatches(db, String(valid.runId), project) || !verifySoftware(project,target.from,runtime) || !verifySoftware(project,target.version,root)) throw Error('切换前运行版本或历史软件已变化')
         await copyDatabase(db,join(snapshot,'board.sqlite'))
       } finally { db.close() }
     })

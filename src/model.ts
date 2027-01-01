@@ -9,11 +9,18 @@ export interface Crew {
   habit: string
 }
 
+export interface ProjectResource {
+  id: number
+  revision: number
+  path: string
+}
+
 export interface Project {
   defaultCrewId?: number | null
   id: number
   name: string
-  path: string
+  resources: ProjectResource[]
+  path?: string
 }
 
 export interface Model {
@@ -347,6 +354,9 @@ export interface RunSummary {
   provider: string | null
   model: string | null
   cwd: string | null
+  resourceId?: number | null
+  resourceRevision?: number | null
+  inputTree?: string | null
   sourceProjectId?: number | null
   lastActivity: string | null
   id: string

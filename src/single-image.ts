@@ -26,7 +26,7 @@ export function singleImage(db: DatabaseSync, taskId: number, projectId: unknown
 export function bindImage(db: DatabaseSync, taskId: number, runId: string) {
   if (!db.prepare('SELECT 1 FROM single_images WHERE taskId=?').get(taskId)) return
   const result = db.prepare(`UPDATE single_images SET runId=?, expires=? WHERE taskId=? AND runId IS NULL
-    AND EXISTS(SELECT 1 FROM runs r JOIN projects p ON p.path=r.cwd WHERE r.id=? AND r.taskId=single_images.taskId
+    AND EXISTS(SELECT 1 FROM runs r JOIN run_sources p ON p.runId=r.id WHERE r.id=? AND r.taskId=single_images.taskId
       AND p.id=single_images.projectId AND r.agentId=single_images.agentId AND r.access='develop' AND r.transferId IS NULL
       AND r.parentRunId IS NULL AND r.sourceRunId IS NULL AND r.consultants='[]' AND r.autonomous=0)`).run(runId, Date.now()+300_000, taskId, runId)
   if (!result.changes) throw Error('单图工作仅允许指定成员独立执行一次，不能重派或接续')
