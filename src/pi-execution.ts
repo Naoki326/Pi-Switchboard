@@ -1,3 +1,4 @@
+import { dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
@@ -8,6 +9,7 @@ import { sessionRuntime } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
+import { readMethodResource, type MethodPackage } from './method-package.ts'
 import { imageType } from './report-image.ts'
 
 export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'description' | 'parameters' | 'outputSchema' |
@@ -30,12 +32,13 @@ export type PiExecutionOptions = {
   session?: string
   tools?: readonly PiExecutionTool[]
   skill?: { name: string; content: string }
+  methodPackage?: MethodPackage
   maxRetries?: number
   context?(messages: Context['messages']): Context['messages']
   onEvent?(event: JsonAgentSessionEvent): void
 }
 type Delivery = 'steer' | 'followUp'
-type OnInput = (snapshot: Reply<'get_entries'>['data']) => void
+type OnInput = (snapshot: Reply<'get_entries'>['data'] & { input: Readonly<{ text: string; skill?: string }> }) => void
 type Turn = {
   settled: PromiseWithResolvers<void>
   streaming: boolean
@@ -71,6 +74,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId, verifyModel } = options
   const owner = { ...options.owner }
   const skill = options.skill && { ...options.skill }
+  const { methodPackage } = options
+  const selected = methodPackage ?? skill
   const stop = new AbortController()
   const signal = AbortSignal.any([options.signal, stop.signal])
   signal.throwIfAborted()
@@ -89,7 +94,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
     const source = outboundSource(target.baseUrl)
-    const box = await openPiIsolation(signal, { kind: 'execution', session, skill })
+    const box = await openPiIsolation(signal, { kind: 'execution', session, skill, methodPackage })
+    const method = box.method && Object.freeze(box.method)
     const fail = (error: unknown) => stop.abort(error)
     const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
     const calls = new Map<string, AbortController>()
@@ -150,17 +156,21 @@ export async function openPiExecution(options: PiExecutionOptions) {
         const expected = !turn.answer ? turn.input : turn.queued.steer.shift() ?? turn.queued.followUp.shift()
         if (!expected) throw Error('Pi 未登记的追加消息')
         let text = expected.text
-        if (!turn.answer && turn.input.skill && skill) {
+        if (!turn.answer && turn.input.skill && selected) {
           const part = user.content[0]
           const block = typeof part !== 'string' && part?.type === 'text' && parseSkillBlock(part.text)
-          if (!block || block.name !== skill.name || !block.location.endsWith(`/skills/${skill.name}/SKILL.md`) ||
-              !block.content.endsWith('\n\n' + stripFrontmatter(skill.content).trim()) || (block.userMessage ?? '') !== text.trim())
+          const markdown = 'content' in selected ? selected.content : readMethodResource(selected, selected.entry).toString()
+          if (!block || block.name !== selected.name || (method ? block.location !== method.entry :
+              !block.location.endsWith(`/skills/${selected.name}/SKILL.md`)) ||
+              block.content !== `References are relative to ${dirname(block.location)}.\n\n${stripFrontmatter(markdown).trim()}` ||
+              (block.userMessage ?? '') !== text.trim())
             throw Error('Pi 未展开选定的方法修订')
           text = part.text
         }
         if (!isDeepStrictEqual(user.content, [{ type: 'text', text }, ...expected.images ?? []]))
           throw Error('Pi 待发送内容或附件不符')
       }
+      return users[0]
     }
     async function relay(context: Context, summary: boolean) {
       current()
@@ -169,8 +179,16 @@ export async function openPiExecution(options: PiExecutionOptions) {
       if (active && !summary) {
         // Project fresh host facts only into this request, never into the private branch or its summary.
         if (project) context.messages = project(context.messages)
-        verifyInput(context, active)
-        if (!active.answer && active.onInput) active.onInput(await entries())
+        const user = verifyInput(context, active)
+        if (!active.answer && active.onInput) {
+          const snapshot = await entries()
+          const last = snapshot.entries.at(-1)
+          if (last?.id !== snapshot.leafId || last?.type !== 'message' || last.message.role !== 'user' ||
+              !isDeepStrictEqual(last.message.content, user.content)) throw Error('Pi 原生输入与待发送内容不符')
+          const { text, skill } = active.input
+          current()
+          active.onInput({ ...snapshot, input: Object.freeze(skill ? { text, skill } : { text }) })
+        }
         current()
       }
       const attempts = outbound(db).history(owner).length
@@ -278,9 +296,10 @@ export async function openPiExecution(options: PiExecutionOptions) {
     async function prompt(input: Input & { skill?: string }, onInput?: OnInput) {
       current()
       checkImages(input)
-      if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
+      if (input.skill !== undefined && (!selected || input.skill !== selected.name)) throw Error('本次未装载指定的方法')
       if (turn || compacting) throw Error('Pi 正在处理上一条消息')
-      const active: Turn = { settled: Promise.withResolvers<void>(), input, onInput, streaming: false, queued: { steer: [], followUp: [] } }
+      const active: Turn = { settled: Promise.withResolvers<void>(), input: structuredClone(input), onInput,
+        streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {
         const command = input.skill ? { message: `/skill:${input.skill} ${input.text}`, images: input.images }
@@ -306,6 +325,13 @@ export async function openPiExecution(options: PiExecutionOptions) {
       await write(box.bridge, { type: 'configure', systemPrompt, tools: declarations,
         model: { input, contextWindow, maxTokens, reasoning, cost } })
       const state = await idle()
+      if (methodPackage) {
+        const { data } = await rpc({ type: 'get_commands' })
+        const skills = data.commands.filter(c => c.source === 'skill')
+        if (!method || !isAbsolute(method.root) || method.entry !== join(method.root, methodPackage.entry) ||
+            skills.length !== 1 || skills[0].name !== `skill:${methodPackage.name}` || skills[0].sourceInfo.path !== method.entry)
+          throw Error('Pi 未发现选定的方法入口')
+      }
       if (session !== undefined) {
         const [header, ...branch] = session.trimEnd().split('\n').map(line => JSON.parse(line))
         const snapshot = await entries()
@@ -318,7 +344,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         stop.abort()
         return closing ??= Promise.all([box.close(), runtime.dispose(), ...jobs]).then(() => {})
       }
-      return { prompt, send, entries, append, stats, compact, failedUsage, close }
+      return { method, prompt, send, entries, append, stats, compact, failedUsage, close }
     } catch (error) {
       fail(error)
       await box.close()
