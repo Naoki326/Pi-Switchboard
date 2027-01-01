@@ -24,7 +24,7 @@ import { Execution, Guide, TurnPicker, type TurnOptions } from './Execution.tsx'
 import { ProjectQuote } from './ProjectQuote.tsx'
 import { OpenSharedWork, Share } from './share.tsx'
 import { deliveryFacts, isStage } from '../src/delivery-facts.ts'
-import { attempt, deliveries, mailStatus, taskLink, time } from './work.ts'
+import { attempt, deliveries, deliveryLabel, mailStatus, taskLink, time } from './work.ts'
 import './mail.css'
 
 export type Chat = { kind: 'people' } | { kind: 'person'; id: number } | { kind: 'thread'; id: number }
@@ -878,7 +878,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
               {agent ? <a href={`#agents/${agent.id}`} title={agent.role}>{agent.name}{full && `（${agent.role}）`}</a> : current?.toName}
             </h3>
             {inquiry && source && task && delivery ? <small className="mail-inquiry-version">
-              {attempt(task, delivery.id)}{isStage(delivery) ? '阶段稿（有缺口）' : '交付'}
+              {isStage(delivery) ? `${attempt(task, delivery.id)}执行的阶段稿（有缺口）` : deliveryLabel(task, delivery.id)}
               {version && ` · ${version.slice(0, 8)}`}
               {!isStage(delivery) && deliveryFacts(task).latestDeliveryRunId !== delivery.id && ' · 历史旧版'}
               {' · '}<a href={source.href}>{inquiry.anchor ? '回到所读片段' : '回到原交付'}</a>
