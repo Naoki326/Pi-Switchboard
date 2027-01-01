@@ -4,7 +4,7 @@ import { outbound } from './outbound.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Usage } from '@earendil-works/pi-ai'
-import type { AgentSession, SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { AgentSession, JsonAgentSessionEvent, SessionEntry, SessionStats } from '@earendil-works/pi-coding-agent'
 
 type Kind = 'mail' | 'run'
 
@@ -16,7 +16,10 @@ function counters() {
 type Counters = ReturnType<typeof counters>
 type Snapshot = Counters & { tokens: number | null; window: number | null; elapsed: number; finished: boolean }
 
-function count(t: Counters, entry: SessionEntry) {
+type SampleEntry = SessionEntry | { type: 'message'; message: Extract<SessionEntry, { type: 'message' }>['message'] }
+  | { type: 'compaction'; usage?: Usage }
+
+function count(t: Counters, entry: SampleEntry) {
   let usage: Usage | undefined
   if (entry.type === 'message') {
     const { message } = entry
@@ -31,6 +34,10 @@ function count(t: Counters, entry: SessionEntry) {
     usage = entry.usage
   } else return
 
+  countUsage(t, usage)
+}
+
+function countUsage(t: Counters, usage?: Usage) {
   // Pi fills absent provider usage and catalog prices with zeros.
   const cost = usage?.cost
   if (cost && Number.isFinite(cost.total) && (cost.total > 0 || (cost.total === 0 && cost.totalFromProvider))) {
@@ -53,35 +60,77 @@ function count(t: Counters, entry: SessionEntry) {
 // process sees the last durable checkpoint, never the time spent offline.
 const clocks = new WeakMap<DatabaseSync, Map<string, number>>()
 
-export function trackUsage(db: DatabaseSync, session: AgentSession, kind: Kind, id: string | number): () => void {
+function usageWriter(db: DatabaseSync, kind: Kind, id: string | number, sessionId: string) {
   const key = `${kind}:${id}`
   const active = clocks.get(db)!
   const start = performance.now()
+  const save = db.prepare(`INSERT INTO usage_samples(kind, source, session, sample) VALUES(?,?,?,?)
+    ON CONFLICT(kind, source) DO UPDATE SET sample=excluded.sample, session=excluded.session`)
+  active.set(key, start)
+  return (totals: Counters, context: SessionStats['contextUsage'], finished = false) => {
+    if (finished) active.delete(key)
+    try {
+      const snapshot: Snapshot = { ...totals, tokens: context?.tokens ?? null, window: context?.contextWindow ?? null,
+        elapsed: Math.round(performance.now() - start), finished }
+      sampleNow(db, () => save.run(kind, String(id), sessionId, JSON.stringify(snapshot)))
+      return true
+    } catch {
+      console.warn('未能保存本次用量统计')
+      return false
+    }
+  }
+}
+
+type UsageSource = {
+  entries(): Promise<{ entries: SessionEntry[] }>
+  stats(): Promise<Pick<SessionStats, 'sessionId' | 'contextUsage'>>
+}
+
+export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kind: Kind, id: string | number) {
+  const offset = (await execution.entries()).entries.length
+  const initial = await execution.stats()
+  const save = usageWriter(db, kind, id, initial.sessionId)
+  const totals = counters()
+  save(totals, initial.contextUsage)
+  return {
+    onEvent(event: JsonAgentSessionEvent) {
+      if (event.type === 'message_end' && (event.message.role === 'assistant' || event.message.role === 'toolResult')) {
+        count(totals, { type: 'message', message: event.message })
+      } else if (event.type === 'compaction_end' && event.result) {
+        count(totals, { type: 'compaction', usage: event.result.usage })
+      } else if (event.type === 'entry_appended' && event.entry.type === 'usage') count(totals, event.entry)
+      else return
+      save(totals, undefined)
+    },
+    async close() {
+      // Reconcile from native entries once, not from a full transcript on each delta.
+      try {
+        const { entries } = await execution.entries()
+        const { contextUsage } = await execution.stats()
+        const final = counters()
+        for (let i = offset; i < entries.length; i++) count(final, entries[i])
+        save(final, contextUsage, true)
+      } catch {
+        save(totals, undefined, true)
+      }
+    },
+  }
+}
+
+export function trackUsage(db: DatabaseSync, session: AgentSession, kind: Kind, id: string | number): () => void {
+  const save = usageWriter(db, kind, id, session.sessionId)
   const totals = counters()
   const manager = session.sessionManager
   let cursor = manager.getEntryCount()
-  const save = db.prepare(`INSERT INTO usage_samples(kind, source, session, sample) VALUES(?,?,?,?)
-    ON CONFLICT(kind, source) DO UPDATE SET sample=excluded.sample, session=excluded.session`)
   let closed = false
   let saved = false
   function checkpoint(finished = false) {
     if (closed || (saved && !finished && cursor === manager.getEntryCount())) return
-    try {
-      const entries = manager.getEntries()
-      for (; cursor < entries.length; cursor++) count(totals, entries[cursor])
-      const context = session.getContextUsage()
-      const snapshot: Snapshot = { ...totals, tokens: context?.tokens ?? null, window: context?.contextWindow ?? null,
-        elapsed: Math.round(performance.now() - start), finished }
-      sampleNow(db, () => save.run(kind, String(id), session.sessionId, JSON.stringify(snapshot)))
-      saved = true
-    } catch {
-      // A failed checkpoint must not abort a prompt or throw in a microtask.
-      saved = false
-      console.warn('未能保存本次用量统计')
-    }
+    const entries = manager.getEntries()
+    for (; cursor < entries.length; cursor++) count(totals, entries[cursor])
+    saved = save(totals, session.getContextUsage(), finished)
   }
   checkpoint()
-  active.set(key, start)
   const unsubscribe = session.subscribe(event => {
     // Pi 1.11 persists the message immediately AFTER notifying subscribers.
     if (event.type === 'message_end' && event.message.role === 'assistant') queueMicrotask(checkpoint)
@@ -91,7 +140,6 @@ export function trackUsage(db: DatabaseSync, session: AgentSession, kind: Kind, 
   return () => {
     if (closed) return
     unsubscribe()
-    active.delete(key)
     checkpoint(true)
     closed = true
   }

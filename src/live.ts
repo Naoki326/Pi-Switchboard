@@ -1,8 +1,9 @@
 import { sampleNow } from './sqlite-lock.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
-import type { AgentSession } from '@earendil-works/pi-coding-agent'
-import { trackUsage, mountUsage } from './usage.ts'
+import type { AgentSession, AgentSessionEvent, JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import { trackPiUsage, trackUsage, mountUsage } from './usage.ts'
+import type { openPiExecution } from './pi-execution.ts'
 
 type Kind = 'mail' | 'run'
 type Note = { label: string; detail: string; state?: 'active' | 'error' | 'sent' | 'waiting' | 'unknown'; requestId?: string }
@@ -93,11 +94,68 @@ function finish(view: LiveView, phase: string) {
   for (const note of view.notes) if (note.state === 'waiting' || note.state === 'active') note.state = 'unknown'
 }
 
+type LiveExecution = Pick<Awaited<ReturnType<typeof openPiExecution>>, 'send' | 'entries' | 'stats'> & {
+  compact?(): Promise<void>
+}
+
+export function observePiExecution(db: DatabaseSync, kind: Kind, id: string | number,
+  signal: AbortSignal, interactive = true, structured = false) {
+  let view: ReturnType<typeof observeView> | undefined
+  let usage: Awaited<ReturnType<typeof trackPiUsage>> | undefined
+  let closing: Promise<void> | undefined
+  return {
+    onEvent(event: JsonAgentSessionEvent) {
+      if (closing) return
+      usage?.onEvent(event)
+      view?.onEvent(event)
+    },
+    async bind(execution: LiveExecution) {
+      if (view || closing) throw Error('本次执行已绑定或结束')
+      if (!instances.has(db)) return
+      usage = await trackPiUsage(db, execution, kind, id)
+      view = observeView(db, kind, id, signal, interactive, structured, (mode, text) => execution.send({ text }, mode),
+        execution.compact && (() => execution.compact!()))
+    },
+    async compact(parent?: string | number | null) { await view?.compact(parent) },
+    close() {
+      if (!closing) {
+        view?.close()
+        closing = usage?.close() ?? Promise.resolve()
+      }
+      return closing
+    },
+  }
+}
+
 export function observeExecution(db: DatabaseSync, session: AgentSession, kind: Kind, id: string | number,
   signal: AbortSignal, interactive = true, structured = false) {
-  const active = instances.get(db)
-  if (!active) return { close() {}, async compact() {} }
+  if (!instances.has(db)) return { close() {}, async compact() {} }
   const stopCounting = trackUsage(db, session, kind, id)
+  const view = observeView(db, kind, id, signal, interactive, structured, async (mode, text) => {
+    if (!session.isStreaming) throw Error('当前无法追加，请稍后再试。')
+    await session[mode](text)
+  }, async () => {
+    try { await session.compact() }
+    catch (error) { session.setAutoCompactionEnabled(false); throw error }
+  })
+  const unsubscribe = session.subscribe(view.onEvent)
+  const abort = () => session.abortCompaction()
+  signal.addEventListener('abort', abort, { once: true })
+  return {
+    compact: view.compact,
+    close() {
+      signal.removeEventListener('abort', abort)
+      unsubscribe()
+      view.close()
+      stopCounting()
+    },
+  }
+}
+
+function observeView(db: DatabaseSync, kind: Kind, id: string | number, signal: AbortSignal,
+  interactive: boolean, structured: boolean, send: (mode: 'steer' | 'followUp', text: string) => Promise<void>,
+  compact: (() => Promise<void>) | undefined) {
+  const active = instances.get(db)!
   const key = `${kind}:${id}`
   const view: LiveView = { text: '', notes: [], started: Date.now(), done: false, canSend: false, phase: '正在准备' }
   const tools = new Map<string, Note>()
@@ -123,18 +181,24 @@ export function observeExecution(db: DatabaseSync, session: AgentSession, kind: 
       if (previous.detail !== text || previous.state === 'error' || (previous.label === '纠正方向') !== (mode === 'steer')) throw Error('补充内容已改变，请重新发送。')
       return
     }
-    if (!session.isStreaming || signal.aborted || pending.size >= 20 || view.notes.filter(n => n.requestId).length >= 80) throw Error('当前无法追加，请稍后再试。')
+    if (!view.canSend || signal.aborted || pending.size >= 20 || view.notes.filter(n => n.requestId).length >= 80) throw Error('当前无法追加，请稍后再试。')
     const label = mode === 'steer' ? '纠正方向' : '后续要求'
     const note: Note = { label, requestId, detail: text, state: 'waiting' }
     const input = instruction(note)
     view.notes.push(note)
     pending.set(requestId, note)
     checkpoint()
-    try { await session[mode](input) }
-    catch (error) { pending.delete(requestId); note.state = 'error'; checkpoint(); throw error }
+    try { await send(mode, input) }
+    catch (error) {
+      if (pending.delete(requestId) && !view.done) {
+        note.state = signal.aborted ? 'unknown' : 'error'
+        checkpoint()
+      }
+      throw error
+    }
   }
   active.set(key, { view, listeners, enqueue })
-  const unsubscribe = session.subscribe(event => {
+  function onEvent(event: AgentSessionEvent | JsonAgentSessionEvent) {
     if (event.type === 'message_update') {
       if (event.assistantMessageEvent.type === 'text_delta') {
         if (!structured) view.text += event.assistantMessageEvent.delta
@@ -186,27 +250,27 @@ export function observeExecution(db: DatabaseSync, session: AgentSession, kind: 
     } else if (event.type === 'agent_end') view.canSend = false
     else return
     checkpoint()
-  })
-  const abort = () => session.abortCompaction()
-  signal.addEventListener('abort', abort, { once: true })
+  }
   return {
+    onEvent,
     async compact(parent?: string | number | null) {
-      if (!parent || !db.prepare('DELETE FROM compact_next WHERE key=?').run(`${kind}:${parent}`).changes) return
-      try { await session.compact() }
+      if (!parent) return
+      if (!compact) {
+        if (db.prepare('SELECT 1 FROM compact_next WHERE key=?').get(`${kind}:${parent}`)) throw Error('当前执行不支持压缩')
+        return
+      }
+      if (!db.prepare('DELETE FROM compact_next WHERE key=?').run(`${kind}:${parent}`).changes) return
+      try { await compact() }
       catch (error) {
-        session.setAutoCompactionEnabled(false)
         view.notes.push({ label: '未压缩，沿用原上下文', detail: String(error), state: 'error' })
         checkpoint()
       }
       signal.throwIfAborted()
     },
     close() {
-      signal.removeEventListener('abort', abort)
       active.delete(key)
-      unsubscribe()
       finish(view, '执行结束')
       checkpoint()
-      stopCounting()
     },
   }
 }
