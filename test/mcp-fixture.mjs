@@ -39,11 +39,13 @@ function reply({ id, method, params }) {
 }
 
 if (process.argv[4] === '--http') {
+  const statusGate = process.argv[3] === 'hold-status' ? new Promise(resolve => process.once('message', resolve)) : undefined
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
     const message = await json(req)
     if (message.id === undefined) return res.writeHead(202).end()
     const response = reply(message)
+    if (statusGate && message.params?.name === 'operation_status') await statusGate
     if (response) res.writeHead(200, { 'Content-Type': 'application/json' }).end(response)
   })
   process.on('disconnect', () => {

@@ -14,7 +14,7 @@ type Attempt = {
   state: 'waiting' | 'sending' | 'sent' | 'finished' | 'unknown' | 'cancelled' | 'failed'
   status: number | null; remaining: number | null; reset: string | null; retryAt: number | null
 }
-type Pending = { item: Waiting; start: () => void; selected?: boolean }
+type Pending = { item: Waiting; start: () => void; kind: 'admission' | 'http' | 'selected' }
 type Admission = {
   source: string; item: Waiting; requestId: string; granted: boolean; dispose: () => void
 }
@@ -144,6 +144,15 @@ class Outbound {
     if (!this.#admissions.has(key)) this.#starting.set(key, source)
   }
 
+  // A selected turn still owns its ticket, but needs no wire capacity during recovery.
+  lendAdmission(owner: RequestOwner) {
+    const key = ownerKey(owner)
+    const entry = this.#admissions.get(key)
+    if (!entry?.granted || this.#starting.has(key)) return
+    this.#starting.set(key, entry.source)
+    this.#pump(entry.source)
+  }
+
   #releaseStart(key: string) {
     const source = this.#starting.get(key)
     if (!source) return
@@ -171,7 +180,9 @@ class Outbound {
     const used = this.#db.prepare(`SELECT count(*) AS n FROM outbound_attempts
       WHERE source=? AND state IN ('sending','sent','unknown')`).get(source)!
     let count = Number(used.n)
-    for (const entry of this.#admissions.values()) if (entry.source === source && entry.granted) count++
+    for (const [key, entry] of this.#admissions) {
+      if (entry.source === source && entry.granted && !this.#starting.has(key)) count++
+    }
     if (count >= this.#limit) return 'full'
     for (const pending of this.#starting.values()) if (pending === source && ++count >= this.#limit) return 'preparing'
     return 'free'
@@ -198,7 +209,7 @@ class Outbound {
     return new Promise<void>(resolve => {
       const queue = this.#queues.get(source) ?? []
       this.#queues.set(source, queue)
-      queue.push({ item: ticket.item, start: () => { ticket.granted = true; resolve() } })
+      queue.push({ kind: 'admission', item: ticket.item, start: () => { ticket.granted = true; resolve() } })
       this.#pump(source)
     })
   }
@@ -245,11 +256,13 @@ class Outbound {
         for (const wake of this.#changes.get(source) ?? []) wake()
         if (!queue.length) break
       }
-      if (capacity !== 'free') {
+      // Preparation limits competing work slots, not HTTP requests ready to send.
+      const ready = capacity === 'preparing' ? queue.filter(p => p.kind !== 'admission') : queue
+      if (capacity === 'full' || !ready.length) {
         if (recheck) this.#timers.set(source, setTimeout(() => this.#pump(source), 1000).unref())
         return
       }
-      const selected = queue.find(p => p.selected)?.item.attemptId ?? this.choose(source, queue.map(p => p.item))
+      const selected = ready.find(p => p.kind === 'selected')?.item.attemptId ?? this.choose(source, ready.map(p => p.item))
       const index = queue.findIndex(p => p.item.attemptId === selected)
       if (index < 0) {
         if (!queue.length) break
@@ -426,7 +439,7 @@ class Outbound {
         // Undici passes null for dispatch errors before a connection exists.
         handler.onResponseError?.(waiting ?? null!, cancelled)
       }
-      queue.push({ item, start, selected })
+      queue.push({ item, start, kind: selected ? 'selected' : 'http' })
       if (signal?.aborted) stop()
       else {
         signal?.addEventListener('abort', stop, { once: true })

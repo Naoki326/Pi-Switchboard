@@ -29,7 +29,7 @@ export async function mcpHttp(t: TestContext, dir: string, { mode = 'recovery', 
   const fixture = { url, readOnly: mode === 'recovery' ? ['operation_status'] : ['lookup'] }
   writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture } }))
   const ledger = join(root, 'calls.jsonl')
-  return { root, setState, calls(): ToolCall[] {
+  return { root, setState, releaseStatus: () => child.send('release'), calls(): ToolCall[] {
     if (!existsSync(ledger)) return []
     return readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   } }

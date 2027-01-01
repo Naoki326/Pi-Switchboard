@@ -347,6 +347,92 @@ test('同轮重复发布：丢回执后不能再写，未知不能冒充交付�
   assertReconciled(service, 'repeat', before)
 })
 
+for (const queuedFirst of [false, true]) test(`首包前等待 MCP 查账时，同源私信借闲；${queuedFirst ? '满载排队后' : '直接'}恢复等私信收尾才发模型请求`, { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const service = await mcpHttp(t, app.dir, { flag: 'hold-status' })
+  await app.request('/tasks', { goal: '核对发布回执' })
+  const { id } = await app.request(path, dispatch)
+  await t.waitFor(async () => {
+    await approveWrites(app)
+    assert.equal(service.calls().length, 1)
+  }, { timeout: 6000 })
+  await app.close()
+  service.setState('completed')
+  const releaseMail = Promise.withResolvers<void>()
+  const releaseBlocker = Promise.withResolvers<void>()
+  const received = () => readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  let active = 0, peak = 0
+  const next = await launch(app.dir, {
+    preload: new URL('data:text/javascript,process.env.SWITCHBOARD_MODEL_LIMIT="1";process.env.SWITCHBOARD_SLOTS="1"'),
+    async beforeReply() {
+      peak = Math.max(peak, ++active)
+      await (received().at(-1)!.includes('占用原出口') ? releaseBlocker.promise : releaseMail.promise)
+      active--
+    },
+  })
+  t.after(async () => { releaseBlocker.resolve(); releaseMail.resolve(); await next.close() })
+  const { request } = next
+  async function send(question: string) {
+    const letter = await request('/mail', { requestId: question, agentId, question })
+    await request(`/mail/${letter.id}/wake`, {})
+    return letter
+  }
+  if (queuedFirst) {
+    await send('占用原出口')
+    await t.waitFor(() => assert.equal(active, 1), { timeout: 4000 })
+  }
+  const before = received().length
+  const run = await request(`/runs/${id}/retry`, retry)
+  const attempts = async () => (await request(`/usage/run/${run.id}`)).requests
+  if (queuedFirst) {
+    await t.waitFor(async () => assert.equal((await attempts())[0]?.state, 'waiting'), { timeout: 4000 })
+    assert.equal(service.calls().length, 1)
+  }
+  const initial = await attempts()
+  assert.equal(initial.length, Number(queuedFirst))
+  if (queuedFirst) assert.equal(initial[0].sentAt, null)
+  releaseBlocker.resolve()
+  await t.waitFor(() => assertReconciled(service, 'release-61'), { timeout: 5000 })
+  const letter = await send('先聊聊借闲')
+  const mail = async (id = letter.id) => (await request(`/usage/mail/${id}`)).requests
+  await t.waitFor(async () => {
+    assert.equal((await mail())[0]?.state, 'sent')
+    assert.equal(active, 1)
+  }, { timeout: 4000 })
+  assert.equal(received().length, before + 1)
+  assert.match(received()[before], /先聊聊借闲/)
+  assert.deepEqual(await attempts(), initial)
+  const later = queuedFirst && await send('后到的私信')
+  if (later) await t.waitFor(async () => assert.equal((await mail(later.id))[0]?.state, 'waiting'), { timeout: 4000 })
+  service.releaseStatus()
+  await waitRun(next, run.id, r => r.promptDeliveryState === 'received', 5000)
+  await t.waitFor(async () => assert.equal((await attempts())[0]?.state, 'waiting'), { timeout: 5000 })
+  const [queued] = await attempts()
+  if (queuedFirst) assert.equal(queued.attemptId, initial[0].attemptId)
+  assert.equal(queued.sentAt, null)
+  assert.equal(active, 1)
+  releaseMail.resolve()
+  const done = await waitRun(next, run.id, r => r.status === 'succeeded', 7000)
+  assert.match(done.output, /未重复发布/)
+  assertReconciled(service, 'release-61')
+  const [first] = await attempts()
+  assert.equal(first.attemptId, queued.attemptId)
+  assert.equal(first.state, 'finished')
+  const [borrowed] = await mail()
+  assert.equal(borrowed.state, 'finished')
+  assert.equal(first.source, borrowed.source)
+  assert.ok(first.sentAt >= borrowed.endedAt)
+  assert.equal(peak, 1)
+  if (later) await t.waitFor(async () => assert.equal((await mail(later.id))[0]?.state, 'finished'), { timeout: 4000 })
+  const order = received().slice(before).map(line => line.includes('先聊聊借闲') ? 'mail' : line.includes('后到的私信') ? 'later' : 'run')
+  assert.deepEqual(order.slice(0, 2), ['mail', 'run'])
+  assert.equal(order.filter(kind => kind === 'run').length, (await attempts()).length)
+  assert.equal(order.filter(kind => kind === 'later').length, Number(queuedFirst))
+  t.diagnostic(JSON.stringify({ mcp: service.calls().map(c => c.name), peak, order }))
+})
+
 test('外部写入已生效但无回执：在用或未知时不唤醒，查证后模型再次要求同一操作也只发布一次', async t => {
   const app = await launch()
   t.after(app.close)

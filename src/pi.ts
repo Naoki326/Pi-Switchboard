@@ -4,6 +4,7 @@ import { completionTool } from './completion.ts'
 import { artifactInstructions, artifactTools } from './artifacts/tools.ts'
 import { feedbackTool, feedbackCheckTool } from './feedback-tools.ts'
 import { actionJournal } from './run-actions.ts'
+import { outbound } from './outbound.ts'
 import { preparePiBusiness, type PiExecution } from './pi-business.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
@@ -85,7 +86,10 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
   let business: Awaited<ReturnType<typeof preparePiBusiness>> | undefined
   let images: Awaited<ReturnType<typeof sessionRuntime>> | undefined
   try {
-    const verified = await journal.reconcile(mcp.lookup)
+    const verified = await journal.reconcile(action => {
+      outbound(db).lendAdmission({ kind: 'run', id })
+      return mcp.lookup(action)
+    })
     if (verified) prompt += '\n' + verified
     check()
     const collaboration = team && coordination(db, id, agent, project, signal, team, journal)
