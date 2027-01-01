@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
+import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
 
 const darwin = { skip: process.platform !== 'darwin', timeout: 15000 }
@@ -176,8 +177,8 @@ test('停止已发模型流立即撤销旧写者，拒绝追加和结束标记�
     received.resolve()
   })
   const pi = await open({ ...options, signal: AbortSignal.any([options.signal, stop.signal]) })
-  const reports: string[] = []
-  const result = pi.prompt({ text: '查价' }, undefined, text => reports.push(text))
+  const reports: AssistantMessage[] = []
+  const result = pi.prompt({ text: '查价' }, undefined, message => reports.push(message))
   await Promise.race([received.promise, result])
   stop.abort(Error('撤回'))
   await assert.rejects(result, error => error === stop.signal.reason)
@@ -212,27 +213,42 @@ test('停止向工具传递取消并等待工具结束，旧调用不能复用�
   assert.equal(requests.length, 1)
 })
 
-test('变更派发后不能借原位回执继续工具调用', darwin, async t => {
+for (const kind of ['mail', 'run']) test(kind === 'mail'
+  ? '变更派发后不能借原位回执继续工具调用'
+  : '工作派发失效时交回完整工具请求和失效原因，不执行工具', darwin, async t => {
   let current = true, called = false
+  const expired = Error('任期失效')
+  const reports: AssistantMessage[] = []
   const order: string[] = []
   const { open, options, requests, db } = await lab(t, res => {
     order.push('HTTP')
     current = false
     requestTool(res, 'hold', {})
   })
-  const pi = await open({ ...options, check() { if (!current) throw Error('任期失效') }, tools: [{
-    name: 'hold', label: '等待', description: '等待', parameters: Type.Object({}),
-    async execute() { called = true; throw Error('工具不应执行') },
-  }] })
+  const pi = await open({ ...options, owner: kind === 'mail' ? options.owner : { kind: 'run', id: 'expired' },
+    check() { if (!current) throw expired }, tools: [{
+      name: 'hold', label: '等待', description: '等待', parameters: Type.Object({}),
+      async execute() { called = true; throw Error('工具不应执行') },
+    }] })
   await assert.rejects(pi.prompt({ text: '等待' }, () => {
     order.push('Pi')
     return () => {
       const attempt = db.prepare('SELECT status,state FROM outbound_attempts').get()!
       order.push(`${attempt.status} ${attempt.state}`)
     }
-  }, text => order.push(text)), /任期失效/)
+  }, (message, cause) => {
+    assert.equal(cause, expired)
+    reports.push(message)
+  }), error => error === expired)
   await pi.close()
   assert.deepEqual(order, ['Pi', 'HTTP', '200 finished'])
+  if (kind === 'mail') assert.deepEqual(reports, [])
+  else {
+    assert.equal(reports.length, 1)
+    assert.equal(reports[0].role, 'assistant')
+    assert.equal(reports[0].stopReason, 'toolUse')
+    assert.deepEqual(reports[0].content, [{ type: 'toolCall', id: 'call-price', name: 'hold', arguments: {} }])
+  }
   assert.ok(!called)
   assert.equal(requests.length, 1)
 })
@@ -244,15 +260,25 @@ test('工作在工具往返后过期，只保留已核实的末条答复，不�
     current = false
     reply(res, '旧版核算为 42')
   })
+  const changed = Error('要求已变')
   const pi = await open({ ...options, owner: { kind: 'run', id: 'report' },
-    check() { if (!current) throw Error('要求已变') }, tools: [{
+    check() { if (!current) throw changed }, tools: [{
       name: 'lookup', label: '查询', description: '查询', parameters: Type.Object({}),
       async execute() { return { content: [{ type: 'text', text: '内部过程 7×6' }], details: undefined } },
     }] })
   const receipts: string[] = []
   await assert.rejects(pi.prompt({ text: '按甲版核算' }, () => () => { receipts.push('甲版已收') },
-    text => receipts.push(text)), /要求已变/)
+    (message, cause) => {
+      assert.equal(cause, changed)
+      assert.equal(message.role, 'assistant')
+      assert.equal(message.stopReason, 'stop')
+      assert.equal(message.content.length, 1)
+      const [part] = message.content
+      assert.equal(part.type, 'text')
+      receipts.push(part.text)
+    }), error => error === changed)
   assert.equal(requests.length, 2)
+  assert.equal(requests[1].messages.at(-1).content, '内部过程 7×6')
   assert.deepEqual(receipts, ['甲版已收', '旧版核算为 42'])
   await assert.rejects(pi.append('switchboard.run', 'report'))
 })
