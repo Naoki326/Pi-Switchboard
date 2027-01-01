@@ -346,12 +346,27 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
   function save({ id, runId, ...plan }: Plan) {
     db.prepare('UPDATE task_dependencies SET plan=?,runId=? WHERE id=?').run(JSON.stringify(plan),runId ?? null,id)
   }
-  function pendingCommitment(id: number) {
-    return all().some(p => !p.runId && !p.withdrawn && (p.target === id ||
-      (p.organizer === id && p.inputs.some(i => i.kind === 'selection' || i.kind === 'acceptance'))))
+  function humanDecision(input: Condition) {
+    return input.kind === 'selection' || input.kind === 'acceptance'
+  }
+  function organizerAccepted(plan: Plan) {
+    const decisions = plan.inputs.filter(humanDecision)
+    return decisions.length > 0 && decisions.every(i => i.kind === 'acceptance' && i.source === plan.organizer && i.matched?.acceptedAt)
+  }
+  function settleAcceptance(id: number) {
+    for (const plan of all()) {
+      if (plan.runId || plan.withdrawn) continue
+      if (plan.target === id) return false
+      if (plan.organizer !== id || !plan.inputs.some(humanDecision)) continue
+      // Match the receipt inside the acceptance transaction, including pinned versions and source steps.
+      for (const input of plan.inputs) if (input.kind === 'acceptance') collect(plan, input)
+      if (plan.error || !organizerAccepted(plan)) return false
+    }
+    withdraw(p => !p.runId && p.organizer === id && !p.inputs.some(humanDecision), `#${id} 本轮已验收`, [])
+    return true
   }
   function pendingDecision(input: Condition) {
-    return (input.kind === 'selection' || input.kind === 'acceptance') && !input.matched
+    return humanDecision(input) && !input.matched
   }
   function withdraw(test: (p: Plan) => boolean, reason: string, after: Effect[], mode?: 'handoff') {
     const withdrawn: number[] = []
@@ -439,12 +454,13 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
           }
           const owner = task(plan.organizer), target = task(plan.target)
           checkRevision(plan)
-          if (owner.transfer !== plan.organizerTransfer || target.transfer !== plan.transfer || owner.closedAt || target.closedAt ||
+          if (owner.transfer !== plan.organizerTransfer || target.transfer !== plan.transfer || target.closedAt ||
               [owner, target, ...plan.inputs.map(i => task(i.source))].some(t => t.canceledAt || t.projectId !== plan.projectId || t.family !== target.family)) {
             throw Error('责任、工作状态或归属已变化，请重新安排')
           }
           if (plan.resourceStamp !== resourceStamp(plan.projectId, plan.origin)) throw Error('接续资源已变化，请重新安排')
           for (const input of plan.inputs) collect(plan, input)
+          if (owner.closedAt && !organizerAccepted(plan)) throw Error('协调工作已结束，请重新安排')
           if (plan.inputs.every(input => input.matched)) {
             const start = startingPoint(plan)
             const evidence = plan.inputs.map(i => ({ source: i.source, ...i.matched, condition: i.condition, check: i.checks?.at(-1),
@@ -491,7 +507,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       if (op === 'pause' && !origin) return withdraw(p => p.organizer === id, `#${id} 暂停接续`, after)
       if (op === 'withdraw') return withdraw(p => {
         if (p.id !== planId || (p.organizer !== id && p.target !== id)) return false
-        if (origin && p.inputs.some(i => i.kind === 'selection' || i.kind === 'acceptance')) throw Error('请保留用户约定的选择或验收')
+        if (origin && p.inputs.some(humanDecision)) throw Error('请保留用户约定的选择或验收')
         return true
       }, '撤下安排', after)
       if (op && op !== 'arrange') throw Error('未知的接续操作')
@@ -508,5 +524,5 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     }
     res.json(manage(id, req.body))
   })
-  return { list, reconcile, withdraw, withdrawFor, pendingCommitment, requireActive, requireInputs, selectionFor, questions, context, manage }
+  return { list, reconcile, withdraw, withdrawFor, settleAcceptance, requireActive, requireInputs, selectionFor, questions, context, manage }
 }
