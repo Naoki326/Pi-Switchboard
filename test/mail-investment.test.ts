@@ -70,9 +70,12 @@ for (const project of [true, false]) test(`${project ? '同一项目' : '无项�
   const order = calls(app.dir).flatMap(({ input }) => input.match(/^工作目标：(动画甲|动画乙|研究甲)$/m)?.slice(1) ?? [])
   t.diagnostic(JSON.stringify(order))
   assert.deepEqual(order, ['动画甲', '研究甲', '动画乙'])
-  assert.match(mail.answer!, /该范围已有处置/)
-  for (const { goal, runs } of tasks) {
-    assert.deepEqual(runs[0].investment, { account: goal === '研究甲' ? '研究' : '动画', urgency: 'commitment',
+  const [firstReceipt, replay, changed] = mail.answer!.split('\n')
+  assert.equal(replay, firstReceipt)
+  assert.match(changed, /该范围已有处置/)
+  for (const { id, goal, runs } of tasks) {
+    assert.deepEqual(mail.dispositions!.find(r => r.taskId === id)?.investment, runs[0].investment)
+    assert.deepEqual(runs[0].investment, { account: goal === '研究甲' ? '观众调研' : '春季样片', urgency: 'commitment',
       reason: goal === '研究甲' ? '保留本期调研窗口' : '两镜头合交一集', deferUntil: '2035-05-06T12:00:00Z' })
   }
 })

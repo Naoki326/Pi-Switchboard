@@ -7,6 +7,7 @@ export function dispositionReply(prompt: string, history: string, results: strin
   const call = (scope: string, action: object) => mcp('mail_dispose', { scope, action })
   const create = (scope: string, goal: string, material?: object) => call(scope, { kind: 'create', ...material, brief: {
     goal, projectId: null, ownerAgentId: 1, participantIds: [], consultantIds: [], mode: 'start' } })
+  const read = (result: string) => JSON.parse(JSON.parse(result).content[0].text)
   if (question === '先拟交办卡，修复放映故障' && tools.has('prepare_handoff')) {
     if (results.length) stop(results[0])
     else invoke('prepare_handoff', { goal: '修复放映故障', context: '放映中断', criteria: '恢复播放',
@@ -18,23 +19,26 @@ export function dispositionReply(prompt: string, history: string, results: strin
     if (!results.length) mcp('mail_inspect', { task: 1 })
     else if (results.length === 1) mcp('task_get', { taskId: 1 })
     else if (results.length === 2) {
-      const read = (result: string) => JSON.parse(JSON.parse(result).content[0].text).investment
-      const investment = read(results[0])
-      if (investment && investment.account === read(results[1])?.account) mcp('task_create', {
+      const { investment } = read(results[0])
+      if (investment && investment.account === read(results[1]).investment?.account) mcp('task_create', {
         goal: '放映复盘', context: '', criteria: '列出原因', projectId: null, investment })
       else stop('查不到原投入')
     } else stop(results.at(-1)!)
     return true
   }
   if (question.includes('制作动画甲，制作动画乙，另查研究甲') && tools.has('prepare_handoff')) {
-    const scope = ['制作动画甲', '制作动画甲', '制作动画甲', '制作动画乙', '另查研究甲'][results.length]
-    if (!scope) stop(results.join('\n'))
-    else {
-      const goal = scope.slice(2)
-      const investment = { account: results.length === 2 ? '改归其他事业' : goal.slice(0, 2), urgency: 'commitment',
-        reason: goal === '研究甲' ? '保留本期调研窗口' : '两镜头合交一集', deferUntil: '2035-05-06T12:00:00Z' }
-      call(scope, { kind: 'create', brief: { goal, projectId: question.includes('春季企划') ? 1 : null,
-        ownerAgentId: 1, participantIds: [], consultantIds: [], mode: 'start', investment } })
+    const file = (scope: string, investment: object) => call(scope, { kind: 'create', brief: {
+      goal: scope.slice(2), projectId: question.includes('春季企划') ? 1 : null,
+      ownerAgentId: 1, participantIds: [], consultantIds: [], mode: 'start', investment } })
+    const timing = { urgency: 'commitment', deferUntil: '2035-05-06T12:00:00Z' }
+    const original = { account: '春季样片', reason: '两镜头合交一集', ...timing }
+    switch (results.length) {
+      case 0: file('制作动画甲', original); break
+      case 1: file('制作动画甲', { ...timing, reason: original.reason, account: original.account }); break
+      case 2: file('制作动画甲', { ...original, account: '改归其他事业' }); break
+      case 3: file('制作动画乙', read(results[0]).investment); break
+      case 4: file('另查研究甲', { account: '观众调研', reason: '保留本期调研窗口', ...timing }); break
+      default: stop(results.join('\n'))
     }
     return true
   }
