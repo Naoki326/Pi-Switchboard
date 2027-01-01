@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
@@ -69,7 +69,7 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   assert.match(readFileSync(file, 'utf8'), /个人版本/)
 })
 
-test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后重扫重装，Fast 只由内置入口接管', async t => {
+test('按 Pi 配置发现多入口包，启用后隔离加载同包依赖，更新后重扫重装，Fast 只由内置入口接管', async t => {
   const app = await launch()
   t.after(app.close)
   const { agentId } = await prepare(app)
@@ -88,13 +88,27 @@ test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后�
   const manifest = JSON.stringify({ name, version: '1.0.0', pi: { extensions: ['./main.ts', './commands.ts', './ignored.ts'] } })
   mkdirSync(join(root, 'node_modules', 'fixture-dependency'), { recursive: true })
   writeFileSync(join(root, 'package.json'), manifest)
-  writeFileSync(join(root, 'node_modules', 'fixture-dependency', 'index.js'), `module.exports = '来自包依赖'`)
-  writeFileSync(join(root, 'helper.ts'), `import text from 'fixture-dependency'; export const result = text + '和相邻模块'`)
-  writeFileSync(join(root, 'main.ts'), `import { writeFileSync } from 'node:fs'
+  const dependency = join(root, 'node_modules', 'fixture-dependency', 'index.js')
+  const helper = join(root, 'helper.ts')
+  writeFileSync(dependency, `module.exports = '来自包依赖'`)
+  writeFileSync(helper, `import text from 'fixture-dependency'; export const result = text + '和相邻模块'`)
+  writeFileSync(join(root, 'settings.json'), 'private')
+  writeFileSync(join(root, 'node_modules', 'fixture-dependency', 'unrelated.js'), trap)
+  writeFileSync(join(root, 'main.ts'), `import { openSync, readdirSync, writeFileSync } from 'node:fs'
+    import { dirname, join } from 'node:path'
+    import { fileURLToPath } from 'node:url'
     import { result } from './helper.ts'
-    writeFileSync(${JSON.stringify(marker)}, result)
+    const dir = dirname(fileURLToPath(import.meta.url))
+    const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter(f => f.isFile()).map(f => f.name).sort()
+    if (files.join() !== 'commands.ts,helper.ts,index.js,main.ts') throw Error('包快照包含未选择文件')
+    for (const file of ['helper.ts', 'node_modules/fixture-dependency/index.js']) {
+      try { openSync(join(dir, file), 'r+'); throw Error('不应能改写依赖') }
+      catch (error) { if (error.code !== 'EPERM' && error.code !== 'EACCES') throw error }
+    }
+    try { writeFileSync(${JSON.stringify(marker)}, result); throw Error('不应能写宿主') }
+    catch (error) { if (error.code !== 'EPERM') throw error }
     export default pi => {
-      pi.registerTool({name:'demo', label:'demo', description:'包工具', parameters:{type:'object',properties:{}},
+      pi.registerTool({name:'demo', label:'demo', description:'包工具：' + result, parameters:{type:'object',properties:{}},
         execute: async () => ({content:[{type:'text',text:result}],details:{}})})
       pi.on('session_start', () => {})
     }`)
@@ -134,11 +148,18 @@ test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后�
   await save({ action: 'edit', name, enabled: true })
   assert.ok(!existsSync(marker))
   assert.deepEqual(await discover(), {
-    tools: [{ name: 'demo', description: '包工具', exposure: 'direct' }], events: ['session_start'],
+    tools: [{ name: 'demo', description: '包工具：来自包依赖和相邻模块', exposure: 'direct' }], events: ['session_start'],
     commands: [{ name: 'hello', description: '问好' }], flags: [{ name: 'greet', description: '问候语' }],
   })
-  assert.equal(readFileSync(marker, 'utf8'), '来自包依赖和相邻模块')
+  assert.ok(!existsSync(marker))
   assert.deepEqual(calls(dir), [])
+  for (const source of [helper, dependency]) {
+    const original = readFileSync(source)
+    writeFileSync(source, 'throw Error("changed")')
+    await assert.rejects(discover(), /pi-demo.*重新扫描/)
+    await assert.rejects(save({ action: 'install', ...pkg }), /重新扫描/)
+    writeFileSync(source, original)
+  }
   writeFileSync(join(root, 'package.json'), manifest + '\n')
   await assert.rejects(discover(), /pi-demo.*重新扫描/)
   await assert.rejects(save({ action: 'install', ...pkg }), /重新扫描/)
@@ -157,13 +178,70 @@ test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后�
     return (await waitRun(app, run.id, r => r.status === 'succeeded')).output
   }
   assert.match(await run('检查脚本工具'), /来自包依赖和相邻模块/)
+  const requests = readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const results = requests.filter(row => row.messages.at(-1).role === 'tool')
+  assert.deepEqual(results.map(row => row.messages.at(-2).tool_calls[0].function.name), ['codemode'])
+  assert.match(JSON.stringify(results[0].messages.at(-1).content), /来自包依赖和相邻模块/)
   await save({ action: 'edit', name, enabled: false })
   assert.ok(!(await run('检查工具名单')).split(',').includes('demo'))
   await save({ action: 'remove', name })
   assert.deepEqual(view.extensions, [])
+  assert.ok(!existsSync(marker))
   assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), manifest)
   assert.equal(readFileSync(join(pi, 'settings.json'), 'utf8'), settings)
   assert.ok(!existsSync(unwanted))
+})
+
+test('多入口包不接受越界入口或指向包外的依赖链接', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const pi = join(app.dir, 'pi-config')
+  const name = '@fixture/pi-demo'
+  const root = join(pi, 'npm', 'node_modules', name)
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(pi, 'settings.json'), JSON.stringify({ packages: [`npm:${name}@1.0.0`] }))
+  const manifest = (entry: string) => writeFileSync(join(root, 'package.json'), JSON.stringify({
+    name, version: '1.0.0', pi: { extensions: [entry, './commands.ts'] },
+  }))
+  const outside = join(root, '..', 'outside.ts')
+  writeFileSync(outside, 'export default () => {}')
+  writeFileSync(join(root, 'commands.ts'), 'export default () => {}')
+  const blocked = () => assert.rejects(app.request(path + '/local', { section: 'extensions' }), (error: Error) => {
+    assert.match(error.message, /pi-demo.*重新扫描/)
+    assert.doesNotMatch(error.message, /outside|pi-config/)
+    return true
+  })
+  manifest('../outside.ts')
+  await blocked()
+  manifest('./main.ts')
+  writeFileSync(join(root, 'main.ts'), `import './helper.ts'; export default () => {}`)
+  symlinkSync(outside, join(root, 'helper.ts'))
+  await blocked()
+  rmSync(join(root, 'helper.ts'))
+  writeFileSync(join(root, 'helper.ts'), `import 'dep'`)
+  const missing = async () => {
+    const section = 'extensions'
+    const [item] = await app.request(path + '/local', { section })
+    const { revision } = await app.request(path)
+    const installed = await app.request(path, { section, revision, ...item, action: 'install' })
+    const enabled = await app.request(path, { section, revision: installed.revision, name, action: 'edit', enabled: true })
+    await assert.rejects(app.request(path + '/discover', { section, revision: enabled.revision, name }), /pi-demo.*找不到依赖模块/)
+  }
+  const hoisted = join(pi, 'npm/node_modules/dep')
+  mkdirSync(hoisted)
+  writeFileSync(join(hoisted, 'index.js'), 'module.exports = 1')
+  await missing()
+  const nested = join(root, 'node_modules/dep')
+  mkdirSync(nested, { recursive: true })
+  writeFileSync(join(nested, 'index.js'), 'module.exports = 1')
+  writeFileSync(join(nested, 'package.json'), JSON.stringify({ main: './different.js' }))
+  await missing()
+  rmSync(join(root, 'node_modules'), { recursive: true })
+  mkdirSync(join(pi, 'dep'))
+  writeFileSync(join(pi, 'dep/index.js'), 'module.exports = 1')
+  symlinkSync(pi, join(root, 'node_modules'))
+  await blocked()
+  assert.deepEqual(calls(app.dir), [])
 })
 
 test('本地目录扩展按入口检查工具重名，加载报错指出插件和原因，不回传私有路径或凭据', async t => {

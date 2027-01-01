@@ -2,6 +2,7 @@ import { Type, type Static, type TSchema } from 'typebox'
 import { Value } from 'typebox/value'
 import type { extensionDialogs } from './extension-dialogs.ts'
 import { openExtensionIsolation } from './extension-isolate.ts'
+import type { ExtensionEntry } from './extension-snapshot.ts'
 
 const registration = { name: Type.String({ minLength: 1 }), description: Type.Optional(Type.String()) }
 const issues = Type.Array(Type.Object({ index: Type.Integer(), event: Type.String(), error: Type.String() }))
@@ -82,7 +83,7 @@ function interactiveUI(dialogs: Dialogs, send: (reply: object) => void) {
   } }
 }
 
-export async function openExtensionChannel(signal: AbortSignal, paths: string[]) {
+export async function openExtensionChannel(signal: AbortSignal, paths: (string | ExtensionEntry)[]) {
   const box = await openExtensionIsolation(signal, paths)
   const stream = box.output.setEncoding('utf8')[Symbol.asyncIterator]()
   let buffer = ''

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { extname, join } from 'node:path'
 import { extensionPackages, selectPackage } from './extension-packages.ts'
 import { openExtensionChannel } from './extension-channel.ts'
+import type { ExtensionEntry } from './extension-snapshot.ts'
 import {
   createCodemodeExtension, DefaultResourceLoader, getAgentDir, SettingsManager, type ToolDefinition, type InlineExtension,
 } from '@earendil-works/pi-coding-agent'
@@ -82,10 +83,10 @@ export async function loadResources(dir: string, cwd: string, settingsManager: S
 export async function extensionPaths(dir: string, extensions: InstalledExtension[]) {
   const enabled = extensions.filter(item => item.enabled)
   const packages = enabled.some(item => item.source === 'Pi 包') ? await extensionPackages() : []
-  const owners = new Map<string, string>()
+  const owners = new Map<string | ExtensionEntry, string>()
   for (const item of enabled) {
     if (item.source === 'Pi 包') {
-      for (const path of selectPackage(packages, item).paths) owners.set(path, item.name)
+      for (const entry of selectPackage(packages, item).entries) owners.set(entry, item.name)
     } else {
       const path = file(dir, item)
       if (!existsSync(path) || digest(readFileSync(path)) !== item.digest) throw Error(`扩展 ${item.name} 缺失或已改变，请重新安装或停用`)
@@ -107,7 +108,7 @@ function loadFailure(error: string) {
   return '扩展初始化出错，请检查入口代码和依赖'
 }
 
-export async function openExtensions(owners: Map<string, string>, signal: AbortSignal) {
+export async function openExtensions(owners: Map<string | ExtensionEntry, string>, signal: AbortSignal) {
   const paths = [...owners.keys()]
   const channel = await openExtensionChannel(signal, paths)
   const names = new Set(reserved)
