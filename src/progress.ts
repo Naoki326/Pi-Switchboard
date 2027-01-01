@@ -7,7 +7,7 @@ import { remainingItems } from './feedback-items.ts'
 export const activeRuns = (task: Task) =>
   task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
 
-export const queued = (run: RunSummary) => run.status === 'running' && !!run.slot?.queued
+export const queued = (run: RunSummary) => run.status === 'running' && !!(run.slot?.queued || run.modelQueued)
 export const recovering = (run: RunSummary) => run.supervision?.state === 'retry' || run.supervision?.state === 'waiting'
 
 export function awaitingChildren(task: Task, run: RunSummary) {
@@ -60,7 +60,7 @@ function executing(task: Task, run: RunSummary) {
   if (!queued(run) && pending) return waitingForTeam(task, run)
   const step = task.dependencies?.find(p => p.target === task.id && p.attempts?.includes(run.id))
   const previous = run.retryOf && task.runs.find(r => r.id === run.retryOf && r.supervision?.state === 'resumed')
-  const action = queued(run) ? '排队中' : run.parentRunId && !run.assignment ? '正在复核' : '正在执行'
+  const action = run.modelQueued ? '等待模型来源 · 排队中' : queued(run) ? '排队中' : run.parentRunId && !run.assignment ? '正在复核' : '正在执行'
   return [previous && !run.supervision && supervisionProgress(previous), `${run.executor} ${action}`, step && `${step.step}：${step.action}`]
     .filter(Boolean).join(' · ')
 }

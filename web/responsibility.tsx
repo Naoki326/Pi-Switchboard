@@ -4,7 +4,7 @@ import type { Desk, Task } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import { Avatar } from './avatar.tsx'
 import { api, Modal } from './forms.tsx'
-import { activeRuns, awaitingTeam, deliveries, mailStatus, runLabel, statuses, taskLink, transferFor, waiting } from './work.ts'
+import { activeRuns, awaitingTeam, deliveries, mailLabel, runLabel, statuses, taskLink, transferFor, waiting } from './work.ts'
 import { awaitingChildren, queued } from '../src/progress.ts'
 import './responsibility.css'
 
@@ -86,7 +86,7 @@ function Rounds({ task }: { task: Task }) {
           <div className="round-item" key={m.id}>
             <Avatar id={m.agentId} size={26} />
             <span>{m.fromName} 咨询 <b>{m.toName}</b></span>
-            <small>{mailStatus[m.status]}</small>
+            <small>{mailLabel(m)}</small>
           </div>)}
         <div className="round-next">{awaitingTeam(task, run) ? '下一步' : '原计划'} · {run.nextStep}</div>
       </div>
