@@ -226,7 +226,7 @@ export async function deliveryViews(db: DatabaseSync, dir: string, art: Snapshot
         entries.set(view.id, { ...view, root: String(row.root), tree: String(row.tree), source: row.source as Fixed['source'] })
       }
       for (const view of current.views ?? []) {
-        if (entries.get(view.id)?.source !== 'preview') entries.set(view.id, view)
+        if (!entries.has(view.id)) entries.set(view.id, view)
       }
       if (issues.length) for (const view of entries.values()) {
         if (view.source === 'project') issues.push(view.name + '：沿用已核验版本 ' + view.version + '。')
