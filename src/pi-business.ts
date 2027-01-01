@@ -108,12 +108,14 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (plugins && prefs.hasExtensions && owner.kind === 'run' && !input.journal) throw Error('缺少工作插件动作日志')
   const settings = prefs.settingsManager
   const skill = selectedMethod(input)
-  if (!skill && prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
+  if (!skill && prefs.tools.length && input.plugins === undefined) throw Error('仅有技能正文，未核实完整方法包，不能调用')
   if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
   if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
-  if (!plugins || structured || interactive === false || dispatch.access === 'inspect') disabled.add('codemode')
+  const ordinary = plugins && !structured && interactive !== false && dispatch.access !== 'inspect'
+  if (!ordinary) disabled.add('codemode')
+  const skillTools = ordinary && !skill ? piTools(prefs.tools, { journal: input.journal }) : []
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
   const codemode = enabled('codemode')
   const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
@@ -141,7 +143,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
       .get(owner.kind, String(owner.id), opened.manager.getSessionId())
     if (!claim || opened.manager.getCwd() !== input.cwd) throw Error('本次派发与会话不符')
     if (capabilities.revision !== capabilitySummary(dir).revision) throw Error('Pi 工具或能力配置已变更')
-    const selected = tools.filter(t => enabled(t.name))
+    const selected = [...tools, ...skillTools].filter(t => enabled(t.name))
     const names = new Set<string>()
     for (const { name } of selected) {
       if (names.has(name)) throw Error(`Pi 工具重名：${name}`)
