@@ -49,8 +49,8 @@ test('摘要未写入的要求、指定成果和既往执行可按需核实，�
 })
 
 test('未配置压缩时不改变已保存的重试；工作台、成员和预设的显式选择在重启后仍生效', async t => {
-  const app = await launch(undefined, { contextWindow: windowSize })
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t, { contextWindow: windowSize })
+  const app = await launchWorkbench()
   await setup(app)
   const defaults = await app.request('/capabilities')
   assert.equal(defaults.settings.retry, false)
@@ -66,8 +66,7 @@ test('未配置压缩时不改变已保存的重试；工作台、成员和预�
   const a = await run(app)
   assert.equal(a.status, 'succeeded', a.error)
   await app.close()
-  const next = await launch(app.dir, { contextWindow: windowSize })
-  t.after(next.close)
+  const next = await launchWorkbench()
   assert.equal((await next.request('/capabilities')).settings.retry, true)
   const b = await run(next, a.id, recent)
   assert.equal(b.output, '近期进度已核实')
