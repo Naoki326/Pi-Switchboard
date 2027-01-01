@@ -56,13 +56,19 @@ test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，完整显示未�
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const run = async (command: string) => {
     await shortcuts.getByRole('button', { name: command, exact: true }).click()
-    assert.equal((await page.getByLabel('插件命令').inputValue()).trim(), command)
+    const field = page.getByLabel('插件命令')
+    assert.equal((await field.inputValue()).trim(), command)
+    if (command === '/wizard') await field.fill('/wizard 私密参数')
     await button('运行').click()
   }
 
   await draft.fill('本周进展')
   await run('/wizard')
   await page.getByText('选择格式', { exact: true }).waitFor()
+  const select = page.getByRole('dialog', { name: '选择格式' })
+  const commandHint = /\/wizard.*草稿.*不会发送消息/
+  assert.match(await select.innerText(), commandHint)
+  assert.doesNotMatch(await select.innerText(), /私密参数/)
   await capture('select')
   await button('周报').click()
   await page.getByText('确认格式', { exact: true }).waitFor()
@@ -78,8 +84,14 @@ test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，完整显示未�
   await editor.fill('完成联调\n准备发布')
   await button('确定').click()
   await page.getByText('按 Enter 完成校对').click()
+  const terminal = page.getByRole('dialog', { name: 'Pi 插件终端' })
+  assert.match(await terminal.innerText(), commandHint)
+  assert.match(await terminal.innerText(), /Esc.*插件/)
+  assert.ok(await terminal.getByRole('button', { name: '关闭终端' }).isVisible())
+  assert.ok(await terminal.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
   await capture('terminal')
-  await page.keyboard.press('Enter')
+  if (viewport.width === 320) await button('Enter').click()
+  else await page.keyboard.press('Enter')
   await page.getByText('草稿已更新', { exact: true }).waitFor()
   await button('关闭').click()
   const updated = '周报：移动端（已校对）\n完成联调\n准备发布'
@@ -98,6 +110,7 @@ test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，完整显示未�
   const layout = await draft.evaluate(el => ({ height: el.clientHeight, content: el.scrollHeight }))
   assert.equal(layout.height, layout.content, '三行草稿无需滚动即可读完')
   assert.ok(await receipt.isVisible(), '关闭插件后仍能确认草稿尚未发送')
+  assert.equal(await button('插件').innerText(), '插件')
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
 
   if (viewport.width === 320) {
