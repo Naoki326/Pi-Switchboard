@@ -3,7 +3,8 @@ import { Type } from 'typebox'
 const text = Type.String({ pattern: '\\S' })
 const action = { id: text, text, next: Type.Optional(Type.String()) }
 export const program = Type.Object({
-  text, verify: text, timeoutSeconds: Type.Integer({ minimum: 1, maximum: 86400 }),
+  text, verify: text, submit: Type.Optional(Type.String({ pattern: '\\S', maxLength: 2000,
+    description: '明确交回这一步的产物时填写用途。省略时即使核验通过也只是流程中的材料。' })), timeoutSeconds: Type.Integer({ minimum: 1, maximum: 86400 }),
   retries: Type.Integer({ minimum: 0, maximum: 5 }),
 }, { additionalProperties: false, description: '项目隔离程序。text 制作命令，verify 在产物新副本核验。超时按秒。只用可从原快照安全重做的本地命令。' })
 export const step = Type.Union([

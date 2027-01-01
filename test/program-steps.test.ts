@@ -51,14 +51,25 @@ async function setup(t: TestContext) {
   return { app, start }
 }
 
+test('程序写入文件且核验退出为零，未声明交回时仍只是步骤产物', async t => {
+  const { app, start } = await setup(t)
+  const { taskId, task, until } = await start([program])
+  await until(i => i.status === 'completed')
+  const [run] = (await task()).runs
+  assert.ok(run.revision)
+  assert.equal(run.submission, undefined)
+  assert.equal(run.deliveryCommit, undefined)
+  await assert.rejects(app.request(`/tasks/${taskId}/accept`, { runId: run.id, revision: run.revision }), /交付/)
+})
+
 test('程序失败后从上步交付重建，带引号的输入只作数据，核验改动不进入交付', { timeout: 60000 }, async t => {
   const { app, start } = await setup(t)
   const input = { title: `O'Brien "quoted" $(touch injected)\n'; touch injected; #` }
   writeFileSync(join(app.project, 'original'), 'clean')
   const { taskId, task, until } = await start([
-    { ...program, id: 'seed', text: `printf '%s' "$SWITCHBOARD_INPUT" > seed.json`,
+    { ...program, submit: '已核对原始输入', id: 'seed', text: `printf '%s' "$SWITCHBOARD_INPUT" > seed.json`,
       verify: 'test -s seed.json && test ! -e injected && echo altered > seed.json', next: 'build' },
-    { ...program, retries: 1, text: `
+    { ...program, submit: '已对照种子和成品', retries: 1, text: `
       set -e
       test "$(cat original)" = clean
       test ! -e injected
@@ -87,6 +98,8 @@ test('程序失败后从上步交付重建，带引号的输入只作数据，�
     { timeout: 5000, encoding: 'utf8' }).trimEnd()
   assertDeliveryRef(history, seed)
   assertDeliveryRef(history, delivery)
+  assert.equal(delivery.submission?.kind, 'formal')
+  assert.equal(delivery.submission.versions.tree, delivery.revision)
   assert.equal(history('diff', '--name-only', seed.revision, delivery.revision), 'result')
   assert.deepEqual(JSON.parse(history('show', seed.revision + ':seed.json')), input)
   assert.deepEqual(JSON.parse(history('show', delivery.revision + ':result')), input)

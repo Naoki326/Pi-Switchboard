@@ -42,7 +42,8 @@ function edition(title: string, files: Map<string, Buffer>) {
 // Reply only to the two new runs. The server calls its own Pi tools against the actual workspaces.
 async function writingLab(t: TestContext, agentDir: string, first: ReturnType<typeof edition>, second: ReturnType<typeof edition>) {
   const script = [
-    ['prepare_artifact', { draft: first.draft, paths: first.paths }], ['初稿执行说明'],
+    ['prepare_artifact', { draft: first.draft, paths: first.paths }],
+    ['submit_delivery', { report: '初稿执行说明', evidence: '逐件核对原快照附件' }], ['初稿执行说明'],
     ['prepare_artifact', { draft: second.draft, paths: second.paths }],
     ['deliver_feedback', { kind: 'report', evidence: '已核对附件', artifact: '修订执行说明' }], ['已交回'],
   ] as const
@@ -149,13 +150,19 @@ test('R8 旧库升级后封存，移走项目并重启，旧程序拒绝副本�
   const lab = await writingLab(t, agentDir, first, second)
   const app = current = await serve(dir, agentDir, true)
   assert.deepEqual((await task(app)).acceptances, [accepted])
+  const history = (await task(app)).runs.find(run => run.id === id)?.submission
+  assert.equal(history?.kind, 'historical')
+  assert.deepEqual(history.verification, [])
+  assert.equal(history.versions.tree, legacy.revision)
   await app.request('/tasks/1/after-accept', { action: 'reopen', acceptanceId: accepted.id, requestId: 'reopen' })
   const initial = await deliver(app, { requestId: 'first', agentId })
   assert.equal(initial.output, '初稿执行说明')
+  assert.equal(initial.submission?.versions.document?.digest, first.digest)
   const anchor = { runId: initial.id, sectionId: 'body', blockId: 'line' }
   const question = '重新排列原件'
   const revised = await deliver(app, { requestId: 'second', agentId, sourceRunId: initial.id, question,
     review: { projectId, revision: initial.revision, ownerChangeId: null, anchor } })
+  assert.equal(revised.submission?.versions.document?.digest, second.digest)
   for (const run of [initial, revised]) {
     assert.equal(run.inputTree, legacy.revision)
     assert.equal(run.cwd, null)

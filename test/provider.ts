@@ -80,6 +80,9 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  const submit = (report: string, evidence: string, gaps: string[] = []) => available.has('submit_delivery')
+    ? invoke('submit_delivery', { report, evidence, gaps }) : stop(report)
+  if (lastTool === 'submit_delivery') return stop('已提交，请查看原件。')
   if (system.includes('context summarization assistant')) return stop('模拟摘要：早期核对完毕')
   if (system.includes('本轮工作事实：') && !prompt.endsWith('进度呢？查原稿的退出期')) {
     if (!lastTool && available.has('read_owner_evidence') && prompt.includes('完整核算')) return invoke('read_owner_evidence', { category: 'summary' })
@@ -226,7 +229,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('执行说明：已核对来源。')
   }
   if (brief.startsWith('工作目标：核查输入')) return result ? stop('缺少原始材料') : invoke('ask_human', { question: '原始材料在哪里？' })
-  if (brief.startsWith('工作目标：可独立检查')) return stop('已核实可用')
+  if (brief.startsWith('工作目标：可独立检查')) return submit('已核实可用', '独立检查')
   if (brief.startsWith('工作目标：无人值守合成')) {
     const blocked = brief.includes('受阻分支')
     if (blocked && history.includes('按计划继续：')) return stop('已核对其余成果，原材料待补')
@@ -236,7 +239,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (calls.length % 3 === 0) return invoke('plan_work', { key: 'unit-' + index, ownerAgentId: index + 2,
         ...(brief.includes('程序分工') && index === 1 ? {
           program: { text: brief.includes('撤回') ? 'echo preparing; sleep 8; printf B > part1' : 'test "$SWITCHBOARD_ATTEMPT" = 2 && printf B > part1',
-            verify: 'test "$(cat part1)" = B', timeoutSeconds: 12, retries: 1 }
+            submit: '素材 B', verify: 'test "$(cat part1)" = B', timeoutSeconds: 12, retries: 1 }
         } : {}),
         goal: blocked ? ['核查输入', '可独立检查'][index] : '制作独立素材 ' + index, criteria: '交回可验证文件', requirementKeys: [] })
       return invoke('manage_work', { action: calls.length % 3 === 1 ? 'file' : 'start', planId: index + 1 })
@@ -253,13 +256,13 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     }
     if (calls.length === 4) return invoke('integrate_candidate', { command: 'test "$(cat part0 part1)" = finalB && echo verified' })
     if (calls.length === 5) return invoke('conclude_overall', { candidateId: JSON.parse(outputs[4]).id, checks: [] })
-    return stop(outputs[5])
+    return submit(outputs[5], '核对合成版本的 part0 与 part1')
   }
   if (brief.startsWith('工作目标：制作独立素材 ')) {
     const index = brief.includes('制作独立素材 0') ? 0 : 1
     if (!result && prompt.includes('接续执行')) return invoke('read', { path: 'part' + index })
     if (!result) return invoke('bash', { command: `printf ${index ? 'B' : history.includes('替换样稿') ? 'final' : 'draft'} > part${index} && cat part${index}` })
-    return stop(text(result.content))
+    return submit(text(result.content), '读回素材 part' + index)
   }
   if (history.includes('恢复回环目标')) return !result && !prompt.includes('接续执行')
     ? invoke('post_board', { text: '已保存第一步' }) : stop('已继续')
@@ -292,7 +295,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('阶段交付：阅读页')
   }
   if (brief.startsWith('工作目标：核对导出样本')) {
-    if (!prompt.includes('公开复核请求：')) return stop('第 17 行导出为 CSV，保留列名。')
+    if (!prompt.includes('公开复核请求：')) return submit('第 17 行导出为 CSV，保留列名。', '比对样本第 17 行')
     if (result) return stop(text(result.content))
     return invoke('verify_requirement', { taskId: 1, runId: prompt.match(/所选成果：(\S+)/)![1], key: '1:1',
       quote: '第 17 行导出为 CSV', reason: '比对样本行与导出格式' })
@@ -332,7 +335,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (!result) return invoke('write', { path: 'export.txt', content })
       return stop('已写入：' + content)
     }
-    if (!prompt.includes('补充要求：')) return stop('原说明：按当前筛选导出。')
+    if (!prompt.includes('补充要求：')) return submit('原说明：按当前筛选导出。', '核对导出条件与说明')
     if (!result && /评估是否保留筛选|缺少影响的建议/.test(prompt)) return invoke('deliver_feedback', {
       kind: 'unchanged', evidence: '样本中只有两笔符合条件', recommendation: '保留筛选',
       impact: prompt.includes('缺少影响') ? ' ' : '清空筛选会带出其他订单',

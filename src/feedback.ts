@@ -26,13 +26,7 @@ export interface FeedbackCheck {
 export function feedbackRecords(db: DatabaseSync) {
   // A follow-up in historical data is not proof that the user submitted formal feedback.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='feedback'").get()) {
-    db.exec(`BEGIN;
-      ALTER TABLE runs ADD COLUMN feedback TEXT;
-      DROP VIEW deliveries;
-      CREATE VIEW deliveries AS SELECT * FROM runs WHERE status='succeeded' AND parentRunId IS NULL
-        AND nextStep IS NULL AND NOT EXISTS (SELECT 1 FROM board WHERE runId=runs.id AND kind='question')
-        AND (feedback IS NULL OR json_extract(feedback,'$.response') IS NOT NULL);
-      COMMIT;`)
+    db.exec('ALTER TABLE runs ADD COLUMN feedback TEXT')
   }
   const save = db.prepare('UPDATE runs SET feedback=? WHERE id=?')
   function record(runId: string, attempt: FeedbackAttempt) {

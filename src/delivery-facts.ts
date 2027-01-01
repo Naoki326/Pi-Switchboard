@@ -4,11 +4,10 @@ import type { ChildReview, RunSummary, Task } from './model.ts'
 
 export const questionFor = (task: Task, run: RunSummary) =>
   task.board.find(e => e.kind === 'question' && e.runId === run.id)
-export const deliveries = (task: Task) => task.runs.filter(r => r.status === 'succeeded' && r.agentId && !r.nextStep &&
-  !questionFor(task, r) && (!r.feedback || r.feedback.response))
+export const deliveries = (task: Task) => task.runs.filter(r => r.submission && r.agentId)
 
-export const isStage = (run: Pick<RunSummary, 'overall' | 'documentGaps' | 'feedback'>) =>
-  !!(run.overall?.gaps.length || run.documentGaps || remainingItems(run).length)
+export const isStage = (run: Pick<RunSummary, 'overall' | 'documentGaps' | 'feedback' | 'submission'>) =>
+  run.submission?.kind === 'stage' || !!(run.overall?.gaps.length || run.documentGaps || remainingItems(run).length)
 
 export function runningServiceFor(task: Task) {
   return task.runs.find(r => r.runningService)?.runningService
@@ -20,7 +19,7 @@ function adoptionRef({ id, parentTaskId, childTaskId, runId, decision }: ChildRe
 
 // Runs arrive newest-started first. Concurrent work can finish in the opposite order.
 export function deliveryFacts(task: Task, overall = task.overall) {
-  const latest = deliveries(task).reduce<RunSummary | undefined>((last, r) =>
+  const latest = deliveries(task).filter(r => !isStage(r)).reduce<RunSummary | undefined>((last, r) =>
     !last || (r.endedAt ?? '') > (last.endedAt ?? '') ? r : last, undefined)
   const adoptions = overall?.reviews.filter(r => overall.reviewIds.includes(r.id) && isAdopted(r) &&
     (!task.parentTaskId || r.childTaskId === task.id)).map(adoptionRef) ?? []

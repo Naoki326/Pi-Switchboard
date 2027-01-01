@@ -51,6 +51,7 @@ import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { contentDigest, hasArtifact, installArtifacts, type Snapshot } from './artifacts/store.ts'
+import { installSubmissions, submitDelivery } from './submissions.ts'
 import { finalizeArtifact, retryArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
 import { artifactFor, mountArtifacts } from './artifacts/routes.ts'
@@ -278,6 +279,11 @@ async function execute(job: Job, parent?: AbortSignal) {
         if (!workspace || !cwd) throw Error('本地程序需要独立项目副本')
         assertRunCurrent(id)
         verified = await runProgram(db, dir, id, cwd, workspace, job.program, signal, () => slots.touch(id))
+        if (job.program.step.submit && !work.isolated) {
+          const log = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
+          work.submission = { report: `${job.program.step.submit}\n${log}`, tree: verified.tree, gaps: [],
+            evidence: `程序步骤 ${job.program.step.id} 在独立副本核验通过，版本 ${verified.tree}` }
+        }
         status = 'succeeded'
       } else {
         const { investigate } = await import('./pi.ts')
@@ -301,6 +307,7 @@ async function execute(job: Job, parent?: AbortSignal) {
           const output = handback ?? workspace
           const result = verified ?? (access === 'inspect' ? prior! : chosen ? await output.pin(prior!) : await output.snapshot())
           save(result)
+          if (work.submission?.tree && work.submission.tree !== result.tree) throw Error('提交后代码已改变，请重新核对')
           // Opening the previous attempt's copy isn't a handback. Require a new change or explicit verification.
           if (work.feedback && result.tree !== (work.feedback.originalTree ?? startingTree) &&
               (result.tree !== startingTree || work.feedback.checkpointEvidence)) work.feedback.changedTree = result.tree
@@ -311,7 +318,7 @@ async function execute(job: Job, parent?: AbortSignal) {
             const records = selected && team ? documents.continued(team.taskId, selected, cwd!, current) : current
             documentation = await documents.verify(output, result, cwd!, records, overall?.deliveryBasis(result.tree))
           }
-          const delivery = returning && access === 'develop' && result.files.length
+          const delivery = returning && (work.submission || work.feedback?.checkpointEvidence) && access === 'develop' && result.files.length
           if (delivery && db.prepare('SELECT 1 FROM releases WHERE id=? AND repairTransferId IS NOT NULL').get(result.root)) {
             db.prepare("UPDATE runs SET lastActivity='正在独立验证冲突处理结果' WHERE id=?").run(id)
             const { verifyRepair } = await import('./release-check.ts')
@@ -368,6 +375,7 @@ async function execute(job: Job, parent?: AbortSignal) {
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
       if (joining) return
       if (status === 'succeeded' && !team?.questions.size) {
+        if (work.submission) db.prepare('UPDATE runs SET output=? WHERE id=?').run(work.submission.report, id)
         overall?.finish(documentation?.gaps)
         if (team?.work && overall) supervisor.recheck(id, adoptions.basis(id)?.gaps ?? [])
         if (work.feedback) feedback.finish(id, work.feedback, adoptions.basis(id))
@@ -376,7 +384,14 @@ async function execute(job: Job, parent?: AbortSignal) {
           db.prepare('UPDATE runs SET output=? || output WHERE id=?').run(documentation.note + '\n\n', id)
           if (documentation.gaps.length) post(db, id, 'note', documentation.note)
         }
-        finalizeArtifact(db, id, artifact)
+        if ((work.isolated && access !== 'inspect') || assignment) return finalizeArtifact(db, id, artifact)
+        const response = work.feedback?.attempt.response
+        const submission = response ? { evidence: response.evidence, gaps: [], draftAttempt: artifact?.attempt } : work.submission
+        if (submission && !review) {
+          const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
+          if (requirementVersions(items) !== requirementVersions(needs.current(taskId).requirements)) throw Error('现行要求已变化，未提交')
+          submitDelivery(db, id, submission, artifact, items, adoptions.basis(id), documentation?.gaps)
+        }
       }
     })
   } catch (e) {
@@ -538,6 +553,7 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='revokedAt'"
 const feedback = feedbackRecords(db)
 installArtifacts(db)
 installInternal(db)
+transaction(() => installSubmissions(db))
 installCatalog(db)
 reconcileMessages(db, dir)
 mountProfiles(app, db, transaction)
@@ -667,6 +683,7 @@ function listTasks(summary: boolean, only?: number) {
     (SELECT revision FROM run_resources WHERE runId=runs.id) AS resourceRevision,
     (SELECT inputTree FROM run_resources WHERE runId=runs.id) AS inputTree,
     (SELECT gaps FROM delivery_documentation WHERE runId=runs.id) AS documentGaps,
+    (SELECT fact FROM delivery_submissions WHERE runId=runs.id) AS submission,
     (SELECT group_concat(label, '、') FROM run_actions WHERE runId=runs.id AND state IS NULL) AS pendingActions,
     CASE WHEN feedback IS NOT NULL THEN (SELECT group_concat(label, '、') FROM run_actions
       WHERE runId=runs.id AND state='completed') END AS confirmedActions
@@ -687,7 +704,7 @@ function listTasks(summary: boolean, only?: number) {
       }
       const isolatedAcceptance = run.cwd && run.revision && run.cycle !== task.cycle && !run.resourceId &&
         legacyAcceptance(db, String(run.id), task.projectId as number | null)
-      return { ...run, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
+      return { ...run, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
         feedback: run.feedback ? { ...JSON.parse(String(run.feedback)), ownerChangeId, confirmedActions } : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }

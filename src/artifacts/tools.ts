@@ -8,7 +8,7 @@ import { checkedViews, visibleViews } from './catalog.ts'
 import { ViewPackageError, viewReport } from './view-package.ts'
 import { viewHelp } from './view-help.ts'
 
-export const artifactInstructions = '普通短文可直接交回。作品和执行说明不同时先用 artifact_help 查格式，用 prepare_artifact 暂存独立可读作品，最后回答只写说明。暂存不代替正式意见或整体交付工具。'
+export const artifactInstructions = '只答疑时直接回答，不提交。作品和执行说明不同时先用 artifact_help 查格式，用 prepare_artifact 暂存完整作品。正式交回报告、作品或软件用 submit_delivery，整体结果先 conclude_overall；回应意见用 deliver_feedback。暂存和最后回答都不算提交。'
 
 const example = parseArtifact({ formatVersion: 1, title: '编辑稿', sections: [
   { id: 'opening', title: '开场', blocks: [{ id: 'line', kind: 'text', text: '雨停了。' }] },
