@@ -76,7 +76,7 @@ test('从原版追问不换版，另交版本和阶段稿分开核对，服务�
     assert.equal((await task()).runs.length, 3)
     const heading = page.getByRole('heading', { name: '我 → 林深' })
     const title = await heading.evaluate(el => el.parentElement!.innerText)
-    assert.ok(title.includes(`第 1 次交付 · ${original.revision!.slice(0, 8)} · 历史旧版`), title)
+    assert.ok(title.includes(`第 1 次执行的交付 · ${original.revision!.slice(0, 8)} · 历史旧版`), title)
     assert.ok(await heading.evaluate(el => el.scrollWidth <= el.clientWidth &&
       el.clientHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))), '追问双方在同一行完整显示')
     const back = page.getByRole('link', { name: '回到原交付' })
