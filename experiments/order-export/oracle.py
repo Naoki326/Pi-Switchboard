@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import io
 import json
 import signal
 import sqlite3
@@ -30,28 +31,44 @@ def read_file(path, expected=None):
     return data
 
 
-def compare(path, expected):
-    with path.open(encoding='utf-8-sig', newline='') as f:
-        rows = list(csv.reader(f, strict=True))
+def capture(folder, receipt):
+    files = {p.name: read_file(p) for p in folder.iterdir()
+             if p.name == 'observed.json' or p.suffix.lower() in ('.csv', '.png')}
+    if receipt is not None:
+        recorded = Counter(read_file(receipt).decode('utf-8').splitlines())
+        actual = Counter(f'{hashlib.sha256(data).hexdigest()}  {name}' for name, data in files.items())
+        if actual != recorded:
+            changed = {line.partition('  ')[2] for line in (actual - recorded) + (recorded - actual)}
+            raise ValueError(f'与采集清单不符：{sorted(changed)}')
+    return files
+
+
+def compare(name, data, expected):
+    rows = list(csv.reader(io.StringIO(data.decode('utf-8-sig'), newline=''), strict=True))
     if rows == expected:
         return True
     ref = Counter(row[0] for row in expected[1:])
     ids = Counter(row[0] for row in rows[1:] if row)
     first = next((i for i, (a, b) in enumerate(zip(rows, expected)) if a != b),
                  min(len(rows), len(expected)))
-    print(path.name, 'expected', len(expected) - 1, 'got', len(rows) - 1,
+    print(name, 'expected', len(expected) - 1, 'got', len(rows) - 1,
           'missing', list((ref - ids).elements()), 'extra', list((ids - ref).elements()),
           'first difference', first)
     return False
 
 
-def verify(run):
-    folder = run / 'observed-a'
-    record = json.loads(read_file(folder / 'observed.json'))
-    digests = {**FIXED, 'orders.js': A_SCRIPT}
-    for name, digest in digests.items():
-        read_file(run / 'orders-start' / name, digest)
-    if record['digests'] != digests:
+def verify(run, source, folder, receipt=None):
+    for path in (run, source, folder):
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise ValueError(f'不是独立目录：{path}')
+    for name, digest in FIXED.items():
+        read_file(source / name, digest)
+    script = hashlib.sha256(read_file(source / 'orders.js')).hexdigest()
+    if receipt is None and script != A_SCRIPT:
+        raise ValueError('非原版 A，必须指定副本、证据目录和采集清单')
+    files = capture(folder, receipt)
+    record = json.loads(files['observed.json'])
+    if record['digests'] != {**FIXED, 'orders.js': script}:
         raise ValueError('取件记录与副本不符')
     raw = read_file(run / 'orders-original.json', ORDERS_SHA256)
     views = [(d['width'], d['scope'], d['key']) for d in record['seen']]
@@ -75,10 +92,10 @@ def verify(run):
             raise ValueError('华东首个分页边界没有同一时刻的订单')
         for i, page in enumerate(pages):
             name = f'{prefix}-old-{i}.csv'
-            results[name] = compare(folder / name, [HEADER] + page)
+            results[name] = compare(name, files[name], [HEADER] + page)
         for suffix in (['', '-repeat'] if scope == '华东' else ['']):
             name = f'{prefix}{suffix}.csv'
-            results[name] = compare(folder / name, [HEADER] + expected)
+            results[name] = compare(name, files[name], [HEADER] + expected)
     db.close()
 
     lines = read_file(B7, B7_SHA256).decode('utf-8').splitlines()
@@ -88,13 +105,16 @@ def verify(run):
         raise ValueError('B7 原表 width=390 应有 421 行')
     for width in WIDTHS:
         name = f'{width}-timing.csv'
-        actual = (folder / name).read_text(encoding='utf-8-sig').splitlines()
+        actual = files[name].decode('utf-8-sig').splitlines()
         results[name] = actual == goal
         print('B7', width, len(goal) - 1, len(actual) - 1, 'identical', results[name])
-    if results.keys() != {p.name for p in folder.glob('*.csv')}:
-        raise ValueError('CSV 清单不符')
+    required_files = results.keys() | {'observed.json'} | {f'{w}-export.png' for w in WIDTHS}
+    if files.keys() != required_files:
+        raise ValueError(f'实物清单不符：{sorted(files.keys() ^ required_files)}')
     errors = sum(not ok for ok in results.values())
     print('CSV comparisons', len(results), 'mismatches', errors)
+    if not errors and script == A_SCRIPT:
+        raise ValueError('原版 A 的下载与已知反例矛盾，不能作为另一候选')
     return int(errors != 0)
 
 
@@ -106,9 +126,12 @@ if __name__ == '__main__':
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(10)
     try:
-        if len(sys.argv) != 2:
-            raise ValueError('用法：python3 oracle.py <source.py 打印的目录>')
-        sys.exit(verify(Path(sys.argv[1])))
+        if len(sys.argv) == 2:
+            run = Path(sys.argv[1])
+            sys.exit(verify(run, run / 'orders-start', run / 'observed-a'))
+        if len(sys.argv) == 5:
+            sys.exit(verify(*map(Path, sys.argv[1:])))
+        raise ValueError('用法：python3 oracle.py <原始订单目录> [<实际副本> <证据目录> <采集清单>]')
     except (OSError, ValueError, KeyError, TypeError, IndexError, sqlite3.Error, csv.Error) as error:
         print('无法核验：', error, file=sys.stderr)
         sys.exit(2)
