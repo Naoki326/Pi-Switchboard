@@ -426,13 +426,14 @@ for (const [name, start, end] of [['第二处', 8, 10], ['跨实体', 2, 6]] as 
     t.after(app.close)
     await seed(app)
     const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
-    try { db.prepare("UPDATE runs SET output=? WHERE id='report'").run('A &amp; 重复、 重复') } finally { db.close() }
+    const output = name === '跨实体' ? 'A &amp; 重复、 & 重复' : 'A &amp; 重复、 重复'
+    try { db.prepare("UPDATE runs SET output=? WHERE id='report'").run(output) } finally { db.close() }
     const browser = await chromium.launch({ executablePath: process.env.CHROME })
     t.after(() => browser.close())
     const page = await browser.newPage()
     page.setDefaultTimeout(4500)
     await page.goto(`${app.url}/#desk/1/report`)
-    const text = page.locator('.delivery p').filter({ hasText: 'A & 重复、 重复' })
+    const text = page.locator('.delivery p').filter({ hasText: 'A & 重复、' })
     await mixWithMember(page, text, start, end, name)
     const [mail] = await app.request('/mail')
     const [ref, member] = mail.context.references
@@ -458,24 +459,10 @@ for (const width of [1440, 390]) test(`工作页直接划选后混引成员，�
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width, height: 844 } })
   page.setDefaultTimeout(5000)
-  const button = (name: string) => page.getByRole('button', { name, exact: true })
   await page.goto(`${app.url}/#desk/1/report`)
   const paragraph = page.locator('.delivery p').filter({ hasText: '后文' })
-  await paragraph.scrollIntoViewIfNeeded()
-  await paragraph.evaluate(p => {
-    const bold = p.querySelectorAll('strong')[1]
-    const text = (bold ?? p).firstChild!
-    window.getSelection()!.setBaseAndExtent(text, bold ? 0 : 3, text, bold ? 2 : 7)
-  })
-  await button('带入私聊').click()
-  await page.locator('.mail-panel').getByRole('button', { name: '找方乔聊聊' }).click()
-  await page.getByText('引用所见', { exact: true }).click()
-  await page.locator('.ref-picker').getByRole('button', { name: '方乔', exact: true }).click()
-  await page.locator('.ref-item').nth(1).waitFor()
-  if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `selection-${width}.png`) })
-  await page.getByLabel('对话内容', { exact: true }).fill('看第二处')
-  await button('发送').click()
-  await page.locator('.mail-answer').waitFor()
+  if (width === 390) await mixWithMember(page, paragraph.locator('strong').nth(1), 0, 2, `selection-${width}`)
+  else await mixWithMember(page, paragraph, 3, 7, `selection-${width}`)
   const [mail] = await app.request('/mail')
   assert.deepEqual(mail.context.references[0], { kind: 'evidence', part: 'output', taskId: 1, runId: 'report', start: width === 390 ? 17 : 12, excerpt: '重复' })
   assert.equal(mail.context.references[1].kind, 'member')
