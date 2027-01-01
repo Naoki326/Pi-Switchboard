@@ -41,7 +41,12 @@ export function installResources(db: DatabaseSync) {
       CREATE VIEW run_sources AS SELECT b.runId,b.projectId AS id,r.path,r.id AS resourceId,r.revision
         FROM run_resources b JOIN project_resources r ON r.id=b.resourceId AND r.projectId=b.projectId
         JOIN runs s ON s.id=b.runId AND s.cwd=r.path
-        WHERE r.revision=b.revision AND r.removed=0 AND r.identity IS NOT NULL;`)
+        WHERE r.revision=b.revision AND r.removed=0 AND r.identity IS NOT NULL;
+      INSERT INTO run_resources(runId,projectId)
+        SELECT s.id,t.projectId FROM tasks t JOIN runs s ON s.id=t.acceptedRunId AND s.taskId=t.id
+        JOIN acceptances a ON a.taskId=t.id AND a.runId=s.id AND a.cycle=t.cycle AND a.revision=s.revision
+        JOIN project_resources r ON r.projectId=t.projectId AND r.path=s.cwd
+        WHERE t.acceptedAt=a.acceptedAt AND s.access='develop' AND s.agentId IS NOT NULL;`)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw Error('项目升级后历史引用不完整')
     db.exec('COMMIT')
   } finally {
@@ -116,6 +121,16 @@ export function boundResource(db: DatabaseSync, runId: string, projectId: number
   if (!row || row.cwd === null) return null
   if (!row.resourceId || row.id !== projectId) throw Error('原代码版本不属于当前项目或资源已变化，请重新委派')
   return { id: Number(row.resourceId), revision: Number(row.revision) }
+}
+
+export function legacyAcceptance(db: DatabaseSync, runId: string, projectId: number | null, resource: ProjectResource | null) {
+  if (!resource || resource.id !== projectId || resource.revision !== 1) return false
+  const row = db.prepare(`SELECT r.startedAt FROM run_resources b JOIN runs r ON r.id=b.runId
+    JOIN acceptances a ON a.taskId=r.taskId AND a.runId=b.runId AND a.revision=r.revision AND a.cycle=r.cycle
+    WHERE b.runId=? AND b.projectId=? AND b.resourceId IS NULL AND r.cwd=?`).get(runId, projectId, resource.path)
+  if (!row) return false
+  const born = statSync(resource.path).birthtimeMs
+  return born > 0 && born <= Date.parse(String(row.startedAt))
 }
 
 export function releaseRootMatches(db: DatabaseSync, runId: string, project: string) {

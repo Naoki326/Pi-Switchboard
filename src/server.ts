@@ -57,7 +57,7 @@ import { installCatalog, recordViews } from './artifacts/catalog.ts'
 import { answerProject, attachDevelopment, developmentProject, environmentBlock, noRestart, remainingQuestion, repairPlan, type Repair } from './environment.ts'
 import { independentChoice, otherProject } from './workbench-project.ts'
 import { browse } from './project.ts'
-import { boundResource, changeResource, installResources, pinResource, projects, registerProject, selectResource, verifyInputRoot, type ResourceChoice } from './project-resources.ts'
+import { boundResource, changeResource, installResources, legacyAcceptance, pinResource, projects, registerProject, selectResource, verifyInputRoot, type ResourceChoice } from './project-resources.ts'
 import { mountProjectGit } from './project-git.ts'
 
 import { restartEntry, runtime } from './service-version.ts'
@@ -1258,6 +1258,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     handovers: handovers.length ? '交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note }))) : '',
     board: () => board(taskId), selected: source, requestEntry: replyTo, priorRequest: '',
   }
+  let acceptedFork: string | undefined
   let sessionFrom = review ? null : resumedFrom ?? (assignment ? null : source)
   if (!assignment && !review && !prior && !retryOf && !question && !replyTo && !resumedFrom && (transferId || (task.cycle && !source))) {
     // After reopening, start from the exact accepted version, not a later unselected draft.
@@ -1268,7 +1269,12 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     if (latest && (transferId || latest.cycle !== task.cycle)) sessionFrom ??= String(latest.id)
     const sameResource = latest && db.prepare('SELECT 1 FROM run_sources WHERE runId=? AND resourceId=?').get(latest.id, selectedResource?.id ?? null)
     if (latest && latest.cycle !== task.cycle && (latest.access || latest.revision) && !sameResource) {
-      invalid('已验收的代码版本不属于当前项目，请恢复原项目后继续', 409)
+      if (!develop || !legacyAcceptance(db, String(latest.id), projectId, selectedResource)) {
+        invalid('已验收的代码版本不属于当前项目，请恢复原项目后继续', 409)
+      }
+      acceptedFork = String(latest.id)
+      prior = revisionFor(db, acceptedFork, taskId)
+      if (!prior || prior.tree !== latest.revision) invalid('已验收的代码快照不匹配', 409)
     }
     if (latest && develop && sameResource) prior ??= revisionFor(db, String(latest.id), taskId)
     if (latest?.cwd && !sameResource) sessionFrom = null
@@ -1390,7 +1396,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       if (work.feedback.context) work.materials += '\n' + work.feedback.context
     }
   }
-  const job: Job = { id, items, prompt, work, agent, cwd, team, overall, access, prior, priorRunId, review, assignment: assignment?.question }
+  const job: Job = { id, items, prompt, work, agent, cwd, team, overall, access, prior, priorRunId, relocateFrom: acceptedFork, review, assignment: assignment?.question }
   if (autonomous || (retryOf && db.prepare('SELECT 1 FROM supervised_runs WHERE runId=?').get(retryOf))) {
     supervisor.track(id, retryOf)
     saveIntent(job)
@@ -1756,7 +1762,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
     if (work.originalArtifact) job.work.materials += '\n所读原稿：' + JSON.stringify(work.originalArtifact.draft)
     if (work.context) job.work.materials += '\n' + work.context
   }
-  job.relocateFrom = relocateFrom
+  if (relocateFrom) job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })
   return { id: job.id, created: true }
 }
