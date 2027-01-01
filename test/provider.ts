@@ -371,10 +371,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return invoke('ask_human', JSON.parse(pending[1]))
   }
   if (brief.startsWith('工作目标：文档演练：')) return documentationReply(brief,
-    turn.filter(m => m.role === 'tool').map(m => text(m.content)), invoke, stop)
+    turn.filter(m => m.role === 'tool').map(m => text(m.content)), invoke, stop, submit)
   if (brief.startsWith('工作目标：出具候选变更后的验收报告')) {
     const report = knowledgeReport(prompt, path => invoke('read', { path }), result && text(result.content))
-    return report && stop(report)
+    return report && submit(report, '对照所选版本的项目文档和验收决定')
   }
   if (brief.startsWith('工作目标：分配指定快照')) {
     if (!result) return invoke('plan_work', { key: 'snapshot', requirementKeys: [], goal: '核对指定快照', ownerAgentId: consultants(messages)[0].id,
@@ -685,7 +685,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (!result) return invoke('read', { path: 'verification.txt' })
       return stop(text(result.content))
     }
-    if (prompt.includes('工作流步骤：整理')) return stop('已整理')
+    if (prompt.includes('工作流步骤：整理')) return submit('已整理', '按工作流输入整理交给下一步复查')
     if (prompt.includes('工作流步骤：复查')) return stop(prompt.includes('上一位成员的交付：已整理') ? '复查成功' : '缺少上次交付')
     if (prompt.includes('工作流步骤：先提问')) {
       if (!result) return invoke('ask_human', { question: '请确认输入' })
