@@ -711,7 +711,9 @@ const requirementDecisions = db.prepare(`SELECT c.decision, c.item FROM requirem
 const advanceRun = `(SELECT r.id FROM runs r JOIN delivery_submissions s ON s.runId=r.id
   WHERE r.taskId=t.id AND r.agentId IS NOT NULL AND r.rejectedAt IS NULL
     AND (r.workRevision=t.workRevision OR r.id=t.startingRunId)
-    AND ((s.kind='stage' AND r.workRevision=t.workRevision) OR EXISTS (SELECT 1 FROM deliveries d WHERE d.id=r.id))
+    AND (t.closedAt IS NULL OR r.id=coalesce(t.acceptedRunId,t.completionRunId))
+    AND ((s.kind='stage' AND r.workRevision=t.workRevision AND t.closedAt IS NULL)
+      OR EXISTS (SELECT 1 FROM deliveries d WHERE d.id=r.id))
   ORDER BY r.workRevision DESC,r.endedAt DESC,r.rowid DESC LIMIT 1)`
 
 function listTasks(summary: boolean, only?: number) {
