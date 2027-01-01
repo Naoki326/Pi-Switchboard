@@ -96,7 +96,7 @@ test('同一模型接续按本次预设切换思考强度，模型收到原文�
   assert.match(next.output, /codemode/)
 })
 
-test('续用会话仍使用本次模型、思考强度、指令和工具，而不是上次预设', async t => {
+test('换模型续问按所选成果重建，使用本次预设的模型、思考强度、指令和工具', async t => {
   const app = await launch()
   t.after(app.close)
   const { agentId } = await prepare(app)
@@ -109,10 +109,25 @@ test('续用会话仍使用本次模型、思考强度、指令和工具，而�
   const second = await app.request('/tasks/1/runs', { requestId: 'change', agentId, presetId: special.id,
     sourceRunId: first.id, question: '重新核实' })
   const after = await waitRun(app, second.id, r => r.status === 'succeeded')
-  assert.equal(after.sessionId, before.sessionId)
+  assert.equal(after.sourceRunId, before.id)
+  assert.equal(after.sessionMode, 'rebuild')
+  assert.ok(before.sessionId && after.sessionId)
+  assert.notEqual(after.sessionId, before.sessionId)
+  assert.match(after.recovery ?? '', /私有过程无法恢复/)
   assert.doesNotMatch(before.output, /codemode/)
   assert.match(after.output, /codemode/)
-  const last = JSON.parse(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
+  const prompts = calls(app.dir)
+  assert.deepEqual(prompts.map(p => p.model), ['scout', 'reason'])
+  assert.match(JSON.stringify(prompts[0].messages), /基础指令/)
+  const { input, messages } = prompts[1]
+  assert.ok(input.includes(before.id))
+  assert.ok(input.includes(before.output))
+  assert.match(input, /重新核实/)
+  assert.doesNotMatch(JSON.stringify(messages), /基础指令/)
+  assert.ok(!messages.some((m: { role: string }) => m.role === 'assistant' || m.role === 'tool'))
+  const requests = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(requests[0].reasoning_effort, undefined)
+  const last = requests.at(-1)
   assert.match(JSON.stringify(last.messages), /联调指令/)
   assert.equal(last.model, 'reason')
   assert.equal(last.reasoning_effort, 'high')
