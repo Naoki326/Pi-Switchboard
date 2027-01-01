@@ -20,13 +20,15 @@ function reply(res: Response, content: string, finish = true) {
 }
 
 async function board(t: TestContext, respond: (res: Response, n: number) => void,
-  options: { structured?: boolean; tools?: PiExecutionTool[] } = {}) {
+  options: { kind?: 'run' | 'mail'; structured?: boolean; tools?: PiExecutionTool[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'live-pi-'))
   const env = process.env
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
   t.after(() => { process.env = env; rmSync(dir, { recursive: true, force: true }) })
   const db = new DatabaseSync(':memory:')
-  db.exec(`CREATE TABLE mail(id INTEGER PRIMARY KEY, taskId INTEGER, sessionId TEXT, status TEXT, sessionLeaf TEXT);
+  db.exec(`CREATE TABLE runs(id TEXT PRIMARY KEY, taskId INTEGER, sessionId TEXT);
+    INSERT INTO runs VALUES ('7',35,NULL);
+    CREATE TABLE mail(id INTEGER PRIMARY KEY, taskId INTEGER, sessionId TEXT, status TEXT, sessionLeaf TEXT);
     INSERT INTO mail VALUES (6,NULL,NULL,'succeeded','quote'), (7,NULL,NULL,'running',NULL)`)
   const { mountLive, observePiExecution } = await import('../src/live.ts')
   const { openPiExecution } = await import('../src/pi-execution.ts')
@@ -54,8 +56,11 @@ async function board(t: TestContext, respond: (res: Response, n: number) => void
   t.after(async () => {
     try { await pi?.close() } finally { server.closeAllConnections(); server.close(); db.close() }
   })
-  const live = observePiExecution(db, 'mail', 7, signal, !options.structured, options.structured)
-  pi = await openPiExecution({ db, signal, owner: { kind: 'mail', id: 7 }, check() {}, provider: 'lab', model: 'probe',
+  const kind = options.kind ?? 'mail'
+  const id = kind === 'run' ? '7' : 7
+  const key = `${kind}/${id}`
+  const live = observePiExecution(db, kind, id, signal, !options.structured, options.structured)
+  pi = await openPiExecution({ db, signal, owner: { kind, id }, check() {}, provider: 'lab', model: 'probe',
     systemPrompt: '核对报价', tools: options.tools, onEvent: live.onEvent })
   async function get<T>(path: string): Promise<T> {
     const res = await fetch(url + '/api/' + path, { signal: AbortSignal.timeout(2000) })
@@ -63,10 +68,11 @@ async function board(t: TestContext, respond: (res: Response, n: number) => void
     return res.json()
   }
   function send(mode: 'steer' | 'followUp', requestId: string, text: string) {
-    return fetch(url + '/api/live/mail/7', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    return fetch(`${url}/api/live/${key}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode, requestId, text }), signal: AbortSignal.timeout(2000) })
   }
-  return { live, pi, stop, inputs, send, url, view: () => get<LiveView>('live/mail/7'), usage: () => get<UsageReport>('usage/mail/7') }
+  const stream = () => fetch(`${url}/api/live/${key}/stream`, { signal: AbortSignal.timeout(5000) })
+  return { live, pi, stop, inputs, send, stream, url, view: () => get<LiveView>('live/' + key), usage: () => get<UsageReport>('usage/' + key) }
 }
 
 test('绑定前的原生历史不计为本次回复，关闭展示不交还会话写权', darwin, async t => {
@@ -129,6 +135,22 @@ test('流式回复中停止，保留已报告消耗，未送达的补充和远�
   assert.equal(single.cost, 0.001)
 })
 
+test('回环报流错误，保留已报消耗而不把片段记成一条回复', darwin, async t => {
+  const { live, pi, usage, inputs } = await board(t, res => {
+    const chunk = { choices: [{ index: 0, delta: { role: 'assistant', content: '尚未完成' }, finish_reason: 'network_error' }],
+      usage: { prompt_tokens: 100, completion_tokens: 7, total_tokens: 107 } }
+    res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+  })
+  await live.bind(pi)
+  await assert.rejects(pi.prompt({ text: '查价' }))
+  await live.close()
+  const { single } = await usage()
+  assert.deepEqual(inputs, ['查价'])
+  assert.equal(single.replies, 0)
+  assert.equal(single.total, 107)
+  assert.equal(single.cost, 0.001)
+})
+
 test('下一轮请求到达但输出前停止，不把前一轮的已知数字标为全量', darwin, async t => {
   const received = Promise.withResolvers<void>()
   const { live, pi, stop, usage } = await board(t, (res, n) => {
@@ -150,17 +172,16 @@ test('下一轮请求到达但输出前停止，不把前一轮的已知数字�
 
 test('原生首段后先排队再纠偏，同号补充只发一次，重连看到实际顺序和用量', darwin, async t => {
   let first: Response
-  const { live, pi, view, usage, send, url, inputs } = await board(t, (res, n) => {
+  const { live, pi, view, usage, send, stream, inputs } = await board(t, (res, n) => {
     if (n > 1) return reply(res, `答复${n}`)
     first = res
     reply(res, '核对中', false)
-  })
+  }, { kind: 'run' })
   await live.bind(pi)
   assert.equal((await send('steer', 's', '迟到')).status, 409)
   const result = pi.prompt({ text: '核对报价' })
   await t.waitFor(async () => assert.equal((await view()).text, '核对中'), { timeout: 3000 })
-  const stream = await fetch(url + '/api/live/mail/7/stream', { signal: AbortSignal.timeout(5000) })
-  const events = stream.text()
+  const events = (await stream()).text()
   assert.equal((await send('followUp', 'f', '/skill:quote 后续')).status, 200)
   assert.equal((await send('steer', 's', '/skill:quote 纠偏')).status, 200)
   assert.equal((await send('steer', 's', '/skill:quote 纠偏')).status, 200)
@@ -172,7 +193,8 @@ test('原生首段后先排队再纠偏，同号补充只发一次，重连看�
   assert.deepEqual(inputs.map(input => input.split('\n').at(-1)), ['核对报价', '/skill:quote 纠偏', '/skill:quote 后续'])
   assert.deepEqual((await view()).notes.filter(n => n.requestId).map(n => n.state), ['sent', 'sent'])
   assert.equal((await send('steer', 's', '迟到')).status, 409)
-  const { single, requests } = await usage()
+  const { single, requests, task } = await usage()
+  assert.equal(task?.replies, 3)
   assert.equal(requests.length, 3)
   assert.equal(single.replies, 3)
   assert.equal(single.total, 321)
@@ -216,7 +238,7 @@ test('只有继承选定分支的活动会话消耗压缩安排，摘要计用�
 test('具名工具读取的附件只到模型，结构化正文和工具原件不进入实时视图与用量', darwin, async t => {
   const secret = crypto.randomUUID()
   const name = 'read_mail_attachment'
-  const { live, pi, view, usage, url, inputs } = await board(t, (res, n) => {
+  const { live, pi, view, usage, stream, inputs } = await board(t, (res, n) => {
     if (n > 1) return reply(res, JSON.stringify({ price: secret }))
     const call = { index: 0, id: 'read-price', type: 'function', function: { name, arguments: '{}' } }
     res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] } }] })}\n\n`)
@@ -229,8 +251,7 @@ test('具名工具读取的附件只到模型，结构化正文和工具原件�
   }] })
   writeFileSync(join(process.env.HOME!, 'price.txt'), secret)
   await live.bind(pi)
-  const stream = await fetch(url + '/api/live/mail/7/stream', { signal: AbortSignal.timeout(5000) })
-  const events = stream.text()
+  const events = (await stream()).text()
   await pi.prompt({ text: '核对附件' })
   assert.deepEqual(inputs, ['核对附件', secret])
   assert.equal((await view()).text, '')

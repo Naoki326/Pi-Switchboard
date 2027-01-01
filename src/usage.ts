@@ -81,12 +81,13 @@ function usageWriter(db: DatabaseSync, kind: Kind, id: string | number, sessionI
   }
 }
 
-type UsageSource = {
+export type PiUsageSource = {
   entries(): Promise<{ entries: SessionEntry[] }>
   stats(): Promise<Pick<SessionStats, 'sessionId' | 'contextUsage'>>
+  failedUsage?(): Usage | undefined
 }
 
-export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kind: Kind, id: string | number) {
+export async function trackPiUsage(db: DatabaseSync, execution: PiUsageSource, kind: Kind, id: string | number) {
   const offset = (await execution.entries()).entries.length
   const initial = await execution.stats()
   const save = usageWriter(db, kind, id, initial.sessionId)
@@ -127,8 +128,8 @@ export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kin
         for (let i = offset; i < entries.length; i++) count(final, entries[i])
         save(final, contextUsage, true)
       } catch {
-        // Abort shuts down RPC before message_end. Each delta reports cumulative usage.
-        if (pending) countUsage(totals, pending.usage)
+        // The host can see a terminal error before Pi receives the last cumulative delta.
+        if (pending) countUsage(totals, execution.failedUsage?.() ?? pending.usage)
         save(totals, undefined, true)
       }
     },
