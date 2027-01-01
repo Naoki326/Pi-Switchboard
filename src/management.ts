@@ -14,6 +14,7 @@ import type { MemberProfile, Options } from './choices.ts'
 import { workflowSchema, sourceSchema } from './automation-schema.ts'
 
 export interface ControlHost {
+  assertRunCurrent?: (runId: string, consultation?: boolean) => void
   storage?: ReturnType<typeof import('./storage.ts').mountStorage>
   db: DatabaseSync
   create: (input: { goal: string; context: string; criteria: string; projectId: number | null }) => number

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { checkRound } from '../src/team-rounds.ts'
-import { actionJournal } from '../src/run-actions.ts'
+import { actionJournal, installActionReferences } from '../src/run-actions.ts'
 import type { Task } from '../src/model.ts'
 import { calls, launch } from './fixture.ts'
 
@@ -143,6 +143,7 @@ function tree() {
     CREATE TABLE run_actions(id INTEGER PRIMARY KEY,runId TEXT,label TEXT,fingerprint TEXT,external TEXT,state TEXT);
     INSERT INTO runs(id,parentRunId,resumedFrom) VALUES ('owner',NULL,NULL),('a','owner',NULL),('b','owner',NULL),
       ('leaf','a',NULL),('sub','leaf',NULL),('deep','sub',NULL),('return','owner','a');`)
+  installActionReferences(db)
   return db
 }
 

@@ -683,6 +683,12 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (lastTool === 'codemode') return invoke('mcp_call', input)
     return stop(text(result.content))
   }
+  if (history.includes('换号导出报价')) {
+    if (result) return stop(text(result.content))
+    return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: {
+      operationId: crypto.randomUUID(), purpose: '审阅', report: '报价单', version: 'v1',
+    } })
+  }
   if (history.includes('同轮重复发布')) {
     if (calls.length < 2) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'repeat', attempt: calls.length } })
     return stop('声称已经发布')
