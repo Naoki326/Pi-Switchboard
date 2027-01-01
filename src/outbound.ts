@@ -1,0 +1,140 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { DatabaseSync } from 'node:sqlite'
+import type { Dispatcher } from 'undici'
+
+export type RequestOwner = { kind: 'run' | 'mail' | 'trial' | 'extension'; id: string | number }
+type Waiting = { attemptId: string; owner: RequestOwner; queuedAt: number }
+type Attempt = {
+  attemptId: string; requestId: string; source: string; queuedAt: number; sentAt: number | null; endedAt: number | null
+  state: 'waiting' | 'sending' | 'sent' | 'finished' | 'unknown' | 'cancelled' | 'failed'
+  status: number | null; remaining: number | null; reset: string | null; retryAt: number | null
+}
+type Pending = { item: Waiting; start: () => void }
+const ledgers = new WeakMap<DatabaseSync, Outbound>()
+
+export function outbound(db: DatabaseSync) {
+  let ledger = ledgers.get(db)
+  if (!ledger) {
+    ledger = new Outbound(db)
+    ledgers.set(db, ledger)
+  }
+  return ledger
+}
+
+class Outbound {
+  readonly #db: DatabaseSync
+  readonly #limit: number
+  readonly #queues = new Map<string, Pending[]>()
+  choose = (_source: string, waiting: readonly Waiting[]) => waiting[0].attemptId
+
+  constructor(db: DatabaseSync) {
+    this.#db = db
+    this.#limit = Number(process.env.SWITCHBOARD_MODEL_LIMIT ?? 8)
+    if (!Number.isSafeInteger(this.#limit) || this.#limit < 1) throw Error('模型来源并发上限必须是正整数')
+    db.exec(`CREATE TABLE IF NOT EXISTS outbound_attempts (
+      attemptId TEXT PRIMARY KEY, requestId TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL,
+      source TEXT NOT NULL, state TEXT NOT NULL, queuedAt INTEGER NOT NULL, sentAt INTEGER, endedAt INTEGER,
+      status INTEGER, providerRef TEXT, remaining INTEGER, reset TEXT, retryAt INTEGER
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS outbound_owner ON outbound_attempts(kind,owner);
+    CREATE INDEX IF NOT EXISTS outbound_active ON outbound_attempts(source) WHERE state IN ('sending','sent','unknown');
+    UPDATE outbound_attempts SET state='unknown' WHERE state IN ('sending','sent');
+    UPDATE outbound_attempts SET state='cancelled',endedAt=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE state='waiting'`)
+  }
+
+  history(owner: RequestOwner) {
+    return this.#db.prepare(`SELECT attemptId,requestId,source,state,queuedAt,sentAt,endedAt,status,remaining,reset,retryAt
+      FROM outbound_attempts WHERE kind=? AND owner=? ORDER BY rowid`).all(owner.kind, String(owner.id)) as Attempt[]
+  }
+
+  // Host-only. A provider adapter must independently verify terminal status before calling.
+  confirmEnd(attemptId: string, source: string, providerRef: string) {
+    const result = this.#db.prepare(`UPDATE outbound_attempts SET state='finished',endedAt=?
+      WHERE attemptId=? AND source=? AND providerRef=? AND state='unknown'`)
+      .run(Date.now(), attemptId, source, providerRef)
+    if (result.changes) this.#pump(source)
+    return !!result.changes
+  }
+
+  #pump(source: string) {
+    const queue = this.#queues.get(source)
+    if (!queue) return
+    while (queue.length) {
+      const used = this.#db.prepare(`SELECT count(*) AS n FROM outbound_attempts
+        WHERE source=? AND state IN ('sending','sent','unknown')`).get(source)!
+      if (Number(used.n) >= this.#limit) return
+      const selected = this.choose(source, queue.map(p => p.item))
+      const index = queue.findIndex(p => p.item.attemptId === selected)
+      if (index < 0) throw Error('所选模型请求不在等待队列中')
+      queue.splice(index, 1)[0].start()
+    }
+    this.#queues.delete(source)
+  }
+
+  // One Pi stream may dispatch multiple HTTP attempts, including SDK retries.
+  route(dispatcher: Dispatcher, owner: RequestOwner, signal?: AbortSignal) {
+    const requestId = crypto.randomUUID()
+    const db = this.#db
+    return dispatcher.compose(next => (options, handler) => {
+      const source = new URL(String(options.origin)).origin
+      const attemptId = crypto.randomUUID()
+      const item = { attemptId, owner, queuedAt: Date.now() }
+      db.prepare(`INSERT INTO outbound_attempts(attemptId,requestId,kind,owner,source,state,queuedAt)
+        VALUES(?,?,?,?,?,'waiting',?)`).run(attemptId, requestId, owner.kind, String(owner.id), source, item.queuedAt)
+      const queue = this.#queues.get(source) ?? []
+      this.#queues.set(source, queue)
+      let sent = false
+      function markSent() {
+        if (sent) return
+        sent = true
+        db.prepare("UPDATE outbound_attempts SET state='sent',sentAt=? WHERE attemptId=?").run(Date.now(), attemptId)
+      }
+      const finish = (state: Attempt['state']) => {
+        db.prepare('UPDATE outbound_attempts SET state=?,endedAt=? WHERE attemptId=?')
+          .run(state, state === 'unknown' ? null : Date.now(), attemptId)
+        queueMicrotask(() => this.#pump(source))
+      }
+      const start = AsyncLocalStorage.bind(() => {
+        signal?.removeEventListener('abort', cancel)
+        db.prepare("UPDATE outbound_attempts SET state='sending' WHERE attemptId=?").run(attemptId)
+        next(options, {
+          onRequestStart(controller, context) { handler.onRequestStart?.(controller, context) },
+          onBodySent(chunk) { markSent(); handler.onBodySent?.(chunk) },
+          onRequestSent() { markSent(); handler.onRequestSent?.() },
+          onResponseStarted() { handler.onResponseStarted?.() },
+          onResponseStart(controller, status, headers, message) {
+            markSent()
+            const ref = headers['x-request-id'] ?? headers['request-id']
+            const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) ? ref : null
+            db.prepare('UPDATE outbound_attempts SET status=?,providerRef=? WHERE attemptId=?').run(status, providerRef, attemptId)
+            handler.onResponseStart?.(controller, status, headers, message)
+          },
+          onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
+          onResponseEnd(controller, trailers) {
+            finish('finished')
+            handler.onResponseEnd?.(controller, trailers)
+          },
+          onResponseError(controller, error) {
+            finish(sent ? 'unknown' : 'failed')
+            handler.onResponseError?.(controller, error)
+          },
+        })
+      })
+      function cancel() {
+        const i = queue.findIndex(p => p.item === item)
+        if (i < 0) return
+        queue.splice(i, 1)
+        finish('cancelled')
+        // Undici passes null for dispatch errors before a connection exists.
+        handler.onResponseError?.(null!, signal!.reason)
+      }
+      queue.push({ item, start })
+      if (signal?.aborted) cancel()
+      else {
+        signal?.addEventListener('abort', cancel, { once: true })
+        this.#pump(source)
+      }
+      return true
+    })
+  }
+}

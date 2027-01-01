@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { Agent, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Model } from './model.ts'
+import type { DatabaseSync } from 'node:sqlite'
+import { outbound, type RequestOwner } from './outbound.ts'
 
 export type Network = { mode: 'system' } | { mode: 'direct' } | { mode: 'custom'; url: string; noProxy: string }
 export type NetworkView = { mode: Network['mode']; address?: string; noProxy?: string; authenticated?: boolean }
@@ -47,6 +49,17 @@ function connection(config: Network) {
   if (config.mode === 'direct') return new Agent()
   if (config.mode === 'system') return new EnvHttpProxyAgent()
   return new EnvHttpProxyAgent({ httpProxy: config.url, httpsProxy: config.url, noProxy: config.noProxy })
+}
+
+export async function withManagedNetwork<T>(db: DatabaseSync, owner: RequestOwner, config: Network,
+    operation: () => Promise<T>, signal?: AbortSignal) {
+  const dispatcher = connection(config)
+  try { return await route.run(outbound(db).route(dispatcher, owner, signal), operation) }
+  finally { void dispatcher.close() }
+}
+
+export function managedFetch(db: DatabaseSync, owner: RequestOwner, config: Network, url: string | URL, init: RequestInit) {
+  return withManagedNetwork(db, owner, config, () => fetch(url, { ...init, redirect: 'manual' }), init.signal ?? undefined)
 }
 
 export async function sessionRuntime(config: Network) {
