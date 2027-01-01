@@ -10,7 +10,8 @@ import { createHash } from 'node:crypto'
 import type { Workspace } from './development.ts'
 import type { sessionRuntime } from './network.ts'
 
-type Network = Pick<Awaited<ReturnType<typeof sessionRuntime>>, 'withNetwork'>
+type Runtime = Awaited<ReturnType<typeof sessionRuntime>>
+type Network = Pick<Runtime, 'withNetwork'> & Partial<Pick<Runtime, 'getAuth' | 'getProvider'>>
 
 // Pi's extension accepts host filenames. Only give it copies of images read
 // through the same isolated filesystem as read, never a model-supplied host path.
@@ -63,7 +64,16 @@ export function projectImageTool(workspace: Workspace, network: Network, provide
           ticket?.claim(prompt, references, transparent_background)
           finish = journal?.reserveExternal(key, { server: 'Pi', tool: 'image_gen', connection: 'openai-codex', effect })
           if (finish === null) throw Error('上次生图结果未知，待核对，未重复发送')
-          return provider.execute(id, { prompt, transparent_background, referenced_image_paths: paths }, signal, update, ctx)
+          // The runner's registry is shared with extensions. Only the bundled tool gets this private view.
+          const params = { prompt, transparent_background, referenced_image_paths: paths }
+          if (provider !== imageGenTool) return provider.execute(id, params, signal, update, ctx)
+          return imageGenTool.execute(id, params, signal, update, {
+            sessionManager: ctx.sessionManager,
+            modelRegistry: {
+              getProviderAuth: async name => name === 'openai-codex' ? network.getAuth?.(name, { signal }) : undefined,
+              getProvider: name => name === 'openai-codex' ? network.getProvider?.(name) : undefined,
+            },
+          })
         }, ticket?.expires, signal)
         if (result.isError) {
           const message = result.content.filter(c => c.type === 'text').map(c => c.text).join('\n')
