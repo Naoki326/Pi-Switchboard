@@ -45,10 +45,11 @@ test('工位无进展后先让其他工作补位；退避期间重启仍能接�
   assert.equal(done.board.filter(e => e.text === '已保存第一步').length, 1)
 })
 
-test('模型返回 503 后自动接续，不会把失败当交付', async t => {
+test('模型返回 503 后自动接续，不会把失败当交付；400 和远端未知均不重投', async t => {
   let count = 0
+  let fault: Error | Response = new Response('busy', { status: 503 })
   const app = await launch(undefined, { async beforeReply() {
-    if (++count === 2) throw new Response('busy', { status: 503 })
+    if (++count === 2) throw fault
   } })
   t.after(app.close)
   const start = await setup(app)
@@ -61,6 +62,22 @@ test('模型返回 503 后自动接续，不会把失败当交付', async t => {
   assert.equal(done.runs[1].status, 'failed')
   assert.equal(done.runs[1].supervision?.state, 'resumed')
   assert.equal(calls(app.dir).length, 2)
+
+  for (const [status, state] of [[400, 'finished'], [504, 'unknown']] as const) {
+    fault = status === 400 ? Error('ECONNRESET') : new Response('ETIMEDOUT', { status })
+    count = 0
+    const job = await start(`blocked-${status}`)
+    const failed = await waitRun(app, job.runId, r => r.status === 'failed')
+    assert.equal(failed.supervision?.state, 'blocked')
+    if (status === 400) assert.match(failed.error!, /HTTP 400/)
+    const { requests } = await app.request(`/usage/run/${job.runId}`)
+    assert.equal(requests.length, 2)
+    assert.equal(requests[0].status, 200)
+    assert.equal(requests[1].status, status)
+    assert.equal(requests[1].state, state)
+    assert.equal((await task(app, job.id)).runs.length, 1)
+    assert.equal(count, 2)
+  }
 })
 
 test('退避期间停止、接回、取消再重开或归档，均不会再次唤醒', async t => {
