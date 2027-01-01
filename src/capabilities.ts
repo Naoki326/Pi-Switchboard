@@ -39,22 +39,6 @@ export function networkConfig(dir: string) {
   return existsSync(join(dir, networkFile)) ? parseNetwork(read(dir, networkFile)) : { mode: 'system' as const }
 }
 
-// Isolated Pi only targets HTTP loopback models. Pin the host's route before handing off the session.
-export function piLoopbackNetwork(dir: string) {
-  const config = networkConfig(dir)
-  if (config.mode === 'direct') return config
-  const { HTTP_PROXY, http_proxy, HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy } = process.env
-  const proxies = config.mode === 'system' ? [HTTP_PROXY, http_proxy, HTTPS_PROXY, https_proxy] : [config.url]
-  for (const address of proxies) {
-    if (!address) continue
-    const url = URL.parse(address)
-    if (url?.hostname !== '127.0.0.1' || !['http:', 'https:'].includes(url.protocol)) return
-  }
-  if (config.mode === 'custom') return config
-  const url = http_proxy ?? HTTP_PROXY
-  return url ? { mode: 'custom', url, noProxy: no_proxy ?? NO_PROXY ?? '' } as const : { mode: 'direct' } as const
-}
-
 function read(dir: string, file: string) {
   const path = join(dir, file)
   if (!existsSync(path)) return {}

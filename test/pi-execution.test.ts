@@ -97,6 +97,17 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.deepEqual(result.result.details, { source: '本次报价' })
 })
 
+test('原生执行入口拒绝直接传入的非回环代理，不把凭据写进错误', darwin, async t => {
+  const { open, options, requests } = await lab(t, res => reply(res, '不应收到'))
+  const network = { mode: 'custom' as const, url: 'http://local:proxy-secret@192.0.2.1:8080', noProxy: '' }
+  await assert.rejects(open({ ...options, network }), (error: Error) => {
+    assert.match(error.message, /非回环代理/)
+    assert.doesNotMatch(error.message, /proxy-secret|192\.0\.2\.1/)
+    return true
+  })
+  assert.deepEqual(requests, [])
+})
+
 test('宿主先核实际模型来源，来源变化时不取认证也不发模型请求', darwin, async t => {
   const { open, options, db, requests, baseUrl } = await lab(t, res => reply(res, '不应收到'))
   let arrivals = 0

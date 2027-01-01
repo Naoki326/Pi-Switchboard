@@ -10,6 +10,7 @@ import { sessionRuntime, type Network } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
+import { piLoopbackNetwork } from './pi-network.ts'
 import type { MethodPackage } from './method-package.ts'
 import { methodRead, readExecutionResource } from './pi-method-read.ts'
 import { imageType } from './report-image.ts'
@@ -32,7 +33,7 @@ export type PiExecutionOptions = {
   check(): void
   provider: string
   model: string
-  network?: Exclude<Network, { mode: 'system' }>
+  network?: Network
   verifyModel?(target: Model<Api>): void
   systemPrompt: string
   session?: string
@@ -96,7 +97,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const codemode = options.codemode === true
   if (tools.has('codemode')) throw Error('Codemode 必须使用 Pi 原生工具')
   if (tools.size !== (options.tools?.length ?? 0)) throw Error('Pi 工具名称重复')
-  const runtime = await sessionRuntime(options.network ?? { mode: 'direct' }, db, owner, signal)
+  const network = piLoopbackNetwork(options.network)
+  if (!network) throw Error('Pi 执行尚未验证非回环代理')
+  const runtime = await sessionRuntime(network, db, owner, signal)
   try {
     const model = runtime.getModel(provider, modelId)
     if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
