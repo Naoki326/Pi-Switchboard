@@ -10,7 +10,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { managedFetch } from '../src/network.ts'
 import { outbound } from '../src/outbound.ts'
-import { serve, temporaryRoot } from './fixture.ts'
+import { serve, temporaryRoot, waitRun } from './fixture.ts'
 
 function issuer(directory: string) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
@@ -30,6 +30,79 @@ async function until(check: () => Promise<boolean>) {
   }
   assert.fail('等待工作台状态超时')
 }
+
+for (const shared of [false, true]) test(`来源占满及重启后远端未知都让出${shared ? '独占设备' : '唯一工位'}，核实终止才接续`, { timeout: 25000 }, async t => {
+  const dir = temporaryRoot('source-full-')
+  const signer = issuer(dir)
+  const arrivals: string[] = []
+  let token = ''
+  async function listen(name: string) {
+    const server = createServer((req, res) => {
+      req.resume()
+      arrivals.push(name)
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'x-request-id': `remote-${arrivals.length}` })
+      if (arrivals.length === 1) {
+        token = String(req.headers['x-switchboard-attempt'])
+        return res.write(': running\n\n')
+      }
+      const choices = [{ index: 0, delta: { role: 'assistant', content: name }, finish_reason: 'stop' }]
+      res.end(`data: ${JSON.stringify({ object: 'chat.completion.chunk', model: name, choices })}\n\ndata: [DONE]\n\n`)
+    }).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => { server.closeAllConnections(); server.close() })
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  }
+  const source = await listen('A')
+  const models = [{ id: 'A' }, { id: 'B', baseUrl: await listen('B') + '/v1' }]
+  const agentDir = join(dir, 'agent')
+  mkdirSync(agentDir)
+  const lab = { api: 'openai-completions', baseUrl: source + '/v1', apiKey: 'loopback-only', models }
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
+  const env = { SWITCHBOARD_SLOTS: shared ? '2' : '1', SWITCHBOARD_MODEL_LIMIT: '1',
+    SWITCHBOARD_MODEL_RECEIPTS: JSON.stringify([{ source, ...signer.binding }]) }
+  const preload = new URL('data:text/javascript,' + encodeURIComponent(`Object.assign(process.env, ${JSON.stringify(env)})`))
+  const open = () => serve(dir, agentDir, true, false, undefined, preload)
+  let app = await open()
+  t.after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }) })
+  for (const { id } of models) await app.request('/agents', { name: id, role: '核对', provider: 'lab', model: id })
+  const { id } = await app.request('/mail', { agentId: 1, requestId: 'first', question: '长请求' })
+  await app.request(`/mail/${id}/wake`, {})
+  const first = async () => (await app.request(`/usage/mail/${id}`)).requests[0]
+  await until(async () => (await first())?.status === 200)
+  const start = async (agentId: number, goal: string) => {
+    const task = await app.request('/tasks', { goal })
+    return (await app.request(`/tasks/${task.id}/runs`, { agentId, requestId: goal, exclusive: shared ? ['录音室'] : undefined })).id
+  }
+  const usage = async (run: string) => (await app.request(`/usage/run/${run}`)).requests
+  const pair = async (phase: string) => {
+    const a = await start(1, phase + '甲')
+    await waitRun(app, a, run => !!run.modelQueued)
+    const b = await start(2, phase + '乙')
+    await waitRun(app, b, run => run.status === 'succeeded', 4500)
+    const waiting = await waitRun(app, a, run => !!run.modelQueued)
+    assert.equal(waiting.slot?.busy, 0)
+    assert.deepEqual((await usage(a)).map((r: { sentAt: number | null }) => r.sentAt), [null])
+    return a
+  }
+  const cancel = await pair('满载')
+  await app.request(`/runs/${cancel}/stop`, {})
+  await waitRun(app, cancel, run => run.status === 'stopped')
+  await app.request(`/mail/${id}/stop`, {})
+  await until(async () => (await first()).state === 'unknown')
+  await app.close()
+  app = await open()
+  const next = await pair('重启')
+  assert.equal((await first()).state, 'unknown')
+  assert.match((await usage(next))[0].recheck, /签名终止凭据/)
+  assert.deepEqual(arrivals, ['A', 'B', 'B'])
+  signer.publish(source, token, 'remote-1')
+  await waitRun(app, next, run => run.status === 'succeeded', 6000)
+  assert.equal((await first()).state, 'finished')
+  assert.deepEqual((await usage(cancel)).map((r: { state: string }) => r.state), ['cancelled'])
+  assert.deepEqual((await usage(next)).map((r: { state: string }) => r.state), ['finished'])
+  assert.deepEqual(arrivals, ['A', 'B', 'B', 'A'])
+  t.diagnostic(JSON.stringify(arrivals))
+})
 
 test('重启后同源私信等独立账本确认旧任务结束，已停止的排队项不补发', { timeout: 20000 }, async t => {
   const dir = temporaryRoot('receipts-')

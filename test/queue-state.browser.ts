@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
-import { launch, temporaryRoot } from './fixture.ts'
+import { calls, launch, temporaryRoot } from './fixture.ts'
+import { simulator } from './provider.ts'
 
 for (const width of [1360, 390]) test(`工位和模型来源分别排队，刷新后可停止且不重发 · ${width}`, { timeout: 40000 }, async t => {
   const dir = temporaryRoot('sb-queue-')
@@ -29,10 +30,24 @@ for (const width of [1360, 390]) test(`工位和模型来源分别排队，刷�
   await start('核对制作记录', ['渲染台甲'])
   await t.waitFor(() => assert.equal(arrivals().length, 1))
   const model = await start('核对研究结论')
+  const attempt = async (owner: string) => (await request(`/usage/${owner}`)).requests[0]
+  await t.waitFor(async () => assert.equal((await attempt(`run/${model.id}`))?.state, 'waiting'))
+  // Waiting for the first model leaves the second station free. Fill it with real work on another source.
+  const otherDir = join(dir, 'other')
+  const other = await simulator(otherDir, false, () => gate.promise)
+  t.after(other.close)
+  const path = join(dir, 'pi-config', 'models.json')
+  const config = JSON.parse(readFileSync(path, 'utf8'))
+  const { baseUrl } = JSON.parse(readFileSync(join(other.agentDir, 'models.json'), 'utf8')).providers.lab
+  config.providers.lab.models.push({ id: 'observer', baseUrl })
+  writeFileSync(path, JSON.stringify(config))
+  const otherAgent = await request('/agents', { name: '林深', role: '复核', provider: 'lab', model: 'observer' })
+  const busy = await request('/tasks', { goal: '独立来源占用另一个工位' })
+  await request(`/tasks/${busy.id}/runs`, { agentId: otherAgent.id, requestId: 'busy' })
+  await t.waitFor(() => assert.deepEqual(calls(otherDir).map(call => call.model), ['observer']))
   const station = await start('比对两版数据')
   const mail = await request('/mail', { agentId, question: '请解释报价差异', requestId: 'price' })
   await request(`/mail/${mail.id}/wake`, {})
-  const attempt = async (owner: string) => (await request(`/usage/${owner}`)).requests[0]
   await t.waitFor(async () => assert.equal((await attempt(`mail/${mail.id}`))?.state, 'waiting'))
   await t.waitFor(async () => assert.equal((await attempt(`run/${model.id}`))?.state, 'waiting'))
 

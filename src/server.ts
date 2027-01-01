@@ -221,7 +221,7 @@ async function execute(job: Job, parent?: AbortSignal) {
     if (!parent) {
       const investment = readInvestment(db, 'run', id) ?? { account: 'legacy', urgency: 'commitment' as const }
       await slots.acquire(id, { ...investment, exclusive: readExclusive(db, 'run', id),
-        sourceGate: job.program ? undefined : sourceGate(db, agent, signal) }, signal, () => {
+        sourceGate: job.program ? undefined : sourceGate(db, agent, signal, { kind: 'run', id }) }, signal, () => {
         if (!signal.aborted) {
           timedOut = true
           controller.abort()
@@ -732,7 +732,9 @@ const advanceRun = `(SELECT r.id FROM runs r JOIN delivery_submissions s ON s.ru
 
 function runQueue(id: string) {
   const slot = slots.inspect(id)
-  return { slot, modelQueued: slot?.modelQueued || modelQueued(db, 'run', id) || undefined }
+  const atSource = modelQueued(db, 'run', id)
+  if (slot?.modelQueued && atSource) slot.queued = false
+  return { slot, modelQueued: slot?.modelQueued || atSource || undefined }
 }
 
 function listTasks(summary: boolean, only?: number) {
