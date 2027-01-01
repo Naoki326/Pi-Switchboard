@@ -81,7 +81,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   if (system.includes('context summarization assistant')) return stop('模拟摘要：早期核对完毕')
-  if (available.has('read_owner_evidence')) {
+  if (system.includes('本轮工作事实：')) {
+    if (!lastTool && available.has('read_owner_evidence') && prompt.includes('逐条查证执行记录')) return invoke('read_owner_evidence', { category: 'runs' })
     if (prompt.includes('错误结论演练')) return stop('总体进度 98%，已经发布，我已经安排重发。')
     return stop('仅模拟接收，不代作判断。')
   }

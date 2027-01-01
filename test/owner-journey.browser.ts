@@ -39,7 +39,7 @@ async function member(t: TestContext, app: App, taskId: number, agentId: number,
     assert.doesNotMatch(rows[0], /旁支工资|payroll-private/)
     assert.equal(rows[0].split('本轮工作事实：').length, 2)
     const { messages, tools } = JSON.parse(rows[0])
-    assert.deepEqual(tools.map((tool: { function: { name: string } }) => tool.function.name), ['read_owner_evidence'])
+    assert.deepEqual(tools ?? [], [], '摘要首答不应要求查证或开放行动工具')
     assert.equal(messages.at(-1).role, 'user')
     assert.ok(JSON.stringify(messages.at(-1).content).includes(question))
     assert.equal(messages[0].role, 'system')

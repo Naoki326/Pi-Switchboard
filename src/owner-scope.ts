@@ -66,6 +66,7 @@ const inquiries = [
   /(?:下一步|接下来).{0,6}(?:安排|准备|计划|打算|怎么|做什么|谁来)|下一步[？?]?$/,
 ]
 const progress = (text: string) => inquiries.some(pattern => pattern.test(text))
+export const wantsEvidence = /逐条|逐笔|逐项查证|证据页|原始凭据|列出.{0,8}(?:依据|出处|引用|明细)|有哪些依据/
 const continuation = /详细点|具体点|说详细|详细说|展开说|再说说|细说|我问的是你(?:自己|本人|个人)|(?:你自己|你本人|你个人|团队|然后|依据|证据|那现在)呢|哪几[个项次]|有变化吗|查一下啊/
 const operation = /^(?:启动|开工|执行|归档|取消|转交|委派|分派|派发|重试|重开|验收|上线|发布|修改|修复|创建|新建|交办|停止|暂停|推进|恢复|重启|更新|写|做一下)(?!了|到哪|过)/
 function command(text: string) {
@@ -121,7 +122,7 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   }
   if (!text || command(text) || unrelated.test(text)) return none
   const inquiry = progress(text)
-  const follow = continuation.test(text)
+  const follow = continuation.test(text) || wantsEvidence.test(text)
   const clarification = branch.length > 0 && progress(branch[0].question)
   if (!inquiry && !follow && !followTitle.test(text) && !clarification) return none
 

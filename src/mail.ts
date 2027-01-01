@@ -149,7 +149,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
     const customTools = mail.runId && mail.fromId === null ? [] : [...files.tools, ...workspace ? developmentTools(cwd, workspace, modelRuntime) : [], ...mcp.tools]
     if (handoff) customTools.push(handoff.tool)
     if (control && briefIds.size) customTools.push(workBriefTool(control.workInfo.brief, briefIds))
-    const options = await host.options(modelRuntime, cwd, systemPrompt, report ? [report.tool] : customTools,
+    const options = await host.options(modelRuntime, cwd, systemPrompt, report ? report.tools : customTools,
       ...report ? [report.extension] : source ? [dutyContext(db, source.runId, {
         taskId: source.taskId, agentId: mail.agentId, mailId: mail.id,
       })] : [])
@@ -172,7 +172,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
       signal.addEventListener('abort', abort)
       await live.compact(inherited?.id)
       if (report) {
-        session.setActiveToolsByName([report.tool.name])
+        session.setActiveToolsByName(report.tools.map(tool => tool.name))
         report.refresh()
       }
       // A summary can omit the precise selection and attachment IDs. Reattach

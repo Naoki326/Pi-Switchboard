@@ -25,6 +25,22 @@ function conversation(t: TestContext, app: App) {
   return { ask, queue, finish }
 }
 
+test('只有明确追查依据时提供只读查证，查阅的实际执行出处对用户可见', { timeout: 25000 }, async t => {
+  const { app } = await replayLab()
+  t.after(app.close)
+  const { ask } = conversation(t, app)
+  const first = await ask('整体进展如何')
+  assert.equal(requestCount(app.dir), 1)
+  const details = await ask('请逐条查证执行记录，列出出处', first.id)
+  assert.equal(requestCount(app.dir), 3)
+  const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s))
+  assert.deepEqual(wire[0].tools ?? [], [])
+  assert.deepEqual(wire[1].tools.map((tool: { function: { name: string } }) => tool.function.name), ['read_owner_evidence'])
+  assert.equal(wire[2].messages.at(-1).role, 'tool')
+  assert.match(details.answer!, /查证页：本页 \d+ 条，符合筛选的记录共 993 条。run:/)
+  assert.ok(JSON.stringify(wire[2]).includes(details.answer!.split('993 条。').at(-1)!.split('、')[0]))
+})
+
 test('回看原答只引用同分支当时可见依据；补录不倒灌，换回当前能看到新事实', { timeout: 30000 }, async t => {
   const { app, post } = await replayLab()
   t.after(app.close)
@@ -67,7 +83,7 @@ test('每次刷新当前事实；原回信保留旧版，历史回答和普通�
     assert.equal(line.split('本轮工作事实：').length, 2)
     assert.ok(factsBytes <= 4096)
     return { factsBytes, totalRequestBytes: Buffer.byteLength(line), inputBytes: Buffer.byteLength(JSON.stringify(messages)),
-      toolsBytes: Buffer.byteLength(JSON.stringify(tools)), estimatedInputTokens }
+      toolsBytes: tools ? Buffer.byteLength(JSON.stringify(tools)) : 0, estimatedInputTokens }
   })
   t.diagnostic(JSON.stringify({ metrics, replyBytes: Buffer.byteLength(parent.answer!) }))
   const letters: Mail[] = await app.request('/mail')

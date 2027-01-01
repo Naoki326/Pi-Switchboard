@@ -38,7 +38,7 @@ test('原始四问：分别核对数据库计算、首个模型请求、用户�
     assert.equal(requestCount(app.dir), i+1)
     const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!
     const { messages, tools } = JSON.parse(wire)
-    assert.deepEqual(tools.map((tool: { function: { name: string } }) => tool.function.name), ['read_owner_evidence'])
+    assert.deepEqual(tools ?? [], [], '摘要首答不应要求查证或开放行动工具')
     assert.match(messages[0].content, /此前暂停制作，未经要求不得启动/)
     const facts = messages[0].content.split('本轮工作事实：')[1]
     assert.ok(Buffer.byteLength(facts) <= 4096)
