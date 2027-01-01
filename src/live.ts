@@ -98,9 +98,22 @@ type LiveExecution = Pick<Awaited<ReturnType<typeof openPiExecution>>, 'send' | 
 
 export function observePiExecution(db: DatabaseSync, kind: Kind, id: string | number,
   signal: AbortSignal, interactive = true, structured = false) {
+  let binding: Promise<void> | undefined
+  let closing: Promise<void> | undefined
   let view: ReturnType<typeof observeView> | undefined
   let usage: Awaited<ReturnType<typeof trackPiUsage>> | undefined
-  let closing: Promise<void> | undefined
+  async function attach(execution: LiveExecution) {
+    if (!instances.has(db)) return
+    usage = await trackPiUsage(db, execution, kind, id)
+    view = observeView(db, kind, id, signal, interactive, structured,
+      (mode, text) => execution.send({ text }, mode), () => execution.compact())
+  }
+  async function detach() {
+    // The caller handles bind failures. Cleanup still owns any samples already opened.
+    if (!view) await binding?.catch(() => {})
+    view?.close()
+    await usage?.close()
+  }
   return {
     onEvent(event: JsonAgentSessionEvent) {
       if (closing) return
@@ -108,20 +121,12 @@ export function observePiExecution(db: DatabaseSync, kind: Kind, id: string | nu
       view?.onEvent(event)
     },
     async bind(execution: LiveExecution) {
-      if (view || closing) throw Error('本次执行已绑定或结束')
-      if (!instances.has(db)) return
-      usage = await trackPiUsage(db, execution, kind, id)
-      view = observeView(db, kind, id, signal, interactive, structured,
-        (mode, text) => execution.send({ text }, mode), () => execution.compact())
+      if (binding || closing) throw Error('本次执行已绑定或结束')
+      binding = attach(execution)
+      await binding
     },
     async compact(parent?: string | number | null) { await view?.compact(parent) },
-    close() {
-      if (!closing) {
-        view?.close()
-        closing = usage?.close() ?? Promise.resolve()
-      }
-      return closing
-    },
+    close() { return closing ??= detach() },
   }
 }
 
