@@ -279,7 +279,7 @@ export function Board({
               agent={desk.agents.find(a => a.id === extensionTarget.agentId)} presetId={extensionTarget.presetId}
               status={task.extensionStatus} flags={task.extensionFlags} disabled={busy} refresh={refresh}/>}
             {!historical && !task.closedAt && !task.canceledAt && <section className="sb-origin" aria-label="当前推进">
-              <strong>负责人：{task.owner}</strong> · {description}
+              <strong>负责人：{task.owner}</strong> · {phase === '进行中' && live?.modelQueued ? `${live.executor} 等待模型来源` : description}
               <div className="line">
                 {failed.map(r => <a key={r.id} href={taskLink(task, r.parentRunId ?? r.id)}>
                   {r.executor} · {attempt(task,r.parentRunId ?? r.id)}{r.parentRunId ? '协作' : '执行'}失败
@@ -345,13 +345,14 @@ export function Board({
           {!task.canceledAt && stoppable.map(target => {
             const retry = target.supervision?.state === 'retry'
             const id = target.parentRunId ?? target.id
-            return <div className="line progress" key={target.id}>
-              <strong className="flex">{target.executor} · {attempt(task, id)}{target.nextStep || target.parentRunId ? '分工' : '执行'}
-                {retry ? ' · 等待自动重试' : queued(target) && ` · ${queueReason(target)}`}</strong>
+            const wait = queueReason(target)
+            return <div className="line progress" data-queued={!!wait} key={target.id}>
+              <strong className="flex">{target.executor} · {wait ?? `${attempt(task, id)}${target.nextStep || target.parentRunId ? '分工' : '执行'}`}
+                {retry && ' · 等待自动重试'}</strong>
               {id !== run?.id && <a href={taskLink(task, id)}>查看进度</a>}
               <button className="danger" disabled={busy} onClick={() => void send(`/runs/${target.id}/stop`, {})}>
                 <Square />
-                {retry ? '停止自动接续' : target.nextStep ? '停止本轮协作' : '中止本次执行'}
+                {retry ? '停止自动接续' : wait ? '取消排队' : target.nextStep ? '停止本轮协作' : '中止本次执行'}
               </button>
             </div>
           })}
@@ -565,6 +566,7 @@ function RunSchedule({ run }: { run: RunSummary }) {
   if (!wait && !run.investment) return null
   return <div className="sb-origin">
     {wait && <div role="status"><strong>{wait}</strong>{run.slot?.queued && ` · ${slotProgress(run)}`}</div>}
+    {!!run.exclusive?.length && <div>独占资源：{run.exclusive.join('、')}</div>}
     {run.investment && investmentNote(run.investment)}
   </div>
 }

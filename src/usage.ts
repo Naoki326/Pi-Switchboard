@@ -21,7 +21,9 @@ function count(t: Counters, entry: SessionEntry) {
   if (entry.type === 'message') {
     const { message } = entry
     if (message.role === 'assistant') {
-      if (message.content.some(part => part.type === 'toolCall' || (part.type === 'text' && part.text.trim()))) t.replies++
+      const { stopReason, content } = message
+      const returned = stopReason === 'stop' || stopReason === 'toolUse' || stopReason === 'length'
+      if (returned && content.some(part => part.type === 'toolCall' || (part.type === 'text' && part.text.trim()))) t.replies++
     } else if (message.role !== 'toolResult' || !message.usage) return
     usage = message.usage
   } else if (entry.type === 'compaction' || entry.type === 'branch_summary' || entry.type === 'usage') {
@@ -119,7 +121,7 @@ function aggregate(db: DatabaseSync, rows: Row[], scope: 'single' | 'session' | 
   const partial = recorded < rows.length || interrupted > 0 || sum.missing > 0
   return {
     count: rows.length, recorded, interrupted, running, partial, elapsed: recorded ? elapsed : null,
-    replies: sum.replies, compactions: sum.compactions,
+    replies: recorded ? sum.replies : null, compactions: sum.compactions,
     context: latest?.tokens ?? null, window: latest?.window ?? null,
     total: sum.reported ? input + sum.output : null,
     input: sum.input || null, output: sum.output || null,
