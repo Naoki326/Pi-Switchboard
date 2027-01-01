@@ -218,6 +218,10 @@ test('私聊的执行条目和命令条目只沿所选回信链传递，切回�
 
 test('隔离事件只能观察本轮消息，改写提示词、插入消息和请求改包均不进入模型', async t => {
   const app = await setup(`export default pi => {
+    pi.registerCommand('history', { handler: (_, ctx) => {
+      const messages = ctx.sessionManager.getBranch().filter(e => e.type === 'message').map(e => e.message)
+      ctx.ui.notify(JSON.stringify(messages))
+    } })
     pi.on('before_agent_start', async (event, ctx) => {
       event.prompt = '插件替换输入'
       event.systemPromptOptions.forceSystemPrompt = '插件替换提示'
@@ -232,6 +236,8 @@ test('隔离事件只能观察本轮消息，改写提示词、插入消息和�
     })
   }`)
   t.after(app.close)
+  const history = async (interactive: boolean) => JSON.parse((await app.request(app.path, { interactive, command: '/history' })).notices[0])
+  assert.deepEqual(await history(true), [])
   const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'observe' })
   const question = await app.prompt()
   assert.deepEqual(calls(app.dir), [])
@@ -243,6 +249,10 @@ test('隔离事件只能观察本轮消息，改写提示词、插入消息和�
     assert.doesNotMatch(readFileSync(file, 'utf8'), /插件替换|插件插入|插件改包|插件污染/)
   const { extensionStatus } = (await app.request('/desk')).tasks[0]
   assert.deepEqual(extensionStatus, ['已见用户消息', '已见助手消息'])
+  assert.deepEqual(await history(false), []) // Same task, but no panel binding.
+  const messages = await history(true)
+  assert.match(JSON.stringify(messages), /核对插件历史/)
+  assert.doesNotMatch(JSON.stringify(messages), /"role":"system"|toolResult|toolCall|插件污染|"provider"/)
 })
 
 test('等待执行前问答时停止工作，问题立即作废且无模型请求', async t => {
