@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
@@ -8,6 +8,22 @@ import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
 
 const dispatch = { agentId: 1, requestId: 'one-work' }
 const path = '/tasks/1/runs'
+
+test('工作关闭 read 时不会自动读取项目材料，也不暴露项目视图工具', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId } = await prepare(app)
+  writeFileSync(join(app.project, 'GLOSSARY.md'), '项目私有词条 ZX-902')
+  await app.request('/tasks', { projectId, goal: '检查工具名单' })
+  const { revision } = await app.request('/capabilities')
+  await app.request('/capabilities', { revision, section: 'tools', name: 'read', enabled: false })
+  const { id } = await app.request(path, dispatch)
+  await waitRun(app, id, run => run.status === 'succeeded')
+  const { output, events } = await app.request(`/runs/${id}/report`)
+  assert.match(output, /\bls\b/)
+  assert.doesNotMatch(output, /\bread\b|check_artifact_view/)
+  assert.doesNotMatch(JSON.stringify([calls(app.dir), events]), /ZX-902/)
+})
 
 test('工作已投递时宿主退出，重开后可核对当次原话，不冒认会话已收回', { timeout: 30000 }, async t => {
   const app = await launch(undefined, { beforeReply: () => new Promise(() => {}) })
