@@ -142,11 +142,11 @@ export function extensionDialogs(db: DatabaseSync, scope?: string, signal?: Abor
       return { done: true }
     }
     if (q?.prompt.id === id) {
-      if (body.cancel) q.answer()
+      if (body.cancel) await q.answer()
       else if (q.screen) {
         const { key = '', columns, rows } = body
         if (typeof key !== 'string' || [columns, rows].some(n => n !== undefined && (!Number.isSafeInteger(n) || n <= 0))) throw Error('终端输入无效')
-        if (key || columns || rows) q.screen.input(key, columns, rows)
+        if (key || columns || rows) await q.screen.input(key, columns, rows)
       } else if (!body.poll) {
         const { value } = body
         if (q.prompt.kind === 'confirm' ? typeof value !== 'boolean'
