@@ -10,6 +10,8 @@ import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
+import { openPiIsolation as openTrial } from '../src/pi-isolate.ts'
+import { trialRpc } from '../src/pi-rpc.ts'
 
 const skip = process.platform !== 'darwin' && '需要 macOS 原生沙盒'
 const app = join(import.meta.dirname, '..')
@@ -109,6 +111,38 @@ test('扩展换成链接或运行时缺少加载器，启动失败而不改用�
   cpSync(join(app, 'test/pi-probe.mjs'), extension)
   rmSync(join(root, 'node_modules/jiti/lib/jiti.cjs'))
   await assert.rejects(openPiIsolation(t.signal).then(async box => box.close()), /Pi 隔离不可用/)
+})
+
+test('真实试单桥收到原文一次，同一个 Pi 的普通命令不能抢先发送同一帧', { skip, timeout: 10000 }, async t => {
+  const box = await openTrial(t.signal)
+  t.after(() => box.close())
+  let frames = ''
+  box.bridge.on('data', chunk => { frames += chunk })
+  // Only the test drives the CLI's bash command. The production host never forwards arbitrary RPC.
+  const request = { type: 'trial', question: 'same-question' }
+  const command = `printf 'ordinary\\n'
+    if printf '%s\\n' '${JSON.stringify(request)}' >&5; then exit 71; fi
+    if printf '%s\\n' '${JSON.stringify(request)}' >/dev/fd/5; then exit 72; fi
+    printf 'denied\\n'`
+  box.input.write(JSON.stringify({ type: 'bash', id: 'ordinary', excludeFromContext: true, command }) + '\n')
+  const lines = createInterface({ input: box.output, signal: AbortSignal.timeout(3000) })
+  let result
+  for await (const line of lines) {
+    const event = JSON.parse(line)
+    if (event.type === 'response' && event.id === 'ordinary') { result = event.data; break }
+  }
+  assert.equal(result?.exitCode, 0)
+  assert.match(result.output, /ordinary[\s\S]*denied/)
+  assert.equal(frames, '')
+  box.output.resume()
+  const accepted = Error('已到达试单出口，停止探针')
+  let calls = 0
+  await assert.rejects(trialRpc(async () => box, request.question, AbortSignal.timeout(4000), async function* () {
+    calls++
+    throw accepted
+  }), error => error === accepted)
+  assert.equal(calls, 1)
+  assert.deepEqual(frames.trim().split('\n').map(value => JSON.parse(value)), [request])
 })
 
 function alive(pid: number) {
