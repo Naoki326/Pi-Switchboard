@@ -51,7 +51,10 @@ test('报价 V1 后复算中断，V2 来自第 3 次执行而非第 3 次交付'
 })
 
 for (const width of [1360, 390]) test(`我只为正片选版，负责人核对后可从指定版继续 · ${width}`, { timeout: 60000 }, async t => {
-  const app = await launch()
+  let interrupt = false
+  const app = await launch(undefined, { beforeReply: async () => {
+    if (interrupt) throw Error('样片制作中断')
+  } })
   t.after(app.close)
   const { request } = app
   await prepare(app)
@@ -60,10 +63,12 @@ for (const width of [1360, 390]) test(`我只为正片选版，负责人核对�
   await request('/tasks/3/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
   await request('/tasks/1/dependencies', { target: 3, requestId: 'film', agentId: 1, step: '正片', action: '按所选版本做开场', inputs: [{ source: 2, kind: 'selection' }] })
   const samples: string[] = []
-  for (const requestId of ['A','B']) {
+  for (const requestId of ['A', 'interrupted', 'B']) {
+    interrupt = requestId === 'interrupted'
     const { id } = await request('/tasks/2/runs', { requestId, agentId: 1 })
-    await waitRun(app, id, r => r.status === 'succeeded')
-    samples.push(id)
+    const run = await waitRun(app, id, r => r.status === (interrupt ? 'failed' : 'succeeded'))
+    if (interrupt) assert.ok(!run.submission)
+    else samples.push(id)
   }
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
@@ -92,7 +97,7 @@ for (const width of [1360, 390]) test(`我只为正片选版，负责人核对�
     const contents = choices.getByRole('link', { name: /查看内容/ })
     assert.equal(await contents.count(), 2)
     for (const [index, id] of samples.entries()) {
-      const view = contents.filter({ hasText: `第 ${index + 1} 次执行` })
+      const view = contents.filter({ hasText: `第 ${index === 0 ? 1 : 3} 次执行` })
       await inView(view)
       assert.equal(await view.getAttribute('href'), `#desk/2/${id}`)
     }
@@ -102,8 +107,10 @@ for (const width of [1360, 390]) test(`我只为正片选版，负责人核对�
     assert.equal(await page.getByLabel('切换执行记录').inputValue(), samples[0])
     await page.goBack()
     await inView(pick)
-    assert.equal(calls(app.dir).length, 2)
+    assert.equal(calls(app.dir).length, 3)
+    const selection = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/dependencies'))
     await pick.click()
+    assert.equal((await selection).postDataJSON().runId, samples[0])
     const more = page.getByRole('button', { name: '从选定版继续' })
     await inView(more)
     await shot('done-live')
