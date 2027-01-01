@@ -6,7 +6,7 @@ import { chromium, type Page } from 'playwright-core'
 import { registerMethods } from '../src/method-catalog.ts'
 import { launch, waitRun } from './fixture.ts'
 
-function catalog(dir: string, version: string) {
+function catalog(dir: string, version: string, proofVersion = version) {
   const root = join(dir, 'export-guide')
   mkdirSync(root, { recursive: true })
   writeFileSync(join(root, 'SKILL.md'), '---\nname: export-guide\ndescription: 核对导出\ndisable-model-invocation: true\n---\n按需阅读 check.md 或 review.md。')
@@ -15,7 +15,7 @@ function catalog(dir: string, version: string) {
   return registerMethods(dir, [
     { kind: 'directory', root, entry: 'SKILL.md', source: 'studio/export', version,
       requirements: { 'check.md': { dependencies: { bun: '1.3.5' } }, 'review.md': {} } },
-    { kind: 'single', source: 'studio/proof', version,
+    { kind: 'single', source: 'studio/proof', version: proofVersion,
       markdown: '---\nname: proof\ndescription: 校对\n---\n核对标题。' },
   ])
 }
@@ -45,6 +45,8 @@ for (const width of [390, 1360]) test(`在技能页核对方法修订和各手�
   await methods.getByText(/check.md.*bun 1.3.5/).waitFor()
   const text = await methods.innerText()
   assert.match(text, /export-guide.*完整包.*仅手动/s)
+  assert.match(text, /手册缺口：check.md.*bun 1.3.5/)
+  assert.doesNotMatch(text, /实际 不可用|其余.*可用/)
   assert.match(text, /proof.*仅单文件/s)
   for (const method of [guide, proof]) {
     assert.ok(text.includes(method.source))
@@ -92,6 +94,8 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   await picker.selectOption({ label: await option.innerText() })
   await dialog.getByText(/check.md.*bun 1.3.5/).waitFor()
   const selection = await dialog.getByRole('status').filter({ hasText: 'check.md' }).innerText()
+  assert.match(selection, /手册缺口：check.md.*bun 1.3.5/)
+  assert.doesNotMatch(selection, /实际 不可用|其余.*可用/)
   assert.ok(selection.includes(guide.source))
   assert.ok(selection.includes(guide.revision.slice(0, 8)))
   assert.ok(await button('委派工作').isEnabled())
@@ -123,22 +127,32 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   const alert = dialog.getByRole('alert').filter({ hasText: /修订.*重新选择/ })
   assert.doesNotMatch(await alert.innerText(), /Error:/)
   await capture(page, 'method-stale')
-  const retry = await submit('委派工作')
-  assert.deepEqual(retry.body, stale.body)
-  assert.ok(!retry.response.ok())
+  await button('委派工作').focus()
+  await page.keyboard.press('Enter')
+  await alert.waitFor()
+  assert.equal(posts, 1, '回车不能重发过期修订')
+  assert.ok(await button('委派工作').isDisabled())
+  assert.ok(await picker.getByRole('option', { name: /export-guide.*失效/ }).isDisabled())
+  await dialog.locator('form').evaluate(form => (form as HTMLFormElement).requestSubmit())
+  await alert.waitFor()
+  assert.equal(posts, 1, '表单提交不能重发过期修订')
   const reload = page.waitForResponse(r => r.url().endsWith('/api/methods') && r.request().method() === 'GET')
-  await button('刷新方法列表').click()
+  await button('刷新方法列表').press('Enter')
   assert.ok((await reload).ok())
   await option.waitFor({ state: 'attached' })
   assert.equal(await picker.inputValue(), '')
   assert.equal(await executor.inputValue(), String(agentId))
   assert.ok(await dialog.getByText(goal, { exact: true }).isVisible())
   assert.equal(await alert.count(), 0)
-  assert.equal(posts, 2)
+  assert.equal(posts, 1)
   assert.deepEqual((await app.request('/tasks'))[0].runs, [])
+  const cleared = dialog.getByRole('status').filter({ hasText: /已刷新.*export-guide.*已清空/ })
+  assert.match(await cleared.innerText(), /重新选择.*不指定.*委派/)
+  assert.ok(await button('委派工作').isEnabled())
   await capture(page, 'method-refreshed')
   await picker.selectOption({ label: await option.innerText() })
-  assert.equal(posts, 2)
+  assert.equal(await cleared.count(), 0)
+  assert.equal(posts, 1)
   const selected = await submit('委派工作')
   assert.deepEqual(selected.body.method, { name: updated.name, revision: updated.revision })
   assert.notEqual(selected.body.requestId, stale.body.requestId)
@@ -175,6 +189,41 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   await history.selectOption(runId)
   await record.waitFor()
   assert.ok((await record.innerText()).includes(updated.revision.slice(0, 8)))
+})
+
+for (const action of ['改选其他方法', '不指定', '刷新为空', '刷新失败']) test(`旧修订失效后${action}仍可委派`, { timeout: 20000 }, async t => {
+  const { app, page, button } = await open(t, 390)
+  const [guide, proof] = catalog(app.dir, 'v1')
+  const { id: agentId } = await app.request('/agents', { name: '北辰', role: '核对数据', provider: 'lab', model: 'scout' })
+  const { id } = await app.request('/tasks', { goal: '核对导出行序', agentId })
+  await page.goto(`${app.url}/#desk/${id}`)
+  await button('安排工作').click()
+  const picker = page.getByLabel('本次专业方法（可选）')
+  await picker.selectOption(guide.revision)
+  if (action === '刷新为空') registerMethods(app.dir, [])
+  else catalog(app.dir, 'v2', 'v1')
+  await button('委派工作').click()
+  await button('刷新方法列表').waitFor()
+  assert.ok(await button('委派工作').isDisabled())
+  const other = action === '改选其他方法'
+  if (action.startsWith('刷新')) {
+    if (action === '刷新失败') await page.route('**/api/methods', route => route.abort())
+    await button('刷新方法列表').click()
+    await page.getByRole('status').filter({ hasText: /(?:暂无可选方法|刷新失败).*export-guide.*不指定/ }).waitFor()
+    await capture(page, action === '刷新失败' ? 'method-offline' : 'method-empty')
+  } else {
+    await picker.selectOption(other ? proof.revision : '')
+    assert.ok(await picker.getByRole('option', { name: /export-guide/ }).isDisabled())
+    assert.equal(await page.getByRole('dialog').getByRole('alert').count(), 0)
+  }
+  const sent = page.waitForResponse(r => r.url().endsWith(`/api/tasks/${id}/runs`))
+  await button('委派工作').click()
+  const response = await sent
+  assert.equal(response.status(), 201)
+  const body = response.request().postDataJSON()
+  if (other) assert.deepEqual(body.method, { name: proof.name, revision: proof.revision })
+  else assert.ok(!('method' in body))
+  await waitRun(app, (await response.json()).id, r => r.status !== 'running')
 })
 
 for (const state of ['空目录', '目录请求失败', '不指定']) test(`${state}不妨碍普通委派`, { timeout: 20000 }, async t => {
