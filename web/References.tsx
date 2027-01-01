@@ -47,7 +47,7 @@ export function ReferenceLinks({ refs, mailId, reply = false }: { refs: ContextR
   return refs.map((ref, i) => {
     const href = ref.kind === 'document' ? `#artifacts/${ref.artifactId}/${ref.versionId}/${reply ? 'reply' : 'source'}/${mailId}/${i}`
       : ref.kind === 'member' ? `#agents/${ref.agentId}` : ref.kind === 'work' ? `#desk/${ref.taskId}`
-      : ref.kind === 'evidence' ? `#desk/${ref.taskId}/${encodeURIComponent(ref.runId)}` : undefined
+      : ref.kind === 'evidence' ? `#desk/${ref.taskId}/${encodeURIComponent(ref.runId)}/source/${mailId}/${i}` : undefined
     const plate = <><strong>{reply && '答复指向 · '}{describe(ref)}{href && ' ↗'}</strong><span>{ref.excerpt}</span></>
     return href ? <a className="cite-plate" key={i} href={href}>{plate}</a> : <div key={i} className="cite-plate">{plate}</div>
   })

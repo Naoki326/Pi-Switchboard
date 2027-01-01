@@ -20,6 +20,7 @@ import { Body, type BodyHandle } from './reader/Body.tsx'
 import { useArtifact } from './reader/useArtifact.ts'
 import { Summary as WorkSummary } from './reader/Summary.tsx'
 import { useProject } from './views/ProjectTabs.tsx'
+import { ReferencedPassage } from './DeliveryReference.tsx'
 import { deliveryOutput } from './delivery-selection.ts'
 import './artifact.css'
 
@@ -146,6 +147,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
         {reviewActions}
       </div>}
     </div>
+    {task && <ReferencedPassage runId={run.id} data={data}/>}
     {data.hasArtifact ? <p>本版已封存作品。<button onClick={e => open('body', e.currentTarget)}>阅读全文</button></p>
       : <Summary artifact={artifact} text={text} run={run} compact go={open} files={data.changes?.files}/>}
     {!data.hasArtifact && artifact.kind === 'markdown' && !artifact.short && data.changes && <div className="report report-pictures">
