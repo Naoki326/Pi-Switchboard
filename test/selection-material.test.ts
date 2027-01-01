@@ -5,7 +5,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { pixel, white } from './version-fixture.ts'
-import { reply as mailReply } from './quote-journey.ts'
+import { correction, reply as mailReply } from './quote-journey.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
@@ -212,6 +212,24 @@ for (const accepted of [true, false]) test(`原话题要求复算${accepted ? '�
   renameSync(file, file + '.original')
   assert.deepEqual((await send('restored')).dispositions, mail.dispositions)
   assert.equal((await read(2)).runs.length, 2)
+})
+
+test('同一原信中缺图挡住复算，不影响独立的退出费用调查', async t => {
+  const { app, file, a, read } = await picture(t)
+  await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+  await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+  const prices = '2026-12-01，华东区，人民币含税。青山渲染月付 621 元，或包年 6,120 元，中途退出不退款。云桥按月 591 元，退出另收一次性 120 元。均无超量用量。'
+  const first = await mailReply(app, (await app.request('/mail', { agentId: 1, requestId: 'prices', question: '这两家有什么区别？',
+    context: { references: [{ kind: 'clip', excerpt: prices }] } })).id)
+  renameSync(file, file + '.original')
+  const mail = await mailReply(app, (await app.request('/mail', { agentId: 1, requestId: 'both', question: correction, replyTo: first.id,
+    context: { references: [{ kind: 'evidence', part: 'output', taskId: 2, runId: a.id, start: 0, excerpt: a.output.slice(0, 14) }] } })).id)
+  assert.match(mail.answer!, /缺失|损坏/)
+  assert.deepEqual(mail.dispositions?.map(d => d.kind), ['create'])
+  const other = await waitRun(app, mail.dispositions![0].runId!, r => r.status === 'succeeded')
+  assert.match(other.output, /3546 \+ 120 = 3666/)
+  assert.equal((await read(2)).acceptedRunId, a.id)
+  assert.equal((await read(2)).runs.length, 1)
 })
 
 for (const mode of ['选样', '继续', '原话题已验收', '原话题未结']) test(`${mode}后排队期间原件丢失，取得工位时不能把缺件交给成员`, async t => {
