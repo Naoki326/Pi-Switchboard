@@ -1,23 +1,35 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import test from 'node:test'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { mcpHttp } from './mcp-http.ts'
+import { oneShotPublisher } from './mcp-publisher.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
-async function setup(app: App) {
+type Service = Awaited<ReturnType<typeof mcpHttp>>
+
+async function setup(t: TestContext, app: App) {
   await prepare(app)
   await app.request('/agents', { name: '南辰', role: '核查报价', provider: 'lab', model: 'scout' })
-  writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
-    command: process.execPath, args: [resolve('test/mcp-fixture.mjs'), 'recovery'], readOnly: ['operation_status'],
-  } } }))
   await app.request('/tasks', { goal: '换号导出报价' })
+  return mcpHttp(t, app.dir)
 }
-function ledger(app: App) {
-  const file = join(app.dir, 'calls.jsonl')
-  return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+
+function assertOriginalReceipt(ledger: ReturnType<Service['calls']>, offset = 1, field = 'operationId') {
+  assert.ok(ledger.length > offset, '未收到新的原号核查')
+  assert.equal(ledger[0].name, 'publish')
+  const operationId = ledger[0].arguments[field]
+  assert.ok(operationId)
+  for (const check of ledger.slice(1)) {
+    assert.equal(check.name, 'operation_status')
+    assert.equal(check.arguments.tool, 'publish')
+    assert.equal(check.arguments.operationId, operationId)
+  }
+  return ledger.length
 }
+
 async function until<T>(read: () => Promise<T>) {
   const end = Date.now() + 8000
   while (Date.now() < end) {
@@ -59,7 +71,7 @@ test('转交再转回、要求改回原字，旧反证重投两次仅给现任�
     if (!release) await new Promise<void>(resolve => { release = resolve })
   } })
   t.after(app.close)
-  await setup(app)
+  const service = await setup(t, app)
   await app.request('/tasks', { goal: '重投旧反证' })
   let revision = 0
   async function transfer(ownerAgentId: number) {
@@ -80,7 +92,7 @@ test('转交再转回、要求改回原字，旧反证重投两次仅给现任�
   assert.equal(evidence.length, 1)
   assert.equal(evidence[0].author, '南辰')
   assert.match(evidence[0].text, /年价漏算/)
-  assert.deepEqual(ledger(app), [])
+  assert.deepEqual(service.calls(), [])
   const current = { agentId: 1, requestId: 'new', transferId: revision, collaborate: true, autonomous: true }
   await assert.rejects(app.request('/tasks/2/runs', { ...current, transferId: initial }), /负责人/)
   const owner = await app.request('/tasks/2/runs', current)
@@ -133,19 +145,20 @@ test('负责人已读取子项后改回同字：旧安排不能采用，新委�
 test('认领后要求改回同字，过期执行不能再发动作、交付或从旧命令重试', async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  const service = await setup(t, app)
+  service.setState('completed')
   const { id } = await app.request('/tasks/1/runs', { agentId: 1, requestId: 'claimed' })
   const approval = await until(async () => (await app.request('/desk')).approvals?.[0])
   await changeAndRestore(app)
   await app.request(`/approvals/${approval.id}`, { approved: true })
   const stale = await waitRun(app, id, r => r.status !== 'running')
-  assert.deepEqual(ledger(app), [])
+  assert.deepEqual(service.calls(), [])
   assert.equal(stale.status, 'failed')
   assert.match(stale.error!, /要求已变化/)
   await assert.rejects(app.request(`/runs/${id}/retry`, { requestId: 'old' }), /要求已变化/)
   assert.equal((await run(app, 1)).status, 'succeeded')
-  assert.equal(ledger(app).filter(c => c.name === 'publish').length, 1)
+  assertOriginalReceipt(service.calls())
+  assert.notEqual(service.calls()[0].arguments.operationId, approval.args.operationId)
 })
 
 async function run(app: App, agentId: number, taskId = 1) {
@@ -161,150 +174,159 @@ async function run(app: App, agentId: number, taskId = 1) {
 test('停止前已有一次受理，停止后实测原服务进程退出，新委派只能查原回执', async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
+  const service = await setup(t, app)
+  const publisher = await oneShotPublisher(t, app.dir, service.root)
   const { id } = await app.request('/tasks/1/runs', { agentId: 1, requestId: 'before-stop' })
   const approval = await until(async () => (await app.request('/desk')).approvals?.[0])
   await app.request(`/approvals/${approval.id}`, { approved: true })
-  const pids = join(app.dir, 'publisher-pids')
+  const pids = join(service.root, 'publisher-pids')
   await until(async () => existsSync(pids))
   const pid = Number(readFileSync(pids, 'utf8'))
   assert.ok(Number.isSafeInteger(pid) && pid > 1)
+  assert.equal(pid, publisher.pid)
   process.kill(pid, 0)
-  assert.equal(ledger(app).length, 1)
+  assert.deepEqual(service.calls(), [{ name: 'publish', arguments: approval.args }])
   const start = performance.now()
   assert.equal((await app.request(`/runs/${id}/stop`, {})).requested, true)
   const returned = performance.now()
   await t.waitFor(() => assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }), { interval: 10, timeout: 8000 })
   const exit = performance.now()
+  assert.deepEqual(await publisher.exit, [0, null])
   await waitRun(app, id, r => r.status === 'stopped')
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  assert.equal(service.calls().length, 1)
+  service.setState('completed')
   assert.equal((await run(app, 2)).status, 'succeeded')
-  assert.deepEqual(ledger(app).map(c => c.name), ['publish', 'operation_status'])
-  assert.equal(ledger(app)[1].arguments.operationId, approval.args.operationId)
-  t.diagnostic(JSON.stringify({ writesBefore: 1, writesAfter: 0, stopMs: returned - start, stopToObservedExitMs: exit - start }))
+  assert.deepEqual(service.calls().map(c => c.name), ['publish', 'operation_status'])
+  assert.equal(service.calls()[1].arguments.operationId, approval.args.operationId)
+  t.diagnostic(JSON.stringify({
+    pid, operationId: approval.args.operationId, writesBefore: 1, writesAfter: 0,
+    stopMs: returned - start, stopToObservedExitMs: exit - start,
+  }))
 })
 
 test('独立服务受理后丢回包，重启、换成员和操作号都不能重发，另一份同名报告仍可导出', async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
+  const service = await setup(t, app)
   const { id } = await app.request('/tasks/1/runs', { agentId: 1, requestId: 'first' })
   const approval = await until(async () => (await app.request('/desk')).approvals?.[0])
   await app.request(`/approvals/${approval.id}`, { approved: true })
-  await until(async () => ledger(app).length)
+  await until(async () => service.calls().length)
+  assert.deepEqual(service.calls(), [{ name: 'publish', arguments: approval.args }])
   await app.close()
   const next = await launch(app.dir)
   t.after(next.close)
   await waitRun(next, id, r => r.status === 'interrupted')
-  writeFileSync(join(app.dir, 'status'), 'unknown')
-  const writes = () => ledger(next).filter(c => c.name === 'publish')
+  service.setState('unknown')
+  const writes = () => service.calls().filter(c => c.name === 'publish')
   const unknown = await run(next, 2)
   assert.equal(writes().length, 1)
   assert.equal(unknown.status, 'failed')
   assert.match(unknown.error, /待核对/)
-  assert.equal(ledger(next).at(-1).arguments.operationId, approval.args.operationId)
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  const pending = assertOriginalReceipt(service.calls())
+  service.setState('completed')
   const known = await run(next, 2)
   assert.equal(known.status, 'succeeded')
   assert.match(known.output, /已核实完成/)
   assert.equal(writes().length, 1)
+  const reconciled = assertOriginalReceipt(service.calls(), pending)
   await next.request('/tasks', { goal: '换号导出报价' })
   assert.equal((await run(next, 2, 2)).status, 'succeeded')
   assert.equal(writes().length, 2)
   assert.notEqual(writes()[0].arguments.operationId, writes()[1].arguments.operationId)
+  assertOriginalReceipt(service.calls().slice(reconciled))
 })
 
 for (const receipt of ['running', 'id-only', 'text-only']) test(`服务只确认受理（${receipt}），查询仍在运行时不能当作已完成`, async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
-  writeFileSync(join(app.dir, 'async-receipt'), receipt)
-  writeFileSync(join(app.dir, 'status'), 'running')
+  const service = await setup(t, app)
+  writeFileSync(join(service.root, 'async-receipt'), receipt)
+  service.setState('running')
   const result = await run(app, 1)
   assert.equal(result.status, 'failed')
   assert.match(result.error, /仍在运行/)
-  assert.equal(ledger(app).at(-1).name, 'operation_status')
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  const pending = assertOriginalReceipt(service.calls())
+  service.setState('completed')
   assert.equal((await run(app, 2)).status, 'succeeded')
-  assert.equal(ledger(app).filter(c => c.name === 'publish').length, 1)
+  assertOriginalReceipt(service.calls(), pending)
 })
 
 test('同一执行拿审阅回执冒充同号存档，不能报成已完成', async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
+  const service = await setup(t, app)
   await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '同号异用途演练' })
-  writeFileSync(join(app.dir, 'async-receipt'), 'completed')
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  writeFileSync(join(service.root, 'async-receipt'), 'completed')
+  service.setState('completed')
   const result = await run(app, 1)
   assert.equal(result.status, 'failed')
   assert.match(result.error, /输入.*待核对/)
-  assert.deepEqual(ledger(app).map(c => c.arguments.purpose), ['审阅'])
+  assert.deepEqual(service.calls(), [{ name: 'publish', arguments: { operationId: 'shared', purpose: '审阅' } }])
 })
 
 test('明确 request_id 契约时只用第一次流水号查回执', async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
+  const service = await setup(t, app)
   const file = join(app.dir, 'mcp.json')
   const document = JSON.parse(readFileSync(file, 'utf8'))
   document.switchboardEffects = { fixture: { publish: { operationIdField: 'request_id' } } }
   writeFileSync(file, JSON.stringify(document))
   await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '回执字段演练 流水号' })
-  writeFileSync(join(app.dir, 'status'), 'unknown')
+  service.setState('unknown')
   assert.equal((await run(app, 1)).status, 'failed')
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  const pending = assertOriginalReceipt(service.calls(), 1, 'request_id')
+  service.setState('completed')
   assert.equal((await run(app, 2)).status, 'succeeded')
-  const [first, ...checks] = ledger(app)
-  assert.ok(checks.length > 0)
-  for (const check of checks) {
-    assert.equal(check.name, 'operation_status')
-    assert.equal(check.arguments.operationId, first.arguments.request_id)
-  }
+  assertOriginalReceipt(service.calls(), pending, 'request_id')
 })
 
 test('无契约的 request_id 换号不能重发未查明的外部动作', async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
+  const service = await setup(t, app)
   await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '回执字段演练 流水号' })
-  writeFileSync(join(app.dir, 'status'), 'unknown')
+  service.setState('unknown')
   assert.equal((await run(app, 1)).status, 'failed')
   assert.equal((await run(app, 2)).status, 'failed')
-  assert.equal(ledger(app).filter(c => c.name === 'publish').length, 1)
+  assert.deepEqual(service.calls().map(c => c.name), ['publish'])
+  assert.ok(service.calls()[0].arguments.request_id)
 })
 
 test('同一任务中 requestId 可以是业务编号，另外的申请和用途不能借用成功回执', async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  const service = await setup(t, app)
+  service.setState('completed')
   let decision = 0
   for (const label of ['第一份', '第二份', '第二份 存档']) {
     const changed = await app.request('/tasks/1/requirements', { key: '1:0', decision, text: '回执字段演练 ' + label })
     decision = changed.decision
+    const before = service.calls().length
     assert.equal((await run(app, 1)).status, 'succeeded')
+    assertOriginalReceipt(service.calls().slice(before))
   }
-  assert.deepEqual(ledger(app).filter(c => c.name === 'publish').map(c => [c.arguments.requestId, c.arguments.purpose]),
+  assert.deepEqual(service.calls().filter(c => c.name === 'publish').map(c => [c.arguments.requestId, c.arguments.purpose]),
     [['甲', '审阅'], ['乙', '审阅'], ['乙', '存档']])
 })
 
 test('外部失败不能算完成，查证后换连接也不能借用另一服务的回执', async t => {
   const app = await launch()
   t.after(app.close)
-  await setup(app)
-  writeFileSync(join(app.dir, 'status'), 'failed')
+  const service = await setup(t, app)
+  service.setState('failed')
   const failed = await run(app, 1)
   assert.equal(failed.status, 'failed')
   assert.match(failed.error, /失败/)
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  const pending = assertOriginalReceipt(service.calls())
+  service.setState('completed')
   assert.equal((await run(app, 2)).status, 'succeeded')
-  const config = join(app.dir, 'mcp.json')
-  const document = JSON.parse(readFileSync(config, 'utf8'))
-  document.mcpServers.fixture.args.push('different-provider')
-  writeFileSync(config, JSON.stringify(document))
+  const reconciled = assertOriginalReceipt(service.calls(), pending)
+  const other = await mcpHttp(t, app.dir, { state: 'completed' })
   const changed = await run(app, 1)
   assert.equal(changed.status, 'failed')
   assert.match(changed.error, /连接.*待核对/)
-  assert.equal(ledger(app).filter(c => c.name === 'publish').length, 1)
+  assert.equal(service.calls().length, reconciled)
+  assert.deepEqual(other.calls(), [])
 })
