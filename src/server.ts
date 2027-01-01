@@ -581,7 +581,7 @@ const mail = mountMail(app, db, dir, letter => {
     return true
   }
 }, {
-  transaction, workInfo,
+  transaction, workInfo, change: needs.change,
   respond(task, runId, text, requestId, anchor) {
     const transfer = task.teamChanges.findLast(c => c.kind === 'transfer')
     if (!transfer?.agentId) throw Error('需要明确当前负责人')
@@ -595,6 +595,7 @@ const mail = mountMail(app, db, dir, letter => {
     const after: Effect[] = []
     const revision = task.runs.find(r => r.id === runId)!.revision
     const run = startRun(task.id, { agentId: transfer.agentId, requestId, question: text, sourceRunId: runId, projectId,
+      resource: boundResource(db, runId, projectId),
       review: { ownerChangeId: transfer.id, projectId, revision, anchor } }, after)
     return { id: run.id, launch: () => after.forEach(effect => effect()) }
   },
@@ -1278,7 +1279,9 @@ const continueTask = mountAfterAcceptance(app, db, transaction, id => requiremen
   const transfer = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
   if (!transfer?.agentId || transfer.id !== transferId) throw Error('请核对原负责人，或重新打开后安排工作')
   const agent = performer(db, teams.member(transfer.agentId), transfer.presetId)
-  const job = schedule({ task: openTask(taskId), source, question, requestId, agent, transferId,
+  const task = openTask(taskId)
+  const job = schedule({ task, source, question, requestId, agent, transferId,
+    resource: opinion ? boundResource(db, source, task.projectId as number | null) : undefined,
     consultants: [], collaborate: true })
   job.work.requestEntry = entryId
   job.work.materials += acceptedMaterials(taskId, source)

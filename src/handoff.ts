@@ -22,6 +22,7 @@ export type Handoff = {
 export type HandoffHost = {
   transaction: <T>(write: () => T) => T
   workInfo: import('./management.ts').ControlHost['workInfo']
+  change: ReturnType<typeof import('./requirements.ts').requirements>['change']
   respond: (task: import('./model.ts').Task, runId: string, text: string, requestId: string, anchor?: import('./artifacts/contract.ts').Anchor) => { id: string; launch: () => void }
   create: (mailId: number | string, brief: Brief, start: boolean) => { taskId: number; runId?: string; launch?: () => void }
 }
@@ -99,7 +100,11 @@ export function prepareHandoff(db: DatabaseSync, mail: Mail, branch: Mail[], wor
       return { content: [{ type: 'text', text: '已整理，正常结束回复后显示卡片。尚未建档或执行。' }], details: undefined }
     },
   })
-  return { instructions, tool, selection, prepare, proposal: () => proposal }
+  function currentProposal() {
+    if (!proposal || db.prepare('SELECT 1 FROM mail_dispositions WHERE mailId=?').get(mail.id)) return
+    return proposal
+  }
+  return { source: mail, instructions, tool, selection, prepare, proposal: currentProposal }
 }
 
 // Caller wraps this and any confirmation receipt in a single IMMEDIATE transaction.
@@ -115,6 +120,7 @@ export function decideHandoff(db: DatabaseSync, host: HandoffHost, mail: Mail | 
     throw Error('请回到原话题，核对最新交办卡')
   }
   const { action } = body
+  if (mail.dispositions?.length) throw Error('来信已有处置，请查看原话题回执')
   if (current.status === action) return { card: current }
   if (current.status !== 'pending') throw Error('交办卡已处理或失效，请查看原话题')
   if (!db.prepare('SELECT 1 FROM active_agents WHERE id=?').get(mail.agentId)) throw Error('原收件人已不在职')

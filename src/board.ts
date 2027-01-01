@@ -10,6 +10,15 @@ export function canReview(db: DatabaseSync, taskId: number) {
     AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=t.id AND status='running')`).get(taskId)
 }
 
+export function recordPost(db: DatabaseSync, taskId: number, requestId: string, kind: 'note' | 'decision', text: string, runId: string | null) {
+  const { changes } = db.prepare(`INSERT INTO board(taskId, requestId, kind, author, text, createdAt, runId)
+    VALUES (?,?,?,'我',?,?,?) ON CONFLICT(taskId,requestId) DO NOTHING`)
+    .run(taskId, requestId, kind, text.trim(), new Date().toISOString(), runId)
+  const row = db.prepare('SELECT id,kind,text,runId FROM board WHERE taskId=? AND requestId=?').get(taskId, requestId)!
+  if (row.kind !== kind || row.text !== text.trim() || row.runId !== runId) return
+  return { id: Number(row.id), created: !!changes }
+}
+
 export function mountBoard(app: Express, db: DatabaseSync) {
   if (db.prepare('PRAGMA user_version').get()?.user_version === 4) {
     db.exec(`BEGIN;
@@ -46,8 +55,6 @@ export function mountBoard(app: Express, db: DatabaseSync) {
     b.answer, b.answeredAt, b.environmentResolvedAt, b.remainingQuestion, b.requirementChoices, b.requirementDecision,
     r.id AS continuationId FROM board b LEFT JOIN runs r ON r.replyTo=b.id
     WHERE b.taskId=? ORDER BY b.id`)
-  const insert = db.prepare(`INSERT INTO board(taskId, requestId, kind, author, text, createdAt, runId)
-    VALUES (?,?,?,'我',?,?,?) ON CONFLICT(taskId,requestId) DO NOTHING`)
   app.post('/api/tasks/:id/board', (req, res) => {
     const { kind, text, requestId, artifactRunId = null } = req.body ?? {}
     if (!['note', 'decision'].includes(kind) || typeof text !== 'string' || !text.trim() ||
@@ -59,10 +66,9 @@ export function mountBoard(app: Express, db: DatabaseSync) {
         'SELECT 1 FROM deliveries WHERE id=? AND taskId=? AND agentId IS NOT NULL').get(artifactRunId, req.params.id)
       if (!allowed) return res.status(409).send('当前不能反馈，请重新核对本任务的交付成果')
     }
-    const { changes } = insert.run(req.params.id, requestId, kind, text.trim(), new Date().toISOString(), artifactRunId)
-    const row = db.prepare('SELECT id,kind,text,runId FROM board WHERE taskId=? AND requestId=?').get(req.params.id, requestId)!
-    if (row.kind !== kind || row.text !== text.trim() || row.runId !== artifactRunId) return res.status(409).send('这次发言已经提交，内容不同')
-    res.status(changes ? 201 : 200).json({ id: row.id })
+    const post = recordPost(db, Number(req.params.id), requestId, kind, text, artifactRunId)
+    if (!post) return res.status(409).send('这次发言已经提交，内容不同')
+    res.status(post.created ? 201 : 200).json({ id: post.id })
   })
   return (taskId: number) => list.all(taskId).map(row => ({ ...row,
     requirementChoices: row.requirementChoices ? JSON.parse(String(row.requirementChoices)) : undefined,
