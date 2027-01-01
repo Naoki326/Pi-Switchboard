@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
@@ -194,6 +195,7 @@ test('实版退回：跨工作、错版、过期版拒绝，重启重试只记�
   const runId = key(), revision = 'ab12'.repeat(10)
   const insert = db.prepare(`INSERT INTO runs(id,taskId,requestId,executor,startedAt,status,agentId,revision) VALUES(?,?,?,'北辰','now',?,?,?)`)
   insert.run(runId,1,key(),'succeeded',agentId,revision)
+  historicalDeliveries(db, [runId])
   const letter = await ask('退回 #1')
   const path = `/mail/${letter.id}/work/1`
   const { stamp } = await app.request(path)

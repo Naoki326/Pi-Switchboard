@@ -13,6 +13,7 @@ import remarkGfm from 'remark-gfm'
 import { launch, messages, serve } from './fixture.ts'
 import { productionRows, times } from './owner-dialog.ts'
 import { replayLab, receiptSource } from './owner-receipt-fixture.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { softwareFixture } from './owner-software.browser.ts'
 import { ownerView } from '../src/owner-view.ts'
 
@@ -96,6 +97,7 @@ async function prepare(business: Business) {
       const common = { task: 2, name: '方乔', agent: 2, at }
       add.run({ ...common, id: 'export-failed', status: 'failed', output: '', retry: null })
       add.run({ ...common, id: 'ledger-v2', status: 'succeeded', output: '二版对账文件', retry: 'export-failed' })
+      historicalDeliveries(db, ['ledger-v2'])
       add.run({ id: 'tax', task: 3, name: '唐宁', agent: 3, at, status: 'succeeded', output: '核实尾差', retry: null })
       db.prepare(`INSERT INTO board(taskId,kind,author,agentId,runId,text,createdAt) VALUES(3,'question','唐宁',3,'tax','税额尾差如何处理？',?)`).run(at)
     } finally { db.close() }

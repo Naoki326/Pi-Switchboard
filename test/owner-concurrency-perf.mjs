@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { DatabaseSync, StatementSync } from 'node:sqlite'
 import { Worker, parentPort, workerData } from 'node:worker_threads'
 import { ownerView } from '../src/owner-view.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { ownerSummary } from '../src/owner-summary.ts'
 
 const lanes = [0, 1, 2, 3]
@@ -189,6 +190,7 @@ function families(file, size) {
   const db = new DatabaseSync(file)
   try {
     db.exec('BEGIN; UPDATE tasks SET projectId=NULL')
+    const visible = db.prepare('SELECT id FROM deliveries WHERE taskId<1008').all()
     const jobs = lanes.map(i => {
       const offset = i * 2000
       const taskId = 7 + offset
@@ -206,6 +208,7 @@ function families(file, size) {
           SELECT sourceId+${offset},target+${offset},'${i}-'||runId FROM internal_history WHERE sourceId<1008;
         INSERT INTO internal_runs(runId,label,fingerprint)
           SELECT '${i}-'||runId,label,fingerprint FROM internal_runs WHERE seq<=11;`)
+      if (i) historicalDeliveries(db, visible.map(({ id }) => `${i}-${id}`))
       const goal = `只核对本地登记第${i}路`
       db.prepare('UPDATE tasks SET goal=? WHERE id=?').run(goal, taskId)
       const transferId = db.prepare("SELECT id FROM team_changes WHERE taskId=? AND kind='transfer'").get(taskId).id

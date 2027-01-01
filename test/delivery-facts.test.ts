@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { choices, progress } from './delivery-fixture.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
 import { cancellationTarget } from '../src/task-state.ts'
@@ -75,6 +76,7 @@ test('父任务重新选用后，所读整体候选仍指向交回时的子交�
       VALUES (?,?,1,1,'北辰',?,?,'succeeded')`).run(parent, parent, now, now)
     db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(parent, JSON.stringify({ candidateId,
       reviewIds: [reviewId], items: [], requirements: [], checks: [], gaps: [] }))
+    historicalDeliveries(db, [parent])
   } finally { db.close() }
   await app.request('/tasks/1/child-review', { requirement: '确认导出格式', runId: latest, decision: 'full',
     content: '更新模板', purpose: '核对字段', evidence: '复核通过' })
