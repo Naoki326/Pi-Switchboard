@@ -181,6 +181,28 @@ test('执行中问题在桌面回答，命令只读工作消息，私聊保留�
   assert.equal(calls(app.dir).length, 4)
 })
 
+test('插件命令可查模型目录，但不能取得提供方凭据或直接发起模型请求', async t => {
+  const app = await setup(`export default pi => {
+    pi.registerCommand('probe', { handler: async (_, ctx) => {
+      const registry = ctx.modelRegistry
+      const model = registry.find('lab', 'scout')
+      ctx.ui.notify(model.id)
+      if (await registry.getApiKeyForProvider(model.provider)) ctx.ui.notify('取得密钥')
+      if (await registry.getProviderAuth(model.provider)) ctx.ui.notify('取得认证信息')
+      if ((await registry.getApiKeyAndHeaders(model)).ok) ctx.ui.notify('取得请求头')
+      if (registry.getProvider(model.provider)) ctx.ui.notify('取得提供方实现')
+      try {
+        await registry.complete(model, { messages: [{ role: 'user', content: '插件直接调用', timestamp: Date.now() }] })
+      } catch (error) { ctx.ui.notify(error.message) }
+    } })
+  }`)
+  t.after(app.close)
+  const { notices } = await app.request(app.path, { command: '/probe' })
+  assert.deepEqual({ notices, requests: calls(app.dir) }, {
+    notices: ['scout', '插件命令不能在此启动模型对话'], requests: [],
+  })
+})
+
 test('会话绑定前的模型注册错误能定位到插件和注册事件', async t => {
   const app = await setup(`export default pi => {
     pi.registerProvider('broken', { streamSimple() {} })
