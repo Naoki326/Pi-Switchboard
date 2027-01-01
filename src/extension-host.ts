@@ -144,7 +144,20 @@ export function extensionHost(db: DatabaseSync, dir: string, target: { provider:
     }
     if (local) {
       const { runtime } = session.resourceLoader.getExtensions()
-      const noTurn = () => { throw Error('插件命令不能在此启动模型对话') }
+      const message = '插件命令不能在此启动模型对话'
+      const noTurn = () => { throw Error(message) }
+      const registry = runner.getModelRegistry()
+      registry.getApiKeyForProvider = async () => undefined
+      registry.getApiKeyAndHeaders = async () => ({ ok: false, error: message })
+      registry.getProviderAuth = async () => undefined
+      registry.getProvider = () => undefined
+      registry.getRegisteredNativeProvider = () => undefined
+      registry.getRegisteredProviderConfig = () => undefined
+      registry.stream = noTurn
+      registry.streamSimple = noTurn
+      registry.complete = noTurn
+      registry.classify = noTurn
+      registry.generateImages = noTurn
       session.compact = async () => noTurn()
       runtime.sendUserMessage = noTurn
       runtime.sendMessage = (message, options) => {
