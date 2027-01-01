@@ -12,7 +12,7 @@ import { Type } from 'typebox'
 import { actionJournal, installActionReferences } from '../src/run-actions.ts'
 import { workReader, type WorkContext } from '../src/run-context.ts'
 import { submissionTool } from '../src/submission-tool.ts'
-import { piTools, piWorkspaceTools } from '../src/pi-tools.ts'
+import { piMcpTools, piTools, piWorkspaceTools } from '../src/pi-tools.ts'
 import { openWorkspace } from '../src/development.ts'
 
 const darwin = { skip: process.platform !== 'darwin', timeout: 25000 }
@@ -103,7 +103,8 @@ test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失�
   writeFileSync(join(project, 'price'), 'original')
   const workspace = await openWorkspace(board, crypto.randomUUID(), project)
   try {
-    const journal = journalFor(db)
+    let current = true
+    const journal = journalFor(db, () => { if (!current) throw Error('任期已变') })
     const trees: string[] = []
     const checkpoint = async () => {
       const revision = await workspace.snapshot()
@@ -128,7 +129,81 @@ test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失�
     await journal.reconcile(async () => undefined, true)
     const read = tools.find(tool => tool.name === 'read')!
     await assert.rejects(read.execute('outside', { path: '../models.json' }, t.signal, () => {}))
+    const bash = tools.find(tool => tool.name === 'bash')!
+    const stop = new AbortController()
+    const command = 'printf started; sleep 3; printf late >>price'
+    await assert.rejects(bash.execute('stopping', { command, timeout: 4 }, stop.signal, result => {
+      if (result.content.some(part => part.type === 'text' && part.text.includes('started'))) {
+        current = false
+        stop.abort()
+      }
+    }))
+    assert.ok(stop.signal.aborted)
+    assert.equal((await workspace.readFile('price')).toString(), '457')
+    assert.equal(trees.length, 3, '失效派发不得再保存快照')
   } finally { await workspace.close() }
+})
+
+test('原生 Pi 的 MCP 写入靠独立查回执确认，禁止换号重复和未隔离的服务', darwin, async t => {
+  const publish = { server: 'lab', tool: 'publish', args: { operationId: 'op-1', quote: 42 } }
+  const { db, dir, run, requests } = await lab(t, [
+    { name: 'mcp_list', args: { server: 'lab' } },
+    { name: 'mcp_call', args: publish },
+    { name: 'mcp_call', args: { ...publish, args: { operationId: 'op-2', quote: 42 } } },
+  ])
+  const journal = journalFor(db)
+  const ledger: object[] = []
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST') return res.writeHead(405).end()
+    if (req.url === '/redirect') return res.writeHead(307, { location: '/unexpected' }).end()
+    if (req.url !== '/service') ledger.push({ unexpected: req.url })
+    const { method, id, params } = await json(req) as { method: string; id?: number; params: any }
+    if (id === undefined) return res.writeHead(202).end()
+    let result
+    if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'local', version: '1' } }
+    if (method === 'tools/list') result = { tools: ['publish', 'operation_status'].map(name => ({
+      name, inputSchema: name === 'publish' ? { type: 'object', required: ['quote'], properties: { quote: { type: 'number' } } } : { type: 'object' },
+      annotations: { readOnlyHint: name === 'operation_status' },
+    })) }
+    if (method === 'tools/call') {
+      ledger.push(params)
+      result = params.name === 'publish' ? { content: [{ type: 'text', text: '已受理' }] }
+        : { content: [], structuredContent: { operationId: 'op-1', state: 'completed' } }
+    }
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const origin = `http://127.0.0.1:${address.port}`
+  writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: {
+    lab: { url: origin + '/service', readOnly: ['operation_status'] },
+    redirect: { url: origin + '/redirect' }, bare: { command: 'not-a-program' },
+    external: { url: 'https://invalid.invalid/mcp' },
+  } }))
+  const mcp = piMcpTools(dir, '回环', t.signal, {}, { mailId: 1, allowAll: () => true }, 'inspect', journal)
+  try {
+    const tools = piTools(mcp.tools, { journal })
+    await run(tools)
+    assert.match(requests[1].messages.at(-1)!.content, /operation_status/)
+    assert.match(requests[3].messages.at(-1)!.content, /未重复/)
+    assert.doesNotMatch(JSON.stringify(requests), /127\.0\.0\.1/)
+    await journal.reconcile(mcp.lookup, true)
+    const [list, call] = tools
+    const invalid = { ...publish, args: { operationId: 'op-bad' } }
+    await assert.rejects(call.execute('invalid', invalid, t.signal, () => {}), /参数/)
+    for (const name of ['bare', 'external']) await assert.rejects(list.execute(name, { server: name }, t.signal, () => {}), new RegExp(name))
+    await assert.rejects(list.execute('redirect', { server: 'redirect' }, t.signal, () => {}))
+    const builtin = await list.execute('builtin', { server: 'pi-switchboard' }, t.signal, () => {})
+    assert.match(JSON.stringify(builtin.content), /task_search/)
+    assert.deepEqual(ledger, [
+      { name: 'publish', arguments: publish.args },
+      { name: 'operation_status', arguments: { tool: 'publish', operationId: 'op-1' } },
+    ])
+  } finally { await mcp.close() }
 })
 
 function brief(): WorkContext {

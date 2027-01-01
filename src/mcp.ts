@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { McpClient, StdioTransport, StreamableHttpTransport, validateMcpServerConfig } from '@earendil-works/pi-mcp'
 import { Type } from 'typebox'
+import { Value } from 'typebox/value'
 import { fingerprint, type ActionJournal, type ExternalAction } from './run-actions.ts'
 import type { Approval } from './model.ts'
 import type { mailActions } from './mail-actions.ts'
@@ -42,7 +43,7 @@ const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: J
 // consultations, continue to use the server's read-only allowlist.
 type MailScope = { mailId: number; topicId?: number; allowAll?: () => boolean; effects?: ReturnType<typeof mailActions> }
 
-export function mcpTools(dir: string, source: string, signal: AbortSignal, flags: Record<string, boolean> = {}, mail?: MailScope, management?: ControlSession | 'inspect', journal?: ActionJournal) {
+export function mcpTools(dir: string, source: string, signal: AbortSignal, flags: Record<string, boolean> = {}, mail?: MailScope, management?: ControlSession | 'inspect', journal?: ActionJournal, mode?: 'pi') {
   const file = join(dir, 'mcp.json')
   const document = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
   const config = document.mcpServers ?? {}
@@ -85,13 +86,19 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
     }
     const entry = servers.get(name)
     if (!entry || entry.kind === 'invalid') throw Error('未配置该 MCP 服务')
+    if (mode === 'pi' && (entry.kind !== 'http' || process.env.SWITCHBOARD_LAB !== '1' ||
+      !/^http:\/\/127\.0\.0\.1:\d+(?:\/|$)/.test(entry.config.url)))
+      throw Error(`MCP 服务 ${name} 尚未验证隔离，仅支持本地回环 HTTP`)
     const { timeout, protocol, readOnly } = entry.config
     let client = clients.get(name)
     if (!client) {
       client = new McpClient({ name: 'switchboard', version: '1', protocol, requestTimeoutMs: timeout && timeout * 1000 })
       clients.set(name, client)
       const transport = entry.kind === 'http'
-        ? new StreamableHttpTransport({ url: entry.config.url, headers: entry.config.headers })
+        ? new StreamableHttpTransport({ url: entry.config.url, headers: entry.config.headers,
+          fetch: mode === 'pi' ? (url, init) => fetch(url, { ...init, redirect: 'error',
+            signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }) : undefined,
+        })
         : new StdioTransport({ ...entry.config, cwd: entry.config.cwd ?? dir, inheritEnv: false })
       await client.connect(transport)
     }
@@ -128,6 +135,8 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         const found = await discover(server, active)
         const selected = found.tools.find(t => t.name === tool)
         if (!selected) throw Error('该服务没有这个工具')
+        if (mode === 'pi' && server !== controlName && !Value.Check(selected.inputSchema, args))
+          throw Error(`MCP 参数不符合 ${server} / ${tool} 的声明，未发出`)
         const field = document.switchboardEffects?.[server]?.[tool]?.operationIdField
         if (field !== undefined && (typeof field !== 'string' || !field.trim())) throw Error('外部操作号字段配置无效')
         const operation = args[field ?? 'operationId']
