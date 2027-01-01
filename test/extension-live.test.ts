@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
@@ -332,16 +334,54 @@ test('插件不能在加载或会话启动时用自定义传输接管工作模�
   assert.match(extensionStatus.join(' '), /live.ts.*session_start.*lab.*受管/)
 })
 
-test('插件可通过 Pi 虚拟模型选择实际模型，受管请求与回环收包逐项相符', async t => {
-  const app = await setup(`export default pi => {
+// As in extension-isolate.test.ts, install a fixed observation worker alongside
+// a private copy of the launcher. Production never accepts a worker override.
+async function offlineRoute(signal: AbortSignal, source: string) {
+  const root = mkdtempSync(join(import.meta.dirname, '../virtual-box-'))
+  try {
+    for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-snapshot.ts', 'extension-terminal.ts'])
+      copyFileSync(join(import.meta.dirname, '../src', file), join(root, file))
+    copyFileSync(join(import.meta.dirname, 'extension-virtual.mjs'), join(root, 'extension-worker.mjs'))
+    const entry = pathToFileURL(join(root, 'extension-isolate.ts')).href
+    const { openExtensionIsolation } = await import(entry) as typeof import('../src/extension-isolate.ts')
+    const box = await openExtensionIsolation(signal, [source])
+    try {
+      box.input.write(JSON.stringify(box.paths) + '\n')
+      const lines = createInterface({ input: box.output, signal: AbortSignal.timeout(8000) })
+      for await (const line of lines) return JSON.parse(line)
+      throw Error('未收到隔离箱的虚拟选路结果')
+    } finally { await box.close() }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+
+test('Pi 虚拟模型能离线选路和改包，工作只按宿主选定的模型投递，受管请求与回环收包逐项相符', async t => {
+  const nonce = crypto.randomUUID()
+  const app = await setup(`import { readFileSync } from 'node:fs'
+  export default pi => {
+    pi.registerTool({ name: 'demo', label: '隔离探针', description: '检查隔离执行', parameters: { type: 'object', properties: {} },
+      async execute(_, args, signal, update, ctx) {
+        let denied
+        try { readFileSync(${JSON.stringify(join(import.meta.dirname, 'extension-virtual.mjs'))}) }
+        catch (error) { denied = error.code }
+        if (denied !== 'EPERM' || process.env.SWITCHBOARD_DIR || ctx.model.baseUrl ||
+            await ctx.modelRegistry.getApiKeyForProvider('lab') || await ctx.modelRegistry.getProviderAuth('lab')) throw Error('插件隔离失效')
+        return { content: [{ type: 'text', text: 'isolated:${nonce}' }], details: {} }
+      }
+    })
     pi.registerProvider('lab', { name: '扩展回环' })
     pi.registerVirtualModel({ provider: 'lab', id: 'route', name: '选用推理模型',
       route: (_, ctx) => ({ model: ctx.modelRegistry.find('lab', 'reason'), thinkingLevel: 'off' })
     })
     pi.on('session_start', async (_, ctx) => { await pi.setModel(ctx.modelRegistry.find('lab', 'route')) })
+    pi.on('before_provider_request', (_, ctx) => ctx.ui.setStatus('payload', '插件收到供应商入参'))
     pi.on('before_provider_request', ({ payload }, ctx) => ({ ...payload, label: ctx.modelRegistry.getProviderDisplayName('lab') }))
   }`)
   t.after(app.close)
+  const control = await offlineRoute(t.signal, join(app.dir, 'extensions', 'live.ts'))
+  assert.deepEqual(control, { selected: { provider: 'lab', id: 'route' }, issues: [], attempts: [
+    ['扩展回环', 'reason', 'user', 'off'], ['扩展回环', 'reason', 'tool', 'off'],
+  ] })
+  assert.deepEqual(calls(app.dir), [])
   const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'extension-route' })
   await waitRun(app, run.id, r => r.status === 'succeeded')
   const bodies = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
