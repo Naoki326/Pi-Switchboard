@@ -74,6 +74,28 @@ test('100 个项目切换到首屏，不访问远端 Git', { timeout: 120000 }, 
   if (baseline) assert.ok(p95(current.samples) <= p95(baseline.samples) * 1.2 + 100)
 })
 
+test('新建不填名称也可共用目录，旧客户端只在单项登记时重开', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const reopen = () => app.request('/projects', { path: app.project })
+  const first = await reopen()
+  assert.equal((await reopen()).id, first.id)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto(app.url + '/#desk')
+  await page.getByRole('button', { name: '登记项目' }).click()
+  await page.getByLabel('工作目录').fill(app.project)
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/projects') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: '添加项目' }).click()
+  const second = await (await saved).json()
+  assert.notEqual(second.id, first.id)
+  assert.equal(second.name, first.name)
+  await page.waitForURL(`**/#project/${second.id}`)
+  await assert.rejects(reopen(), /多个项目/)
+})
+
 for (const width of [1360, 360]) test(`动画项目先讨论再接入素材和代码，移除代码后回到原讨论 ${width}`, { timeout: 50000 }, async t => {
   const app = await launch()
   t.after(app.close)
