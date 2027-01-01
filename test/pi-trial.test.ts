@@ -206,14 +206,33 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     respond = res => {
       res.once('close', () => closed.resolve())
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      res.write('data: {"choices":[{"index":0,"delta":{"content":"在途"}}]}\n\n')
+      for (const output of [2, 9]) {
+        const chunk = { choices: [{ index: 0, delta: { content: '在途' } }],
+          usage: { prompt_tokens: 20, completion_tokens: output, total_tokens: 20 + output } }
+        res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+      }
       seen.resolve()
     }
     const result = run(stop.signal)
     await seen.promise
-    assert.equal(ledger().at(-1)?.state, 'sent')
+    const active = ledger().at(-1)!
+    assert.equal(active.state, 'sent')
+    const path = `/api/usage/trial/${active.owner}`
+    let live = await usage(path)
+    for (let i = 0; i < 50 && live.single.total !== 29; i++) {
+      await wait(20)
+      live = await usage(path)
+    }
     stop.abort()
     await assert.rejects(result, { name: 'AbortError' })
+    assert.equal(live.single.total, 29)
+    assert.equal(live.single.running, 1)
+    assert.equal(live.single.replies, 0)
+    const stopped = await usage(path)
+    assert.equal(stopped.single.total, 29)
+    assert.equal(stopped.single.running, 0)
+    assert.equal(stopped.single.replies, 0)
+    assert.equal(stopped.single.partial, true)
     await closed.promise
     assert.equal(ledger().at(-1)?.state, 'unknown')
     assert.equal(requests.length, before + 1)
@@ -226,6 +245,11 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     waiting.abort()
     await assert.rejects(queued, { name: 'AbortError' })
     assert.equal(ledger().at(-1)?.state, 'cancelled')
+    const cancelled = await usage(`/api/usage/trial/${ledger().at(-1)!.owner}`)
+    assert.equal(cancelled.single.total, null)
+    assert.equal(cancelled.single.cost, null)
+    assert.equal(cancelled.single.partial, true)
+    assert.equal(cancelled.single.replies, 0)
     assert.equal(requests.length, before + 1)
   })
 })
