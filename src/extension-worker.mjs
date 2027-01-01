@@ -150,7 +150,15 @@ async function load(paths) {
       } else if (oldLeafId !== manager.getLeafId()) {
         await runner.emit({ type: 'session_tree', oldLeafId, newLeafId: manager.getLeafId() })
       }
-      if (frame.kind === 'tool') {
+      if (frame.kind === 'before_agent_start') {
+        // Observe a copy only. Never return prompt overrides or injected messages.
+        await runner.emitBeforeAgentStart({ messageType: 'user', prompt: frame.text }, { cwd: '.', forceSystemPrompt: '', selectedTools: [] })
+      } else if (frame.kind === 'messages') {
+        for (const message of frame.messages) {
+          manager.appendMessage(message)
+          await runner.emit({ type: 'message_end', message })
+        }
+      } else if (frame.kind === 'tool') {
         const definition = runner.getToolDefinition(frame.name)
         if (!definition) throw Error('找不到该插件工具')
         const signal = new AbortController().signal

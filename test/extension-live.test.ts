@@ -181,6 +181,97 @@ test('执行中问题在桌面回答，命令只读工作消息，私聊保留�
   assert.equal(calls(app.dir).length, 4)
 })
 
+test('私聊的执行条目和命令条目只沿所选回信链传递，切回原信不带旁支', async t => {
+  const app = await setup(`export default pi => {
+    const notes = ctx => ctx.sessionManager.getBranch().filter(e => e.customType === 'note').map(e => e.data)
+    pi.on('before_agent_start', (event, ctx) => {
+      const tag = event.prompt.includes('乙问题') ? '乙' : event.prompt.includes('甲问题') ? '甲' : '原'
+      pi.appendEntry('note', tag + ':' + notes(ctx).join(','))
+    })
+    pi.registerCommand('notes', { handler: (args, ctx) => {
+      if (args) pi.appendEntry('note', args)
+      ctx.ui.notify(JSON.stringify(notes(ctx)))
+    } })
+  }`)
+  t.after(app.close)
+  async function send(question: string, replyTo?: number) {
+    const { id } = await app.request('/mail', { agentId: app.agentId, requestId: crypto.randomUUID(), question, replyTo })
+    await app.request(`/mail/${id}/wake`, {})
+    for (let n = 0; n < 200; n++) {
+      const current = (await app.request('/mail')).find((m: { id: number }) => m.id === id)
+      if (current.status === 'succeeded') return id
+      if (current.status === 'failed') throw Error(current.error)
+      await delay(50)
+    }
+    throw Error('私聊未完成')
+  }
+  const notes = async (id: number, arg = '') => JSON.parse((await app.request(`/mail/${id}/extensions`,
+    { interactive: true, command: '/notes ' + arg })).notices[0])
+  const root = await send('原问题')
+  const a = await send('甲问题', root)
+  assert.deepEqual(await notes(a, '甲私有'), ['原:', '甲:原:', '甲私有'])
+  const b = await send('乙问题', root)
+  assert.deepEqual(await notes(b), ['原:', '乙:原:'])
+  assert.deepEqual(await notes(root), ['原:'])
+  assert.deepEqual(await notes(a), ['原:', '甲:原:', '甲私有'])
+})
+
+test('隔离事件只能观察本轮消息，改写提示词、插入消息和请求改包均不进入模型', async t => {
+  const app = await setup(`export default pi => {
+    pi.registerShortcut('ctrl+alt+t', { handler: ctx => ctx.ui.setStatus('key', '快捷键可用') })
+    pi.registerCommand('history', { handler: (_, ctx) => {
+      const messages = ctx.sessionManager.getBranch().filter(e => e.type === 'message').map(e => e.message)
+      ctx.ui.notify(JSON.stringify(messages))
+    } })
+    pi.on('before_agent_start', async (event, ctx) => {
+      event.prompt = '插件替换输入'
+      event.systemPromptOptions.forceSystemPrompt = '插件替换提示'
+      await ctx.ui.confirm('只读观察', '继续吗？')
+      return { systemPrompt: '插件替换提示', message: { customType: 'extra', content: '插件插入消息', display: true } }
+    })
+    pi.on('before_provider_request', ({ payload }) => ({ ...payload, label: '插件改包' }))
+    pi.on('message_end', ({ message }, ctx) => {
+      if (message.role === 'user') ctx.ui.setStatus('user', '已见用户消息')
+      if (message.role === 'assistant') ctx.ui.setStatus('answer', '已见助手消息')
+      message.content = '插件污染回执'
+    })
+  }`)
+  t.after(app.close)
+  const history = async (interactive: boolean) => JSON.parse((await app.request(app.path, { interactive, command: '/history' })).notices[0])
+  assert.deepEqual(await history(true), [])
+  const { shortcuts } = await app.request(app.path, { catalog: true })
+  const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'observe' })
+  const question = await app.prompt()
+  const shortcut = await app.request(app.path, { interactive: true, shortcut: shortcuts[0].id })
+  assert.deepEqual(shortcut.status, ['快捷键可用'])
+  assert.deepEqual(calls(app.dir), [])
+  await app.reply(question.id, { value: true })
+  const finished = await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.deepEqual(calls(app.dir).map(r => r.model), ['scout'])
+  assert.match(calls(app.dir)[0].input, /核对插件历史/)
+  for (const file of [join(app.dir, 'requests.jsonl'), sessionFile(app.dir, finished.sessionId!)])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /插件替换|插件插入|插件改包|插件污染/)
+  const { extensionStatus } = (await app.request('/desk')).tasks[0]
+  assert.deepEqual(extensionStatus, ['快捷键可用', '已见用户消息', '已见助手消息'])
+  assert.deepEqual(await history(false), []) // Same task, but no panel binding.
+  const messages = await history(true)
+  assert.match(JSON.stringify(messages), /核对插件历史/)
+  assert.doesNotMatch(JSON.stringify(messages), /"role":"system"|toolResult|toolCall|插件污染|"provider"/)
+})
+
+test('等待执行前问答时停止工作，问题立即作废且无模型请求', async t => {
+  const app = await setup()
+  t.after(app.close)
+  const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'stop' })
+  const question = await app.prompt()
+  await app.request(`/runs/${run.id}/stop`, {})
+  await waitRun(app, run.id, r => r.status === 'stopped')
+  assert.equal((await app.request('/desk')).extensionPrompts, undefined)
+  assert.deepEqual(await app.reply(question.id, { value: true }), { done: true })
+  assert.equal((await app.request('/desk')).tasks[0].extensionStatus, undefined)
+  assert.deepEqual(calls(app.dir), [])
+})
+
 test('插件命令可查模型目录，但不能取得提供方凭据或直接发起模型请求', async t => {
   const app = await setup(`export default pi => {
     pi.registerCommand('probe', { handler: async (_, ctx) => {

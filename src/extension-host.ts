@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { stripVTControlCharacters as plain } from 'node:util'
 import type { Express } from 'express'
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { JsonAgentSessionEvent, SessionEntry, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { extensionCatalog, sessionPreferences } from './capabilities.ts'
 import { extensionDialogs, mountDialogs } from './extension-dialogs.ts'
 import { commandHistory, mailBranch } from './extension-history.ts'
@@ -14,10 +14,19 @@ import { performer } from './profiles.ts'
 
 type Scope = { kind: 'task' | 'mail'; id: number } | { kind: 'draft'; id: string; fast: boolean }
 type Dialogs = ReturnType<typeof extensionDialogs>
-type Entry = { customType: string; data?: unknown }
+type Entry = { customType: string; data?: unknown; origin?: string }
 type Channel = Awaited<ReturnType<typeof openExtensions>>
 type Reply = Awaited<ReturnType<Channel['invoke']>>
 type Target = { provider: string; model?: string; options?: Options }
+
+// Live observation and replay share one projection. Never forward Pi's system
+// sections, model metadata, thinking, tool calls/results or attachment bodies.
+function observed(message: Extract<SessionEntry, { type: 'message' }>['message'], question?: string) {
+  if (message.role !== 'user' && message.role !== 'assistant') return
+  const { role, timestamp, content } = message
+  const text = typeof content === 'string' ? content : content.flatMap(c => c.type === 'text' ? [{ type: c.type, text: c.text }] : [])
+  return { role, timestamp, content: role === 'user' ? question ?? text : text }
+}
 
 function draftKey(agentId: number, draftId: unknown) {
   if (typeof draftId !== 'string' || !draftId) throw Error('请指定对话草稿')
@@ -70,7 +79,13 @@ function stored(db: DatabaseSync, key: string): Entry[] {
   return entries.filter(e => !e.customType.startsWith('switchboard.'))
 }
 
-function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply, seen: number) {
+// Only the host assigns provenance. Untagged entries belong to the original scope
+// (including the draft); a branch can see its own entries and its ancestors' only.
+function visible(entries: Entry[], path: string[]) {
+  return entries.filter(e => !e.origin || path.includes(e.origin))
+}
+
+function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply, seen: number, path: string[]) {
   const status = Object.create(null)
   for (const [name, text] of Object.entries(reply.status)) status[name] = text ? plain(text) : null
   const notices = reply.notices.map(plain)
@@ -83,8 +98,8 @@ function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply, s
   const entries = stored(db, key)
   // A command may have waited for input while a tool committed to the same scope.
   // Only advance the sandbox cursor if its local order still matches the committed order.
-  const offset = reply.added.length && entries.length !== seen ? null : seen + reply.added.length
-  for (const { customType, data } of reply.added) entries.push({ customType, data })
+  const offset = reply.added.length && visible(entries, path).length !== seen ? null : seen + reply.added.length
+  for (const { customType, data } of reply.added) entries.push({ customType, data, origin: path.at(-1) })
   const changes = JSON.stringify(status)
   db.prepare(`INSERT INTO extension_state(scope,entries,status) VALUES (?,?,json_patch('{}',?))
     ON CONFLICT(scope) DO UPDATE SET entries=excluded.entries, status=json_patch(status,?)`)
@@ -93,6 +108,7 @@ function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply, s
 }
 
 export function extensionHost(db: DatabaseSync, dir: string, target: Target, scope: Scope) {
+  const taskId = scope.kind === 'task' ? scope.id : undefined
   const prefs = sessionPreferences(dir, target.options)
   const fast = codexFastProviders.includes(target.provider) ? codexFastPath() : undefined
   if (scope.kind === 'task' && (fast || prefs.hasExtensions)) scope = taskScope(db, scope.id)
@@ -112,10 +128,15 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
     if (!owners.size) return
     return openExtensions(owners, signal)
   }
-  async function openTools(signal: AbortSignal, existing: string[] = []) {
+  async function openTools(signal: AbortSignal, existing: string[] = [], dispatch?: {
+    owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
+    check(): void
+    interactive: boolean
+  }) {
     const channel = await open(signal, true)
     if (!channel) return { tools: [], close: async () => {} }
     const controls = extensionControls(db, key, channel.entries)
+    const path: string[] = []
     let closed = false
     let offset: number | null = 0
     let pending = Promise.resolve()
@@ -123,18 +144,24 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
       closed = true
       await channel.close()
     }
-    const invoke = async (action: object, update?: Parameters<Channel['invoke']>[1]) => {
+    const invoke = async (action: object, update?: Parameters<Channel['invoke']>[1], dialogs?: Dialogs) => {
+      dispatch?.check()
       signal.throwIfAborted()
       if (closed) throw Error('插件已停止')
-      const entries = stored(db, key)
+      const entries = visible(stored(db, key), path)
       const reply = await channel.invoke({ ...action, rebuild: offset === null, history: entries.slice(offset ?? 0), flags: controls.apply().values,
-        model: target.model && { provider: target.provider, id: target.model } }, update)
+        model: target.model && { provider: target.provider, id: target.model } }, update, dialogs)
+      dispatch?.check()
       signal.throwIfAborted()
       if (closed) throw Error('插件已停止')
-      offset = record(db, key, channel, reply, entries.length).offset
+      offset = record(db, key, channel, reply, entries.length, path).offset
       return reply.tool
     }
     try {
+      if (dispatch?.owner.kind === 'run') path.push(dispatch.owner.id)
+      const branch = dispatch?.owner.kind === 'mail' ? mailBranch(db, dispatch.owner.id) : undefined
+      if (branch) path.push(...branch.map(m => String(m.id)))
+      const question = branch && String(branch.at(-1)!.question)
       const tools = channel.entries.flatMap(({ owner, tools }) => tools.map(({ name, label, description, exposure, parameters }) => {
         if (existing.includes(name)) throw Error(`扩展 ${owner} 的工具 ${name} 与已有工具重名`)
         return {
@@ -156,7 +183,31 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
         } satisfies ToolDefinition
       }))
       await invoke({ kind: 'start' })
-      return { tools, close }
+      const beforeAgentStart = async (text: string) => {
+        if (!dispatch || !channel.entries.some(e => e.events.includes('before_agent_start'))) return
+        const title = taskId ? `工作 #${taskId}` : `私聊 #${scope.id}`
+        const dialogs = dispatch.interactive ? extensionDialogs(db, title, signal) : undefined
+        const panel = commandSessions.get(db)?.get(key)
+        try {
+          await invoke({ kind: 'before_agent_start', text: question ?? text }, undefined, dialogs)
+          if (panel && taskId && panel.taskId === taskId && dispatch.owner.kind === 'run' && dialogs?.answered()) {
+            panel.runId = dispatch.owner.id
+          }
+        } finally { dialogs?.stop() }
+      }
+      // Keep the execution stream synchronous. Deliver only this turn's completed
+      // text messages after Pi has verified the answer, never provider or tool data.
+      const observe = channel.entries.some(e => e.events.includes('message_end'))
+      const messages: NonNullable<ReturnType<typeof observed>>[] = []
+      function onEvent(event: JsonAgentSessionEvent) {
+        if (!observe || event.type !== 'message_end') return
+        const message = observed(event.message, messages.length ? undefined : question)
+        if (message) messages.push(message)
+      }
+      async function afterPrompt() {
+        if (messages.length) await invoke({ kind: 'messages', messages: messages.splice(0) })
+      }
+      return { tools, close, beforeAgentStart, onEvent, afterPrompt }
     } catch (error) {
       await close()
       throw error
@@ -174,6 +225,9 @@ type CommandSession = {
   channel: Channel
   version: string
   history: string[]
+  path: string[]
+  taskId?: number
+  runId?: string
   offset: number | null
 }
 const commandSessions = new WeakMap<DatabaseSync, Map<string, CommandSession>>()
@@ -207,12 +261,15 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
     const target = row ? performer(db, row as unknown as Agent, presetId) : undefined
     const provider = target?.provider ?? 'openai-codex'
     const host = extensionHost(db, dir, { provider, options: target?.choice?.options }, scope)
-    const version = JSON.stringify([extensionCatalog(dir), agentId, provider, target?.model, target?.choice, host.fast])
+    const version = JSON.stringify([extensionCatalog(dir), agentId, provider, target?.model, target?.choice, host.fast, taskId])
     const interactive = action.kind !== 'catalog' && action.kind !== 'flag'
-    const messages = interactive ? commandHistory(db, dir, taskId, agentId, branch) : []
-    const history = messages.map(m => m.id)
     let active = dialogs && sessions.get(key)
-    if (active && (active.version !== version || active.history.some((id, i) => history[i] !== id))) {
+    const runId = active?.version === version ? active.runId : undefined
+    const messages = interactive ? commandHistory(db, dir, taskId, agentId, branch, runId) : []
+    const history = messages.map(m => m.id)
+    const path = branch ? branch.map(m => String(m.id)) : runId && messages.length ? [runId] : []
+    if (active && (active.version !== version || active.history.some((id, i) => history[i] !== id) ||
+        active.path.some((id, i) => path[i] !== id))) {
       sessions.delete(key)
       await active.channel.close()
       active = undefined
@@ -232,17 +289,22 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
       if (action.kind === 'command' && !commands.some(c => c.name === action.name)) throw Error('找不到该插件命令，请使用列表中的 /命令')
       const which = action.kind === 'shortcut' ? controls.shortcut(action.id) : undefined
       if (!channel || !interactive) return { ...result, status: extensionState(db, key).extensionStatus ?? [], notices: [] }
-      const entries = stored(db, key)
-      const rebuild = active?.offset === null
-      const previous = messages.slice(rebuild ? 0 : active?.history.length ?? 0).map(m => m.entry).filter(e => e.type === 'message'
-        ? !['branchSummary', 'compactionSummary'].includes(e.message.role) : !e.customType.startsWith('switchboard.'))
+      const entries = visible(stored(db, key), path)
+      const rebuild = active?.offset === null || (!!active?.offset && active.path.length !== path.length)
+      const previous = messages.slice(rebuild ? 0 : active?.history.length ?? 0).flatMap<object>(({ entry }) => {
+        if (entry.type === 'custom') return entry.customType.startsWith('switchboard.') ? [] : [{ customType: entry.customType, data: entry.data }]
+        const message = observed(entry.message)
+        return message ? [{ type: 'message', message }] : []
+      })
       const reply = await channel.invoke({ ...action, ...which, editorText, flags: values, rebuild,
-        model: target && { provider, id: target.model }, history: [...previous, ...entries.slice(active?.offset ?? 0)] }, undefined, dialogs)
+        model: target && { provider, id: target.model }, history: [...previous, ...entries.slice(rebuild ? 0 : active?.offset ?? 0)] }, undefined, dialogs)
       signal.throwIfAborted()
       if (host.fast && action.kind === 'command' && action.name === 'codex-fast') codexFast = host.toggle()
-      const { output, offset } = record(db, key, channel, reply, entries.length)
+      const { output, offset } = record(db, key, channel, reply, entries.length, path)
       if (dialogs) {
-        sessions.set(key, { channel, version, history, offset })
+        // A shortcut may finish while the same panel is awaiting a Run's answer.
+        if (active) Object.assign(active, { history, offset, path })
+        else sessions.set(key, { channel, version, history, offset, taskId, runId, path })
         retained = true
       } else {
         const end = await channel.invoke({ kind: 'shutdown' })

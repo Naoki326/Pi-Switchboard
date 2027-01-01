@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
-import { readSession, sessionWriter } from './native-session.ts'
+import { readSession, selectSession, sessionWriter } from './native-session.ts'
 
 export function mailBranch(db: DatabaseSync, id: number) {
   const branch = db.prepare(`WITH RECURSIVE branch AS (
@@ -16,7 +17,7 @@ type History = { id: string; entry: Extract<SessionEntry, { type: 'message' | 'c
 
 // Copy finalized messages, never open a second writable Session or follow a later
 // branch of a reused file. Each letter owns only the entries between two mail markers.
-export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, agentId?: number | null, branch?: ReturnType<typeof mailBranch>) {
+export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, agentId?: number | null, branch?: ReturnType<typeof mailBranch>, runId?: string) {
   const messages: History = []
   function copy(sessionId: unknown, entries: SessionEntry[], question?: string) {
     let cursor = 0
@@ -35,7 +36,21 @@ export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, a
       }
     }
   }
-  // A task command has no selected Run. Task and member alone do not select a branch.
+  // Only a reply to a live question selects a Run for that panel. Never infer the latest Run.
+  if (taskId && agentId && runId) {
+    const run = db.prepare(`SELECT r.sessionId,r.file,r.cwd,r.sessionLeaf,h.receipt FROM runs r
+      JOIN session_handoffs h ON h.kind='run' AND h.owner=r.id AND h.file=r.file AND h.sessionId=r.sessionId
+      WHERE r.id=? AND r.taskId=? AND r.agentId=? AND r.status='succeeded'`).get(runId, taskId, agentId)
+    if (!run?.receipt || !run.sessionLeaf) return []
+    const id = String(run.sessionId), file = String(run.file)
+    if (sessionWriter(db, 'run', id, file) === 'unknown') return []
+    const selected = selectSession(dir, String(run.cwd ?? dir), file, id, String(run.sessionLeaf), true)
+    if (typeof selected === 'string' || createHash('sha256').update(JSON.stringify(selected.path)).digest('hex') !== run.receipt) return []
+    const end = selected.path.at(-1)
+    const begin = selected.path.findLastIndex(e => e.type === 'custom' && e.customType === 'switchboard.attempt' && (e.data as { id: string }).id === runId)
+    if (begin >= 0 && end?.type === 'custom' && end.customType === 'switchboard.run' && end.data === runId)
+      copy(id, selected.path.slice(begin + 1, -1).filter(e => e.type === 'message'))
+  }
   if (!taskId && branch && branch.every(m => m.agentId === agentId)) {
     const loaded = new Map<string, Map<string, SessionEntry>>()
     for (const mail of branch) {
