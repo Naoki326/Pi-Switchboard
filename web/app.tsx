@@ -19,6 +19,7 @@ import { Workspace } from './Workspace.tsx'
 import { Team, type TeamMemory } from './team.tsx'
 import type { Envelope } from './guild.ts'
 import { WorkLibrary, type Shelf, shelfLink } from './projects.tsx'
+import { ArtifactLibrary } from './reader/ArtifactLibrary.tsx'
 import { deliveries, prioritized, taskLink } from './work.ts'
 
 const readRoute = () => location.hash.slice(1).split('/')
@@ -392,7 +393,9 @@ function App() {
           {capRoute && !practice && <Activity mode={active === 'capabilities' ? 'visible' : 'hidden'}>
             <CapabilitiesPage desk={desk} refresh={refresh} tab={capRoute[1]} focus={capRoute[2]} origin={capOriginRef.current}/>
           </Activity>}
-          {mailbox ? null : active === 'home' ? (
+          {mailbox ? null : view === 'artifacts' ? (
+            <ArtifactLibrary key={route.join('/')} projects={desk.projects} route={route} />
+          ) : active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask}
               findWork={query => { search(query); location.hash = 'desk' }} />
           ) : active === 'capabilities' ? (

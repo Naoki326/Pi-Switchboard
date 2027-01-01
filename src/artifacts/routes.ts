@@ -11,6 +11,7 @@ import { legacyInput } from './legacy-view.ts'
 import { legacyArtifact } from './legacy.ts'
 import { deliveryViews, viewModule } from './catalog.ts'
 import { contentDigest, snapshot, type Snapshot } from './store.ts'
+import { installVersions, listVersions, readVersion, saveDocument } from './versions.ts'
 
 type Artifact = Snapshot & { kind: 'legacy' | 'snapshot' }
 
@@ -73,6 +74,13 @@ function indexPage({ runId, taskId, digest, kind, draft }: Artifact, offset: num
 }
 
 export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
+  installVersions(db)
+  app.get('/api/artifacts', (_req, res) => res.json(listVersions(db)))
+  app.post('/api/artifacts', (req, res) => res.json(saveDocument(db, req.body)))
+  app.get('/api/artifacts/:artifactId/versions/:versionId', (req, res) => {
+    res.json({ ...readVersion(db, req.params), gaps: [] })
+  })
+
   function get(path: string, send: (art: Artifact, req: Request, res: Response) => unknown) {
     app.get<{ id: string }>('/api/runs/:id/artifact' + path, async (req, res) => {
       let art: Artifact | undefined
