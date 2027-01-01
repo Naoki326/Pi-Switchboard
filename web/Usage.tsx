@@ -13,23 +13,10 @@ function duration(ms: number | null) {
   return `${Math.floor(ms / 60000)} 分 ${Math.floor(ms % 60000 / 1000)} 秒`
 }
 
-type Attempt = {
-  source: string
-  state: 'waiting' | 'sending' | 'sent' | 'finished' | 'unknown' | 'cancelled' | 'failed'
-  sentAt: number | null
-  status: number | null
-  retryAt: number | null
-  remaining: number | null
-  reset: string | null
-}
-
-type Report = UsageReport & { requests?: Attempt[] }
+type Attempt = UsageReport['requests'][number]
 
 function resetSignal(value: string | null | undefined) {
-  if (!value || value.length > 40) return '未知'
-  const duration = /^(?:\d+(?:\.\d+)?(?:ms|[dhms]))+$/
-  const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/
-  return duration.test(value) || timestamp.test(value) || /^\d{1,13}$/.test(value) ? value : '未知'
+  return value && value.length <= 48 && /^(?:\d+(?:\.\d+)?(?:ms|[dhms]))+$/.test(value) ? value : '未知'
 }
 
 function SourceUsage({ name, attempts }: { name: string; attempts: Attempt[] }) {
@@ -75,7 +62,7 @@ function Outbound({ requests }: { requests: Attempt[] }) {
 }
 
 function Details({ kind, id, active }: Props) {
-  const [data, setData] = useState<Report>()
+  const [data, setData] = useState<UsageReport>()
   const [scope, setScope] = useState<keyof typeof scopes>('single')
   const [error, setError] = useState(false)
   useEffect(() => {
@@ -86,7 +73,7 @@ function Details({ kind, id, active }: Props) {
       try {
         const response = await fetch(`./api/usage/${kind}/${encodeURIComponent(id)}`, { signal })
         if (!response.ok) throw Error()
-        const report: Report = await response.json()
+        const report: UsageReport = await response.json()
         if (signal.aborted) return
         setData(report)
         setError(false)
