@@ -134,6 +134,13 @@
 .mail-meta { justify-content: space-between; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px dashed var(--line); font-size: 12px; color: var(--muted) }
 .mail-question, .mail-record { white-space: pre-wrap }
 .mail-model { display: block; margin-top: 7px; line-height: 1.5 }
+.mail-turn:has([data-state=stopped]) {
+  .mail-message { padding-block: 8px }
+  .mail-message + .mail-message { margin-top: 8px }
+  .mail-meta { margin-bottom: 4px; padding-bottom: 4px }
+  .mail-model { display: inline-block; margin: 0 1em 0 0 }
+  .sb-execution { margin-block: 0 }
+}
 .mail-tools { margin-top: 10px }
 .mail-tools button:last-child:has(svg.lucide-ellipsis) { margin-left: auto }
 .mail-panel .mail-side-back { align-self: start; border: 0; color: var(--accent); font-size: 13px }
