@@ -78,32 +78,42 @@ export function readMethodResource(pkg: MethodPackage, path: string) {
   return bytes
 }
 
-export function methodBlockers(pkg: MethodPackage, playbook: string, available: MethodEnvironment): string[] {
-  const failures: string[] = []
+export type HandbookReason = string | { kind: keyof MethodEnvironment; name: string; expected: string; actual?: string }
+
+export function checkHandbook(pkg: MethodPackage, playbook: string, available: MethodEnvironment) {
+  const reasons: HandbookReason[] = []
   const needs = pkg.requirements && Object.hasOwn(pkg.requirements, playbook) ? pkg.requirements[playbook] : undefined
   function check(path: string, label: string) {
     try { readMethodResource(pkg, path) }
-    catch { failures.push(`${playbook} 无法读取${label} ${path}`) }
+    catch { reasons.push(`无法读取${label} ${path}`) }
   }
   check(playbook, '手册')
-  if (!needs) return [...failures, `${playbook} 未记录手册要求`]
-  if (needs.worker) check(needs.worker, '工作者约定')
-  for (const path of needs.files ?? []) check(path, '资源')
-  for (const path of needs.executables ?? []) {
+  if (!needs) reasons.push('未记录手册要求')
+  if (needs?.worker) check(needs.worker, '工作者约定')
+  for (const path of needs?.files ?? []) check(path, '资源')
+  for (const path of needs?.executables ?? []) {
     try {
       readMethodResource(pkg, path)
       accessSync(join(pkg.root, path), constants.X_OK)
-    } catch { failures.push(`${playbook} 缺少可执行脚本 ${path}`) }
+    } catch { reasons.push(`缺少可执行脚本 ${path}`) }
   }
-  for (const key of ['dependencies', 'roles'] as const) {
-    const label = key === 'roles' ? '角色模型' : '依赖'
-    for (const [name, expected] of Object.entries(needs[key] ?? {})) {
-      const values = available[key]
+  for (const kind of ['dependencies', 'roles'] as const) {
+    for (const [name, expected] of Object.entries(needs?.[kind] ?? {})) {
+      const values = available[kind]
       const actual = values && Object.hasOwn(values, name) ? values[name] : undefined
-      if (actual !== expected) failures.push(`${playbook} 需要${label} ${name} ${expected}，实际 ${actual ?? '不可用'}`)
+      if (actual !== expected) reasons.push({ kind, name, expected, ...(actual !== undefined && { actual }) })
     }
   }
-  return failures
+  const blockers = reasons.map(reason => {
+    if (typeof reason === 'string') return `${playbook} ${reason}`
+    const label = reason.kind === 'roles' ? '角色模型' : '依赖'
+    return `${playbook} 需要${label} ${reason.name} ${reason.expected}，实际 ${reason.actual ?? '不可用'}`
+  })
+  return { book: playbook, reasons, blockers }
+}
+
+export function methodBlockers(pkg: MethodPackage, playbook: string, available: MethodEnvironment): string[] {
+  return checkHandbook(pkg, playbook, available).blockers
 }
 
 function fingerprint(mode: number, bytes: Buffer) {

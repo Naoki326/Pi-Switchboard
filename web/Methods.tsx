@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import type { listMethods } from '../src/method-catalog.ts'
+import type { HandbookReason } from '../src/method-package.ts'
 import { api } from './forms.tsx'
+import './methods.css'
 
 type Methods = (ReturnType<typeof listMethods>[number] & { stale?: boolean })[]
 
@@ -37,7 +39,45 @@ function handbookGap(gap: string) {
 }
 
 function Origin({ method }: { method: Methods[number] }) {
-  return <>来源 {method.source} · {method.version} · 修订 <code title={method.revision}>{method.revision.slice(0, 8)}</code></>
+  const { version, revision } = method
+  const hash = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(version)
+  const label = <>来源 {method.source} · {hash ? version.slice(0, 8) : version} · <span className="method-revision">
+    修订 <code title={revision}>{revision.slice(0, 8)}</code></span></>
+  return hash ? <details className="method-origin">
+    <summary>{label}</summary>
+    <div>版本 <code>{version}</code></div>
+    <div>修订 <code>{revision}</code></div>
+  </details> : <div className="method-origin">{label}</div>
+}
+
+function condition(reason: HandbookReason, full = false) {
+  if (typeof reason === 'string') return reason
+  const { kind, name, expected } = reason
+  const raw = `${name} ${expected}`
+  if (kind === 'roles' && name === 'reviewer') return `需复核模型 ${full ? raw : name}`
+  return full ? `需要${kind === 'roles' ? '角色模型' : '依赖'} ${raw}` : `需 ${raw}`
+}
+
+function HandbookGaps({ method }: { method: Methods[number] }) {
+  const { handbookGaps: groups, blockers } = method
+  if (!groups?.length || blockers.length === 1) {
+    return blockers.map((gap, i) => <div className="method-gap cap-warning" key={i}>{handbookGap(gap)}</div>)
+  }
+  const names = groups.map(({ book }) => book.split('/').at(-1)!)
+  return <details className="method-gap cap-warning">
+    <summary>{groups.length} 份手册受阻<span> · {groups.length > 3 ? '查看全部' : '查看详情'}</span>
+      {groups.slice(0, 3).map(({ book, reasons }, i) => {
+        const name = names[i]
+        const label = names.indexOf(name) === names.lastIndexOf(name) ? name : book
+        const conditions = reasons.length > 2 ? `${reasons.length} 项条件` : reasons.map(reason => condition(reason)).join('、')
+        return <span className="method-preview" key={book}>{label}：{conditions}</span>
+      })}
+    </summary>
+    {groups.map(({ book, reasons }) => <Fragment key={book}>
+      <strong>{book}</strong>
+      {reasons.map((reason, i) => <div key={i}>{condition(reason, true)}</div>)}
+    </Fragment>)}
+  </details>
 }
 
 export function MethodPicker({ methods, selected, cleared, change, busy }: {
@@ -57,10 +97,10 @@ export function MethodPicker({ methods, selected, cleared, change, busy }: {
       </select>
     </label>
     {cleared && <small role="status">方法列表已刷新，原选 {cleared} 已清空。请重新选择，否则按「不指定」委派。</small>}
-    {selected && <div role="status">
-      <small><Origin method={selected}/></small>
+    {selected && <div role="status" key={selected.revision}>
+      <Origin method={selected}/>
       <small>仅本次指定。正文、引用和纠偏不会触发调用。</small>
-      {selected.blockers.map((gap, i) => <small className="method-gap" key={i}>{handbookGap(gap)}</small>)}
+      <HandbookGaps method={selected}/>
     </div>}
   </div>
 }
@@ -74,8 +114,8 @@ export function MethodCatalog({ methods }: { methods: Methods | null | undefined
         {methods.map(method => <div className="cap-item" key={method.revision}>
           <div>
             <h3>{method.name} <small>{format(method)}</small></h3>
-            <p><Origin method={method}/></p>
-            {method.blockers.map((gap, i) => <div className="cap-warning" key={i}>{handbookGap(gap)}</div>)}
+            <Origin method={method}/>
+            <HandbookGaps method={method}/>
           </div>
         </div>)}
       </>}

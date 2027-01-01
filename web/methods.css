@@ -1,0 +1,16 @@
+.method-picker { min-width: 0; }
+.method-picker select { width: 100%; }
+.method-picker small, .method-picker .method-origin, .method-picker .method-gap {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.method-origin { color: var(--muted); }
+.method-catalog .method-origin { font-size: 13px; margin-top: 3px; }
+.method-revision { white-space: nowrap; }
+.method-picker .method-gap { color: var(--amber); }
+.method-catalog :is(.method-origin, .method-gap) summary { font: inherit; color: inherit; }
+.method-preview { display: block; text-wrap: pretty; }
+.method-gap[open] summary span { display: none; }
+.method-gap > strong { display: block; margin-top: 6px; }
