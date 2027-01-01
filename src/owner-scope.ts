@@ -20,7 +20,7 @@ type Candidate = Responsibility & { focus?: OwnerFocus }
 function responsibilities(db: DatabaseSync, agentId: number) {
   return db.prepare(`WITH mine AS (
       SELECT DISTINCT taskId FROM team_changes WHERE kind='transfer' AND agentId=?
-    ) SELECT t.id taskId,t.parentTaskId,t.cycle,c.id transferId,c.createdAt transferredAt,
+    ) SELECT t.id taskId,t.parentTaskId,t.workRevision AS cycle,c.id transferId,c.createdAt transferredAt,
       c.agentId IS ? AND t.archivedAt IS NULL AND t.canceledAt IS NULL AS active,
       coalesce((SELECT replacement FROM requirement_changes WHERE item=t.id||':0'
         ORDER BY decision DESC LIMIT 1),t.goal) goal
@@ -31,7 +31,7 @@ function responsibilities(db: DatabaseSync, agentId: number) {
 
 function children(db: DatabaseSync, byId: Map<number, Responsibility>): Candidate[] {
   const parents = [...byId.values()].filter(t => t.active && t.parentTaskId === null)
-  const rows = db.prepare(`SELECT t.id,t.parentTaskId,t.cycle,c.id transferId,coalesce(c.createdAt,t.createdAt) transferredAt,
+  const rows = db.prepare(`SELECT t.id,t.parentTaskId,t.workRevision AS cycle,c.id transferId,coalesce(c.createdAt,t.createdAt) transferredAt,
       coalesce((SELECT replacement FROM requirement_changes WHERE item=t.id||':0'
         ORDER BY decision DESC LIMIT 1),t.goal) goal
     FROM tasks t JOIN tasks p ON p.id=t.parentTaskId AND p.projectId IS t.projectId

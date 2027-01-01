@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 import { progress } from './delivery-fixture.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { ownerOutcomes } from '../src/owner-outcomes.ts'
+import { ownerFacts } from '../src/owner-facts.ts'
 
 export async function commission(app: Awaited<ReturnType<typeof launch>>, goal = '履约演练：复算两种付款的差额') {
   const { request } = app
@@ -64,6 +68,11 @@ test('从指定的早版继续，重投不重复派发，过期修订拒绝，�
   const first = await task.run(false)
   const second = await task.run(true)
   const state = await task.read()
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  const owner = (at = Date.now()) => ownerOutcomes(db, ownerFacts(db, 1, at), at)
+  const completed = Date.parse(state.completion.completedAt)
+  assert.equal(owner(completed).phase, '已完成')
   const body = { requestId: 'again', runId: first.id, text: '再核对计税条件', transferId: task.transferId,
     projectId: null, versions: '1:0@0', workRevision: state.workRevision }
   const resume = (input: object) => app.request('/tasks/1/continue', input)
@@ -80,5 +89,7 @@ test('从指定的早版继续，重投不重复派发，过期修订拒绝，�
   assert.equal(current.cycle, state.cycle)
   assert.equal(current.runs[1].completion.runId, second.id)
   assert.equal(current.runs.length, 3)
+  assert.equal(owner(completed).phase, '已完成')
+  assert.deepEqual(owner().deliveries.filter(d => d.currentCycle).map(d => d.runId), [next.id])
   await assert.rejects(resume({ ...body, requestId: 'stale' }), /已变化/)
 })

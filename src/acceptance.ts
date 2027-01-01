@@ -43,6 +43,7 @@ const continuation = Type.Object({ runId: Type.String(), requestId: Type.String(
 { additionalProperties: false })
 
 function startFrom(db: DatabaseSync, taskId: number, runId: string | null, entryId: number) {
+  db.prepare('UPDATE board SET previousRevision=(SELECT workRevision FROM tasks WHERE id=?) WHERE id=?').run(taskId, entryId)
   db.prepare(`UPDATE tasks SET closedAt=NULL,completionRunId=NULL,acceptedAt=NULL,acceptedRunId=NULL,
     archivedAt=NULL,startingRunId=?,workRevision=? WHERE id=?`).run(runId, entryId, taskId)
 }

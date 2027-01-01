@@ -157,7 +157,8 @@ export interface Candidate {
   historical?: boolean
   items: RequirementVersion[]
   id: string
-  cycle: number
+  cycle?: number
+  workRevision?: number
   createdAt: string
   requirements: string[]
   reviewIds: number[]

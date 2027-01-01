@@ -72,7 +72,7 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
     FROM overall_deliveries o JOIN deliveries d ON d.id=o.runId WHERE d.taskId=? AND d.id=? AND d.revision=?`)
   async function integrate(id: number, command?: string, signal?: AbortSignal) {
     if (command !== undefined && typeof command !== 'string') throw Error('请填写联调命令')
-    const task = db.prepare('SELECT projectId,cycle FROM tasks WHERE id=? AND acceptedAt IS NULL AND canceledAt IS NULL').get(id)
+    const task = db.prepare('SELECT projectId,workRevision FROM tasks WHERE id=? AND closedAt IS NULL AND canceledAt IS NULL').get(id)
     if (!task?.projectId) throw Error('请选择进行中的项目工作')
     const resource = selectResource(db, Number(task.projectId))
     if (!resource) throw Error('项目尚未接入资源，不能合成代码候选')
@@ -93,7 +93,7 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
       inputs.set(runId, { runId, revision, paths, predecessor, startCandidateId, taskId: r.childTaskId, reviewIds: [...existing?.reviewIds ?? [], r.id] })
     }
     if (!inputs.size) throw Error('尚未采用子交付的变更文件')
-    const candidate: Candidate = { id: crypto.randomUUID(), cycle: Number(task.cycle), createdAt: new Date().toISOString(),
+    const candidate: Candidate = { id: crypto.randomUUID(), workRevision: Number(task.workRevision), createdAt: new Date().toISOString(),
       items, requirements, reviewIds, inputs: [] }
     let ordered = [...inputs.values()]
     let result: Revision | undefined

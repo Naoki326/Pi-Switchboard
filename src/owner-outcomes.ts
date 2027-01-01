@@ -67,7 +67,7 @@ export interface OwnerOutcomes {
 
 // The UNIQUE(taskId, requestId) key identifies the same run as id and keeps
 // delivery lookups on the task index already used to scan the group.
-const attempts = `SELECT r.id,d.kind AS delivered,r.revision,
+const attempts = `SELECT r.id,d.kind AS delivered,r.revision,json_extract(r.completion,'$.completedAt') AS completedAt,
     CASE WHEN r.rejectedAt<=:at THEN r.rejectedAt END AS rejectedAt,
     r.nextStep IS NOT NULL AS round,r.transferId,r.ownerChangeId,
     r.feedback IS NOT NULL AS feedback,json_type(r.feedback,'$.response') AS response,
@@ -92,13 +92,14 @@ function readTasks(db: DatabaseSync, facts: OwnerFacts, ids: string, at: string)
       CASE WHEN json_extract(w.state,'$.status')='ready' AND json_extract(w.state,'$.retryAt') IS NOT NULL
         THEN json_extract(w.state,'$.runId') END AS workflowRetryRunId,
       (SELECT min(a.cycle) FROM board b JOIN acceptances a ON a.id=b.acceptanceId
-        WHERE b.taskId=t.id AND b.kind='decision' AND b.createdAt>:at) AS beforeReopen
+        WHERE b.taskId=t.id AND b.kind='decision' AND b.previousRevision IS NULL AND b.createdAt>:at) AS beforeReopen,
+      (SELECT runId FROM board WHERE id=t.workRevision AND taskId=t.id AND createdAt<=:at AND previousRevision IS NOT NULL) AS startingRunId
     FROM tasks t LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE t.id IN (SELECT value FROM json_each(:ids))`).iterate({ ids, at })) {
     const id = Number(row.id)
     const task = scope.get(id)!
     // Only progressOf's inputs, never a full Task or a page payload.
     tasks.set(id, { id, projectId: row.projectId, ownerAgentId: task.ownerAgentId,
-      cycle: row.beforeReopen ?? task.cycle, canceledAt: row.canceledAt, workflowStatus: row.workflowStatus,
+      cycle: row.beforeReopen ?? task.cycle, workRevision: row.beforeReopen ?? task.workRevision, startingRunId: row.startingRunId, canceledAt: row.canceledAt, workflowStatus: row.workflowStatus,
       workflowRetryRunId: row.workflowRetryRunId,
       teamChanges: task.transferId ? [{ id: task.transferId, kind: 'transfer' }] : [],
       runs: [], reviews: [], board: [], consultations: [], dependencies: [] } as unknown as Task)
@@ -113,14 +114,18 @@ function readRuns(db: DatabaseSync, facts: OwnerFacts, tasks: Map<number, Task>,
   const statement = db.prepare(attempts)
   statement.setReturnArrays(true)
   const rows = statement.iterate({ ids, at }) as unknown as Iterable<SQLOutputValue[]>
-  for (const [id, delivered, revision, rejectedAt, round, transferId, ownerChangeId, feedback, response, items,
+  for (const [id, delivered, revision, completedAt, rejectedAt, round, transferId, ownerChangeId, feedback, response, items,
     state, deleted, documentGaps, gaps, reviewIds, candidateId, hasMaterial] of rows) {
     const fact = runs.get(String(id))
     if (!fact) continue
     const { taskId, cycle, runId, executor, agentId, status, endedAt, parentRunId, resumedFrom } = fact
     const task = tasks.get(taskId)!
-    const currentCycle = cycle === task.cycle
-    const run = { id: runId, taskId, cycle, executor, agentId, status, endedAt, parentRunId, resumedFrom,
+    const currentCycle = fact.workRevision === task.workRevision
+    if (currentCycle && typeof completedAt === 'string' && completedAt <= at) {
+      task.closedAt = completedAt
+      task.completion = { runId, completedAt } as Task['completion']
+    }
+    const run = { id: runId, taskId, cycle, workRevision: fact.workRevision, executor, agentId, status, endedAt, parentRunId, resumedFrom,
       submission: delivered ? { kind: delivered } : undefined,
       transferId, agentDeleted: !!deleted, rejectedAt, nextStep: round ? '接续' : null, documentGaps,
       overall: gaps ? { gaps: ['待补'] } : undefined,
@@ -166,7 +171,7 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
   }
   const waits: OwnerStep[] = [], next: OwnerStep[] = []
   for (const task of tasks.values()) {
-    if (task.canceledAt || task.acceptedAt) continue
+    if (task.canceledAt || task.closedAt) continue
     const taskId = task.id
     for (const q of waiting(task)) {
       if (!q.answer) {
@@ -224,8 +229,9 @@ function read(db: DatabaseSync, facts: OwnerFacts, at: string): OwnerOutcomes {
   for (const row of db.prepare(`SELECT id,taskId,cycle,runId,revision,actor,acceptedAt AS at FROM acceptances
     WHERE taskId IN (SELECT value FROM json_each(?)) AND acceptedAt<=? ORDER BY acceptedAt,id`).iterate(ids, at)) {
     const task = tasks.get(Number(row.taskId))!
-    const current = row.cycle === task.cycle
-    if (current) task.acceptedAt = String(row.at)
+    const current = !db.prepare(`SELECT 1 FROM board WHERE taskId=? AND kind='decision' AND createdAt<=?
+      AND (acceptanceId=? OR (previousRevision IS NOT NULL AND createdAt>=?))`).get(row.taskId, at, row.id, row.at)
+    if (current) task.closedAt = task.acceptedAt = String(row.at)
     acceptances.push({ ...row, status: current ? 'accepted' : 'historical', ref: `acceptance:${row.id}` } as OwnerAcceptance)
   }
   const releases = db.prepare(`SELECT a.id,r.taskId,r.cycle,a.runId,a.revision,a.status,a.rollbackId,a.updatedAt AS at,

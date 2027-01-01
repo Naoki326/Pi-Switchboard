@@ -73,7 +73,7 @@ export function ownerSummary(view: OwnerView, responsible = view.facts.ownerAgen
   const exceptions = receipts.current.filter(e => e.exception)
   const lines: [string, string][] = []
   const add = (section: string, text: string) => lines.push([section, text])
-  add('范围', `#${taskId} ${short(facts.goal, 64)} · 负责人 ${responsible === null ? '用户' : `成员 #${responsible}`} · 周期 ${facts.cycle + 1} · 本级${native.phase}。截至 ${stamp(window.asOf)} ${window.zone}。`)
+  add('范围', `#${taskId} ${short(facts.goal, 64)} · 负责人 ${responsible === null ? '用户' : `成员 #${responsible}`} · 工作修订 ${facts.workRevision} · 本级${native.phase}。截至 ${stamp(window.asOf)} ${window.zone}。`)
   const tasks = new Map(facts.tasks.map(t => [t.id, t]))
   for (const row of native.records.toSorted((a,b) => a.at.localeCompare(b.at))) {
     const task = tasks.get(row.taskId)!
@@ -92,8 +92,8 @@ export function ownerSummary(view: OwnerView, responsible = view.facts.ownerAgen
   add('后续', `工作台等待 ${native.waiting.length} 项，${native.next.length ? `已登记安排 ${native.next.length} 项` : '尚无已登记安排'}。${exceptions.length ? '例外只影响所列范围，不能推断全局暂停。建议先核对异常凭据，不据此重发。' : ''}`)
   const accepted = native.acceptances.filter(a => a.status === 'accepted' && a.taskId === taskId)
   const released = native.releases.filter(r => r.taskId === taskId && r.status === 'succeeded' && !r.rollbackId)
-  add('执行', `各项本周期有交件依据 ${current.length} 份，含阶段成果 ${current.filter(d => d.status === 'stage').length} 份${missing ? '；另有记录缺交件材料，不能据此确认交付' : ''}。`)
-  add('交付', `本级采用 ${native.adoptions.length} 项。${accepted.length ? `本级已验收 ${versionOf(accepted.at(-1)!)}` : '本级本周期未见验收记录'}。${released.length ? `历史上线 ${versionOf(released.at(-1)!)}，不代表当前服务` : '本级未见上线凭据'}。`)
+  add('执行', `按现行工作修订有交件依据 ${current.length} 份，含阶段成果 ${current.filter(d => d.status === 'stage').length} 份${missing ? '；另有记录缺交件材料，不能据此确认交付' : ''}。`)
+  add('交付', `本级采用 ${native.adoptions.length} 项。${accepted.length ? `本级已验收 ${versionOf(accepted.at(-1)!)}` : '未记录人工验收，不据此推断完成'}。${released.length ? `历史上线 ${versionOf(released.at(-1)!)}，不代表当前服务` : '本级未见上线凭据'}。`)
   const byBatch = Map.groupBy(receipts.current.filter(e => e.batch), e => JSON.stringify([e.source, e.kind, e.revision]))
   for (const group of receipts.groups) {
     const { kind, revision, source, statuses, capacity, through, last } = group
