@@ -1,9 +1,36 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { launch, waitRun, messages, calls, prepare, serve } from './fixture.ts'
+import type { LiveView } from '../src/live.ts'
 import type { Run } from '../src/model.ts'
 
 const streaming = (run: Run) => run.status === 'running' && run.output.length > 0
+
+async function checkStopped(app: Awaited<ReturnType<typeof launch>>, part: Run) {
+  const stopped = await waitRun(app, part.id, r => r.status === 'stopped')
+  assert.equal(stopped.sessionId, part.sessionId)
+  assert.equal(stopped.promptDeliveryState, 'received')
+  assert.equal(stopped.output, part.output)
+  assert.equal(stopped.lastActivity, '读取 README.md')
+  assert.equal(stopped.submission, undefined)
+  const report = await app.request(`/runs/${part.id}/report`)
+  assert.equal(report.output, part.output)
+  const read = report.events.at(-1)
+  assert.deepEqual([read.tool, read.path, read.failed], ['read', 'README.md', 0])
+  assert.equal((await app.request(`/usage/run/${part.id}`)).requests.at(-1).state, 'unknown')
+
+  // Stopping the local stream is not a receipt for a branch in the isolated process.
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  try {
+    const row = db.prepare(`SELECT r.sessionLeaf,h.receipt FROM runs r JOIN session_handoffs h
+      ON h.kind='run' AND h.owner=r.id AND h.sessionId=r.sessionId WHERE r.id=?`).get(part.id)
+    assert.equal(row?.sessionLeaf, null)
+    assert.equal(row?.receipt, null)
+  } finally { db.close() }
+  return stopped
+}
 
 test('停止请求绑定 Run，准备中、流式输出中和迟到的停止分别生效', async t => {
   const app = await launch()
@@ -13,25 +40,40 @@ test('停止请求绑定 Run，准备中、流式输出中和迟到的停止分�
   const dispatch = (requestId: string) => app.request('/tasks/' + id + '/runs', { requestId, agentId: config.agentId })
   const stop = (runId: string) => app.request('/runs/' + runId + '/stop', {})
   const early = await dispatch('early')
-  await stop(early.id)
+  assert.equal((await stop(early.id)).requested, true)
   const initial = await waitRun(app, early.id, r => r.status === 'stopped')
-  if (initial.available) assert.equal(messages(app.dir, initial.sessionId!).at(-1).stopReason, 'aborted')
-  else assert.equal(calls(app.dir).length, 0)
+  assert.equal(initial.promptDeliveryState, 'unsent')
+  assert.equal(initial.available, false)
+  assert.equal(calls(app.dir).length, 0)
 
   const first = await dispatch('one')
   const second = await dispatch('two')
   const part = await waitRun(app, first.id, streaming)
-  await stop(first.id)
+  assert.match(part.output, /启动时显示今日订单数/)
+  const stream = await fetch(`${app.url}/api/live/run/${first.id}/stream`, { signal: AbortSignal.timeout(10000) })
+  assert.equal(stream.status, 200)
+  assert.equal((await stop(first.id)).requested, true)
+  const frames: LiveView[] = (await stream.text()).trim().split('\n\n').map(frame => JSON.parse(frame.slice('data: '.length)))
+  assert.equal(frames[0].done, false)
+  assert.equal(frames[0].text, part.output)
+  const last = frames.at(-1)!
+  assert.equal(last.done, true)
+  assert.equal(last.canSend, false)
+  assert.equal(last.text, part.output)
+  const stopped = await checkStopped(app, part)
+  assert.equal(stopped.available, false)
   const active = await waitRun(app, second.id, r => !!r.sessionId)
+  assert.equal(active.status, 'running')
   assert.notEqual(part.sessionId, active.sessionId)
-  const stopped = await waitRun(app, first.id, r => r.status === 'stopped')
-  assert.ok(stopped.output.startsWith(part.output))
-  assert.equal(stopped.lastActivity, '读取 README.md')
-  assert.equal(messages(app.dir, stopped.sessionId!).at(-1).stopReason, 'aborted')
-  await stop(first.id)
+  assert.equal((await stop(first.id)).requested, false)
   const done = await waitRun(app, second.id, r => r.status === 'succeeded')
-  assert.equal(messages(app.dir, done.sessionId!).at(-1).stopReason, 'stop')
-  assert.equal(calls(app.dir).length, initial.available ? 3 : 2)
+  assert.equal(done.sessionId, active.sessionId)
+  const answer = messages(app.dir, done.sessionId!).at(-1)
+  assert.equal(answer.role, 'assistant')
+  assert.equal(answer.stopReason, 'stop')
+  assert.equal(answer.content[0].text, done.output)
+  assert.match(done.output, /模拟摘录/)
+  assert.equal(calls(app.dir).length, 2)
 })
 
 test('第二个服务不能接管，原进程退出后重启记中断且不重放', async t => {
