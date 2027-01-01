@@ -71,6 +71,55 @@ test('同一路径移除再登记为新资源，不能把甲的核验树带到�
   assert.equal(film.runs.length, 0)
 })
 
+for (const changed of [true, false]) test(`从 C 建档后改选${changed ? '代码 A' : '零差异树'}，重启后能打开 B 报告并从 B 继续`, async t => {
+  let app = await launch()
+  t.after(() => app.close())
+  const { projectId, agentId } = await prepare(app)
+  const run = async (taskId: number, input = {}) => {
+    const { id } = await app.request(`/tasks/${taskId}/runs`, { agentId, requestId: crypto.randomUUID(), ...input })
+    return waitRun(app, id, r => r.status === 'succeeded')
+  }
+  await app.request('/tasks', { projectId, goal: '隔离发布演练：启用C' })
+  const original = await run(1)
+  assert.ok(original.revision)
+  await app.request('/tasks/1/children', { goal: changed ? '隔离发布演练：启用A' : '可独立检查' })
+  const selected = await run(2)
+  assert.equal(!!selected.revision, changed)
+  const tree = selected.submission?.versions.tree
+  assert.ok(tree)
+  assert.notEqual(tree, original.revision)
+  const startFrom = { taskId: 1, runId: original.id, tree: original.revision }
+  await app.request('/tasks/1/children', { goal: '隔离发布演练：启用B', startFrom })
+  const plan = await app.request('/tasks/1/dependencies', { target: 3, requestId: 'switch', agentId,
+    step: '组合', action: '在选定版本上实现 B', inputs: [{ source: 2, kind: 'selection' }] })
+  await app.request('/tasks/3/dependencies', { op: 'choose', planId: plan.id, inputIndex: 0,
+    runId: selected.id, submissionId: selected.submission!.id })
+  const task = (await app.request('/tasks')).find((item: { id: number }) => item.id === 3)
+  assert.deepEqual(task.startFrom, startFrom)
+  const b = await waitRun(app, task.dependencies[0].runId, r => r.status === 'succeeded')
+  assert.equal(b.inputTree, tree)
+  assert.equal(b.submission?.kind, 'formal')
+  assert.ok(b.revision)
+  await app.close()
+  app = await launch(app.dir)
+  const { changes } = await app.request(`/runs/${b.id}/report`)
+  assert.equal(changes.base, tree)
+  assert.deepEqual(changes.files, ['src/featureB.ts'])
+  const files = execFileSync('git', ['--git-dir=' + join(app.dir, 'development', changes.root), 'ls-tree', '-r', '--name-only', b.revision],
+    { encoding: 'utf8', timeout: 5000 }).split('\n')
+  assert.equal(files.includes('src/featureA.ts'), changed)
+  assert.ok(files.includes('src/featureB.ts'))
+  assert.ok(!files.includes('src/featureC.ts'))
+  const continued = await run(3, { sourceRunId: b.id, question: '继续核对组合' })
+  assert.equal(continued.inputTree, b.revision)
+  assert.equal((await app.request(`/runs/${continued.id}/report`)).changes.base, tree)
+  await app.request('/projects/1/resources', { id: 1, revision: 1, remove: true })
+  await app.request('/projects/1/resources', { path: app.project })
+  assert.deepEqual((await app.request(`/runs/${b.id}/report`)).changes, changes)
+  await assert.rejects(run(3, { sourceRunId: b.id, question: '换仓后不能重用' }), /资源|项目/)
+  assert.equal(calls(app.dir).length, 4)
+})
+
 async function picture(t: TestContext, beforeReply?: () => Promise<void>) {
   const digest = createHash('sha256').update(pixel).digest('hex')
   const asset = { id: 'frame', caption: '开场', digest, byteLength: pixel.length, mediaType: 'image/png', relation: 'work' }
