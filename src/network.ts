@@ -71,11 +71,7 @@ const fetchApis = new Set([
   'pi-messages', 'pi-image', 'pi-decision', 'pi-virtual',
 ])
 
-export type SessionOwner = RequestOwner & {
-  requiredModel?: { provider: string; id: string; missing(): Error }
-}
-
-export async function sessionRuntime(config: Network, db: DatabaseSync, { requiredModel, ...owner }: SessionOwner, signal?: AbortSignal) {
+export async function sessionRuntime(config: Network, db: DatabaseSync, owner: RequestOwner, signal?: AbortSignal) {
   const ledger = outbound(db)
   const runtime = await ModelRuntime.create({ allowModelNetwork: false })
   const dispatcher = connection(config)
@@ -105,17 +101,6 @@ export async function sessionRuntime(config: Network, db: DatabaseSync, { requir
     events.result = () => result
     void result.catch(() => console.warn('模型流收尾失败，未确认本次调用'))
     return events
-  }
-  // Only the opening lookup precedes isolation. Pi also returns undefined for a broken catalog.
-  if (requiredModel) {
-    const lookup = runtime.getModel.bind(runtime)
-    runtime.getModel = (provider, id) => {
-      runtime.getModel = lookup
-      const model = lookup(provider, id)
-      if (model === undefined && provider === requiredModel.provider && id === requiredModel.id && runtime.getError() === undefined)
-        throw requiredModel.missing()
-      return model
-    }
   }
   const auth = runtime.getAuth.bind(runtime)
   runtime.getAuth = (target, options) => route.run(dispatcher, () =>
