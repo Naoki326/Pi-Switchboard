@@ -24,7 +24,7 @@ test('内部单图直接读取固定输入：逐字保留、拒绝换图和改�
   const files = new Map([['input.json',JSON.stringify(fixed)],['ref-1.png','原件']])
   db.prepare("INSERT INTO internal_images(runId,request,expires) VALUES('r',?,?)").run(
     JSON.stringify({prompt:hash(prompt),references:[hash('原件')]}),Date.now()+30000)
-  const workspace={access:async()=>{},mkdirParent:async()=>{},write:async()=>{},
+  const workspace={access:async()=>{},mkdirParent:async()=>{},write:async(path:string,bytes:Buffer)=>{files.set(path,bytes.toString())},
     readFile:async (path:string)=>Buffer.from(files.get(path)!)} as unknown as Workspace
   let sent=0
   const tool=projectImageTool(workspace,{withNetwork:fn=>fn()},{async execute(_id,params){

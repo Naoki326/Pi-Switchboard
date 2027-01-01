@@ -107,6 +107,18 @@ test('生图代理保留专用登录和单次票，普通图独立执行，已�
   assert.deepEqual(history(), [[200, 'finished'], [200, 'finished'], [null, 'unknown']])
 })
 
+test('服务已回图但副本写错字节，不能登记完成、存单图回执或换号再发', async t => {
+  const { dir, db, workspace, runtime, manager, journal, arrivals } = await fixture(t)
+  const broken = { ...workspace, write: async (path: string) => writeFile(join(dir, path), '已写入') }
+  const tool = piImageTool(broken, runtime, manager, imageTicket(db, owner.id), journal)
+  const invoke = (id: string) => tool.execute(id, { prompt: 'single' }, t.signal, () => {})
+  await assert.rejects(invoke('first'), /副本/)
+  assert.equal(db.prepare('SELECT digest FROM internal_images').get()!.digest, null)
+  await assert.rejects(journal.reconcile(async () => 'unknown', true), /待核对/)
+  await assert.rejects(invoke('again'), /待核对/)
+  assert.deepEqual(arrivals, ['single'])
+})
+
 test('生产插件从独立箱执行，不能取得生图凭据、提供方或直接发模型请求', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
   const { dir, db, arrivals } = await fixture(t)
   const plugin = `export default pi => pi.registerTool({
