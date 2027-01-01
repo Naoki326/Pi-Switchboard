@@ -463,7 +463,39 @@ test('按行引用交付后追加成员，仍定位到重复正文的第二处',
   const [mail] = await app.request('/mail')
   assert.deepEqual(mail.context.references[0], { kind: 'evidence', part: 'output', taskId: 1, runId: 'report', start: 4, excerpt: '重复' })
   assert.equal(mail.context.references[1].kind, 'member')
-  await page.locator('.cite-plate[href="#desk/1/report"]').first().waitFor()
+  await page.locator('.cite-plate').filter({ hasText: '交付正文' }).click()
+  const mark = page.locator('.delivery mark')
+  assert.equal(await mark.textContent(), '重复')
+  assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), '重复\r\n')
+})
+
+for (const width of [1440, 390]) test(`新浏览器从同一封信分别回到交付正文和核验记录的第二处 · ${width}`, { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try {
+    db.prepare("UPDATE runs SET output=?, evidence=? WHERE id='report'").run('重复\n正文重复！', '重复\n核验🌿重复。')
+  } finally { db.close() }
+  const source = { kind: 'evidence', taskId: 1, runId: 'report', excerpt: '重复' }
+  const mail = await app.request('/mail', { agentId: 1, question: '两处比较', requestId: 'both', context: { references: [
+    { ...source, part: 'output', start: 5 }, { ...source, part: 'evidence', start: 7 },
+  ] } })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width, height: 844 } })
+  page.setDefaultTimeout(4000)
+  for (const [label, prefix] of [['核验记录', '重复\n核验🌿'], ['交付正文', '重复\n正文']]) {
+    await page.goto(`${app.url}/#mail/${mail.id}`)
+    await page.locator('.cite-plate').filter({ hasText: label }).click()
+    await page.locator('.delivery').waitFor()
+    if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${label}-${width}.png`) })
+    const mark = page.locator('.delivery mark')
+    assert.equal(await mark.textContent(), '重复')
+    assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), prefix)
+    await page.reload()
+    assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), prefix)
+  }
 })
 
 for (const method of ['键盘', '触屏', '拖放']) test(`混合引用成员、工作、核验和旧信 · ${method}`, { timeout: 30000 }, async t => {
