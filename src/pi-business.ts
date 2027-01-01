@@ -4,13 +4,14 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { ModelRuntime, parseFrontmatter, VERSION } from '@earendil-works/pi-coding-agent'
+import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
 import { capabilitySummary, extensionCatalog, sessionPreferences, type Skill } from './capabilities.ts'
 import type { Options } from './choices.ts'
 import { extensionHost } from './extension-host.ts'
 import { observePiExecution } from './live.ts'
 import type { sessionHandoff, SessionPin } from './native-session.ts'
 import { openPiExecution, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
-import { piArgs } from './pi-launch.ts'
+import { outboundSource } from './outbound-source.ts'
 import { piTools } from './pi-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 
@@ -28,6 +29,23 @@ type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 
   structured?: boolean
 }
 type Compact = ReturnType<typeof observePiExecution>['compact']
+
+// Pin the shipped bridge, sandbox policy and tool adapters, not a temporary box path.
+const adapters = ['pi-keeper.ts', 'pi-launch.ts', 'pi-bridge.mjs', 'pi-execution.ts', 'pi-tools.ts', 'mcp.ts',
+  'extension-keeper.ts', 'extension-worker.mjs'].map(file =>
+  createHash('sha256').update(readFileSync(new URL(file, import.meta.url))).digest('hex'))
+
+function serviceIdentities(dir: string, options?: Options) {
+  const file = join(dir, 'mcp.json')
+  if (!existsSync(file)) return []
+  const servers = JSON.parse(readFileSync(file, 'utf8')).mcpServers ?? {}
+  return Object.entries(servers).flatMap(([name, raw]) => {
+    const entry = validateMcpServerConfig(name, raw)
+    if (entry.kind !== 'http' || entry.config.enabled === false || options?.flags?.['services:' + name] === false) return []
+    const { url, readOnly, protocol } = entry.config
+    return [{ name, origin: outboundSource(url), readOnly, protocol }]
+  })
+}
 
 function modelIdentity(target: Model<Api>) {
   const { id, provider, input, inputLimits, contextWindow, maxTokens, reasoning, api, baseUrl } = target
@@ -94,9 +112,9 @@ export async function preparePiBusiness(input: BusinessOptions) {
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
-  const args = piArgs('/bridge', { kind: 'execution', sessionFile: '/session', skillFile: skill && '/skill' })
-  const environment = fingerprint([process.platform, process.arch, VERSION, args, target,
-    capabilities.tools, capabilities.services, options?.flags, prefs.instructions, settings.getRetryEnabled(), plugins,
+  const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
+    capabilities.tools, capabilities.services, serviceIdentities(dir, options), options?.flags,
+    prefs.instructions, settings.getRetryEnabled(), !!structured, plugins,
     plugins && extensionCatalog(dir)])
   const pin: SessionPin = Object.freeze({ environment, method: skill ? fingerprint(input.method) : 'none' })
   const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')

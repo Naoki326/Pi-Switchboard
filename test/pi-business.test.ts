@@ -119,6 +119,21 @@ test('自动读取和实际工具使用同一份筛选，领取后改配置不�
   } finally { await business.close() }
 })
 
+test('同名工具服务换源或变更只读声明不兼容，认证头和查询令牌不参与指纹', isolated, async t => {
+  const { preparePiBusiness, input, dir, provider } = await lab(t)
+  async function pin(origin: string, token: string, readOnly: string[]) {
+    const service = { url: origin + '/mcp?token=' + token, headers: { Authorization: 'Bearer ' + token }, readOnly }
+    writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { quote: service } }))
+    const business = await preparePiBusiness(input)
+    try { return business.pin } finally { await business.close() }
+  }
+  const origin = new URL(provider.baseUrl).origin
+  const first = await pin(origin, 'synthetic', ['list'])
+  assert.deepEqual(first, await pin(origin, 'rotated', ['list']))
+  assert.notDeepEqual(first, await pin(origin, 'synthetic', []))
+  assert.notDeepEqual(first, await pin('http://127.0.0.1:1', 'synthetic', ['list']))
+})
+
 test('领取和启动之间更换同名模型，旧会话不出箱投递，换密钥不改变兼容性', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider } = await lab(t)
   const original = await preparePiBusiness(input)
