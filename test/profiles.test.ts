@@ -73,6 +73,29 @@ test('预设覆盖成员关闭项，基础和其他预设并行互不影响，�
   assert.doesNotMatch((await task('special')).output, /(?:^|,)(write|mcp_call|mcp_list|load_skill|demo)(?:,|$)/)
 })
 
+test('同一模型接续按本次预设切换思考强度，模型收到原文和实际级别', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app, app.project, 'reason')
+  await app.request(path, { ...await app.request(path), base: { thinking: 'high' },
+    presets: [{ id: 'quick', name: '快答', description: '', options: { thinking: 'off' } }] })
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const run = async (body: object) => {
+    const { id } = await app.request('/tasks/1/runs', { agentId, requestId: crypto.randomUUID(), ...body })
+    return waitRun(app, id, r => r.status === 'succeeded')
+  }
+  const first = await run({})
+  const next = await run({ presetId: 'quick', sourceRunId: first.id, question: '重新核实' })
+  assert.equal(next.sessionId, first.sessionId)
+  const requests = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(requests[0].model, 'reason')
+  assert.equal(requests[0].reasoning_effort, 'high')
+  assert.equal(requests.at(-1).model, 'reason')
+  assert.equal(requests.at(-1).reasoning_effort, undefined)
+  assert.match(JSON.stringify(requests.at(-1).messages), /检查工具名单.*重新核实/)
+  assert.match(next.output, /codemode/)
+})
+
 test('续用会话仍使用本次模型、思考强度、指令和工具，而不是上次预设', async t => {
   const app = await launch()
   t.after(app.close)
