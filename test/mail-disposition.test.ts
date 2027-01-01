@@ -107,16 +107,32 @@ for (const part of ['output', 'evidence'] as const) test(`私聊正式意见按�
   assert.doesNotMatch(input, /未选的相邻日志/)
 })
 
+function hasInspectionReceipt(app: App) {
+  const last = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!
+  const { messages } = JSON.parse(last)
+  const result = messages.at(-1)
+  const call = messages.at(-2)?.tool_calls?.[0]
+  if (result.role !== 'tool' || call?.function.name !== 'mcp_call') return false
+  const { server, tool } = JSON.parse(call.function.arguments)
+  if (server !== 'pi-switchboard' || tool !== 'mail_inspect') return false
+  assert.equal(result.tool_call_id, call.id)
+  const receipt = JSON.parse(JSON.parse(result.content).content[0].text)
+  assert.match(receipt.stamp, /^[a-f0-9]{64}$/)
+  return true
+}
+
 test('意见落地时重验选中证据，原位置内容变动不能启动或替换为其他版本', async t => {
   let app: App
   let rewrite = false
   const log = (text: string) => {
-    const db = new DatabaseSync(join(app.dir,'board.sqlite'))
-    try { db.prepare('UPDATE runs SET evidence=? WHERE taskId=1').run(text) } finally { db.close() }
+    using db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+    assert.equal(db.prepare('UPDATE runs SET evidence=? WHERE id=?').run(text, runId).changes, 1)
   }
   app = await launch(undefined, { beforeReply: async () => {
-    if (rewrite && readFileSync(join(app.dir,'requests.jsonl'),'utf8').trim().split('\n').at(-1)!.includes('stamp')) {
+    if (rewrite && hasInspectionReceipt(app)) {
       rewrite = false
+      // The host can serve this read only after its synchronous send record has committed.
+      assert.equal((await app.request(`/runs/${runId}/report`)).evidence, '复算通过')
       log('另一条：复算')
     }
   } })
@@ -134,6 +150,7 @@ test('意见落地时重验选中证据，原位置内容变动不能启动或�
   assert.ok(!mail.dispositions)
   const [task] = await app.request('/tasks')
   assert.equal(task.runs.length, 1)
+  assert.equal(task.runs[0].evidence, '另一条：复算')
   assert.equal(task.completion.runId, runId)
 })
 
@@ -141,9 +158,7 @@ test('核对后新挂载的目录不能随报价复算进入执行范围', async
   let app: App
   let changed = false
   app = await launch(undefined, { beforeReply: async () => {
-    if (changed) return
-    const last = readFileSync(join(app.dir,'requests.jsonl'),'utf8').trim().split('\n').at(-1)!
-    if (!last.includes('stamp')) return
+    if (changed || !hasInspectionReceipt(app)) return
     changed = true
     await app.request('/projects/1/resources', { path: app.project })
   } })
@@ -190,18 +205,16 @@ test('改要求时被另一来源抢先写入，重读后只改所指条目；�
   let app: App
   let raced = false
   app = await launch(undefined, { beforeReply: async () => {
-    if (raced) return
-    const last = readFileSync(join(app.dir,'requests.jsonl'),'utf8').trim().split('\n').at(-1)!
-    if (last.includes('stamp')) {
-      raced = true
-      await app.request('/tasks/1/requirements', { key: '1:1', text: '按季度', decision: 0 })
-    }
+    if (raced || !hasInspectionReceipt(app)) return
+    raced = true
+    await app.request('/tasks/1/requirements', { key: '1:1', text: '按季度', decision: 0 })
   } })
   t.after(app.close)
   const { agentId } = await prepare(app)
   await app.request('/tasks', { goal: '公开价比较', criteria: '按年\n不联系' })
   const question = '工作 #1 计价改为按月。补上每月 100 小时这条依据。仍沿用原工作。'
   const mail = await reply(app, (await app.request('/mail', { agentId, question, requestId: 'change' })).id)
+  assert.ok(raced)
   assert.match(mail.answer!, /已变化/)
   assert.deepEqual(mail.dispositions?.map(d => d.kind), ['change','evidence','reuse'], mail.answer!)
   const [task]: Task[] = await app.request('/tasks')
