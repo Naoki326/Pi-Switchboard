@@ -93,6 +93,21 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.deepEqual(result.result.details, { source: '本次报价' })
 })
 
+test('原生压缩也走受管出口，摘要留在分支并能继续下一轮', darwin, async t => {
+  const { open, options, requests, db } = await lab(t, (res, n) => reply(res, `回环${n}`))
+  const pi = await open(options)
+  await pi.prompt({ text: '最初报价' })
+  await pi.prompt({ text: 'a'.repeat(90000) })
+  await pi.compact()
+  const snapshot = await pi.entries()
+  const summary = snapshot.entries.find(e => e.type === 'compaction')
+  assert.ok(summary && summary.summary.includes('回环3'))
+  assert.match(JSON.stringify(requests[2].messages), /最初报价/)
+  await pi.prompt({ text: '继续核价' })
+  assert.match(JSON.stringify(requests.at(-1).messages), /回环3/)
+  assert.equal(db.prepare("SELECT count(*) n FROM outbound_attempts WHERE state='finished'").get()!.n, requests.length)
+})
+
 test('原生标记随已选单枝交还，重开只继承该话题', darwin, async t => {
   const { open, options, requests } = await lab(t, (res, n) => reply(res, `报价${n}`))
   const { SessionManager } = await import('@earendil-works/pi-coding-agent')

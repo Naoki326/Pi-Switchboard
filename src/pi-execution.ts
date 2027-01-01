@@ -14,7 +14,7 @@ export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'descripti
 }
 
 type ToolCall = { type: 'tool'; id: string; name: string; params: Record<string, unknown> }
-type Frame = ToolCall | { type: 'cancel'; id: string } | { type: 'model'; context: Context }
+type Frame = ToolCall | { type: 'cancel'; id: string } | { type: 'model'; context: Context; summary: boolean }
 
 export type PiExecutionOptions = {
   db: DatabaseSync
@@ -87,6 +87,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const invoked = new Set<string>()
     const jobs = new Set<Promise<void>>()
     let turn: Turn | undefined
+    let compacting = false
     function current() {
       signal.throwIfAborted()
       check()
@@ -117,6 +118,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
         return
       }
       if (event.type === 'extension_error') throw Error('Pi 受管扩展执行失败')
+      if (event.type === 'compaction_end' && event.errorMessage && event.reason !== 'manual')
+        void rpc({ type: 'set_auto_compaction', enabled: false }).catch(fail)
       if (turn && event.type === 'agent_start') turn.streaming = true
       if (event.type === 'agent_settled') {
         if (!turn || event.aborted !== false || calls.size || turn.queued.steer.length || turn.queued.followUp.length)
@@ -126,9 +129,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
       }
       options.onEvent?.(event)
     }, fail)
-    async function relay(context: Context) {
-      current()
-      if (!turn) throw Error('Pi 未绑定本轮派发')
+    function verifyInput(context: Context, turn: Turn) {
       const users = context.messages.slice(context.messages.findLastIndex(m => m.role === 'assistant') + 1)
         .filter(m => m.role === 'user')
       if (!turn.answer && users.length !== 1) throw Error('Pi 首条输入不符')
@@ -147,6 +148,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
         if (!isDeepStrictEqual(user.content, [{ type: 'text', text }, ...expected.images ?? []]))
           throw Error('Pi 待发送内容或附件不符')
       }
+    }
+    async function relay(context: Context, summary: boolean) {
+      current()
+      const active = turn
+      if (!active && !(summary && compacting)) throw Error('Pi 未绑定本轮派发')
+      if (active && !summary) verifyInput(context, active)
       const attempts = outbound(db).history(owner).length
       const stream = runtime.streamSimple(target, context, { signal, maxRetries: options.maxRetries })
       for await (const event of stream) {
@@ -160,7 +167,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
             attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== new URL(target.baseUrl).origin))
             throw Error('Pi 模型请求缺少受管出口回执')
           current()
-          turn.answer = event.message
+          if (active && !summary) active.answer = event.message
         }
         await write(box.bridge, { type: 'model', event })
         if (event.type === 'done') return
@@ -193,14 +200,26 @@ export async function openPiExecution(options: PiExecutionOptions) {
     observe(box.bridge, (frame: Frame) => {
       if (frame.type === 'cancel') return calls.get(frame.id)?.abort()
       if (frame.type !== 'model' && frame.type !== 'tool') throw Error('Pi 执行桥协议不符')
-      const job = (frame.type === 'model' ? relay(frame.context) : execute(frame)).catch(fail)
+      const job = (frame.type === 'model' ? relay(frame.context, frame.summary) : execute(frame)).catch(fail)
       jobs.add(job)
       void job.then(() => jobs.delete(job))
     }, fail)
     const entries = async () => (await rpc({ type: 'get_entries' })).data
     const stats = async () => (await rpc({ type: 'get_session_stats' })).data
+    async function compact() {
+      if (turn || compacting) throw Error('Pi 会话尚未收束')
+      compacting = true
+      try {
+        const { data } = await rpc({ type: 'compact' })
+        const last = (await entries()).entries.at(-1)
+        if (last?.type !== 'compaction' || data.summary !== last.summary) throw Error('Pi 压缩回执不符')
+      } catch (error) {
+        if (!signal.aborted) await rpc({ type: 'set_auto_compaction', enabled: false })
+        throw error
+      } finally { compacting = false }
+    }
     async function append(customType: string, data: unknown) {
-      if (turn) throw Error('Pi 会话尚未收束')
+      if (turn || compacting) throw Error('Pi 会话尚未收束')
       const message = '/sb-append ' + JSON.stringify({ customType, data })
       const response = await rpc({ type: 'prompt', message })
       const snapshot = await entries()
@@ -225,7 +244,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     async function prompt(input: Input & { skill?: string }) {
       current()
       if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
-      if (turn) throw Error('Pi 正在处理上一条消息')
+      if (turn || compacting) throw Error('Pi 正在处理上一条消息')
       const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {
@@ -264,7 +283,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         stop.abort()
         return closing ??= Promise.all([box.close(), runtime.dispose(), ...jobs]).then(() => {})
       }
-      return { prompt, send, entries, append, stats, close }
+      return { prompt, send, entries, append, stats, compact, close }
     } catch (error) {
       fail(error)
       await box.close()

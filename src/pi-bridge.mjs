@@ -89,6 +89,10 @@ async function execution(pi) {
     })
   }
   pi.on('session_start', () => { pi.setActiveTools(names) })
+  let summary = false
+  pi.on('session_before_compact', () => { summary = true })
+  pi.on('session_compact', () => { summary = false })
+  pi.on('session_compact_failed', () => { summary = false })
   let armed = false
   pi.on('input', event => {
     if (event.source === 'rpc' && event.text.startsWith('/skill:')) armed = true
@@ -123,7 +127,7 @@ async function execution(pi) {
       const active = pi.getActiveTools()
       if (stream || active.length !== names.length || active.some(name => !names.includes(name))) throw Error('Pi 派发范围不符')
       stream = createAssistantMessageEventStream()
-      pipe.write(JSON.stringify({ type: 'model', context }) + '\n')
+      pipe.write(JSON.stringify({ type: 'model', context, summary }) + '\n')
       return stream
     },
   })
