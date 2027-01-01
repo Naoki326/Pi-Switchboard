@@ -71,6 +71,39 @@ test('模型返回首段不腾出名额。私信等到流结束，独立提供�
   assert.ok(entry.sentAt && entry.endedAt && entry.sentAt >= entry.queuedAt)
 })
 
+test('429 退避跨重启和别名，仅挡当前来源。余额和刷新只认提供方信号', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'rate-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'board.sqlite')
+  const db = studio(t, path)
+  const arrivals: { path: string; time: number }[] = []
+  const a = await provider(t, (req, res) => {
+    arrivals.push({ path: req.url!, time: Date.now() })
+    if (req.url === '/v1') res.writeHead(429, { 'retry-after': '1',
+      'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '2m10s' })
+    res.end('a')
+  })
+  const b = await provider(t, (req, res) => {
+    arrivals.push({ path: req.url!, time: Date.now() })
+    res.end('b')
+  })
+  await (await managedFetch(db, run, direct, a + '/v1', { method: 'POST' })).text()
+  db.close()
+  const reopened = studio(t, path)
+  const delayed = managedFetch(reopened, mail, direct, a + '/alias', { method: 'POST' })
+  assert.equal(await (await managedFetch(reopened, run, direct, b + '/other', { method: 'POST' })).text(), 'b')
+  assert.equal(await (await delayed).text(), 'a')
+  assert.deepEqual(arrivals.map(r => r.path), ['/v1', '/other', '/alias'])
+  assert.ok(arrivals[2].time >= arrivals[0].time + 1000)
+  const [first, other] = outbound(reopened).history(run)
+  assert.equal(first.status, 429)
+  assert.equal(first.remaining, 0)
+  assert.equal(first.reset, '2m10s')
+  assert.ok(first.retryAt && arrivals[2].time >= first.retryAt)
+  assert.equal(other.remaining, null)
+  assert.equal(other.retryAt, null)
+})
+
 test('停止并重开后，未知仍占容量。排队可撤销，只有提供方核对终止后才放行', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'outbound-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

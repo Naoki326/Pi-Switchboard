@@ -64,7 +64,7 @@ export function projectImageTool(workspace: Workspace, network: Network, provide
           finish = journal?.reserveExternal(key, { server: 'Pi', tool: 'image_gen', connection: 'openai-codex', effect })
           if (finish === null) throw Error('上次生图结果未知，待核对，未重复发送')
           return provider.execute(id, { prompt, transparent_background, referenced_image_paths: paths }, signal, update, ctx)
-        }, ticket?.expires)
+        }, ticket?.expires, signal)
         if (result.isError) {
           const message = result.content.filter(c => c.type === 'text').map(c => c.text).join('\n')
           throw Error(temp ? message.replaceAll(temp, '参考图') : message)

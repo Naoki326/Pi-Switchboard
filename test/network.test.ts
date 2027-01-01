@@ -57,12 +57,20 @@ test('网络代理只在主动测试和模型请求时连接，凭据不回显�
   assert.deepEqual(traffic, ['HEAD /'])
   assert.deepEqual(calls(app.dir), [])
   await assert.rejects(request(testPath, { revision: saved.revision, network: { ...network, url: 'http://127.0.0.1:1' }, target }), /连接失败/)
+  let group: string | undefined
   const run = async () => {
     const { id } = await request('/tasks', { goal: '检查工具名单' })
     const job = await request(`/tasks/${id}/runs`, { agentId, requestId: 'run' })
     await waitRun(next, job.id, r => r.status === 'succeeded')
     const { events } = await request(`/runs/${job.id}/report`)
     assert.deepEqual(events.map((e: { tool: string }) => e.tool), ['submit_delivery'])
+    const { requests } = await request(`/usage/run/${job.id}`)
+    assert.deepEqual(requests.map((r: { state: string }) => r.state), ['finished', 'finished'])
+    assert.notEqual(requests[0].requestId, requests[1].requestId)
+    assert.doesNotMatch(JSON.stringify(requests), /secret-marker|检查工具名单|chat\/completions|127\.0\.0\.1|https?:/)
+    assert.match(requests[0].source, /^[a-f0-9]{12}$/)
+    group ??= requests[0].source
+    assert.equal(requests[1].source, group)
   }
   await run()
   assert.equal(calls(app.dir).length, 1)
@@ -73,6 +81,10 @@ test('网络代理只在主动测试和模型请求时连接，凭据不回显�
   while ((await request('/mail'))[0].status === 'running' && Date.now() < end) await setTimeout(50)
   assert.equal((await request('/mail'))[0].status, 'succeeded')
   assert.deepEqual(traffic, ['HEAD /', 'POST /v1/chat/completions', 'POST /v1/chat/completions', 'POST /v1/chat/completions'])
+  const { requests } = await request(`/usage/mail/${letter.id}`)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].status, 200)
+  assert.equal(requests[0].source, group)
   const bypass = await request(path, { ...body, revision: saved.revision, network: { ...reuse, noProxy: '127.0.0.1' } })
   await run()
   const direct = await request(path, { ...body, revision: bypass.revision, network: { mode: 'direct' } })
