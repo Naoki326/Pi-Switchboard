@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { defineTool, type SessionEntry, type SessionManager } from '@earendil-works/pi-coding-agent'
+import { defineTool, parseSkillBlock, type SessionEntry, type SessionManager } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import type { BoardEntry } from './model.ts'
 import { boardRecord, sharedContext } from './board.ts'
@@ -102,12 +102,21 @@ function messageText(entry: SessionEntry) {
 function matchAttempt(entries: SessionEntry[], index: number) {
   const marker = entries[index]
   if (marker?.type !== 'custom' || marker.customType !== 'switchboard.attempt') return
-  const receipt = marker.data as Receipt & { id: string }
+  const receipt = marker.data as Receipt & { id: string; invocation?: { name: string; entry: string } }
   for (let i = index + 1; i < entries.length; i++) {
     const entry = entries[i]
     if (entry.type === 'custom' && entry.customType === 'switchboard.attempt') return
     if (entry.type === 'message' && entry.message.role === 'user') {
-      if (digest(messageText(entry) ?? '') === receipt.hash) return { receipt, messageId: entry.id }
+      const text = messageText(entry)
+      if (text === undefined) return
+      if (receipt.invocation) {
+        const block = parseSkillBlock(text)
+        if (!block || block.name !== receipt.invocation.name || block.location !== receipt.invocation.entry ||
+            digest(block.userMessage ?? '') !== receipt.hash) return
+        // The board projection compares against the native message, not the command argument.
+        return { receipt: { ...receipt, hash: digest(text) }, messageId: entry.id }
+      }
+      if (digest(text) === receipt.hash) return { receipt, messageId: entry.id }
       return
     }
   }

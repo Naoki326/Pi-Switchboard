@@ -9,6 +9,7 @@ import { capabilitySummary, extensionCatalog, sessionPreferences, type Skill } f
 import type { Options } from './choices.ts'
 import { extensionHost } from './extension-host.ts'
 import { observePiExecution } from './live.ts'
+import { restoreMethod, type MethodChoice } from './method-catalog.ts'
 import type { sessionHandoff, SessionPin } from './native-session.ts'
 import { openPiExecution, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
 import { outboundSource } from './outbound-source.ts'
@@ -16,12 +17,13 @@ import { piTools } from './pi-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 
 export type PiExecution = Awaited<ReturnType<typeof openPiExecution>>
-type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'maxRetries' | 'verifyModel' | 'codemode'> & {
+type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'maxRetries' | 'verifyModel' | 'codemode' | 'methodPackage'> & {
   owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
   dir: string
   cwd: string
   scope: Parameters<typeof extensionHost>[3]
   options?: Options
+  methodChoice?: MethodChoice
   method?: { kind: 'single-file'; name: string; source: '工作台' | '文件'; revision: string }
   plugins?: boolean
   journal?: ActionJournal
@@ -108,19 +110,24 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (plugins && prefs.hasExtensions && owner.kind === 'run' && !input.journal) throw Error('缺少工作插件动作日志')
   const settings = prefs.settingsManager
   const skill = selectedMethod(input)
-  if (!skill && prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
+  if (!skill && !input.methodChoice && prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
   if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
   if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
   if (!plugins || structured || interactive === false || dispatch.access === 'inspect') disabled.add('codemode')
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
+  if (input.methodChoice && (skill || owner.kind !== 'run')) throw Error('本次工作只能选择一个方法入口')
+  if (input.methodChoice && !enabled('read')) throw Error(`方法 ${input.methodChoice.name} 需要 read，本次执行已关闭`)
+  if (input.methodChoice && options?.flags?.['skills:' + input.methodChoice.name] === false)
+    throw Error(`方法 ${input.methodChoice.name} 已在本次执行中关闭`)
+  const methodPackage = input.methodChoice && restoreMethod(dir, input.methodChoice)
   const codemode = enabled('codemode')
   const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
     capabilities.tools, capabilities.services, serviceIdentities(dir, options), options?.flags,
     prefs.instructions, settings.getRetryEnabled(), !!structured, codemode, plugins,
     plugins && extensionCatalog(dir)])
-  const pin: SessionPin = Object.freeze({ environment, method: skill ? fingerprint(input.method) : 'none' })
+  const pin: SessionPin = Object.freeze({ environment, method: methodPackage?.revision ?? (skill ? fingerprint(input.method) : 'none') })
   const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')
   let done: Promise<void> | undefined
   async function close() {
@@ -157,7 +164,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
       try {
         const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
         execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
-          session: lease.session, skill, codemode, tools: [...selected, ...pluginTools], context: input.context,
+          session: lease.session, skill, methodPackage, codemode, tools: [...selected, ...pluginTools], context: input.context,
           maxRetries: settings.getRetryEnabled() ? undefined : 0,
           verifyModel(actual) {
             if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
