@@ -9,7 +9,7 @@ export async function prepareArtifact(db: DatabaseSync, dir: string, runId: stri
   workspace: Workspace | undefined, value: unknown, paths: Record<string, string> = {}) {
   const attempt = crypto.randomUUID()
   const row = db.prepare(`INSERT INTO artifact_drafts(runId,attempt)
-    SELECT id,? FROM runs WHERE id=? AND status='running' AND parentRunId IS NULL
+    SELECT id,? FROM runs WHERE id=? AND status='running' AND (parentRunId IS NULL OR (assignment IS NOT NULL AND transferId IS NOT NULL AND EXISTS (SELECT 1 FROM tasks WHERE id=runs.taskId AND parentTaskId IS NOT NULL)))
     ON CONFLICT(runId) DO UPDATE SET attempt=excluded.attempt, manifest=NULL, digest=NULL
     RETURNING (SELECT taskId FROM runs WHERE id=?) AS taskId`).get(attempt, runId, runId)
   if (!row) throw Error('只能在本次正式执行期间暂存作品')
@@ -54,7 +54,9 @@ export function finalizeArtifact(db: DatabaseSync, runId: string, verified: Awai
     if (earlier.digest !== verified.digest) throw Error('该交付已经封存另一份作品')
     return
   }
-  const row = db.prepare(`SELECT d.taskId,d.feedback,o.basis,g.gaps FROM deliveries d
+  const internal = db.prepare('SELECT 1 FROM internal_runs WHERE runId=? UNION ALL SELECT 1 FROM runs WHERE id=? AND parentRunId IS NOT NULL AND assignment IS NOT NULL').get(runId,runId)
+  const source = internal ? "(SELECT * FROM runs WHERE status='succeeded')" : 'deliveries'
+  const row = db.prepare(`SELECT d.taskId,d.feedback,o.basis,g.gaps FROM ${source} d
     LEFT JOIN overall_deliveries o ON o.runId=d.id LEFT JOIN delivery_documentation g ON g.runId=d.id
     WHERE d.id=? AND d.agentId IS NOT NULL`).get(runId)
   if (!row || isStage({
@@ -64,7 +66,7 @@ export function finalizeArtifact(db: DatabaseSync, runId: string, verified: Awai
   })) return
   const saved = db.prepare(`INSERT INTO artifacts(runId,taskId,cycle,author,projectId,revision,manifest,digest)
     SELECT d.id,d.taskId,d.cycle,d.executor,p.id,d.revision,s.manifest,s.digest
-    FROM deliveries d JOIN artifact_drafts s ON s.runId=d.id LEFT JOIN projects p ON p.path=d.cwd
+    FROM ${source} d JOIN artifact_drafts s ON s.runId=d.id LEFT JOIN projects p ON p.path=d.cwd
     WHERE d.id=? AND s.attempt=? AND s.digest=?`).run(runId,verified.attempt,verified.digest)
   if (!saved.changes) throw Error('作品草稿已改变，不能交付未经核对的版本')
   db.prepare('INSERT INTO artifact_deliveries(runId) VALUES (?)').run(runId)

@@ -1,4 +1,5 @@
 import type { RunSummary, Task } from '../src/model.ts'
+import { executionRoot, hasActiveStation } from './internal.ts'
 import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
 import { deliveries, isStage, questionFor } from '../src/delivery-facts.ts'
@@ -8,8 +9,15 @@ export { activeRuns, reopened, transferFor, mayResume, waiting } from '../src/pr
 
 export const historyPreviewSize = 5
 export const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
-export const taskLink = (task: Task, runId?: string) => `#desk/${task.id}` + (runId ? '/' + runId : '')
-export const attempt = (task: Task, id: string) => `第 ${task.runs.length - task.runs.findIndex((r) => r.id === id)} 次`
+export function taskLink(task: Task, runId?: string) {
+  const id = runId && executionRoot(task, runId)
+  return `#desk/${task.id}` + (id ? '/' + id : '')
+}
+export function attempt(task: Task, id: string) {
+  const root = executionRoot(task, id)
+  const index = task.runs.findIndex(r => r.id === root)
+  return index < 0 ? '历史' : `第 ${task.runs.length - index} 次`
+}
 export function advanceFrom(task: Task) {
   const previous = task.acceptances?.at(-1)?.runId
   return deliveries(task).find(r => r.cycle === task.cycle || r.id === previous)
@@ -46,6 +54,9 @@ export const mailStatus = {
 }
 export function summarize(task: Task) {
   const { phase, description } = progressOf(task)
+  if (hasActiveStation(task) && ['已记录', '待推进', '待委派'].includes(phase)) {
+    return { title: task.goal, phase: '进行中' as const, description: `${task.owner} 正在协调内部执行`, rank: phases.indexOf('进行中') }
+  }
   const accepted = task.runs.find(r => r.id === task.acceptedRunId)
   const open = task.board.find(e => e.kind === 'question' && !e.answer && !e.environmentResolvedAt)
   const detail = phase === '已验收' && accepted ? `${accepted.executor} 的${attempt(task, accepted.id)}成果`
@@ -102,15 +113,16 @@ export function changes(task: Task) {
     if (event.kind === 'transfer') previous = event.name
   }
   for (const review of task.reviews) {
-    const owner = task.runs.find(r => r.id === review.parentRunId)!
+    const owner = task.runs.find(r => r.id === review.parentRunId) ?? task.reviews.find(r => r.id === review.parentRunId)
+    const runId = executionRoot(task, review.id)
     items.push({
-      key: 'review' + review.id, kind: '进展', at: review.startedAt, who: owner.executor,
+      key: 'review' + review.id, kind: '进展', at: review.startedAt, who: owner?.executor ?? task.owner,
       action: review.assignment ? `请 ${review.executor} 调查` : `邀请 ${review.executor} 复核`,
-      text: review.assignment ?? undefined, runId: owner.id,
+      text: review.assignment ?? undefined, runId,
     })
     if (review.endedAt && review.status !== 'succeeded') items.push({
       key: 'end' + review.id, kind: '进展', at: review.endedAt, who: review.executor,
-      action: (review.assignment ? '调查' : '复核') + statuses[review.status], text: supervisionProgress(review) || review.error || undefined, runId: owner.id,
+      action: (review.assignment ? '调查' : '复核') + statuses[review.status], text: supervisionProgress(review) || review.error || undefined, runId,
     })
   }
   const delivered = new Set(deliveries(task))
@@ -151,7 +163,7 @@ export function changes(task: Task) {
   }
   for (const entry of task.board) {
     const review = task.reviews.find(r => r.id === entry.runId)
-    const runId = review?.parentRunId ?? entry.runId ?? undefined
+    const runId = entry.runId ? executionRoot(task, entry.runId) : undefined
     items.push({
       key: 'post' + entry.id,
       kind: entry.kind === 'decision' ? '决定' : '讨论',
@@ -179,7 +191,7 @@ export function changes(task: Task) {
       at: m.createdAt,
       who: m.fromName,
       action: `向 ${m.toName} 咨询 · ${mailStatus[m.status]}`,
-      runId: task.reviews.find(r => r.id === m.runId)?.parentRunId ?? m.runId,
+      runId: executionRoot(task, m.runId),
       mailId: m.id,
     })
   for (const record of task.acceptances ?? [])

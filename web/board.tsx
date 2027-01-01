@@ -36,6 +36,8 @@ import type { Mail as Letter } from '../src/mail.ts'
 import { Responsibility } from './responsibility.tsx'
 import { Dependencies } from './Dependencies.tsx'
 import { TaskFamily } from './TaskFamily.tsx'
+import { StationArtifact, StationExecution } from './InternalExecutions.tsx'
+import { executionRoot, internalProgress } from './internal.ts'
 import { WorkPlan } from './WorkPlan.tsx'
 import { RunChecks } from './RequirementChecks.tsx'
 import { requirementVersions } from '../src/requirement-checks.ts'
@@ -120,7 +122,7 @@ export function Board({
   // Polling may insert a later run while the reader is open on the unversioned route.
   const [pinned, pin] = useState<string>()
   useEffect(() => { pin(undefined) }, [runId])
-  const version = runId ?? pinned
+  const version = runId ? executionRoot(task, runId) : pinned
   const defaultRunId = task.acceptedRunId ?? (reopened(task) ? advanceFrom(task)?.id : last?.id)
   const run = version ? task.runs.find((r) => r.id === version) : (task.runs.find((r) => r.id === defaultRunId) ?? last)
   const report = useReport(run && !queued(run) ? run : undefined)
@@ -131,6 +133,7 @@ export function Board({
       </p>
     )
   const questions = waiting(task)
+  const internal = task.parentTaskId || task.internal?.length ? internalProgress([task]) : ''
   const [live] = activeRuns(task)
   const attempts = [...task.runs, ...task.reviews].filter(r => r.cycle === task.cycle)
   const backoff = attempts.filter(r => r.supervision?.state === 'retry' && !task.acceptedAt && !task.canceledAt && r !== live)
@@ -138,7 +141,8 @@ export function Board({
   const stoppable = live ? [live, ...backoff] : backoff
   const failed = attempts.filter(r => r.status === 'failed')
   const previous = deliveries(task).find(r => !r.rejectedAt)
-  const canAct = !live && !task.acceptedAt && !task.canceledAt && !questions.some((q) => !q.answer)
+  const historical = task.internalOf != null && !!task.archivedAt
+  const canAct = !historical && !live && !task.acceptedAt && !task.canceledAt && !questions.some((q) => !q.answer)
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
   const canReview = delivery && canAct && report.data
@@ -152,13 +156,13 @@ export function Board({
   const action = history?.relation === 'older' ? '回退服务' : history?.relation === 'current' ? '当前运行中'
     : history?.relation || history?.rollbackId || (selected && !history) ? undefined
     : history && history.status !== 'succeeded' ? '重试上线此版本' : run?.release ? '重新合并此交付' : '上线此版本'
-  const canRelease = delivery && action && !releaseBlock(run, receipts[run.id])
+  const canRelease = !historical && delivery && action && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
   const focused = !!(delivery || stoppable.length || questions.length || task.acceptedAt || task.canceledAt || phase === '需跟进')
   const startFrom = delivery && project && run.cwd === project.path && run.access === 'develop' && run.revision
     ? { taskId: task.id, runId: run.id, tree: run.revision } : undefined
   const related = task.consultations.filter(m => m.runId === run?.id ||
-    task.reviews.some(r => r.parentRunId === run?.id && r.id === m.runId) || questions.some(e => e.runId === m.runId))
+    executionRoot(task, m.runId) === run?.id || questions.some(e => e.runId === m.runId))
   const posts = changes(task).map((change) => ({ task, change }))
   const reply = task.board.find((e) => e.id === run?.replyTo)
   const props = { desk, task, refresh }
@@ -255,6 +259,7 @@ export function Board({
               {(!task.acceptedAt || task.canceledAt) && archive}
             </div>
             <h1>{task.goal}</h1>
+            {task.internalOf != null && <a href={`#desk/${task.internalOf}`}>历史工单 · 返回子任务 #{task.internalOf} 的内部执行</a>}
             {desk.codexFastProviders && <div className="line">
               <FastButton enabled={!!task.codexFast} disabled={busy}
                 toggle={() => void send(`/tasks/${task.id}/codex-fast`, { codexFast: !task.codexFast })}/>
@@ -264,7 +269,7 @@ export function Board({
               path={`/tasks/${task.id}/extensions`} version={desk.extensionCatalog}
               agent={desk.agents.find(a => a.id === extensionTarget.agentId)} presetId={extensionTarget.presetId}
               status={task.extensionStatus} flags={task.extensionFlags} disabled={busy} refresh={refresh}/>}
-            {!task.acceptedAt && !task.canceledAt && <section className="sb-origin" aria-label="当前推进">
+            {!historical && !task.acceptedAt && !task.canceledAt && <section className="sb-origin" aria-label="当前推进">
               <strong>负责人：{task.owner}</strong> · {description}
               <div className="line">
                 {failed.map(r => <a key={r.id} href={taskLink(task, r.parentRunId ?? r.id)}>
@@ -358,7 +363,7 @@ export function Board({
           )}
           <div className="work-detail">
             <WorkPlan {...props} run={run} delivery={delivery} />
-            {!task.parentTaskId && <TaskFamily {...props} />}
+            {!task.parentTaskId && task.internalOf == null && <TaskFamily {...props} />}
             <Dependencies key={task.id} {...props} />
           </div>
           <section className="blackboard" aria-label="任务黑板" ref={blackboard} data-context-section="blackboard" data-context-label="共享黑板">
@@ -373,6 +378,14 @@ export function Board({
         <section ref={results} className="work-results" aria-label="成果与协作" data-task-id={task.id} data-reading-id={delivery ? run.id : undefined}>
           <h2 className="results-title">{delivery ? '交付与核验' : run ? '执行与协作' : '工作责任'}</h2>
           <DeliveryFacts task={task} desk={desk} reading={delivery ? run.id : undefined} />
+          {internal && <details className="internal-executions">
+            <summary>{internal}</summary>
+            {task.runs.map(parent => task.reviews.some(r => r.parentRunId === parent.id) && <section key={parent.id}>
+              <a href={taskLink(task, parent.id)}>{attempt(task, parent.id)} · {parent.executor} 安排 · {runLabel(task, parent)}</a>
+              <Reviews task={task} run={parent}/>
+            </section>)}
+            {task.internal?.map(item => <StationExecution key={item.runId} taskId={task.id} item={item}/>)}
+          </details>}
           {run && !(asked && questions.includes(asked) && task.runs.length === 1) && (
             <section className="reading">
               <div className="line runhead">
@@ -427,7 +440,7 @@ export function Board({
               {run.supervision ? <p className="notice">{supervisionProgress(run)}</p> : run.recovery && <p className="notice">{run.recovery}</p>}
               {run.status === 'running' && !queued(run) && run.promptDeliveryState && <p>{run.promptDeliveryState === 'unsent' ? '准备中，尚未投递要求' : run.promptDeliveryState === 'unknown' ? '已开始投递，等待接收记录' : '要求已接收，正在执行'}</p>}
               {!delivery && connections}
-              {!delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
+              {!internal && !delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
               {!run.supervision && run.error && <div role="alert">{run.error}</div>}
               {!run.supervision && run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
               {incomplete && <div className="notice">
@@ -461,7 +474,7 @@ export function Board({
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)
                   }}
                   onInquiry={delivery ? id => openChat({ kind: 'thread', id }) : undefined}
-                  onReview={delivery && !task.acceptedAt && !task.canceledAt ? (target, remaining, anchor) => {
+                  onReview={!historical && delivery && !task.acceptedAt && !task.canceledAt ? (target, remaining, anchor) => {
                     if (!runId) pin(run.id)
                     evaluateRun({ run: target, remaining, anchor })
                   } : undefined} />
@@ -473,7 +486,7 @@ export function Board({
                 {delivery && <Inquiry key={run.id} run={run} open={id => openChat({ kind: 'thread', id })} />}
               </>}
               {delivery && connections}
-              {delivery && <Reviews task={task} run={run} />}
+              {!internal && delivery && <Reviews task={task} run={run} />}
               {!delivery && run.revision && project && run.cwd === project.path && canAct && ['stopped','failed'].includes(run.status) &&
                 <button onClick={() => show({ action: 'more', run })}>基于此版继续</button>}
               {(canReview || canRelease) && (
@@ -541,10 +554,15 @@ function Review({ task, review }: { task: Task; review: RunSummary }) {
   return <details className="review-note" onToggle={e => toggle(e.currentTarget.open)}>
     <summary>
       <Avatar id={review.agentId!} size={24} /> {review.executor}{review.presetName && review.presetId !== 'base' && ' · ' + review.presetName} 的{review.access === 'develop' ? '开发' : review.assignment ? '调查' : '复核'}
-      {review.status !== 'succeeded' && ` · ${runLabel(task, review)}`}
+      {(task.parentTaskId || review.status !== 'succeeded') && ` · ${runLabel(task, review)}`}
+      {task.reviews.some(r => r.parentRunId === review.id) && ' · 含内部分工'}
     </summary>
     {review.assignment && <p>{review.assignment}</p>}
-    {open && <RunChecks task={task} run={review} delivery={false} />}
+    {open && <>
+      <Reviews task={task} run={review}/>
+      {report.data?.hasArtifact && <StationArtifact taskId={task.id} runId={review.id}/>}
+      <RunChecks task={task} run={review} delivery={false} />
+    </>}
     {review.supervision ? <p>{supervisionProgress(review)}</p> : review.error && <div role="alert">{review.error}</div>}
     {review.slot && <p>{slotProgress(review)}</p>}
     {queued(review) ? null : report.data ? <Report run={review} data={report.data} asked={false} /> :
@@ -633,7 +651,8 @@ export function Question({ entry, task, refresh, desk, live, answerFirst }: Work
   }
   const references = <>
     {basis && <blockquote><Formatted text={basis.text} /></blockquote>}
-    <Reviews task={task} run={source} />
+    {!answerFirst ? task.reviews.some(r => r.parentRunId === source.id) && <a href={taskLink(task, source.id)}>查看内部执行与回报</a>
+      : !task.parentTaskId && !task.internal?.length && <Reviews task={task} run={source} />}
   </>
   return (
     <section className="question">

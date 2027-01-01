@@ -251,6 +251,18 @@ dialog:has(.brief-materials) > header {
   padding: 3px 0;
   color: var(--blue);
 }
+.internal-executions {
+  min-width: 0;
+  margin-block: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--tint);
+  overflow-wrap: anywhere;
+}
+.internal-executions > summary { color: var(--accent); font-weight: 600; }
+.internal-executions > section { margin-top: 12px; }
+.internal-executions .review-note .review-note { padding: 6px 0 6px 8px; border-width: 0 0 0 2px; border-radius: 0; }
+.internal-executions .report, .internal-executions .art-body { overflow-x: auto; }
 .review-note {
   background: var(--surface);
   padding: 9px 12px;

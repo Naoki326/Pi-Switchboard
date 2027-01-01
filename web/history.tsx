@@ -58,7 +58,7 @@ function EmbeddedTree({ text, runId }: { text: string; runId: string }) {
 
 export type ReportData = Pick<Run, 'output' | 'evidence' | 'available'> & { events: Activity[]; changes?: Revision; hasArtifact?: boolean; reportDigest?: string }
 
-export function useReport(run?: RunSummary) {
+export function useReport(run?: { id: string; status: string }) {
   const [retry, setRetry] = useState(0)
   const [result, setResult] = useState<{ key: string; data?: ReportData; error?: string }>()
   const id = run?.id
@@ -70,7 +70,7 @@ export function useReport(run?: RunSummary) {
     let timer: ReturnType<typeof setTimeout>
     async function load() {
       try {
-        const data: ReportData = await api(`/runs/${id}/report`)
+        const data: ReportData = await api(`/runs/${encodeURIComponent(id!)}/report`)
         if (active) setResult({ key, data })
       } catch (error) { if (active) setResult({ key, error: error instanceof Error ? error.message : String(error) }) }
       if (active && live) timer = setTimeout(load, 850)

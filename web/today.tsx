@@ -14,6 +14,7 @@ import type { BoardEntry, Desk, RunSummary, Task } from '../src/model.ts'
 import { needsFollowUp } from '../src/task-state.ts'
 import { isStage } from '../src/delivery-facts.ts'
 import { pendingSteps, progressOf, recovering, supervisionProgress } from '../src/progress.ts'
+import { hasActiveStation, historyProjects, internalProgress } from './internal.ts'
 import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
@@ -62,6 +63,7 @@ export function brief(tasks: Task[]) {
     const [run] = task.runs
     const active = activeRuns(task)
     const underway = active.length > 0 || pendingSteps(task).length > 0 || task.reviews.some(r => r.status === 'running') ||
+      hasActiveStation(task) ||
       (run?.cycle === task.cycle && recovering(run))
     if (underway) advancing.add(parents.get(task) ?? task)
     if (!grouped && (underway || reopened(task))) running.push(task)
@@ -150,6 +152,7 @@ function Conversations({ letters, openChat }: Pick<Props, 'letters' | 'openChat'
 }
 
 function workScopes(desk: Desk) {
+  const history = historyProjects(desk.tasks)
   const counts = new Map<number | null, number>()
   let total = 0
   for (const task of desk.tasks) {
@@ -160,8 +163,13 @@ function workScopes(desk: Desk) {
   return [
     { href: '#desk', name: '跨项目全部', label: '跨项目全部工作', path: null, count: total },
     { href: '#project/none', name: '独立工作', label: '独立工作（不属任何项目）', path: null, count: counts.get(null) ?? 0 },
-    ...desk.projects.map(p => ({ href: `#project/${p.id}`, name: p.name, label: p.name, path: p.path, count: counts.get(p.id) ?? 0 })),
+    ...desk.projects.filter(p => !history.has(p.id)).map(p => ({ href: `#project/${p.id}`, name: p.name, label: p.name, path: p.path, count: counts.get(p.id) ?? 0 })),
   ]
+}
+
+function headline(task: Task, parent?: Task) {
+  if (task.reviews.length > 3 && progressOf(task).phase === '进行中') return `${task.owner} 正在协调分工`
+  return familyProgress(task, parent)
 }
 
 export function Today({ desk, refresh, letters, openChat, create, findWork }: Props) {
@@ -383,8 +391,9 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
             {[...families].map(([parent, children]) => <a key={parent.id} className="today-entry" href={taskLink(parent)}>
               <ProjectName desk={desk} task={parent} />
               <strong>{parent.goal}</strong>
-              <span>{needsMe.has(parent) && <b className="today-wait">需你处理</b>}{parent.archivedAt ? '父任务已归档' : familyProgress(parent)}</span>
-              {children.map(child => <span key={child.id}>#{child.id} {child.goal} · {child.owner} 负责 · {familyProgress(child, parent)}</span>)}
+              <span>{needsMe.has(parent) && <b className="today-wait">需你处理</b>}{parent.archivedAt ? '父任务已归档' : headline(parent)}</span>
+              <span>{internalProgress([parent, ...children])}</span>
+              {children.map(child => <span key={child.id}>#{child.id} {child.goal} · {child.owner} 负责 · {headline(child, parent)}</span>)}
             </a>)}
           </section>}
           {running.length > 0 && <section className="today-section" id="running" tabIndex={-1}>
@@ -394,7 +403,8 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
               return <a className="today-entry" key={task.id} href={taskLink(task)}>
                 <ProjectName desk={desk} task={task} />
                 <strong>{task.goal}</strong>
-                <span><b className={pendingSteps(task).length || needsMe.has(task) ? 'today-wait' : undefined}>{progress.phase}</b>{progress.description}</span>
+                <span><b className={pendingSteps(task).length || needsMe.has(task) ? 'today-wait' : undefined}>{progress.phase}</b>{headline(task)}</span>
+                <span>{internalProgress([task])}</span>
               </a>
             })}
           </section>}

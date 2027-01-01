@@ -39,7 +39,8 @@ function advance(item: Instance, target?: string) {
 
 export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
   createTask: (input: { goal: string; projectId: number | null; context: string }, creator: string) => number,
-  dispatch: DispatchStep, stop: (runId: string) => void, paused: () => boolean) {
+  dispatch: DispatchStep, stop: (runId: string) => void, paused: () => boolean,
+  internal: ReturnType<typeof import('./internal.ts').mountInternal>) {
   db.exec(`CREATE TABLE IF NOT EXISTS workflows (
     id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, config TEXT NOT NULL
   ) STRICT;
@@ -85,7 +86,8 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
   app.get('/api/workflows', (_, res) => {
     const definitions = list()
     const instances = db.prepare('SELECT state FROM workflow_tasks ORDER BY taskId DESC').all().map(r => JSON.parse(String(r.state)))
-    res.json({ definitions, instances })
+    const bindings = db.prepare('SELECT * FROM internal_flows ORDER BY workflowId,projectId').all()
+    res.json({ definitions, instances, ...(bindings.length ? { bindings } : {}) })
   })
   app.post(['/api/workflows', '/api/workflows/:id'], (req, res) => {
     const { name, enabled, steps, goal, revision } = req.body ?? {}
@@ -128,11 +130,13 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     if (flow.revision !== revision) return res.status(409).send('工作流已修改，请刷新页面')
     if (projectId !== null && (!Number.isSafeInteger(projectId) || !db.prepare('SELECT id FROM projects WHERE id=?').get(projectId))) throw Error('项目不存在')
     const taskId = transaction(() => {
+      const execution = internal(flow,projectId,input,'手动启动',requestId)
+      if (execution) return execution
       const id = createTask({ projectId, goal: flow.goal, context: '工作流输入：' + JSON.stringify(input) }, '工作流 · ' + flow.name)
       attach(flow, id, input, '手动启动', requestId)
       return id
     })
-    res.status(201).json({ taskId })
+    res.status(201).json(typeof taskId === 'number' ? { taskId } : taskId)
   })
   app.post('/api/workflows/tasks/:id', (req, res) => {
     const item = instance(Number(req.params.id))
@@ -240,7 +244,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     try { tick() } catch (error) { console.error('工作流调度失败，稍后重查', error) }
   }, 500).unref()
   return {
-    get, list, instance,
+    get, list, instance, internal,
     trigger(id: number, taskId: number, input: object, origin: string) {
       const flow = get(id)
       if (!flow.enabled) return false

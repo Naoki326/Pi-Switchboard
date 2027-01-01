@@ -12,19 +12,24 @@ export function fingerprint(value: unknown) {
 // Only retries inherit local work. External effects also belong to the
 // arrangement: its owner, assigned Runs and inline reviews. A separately
 // requested review has a sourceRunId and is not part of that arrangement.
-const scope = `WITH RECURSIVE lineage(id) AS (
-  SELECT CASE WHEN sourceRunId IS NULL THEN coalesce(parentRunId,id) ELSE id END FROM runs WHERE id=:id
-  UNION SELECT coalesce(r.retryOf,r.resumedFrom) FROM runs r JOIN lineage l ON r.id=l.id
-), related(id) AS (
-  SELECT id FROM lineage UNION SELECT id FROM runs WHERE parentRunId IN lineage AND sourceRunId IS NULL
-)`
+// Reconcile only this branch's effects. For duplicate suppression alone, walk
+// up to the whole arrangement; never give a member a sibling's action notes.
+function scope(claim = false) {
+  return `WITH RECURSIVE lineage(id) AS (
+    VALUES (:id)
+    UNION SELECT coalesce(r.retryOf,r.resumedFrom) FROM runs r JOIN lineage l ON r.id=l.id
+    ${claim ? 'UNION SELECT r.parentRunId FROM runs r JOIN lineage l ON r.id=l.id WHERE r.sourceRunId IS NULL' : ''}
+  ), related(id) AS (
+    SELECT id FROM lineage UNION SELECT r.id FROM runs r JOIN related p ON r.parentRunId=p.id WHERE r.sourceRunId IS NULL
+  )`
+}
 export function actionJournal(db: DatabaseSync, id: string, privateMail = false) {
-  const history = db.prepare(`${scope}, attempts(id) AS (
+  const history = db.prepare(`${scope()}, attempts(id) AS (
     SELECT retryOf FROM runs WHERE id=:id UNION SELECT r.retryOf FROM runs r JOIN attempts a ON r.id=a.id
   ) SELECT *,runId IN attempts AS own FROM run_actions WHERE runId IN attempts OR
     (external IS NOT NULL AND runId IN related AND EXISTS
       (SELECT 1 FROM runs WHERE id=:id AND (resumedFrom IS NOT NULL OR retryOf IS NOT NULL))) ORDER BY id`)
-  const claimed = db.prepare(`${scope} SELECT state FROM run_actions WHERE runId IN related AND external IS NOT NULL AND fingerprint=:key`)
+  const claimed = db.prepare(`${scope(true)} SELECT state FROM run_actions WHERE runId IN related AND external IS NOT NULL AND fingerprint=:key`)
   const pendingActions = db.prepare(`SELECT * FROM run_actions WHERE state IS NULL AND
     (runId=:id OR (external IS NOT NULL AND runId IN
       (SELECT id FROM runs WHERE parentRunId=:id AND sourceRunId IS NULL)))`)

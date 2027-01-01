@@ -84,6 +84,35 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (history.includes('工作目标：嵌套调查演练')) {
+    const slow = history.includes('等待叶子')
+    if (history.includes('两次汇合') && prompt.includes('按计划继续：方向乙')) {
+      if (result) return stop('待汇合：' + text(result.content))
+      return invoke('dispatch_team', { requests: [{ agentId: 4, private: true, question: '只给乙的标记' }], nextStep: '补查乙' })
+    }
+    if (prompt.includes('按计划继续：')) return stop(owner ? '整体完成' : `分支完成：${prompt.split('按计划继续：').at(-1)}`)
+    if (history.includes('交回独立件') && prompt.includes('本轮分工：叶乙') && !result) return invoke('prepare_handback', { draft: {
+      formatVersion: 1, title: '独立交件', assets: [], sections: [{ id: 's', title: '发现', blocks: [{ id: 'b', kind: 'text', text: '乙侧证据' }] }]
+    } })
+    if (result && lastTool === 'prepare_handback') return stop('乙侧证据')
+    if (result) return stop('待汇合：' + text(result.content))
+    if (owner) return invoke('dispatch_team', { requests: [
+      { agentId: 2, question: '方向甲' }, { agentId: 3, question: '方向乙' },
+    ], nextStep: '整体核对' })
+    const question = prompt.split('本轮分工：').at(-1)
+    if (question === '方向甲' || question === '方向乙') return invoke('dispatch_team', {
+      requests: [{ agentId: 4, question: question === '方向甲' ? '叶甲' : '叶乙' }], nextStep: question,
+    })
+    if (question === '叶甲') return invoke('dispatch_team', { requests: [
+      { agentId: 5, question: slow ? '慢速' : '整理验收规则冲突' },
+    ], nextStep: '核对叶甲' })
+    if (question === '慢速') {
+      const timer = setTimeout(() => stop('迟到'), 10000)
+      res.once('close', () => clearTimeout(timer))
+      return
+    }
+    return stop('乙侧证据')
+  }
   if (history.includes('分开交回稿件与说明') && available.has('verify_feedback')) {
     if (result) return stop('已核对')
     const matches = prompt.includes('黄昏，雨停了。') && prompt.includes('清晨，雨停了。')

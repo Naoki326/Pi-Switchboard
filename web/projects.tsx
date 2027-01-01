@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Desk, Task } from '../src/model.ts'
 import { CancelTask } from './CancelTask.tsx'
+import { historyProjects, internalProgress } from './internal.ts'
 import { ProjectGit } from './ProjectGit.tsx'
 import type { Chat } from './mail.tsx'
 import { activeRuns, changes, familyProgress, historyPreviewSize, phases, prioritized, taskLink, time, waiting, type Change } from './work.ts'
@@ -95,12 +96,14 @@ function Directory({ desk, mode, scope, register, query, search }: Pick<Props, '
       counts.set(id, count)
     }
   }
+  const history = historyProjects(desk.tasks)
   const term = directoryKey(query.trim())
   const projects = desk.projects.filter(p => directoryKey(p.name).includes(term) || directoryKey(p.path).includes(term))
   function range(id: Scope, name: string, path?: string) {
     const { work, children, archive } = counts.get(id) ?? { work: 0, children: 0, archive: 0 }
     const kind = id === undefined ? 'project-switch' : id === null ? 'independent-card' : 'project-card'
-    return <a key={kind + id} className={kind} href={shelfLink(mode, id)} title={path}
+    const target = id != null && history.has(id) && mode === 'work' ? 'archive' : mode
+    return <a key={kind + id} className={kind} href={shelfLink(target, id)} title={path}
       data-reading={`scope-${id}`} aria-current={scope === id ? 'page' : undefined}>
       <span><span>{name}</span>
         {path && <small className="project-path"><bdi dir="ltr">{path}</bdi></small>}
@@ -123,7 +126,11 @@ function Directory({ desk, mode, scope, register, query, search }: Pick<Props, '
     <div className="project-grid">
       {range(undefined, '跨项目全部')}
       {range(null, '独立工作')}
-      {projects.map(p => range(p.id, p.name, p.path))}
+      {projects.filter(p => term || scope === p.id || !history.has(p.id)).map(p => range(p.id, p.name, p.path))}
+      {!term && projects.some(p => history.has(p.id) && p.id !== scope) && <details>
+        <summary>仅含历史工单的项目</summary>
+        {projects.filter(p => history.has(p.id) && p.id !== scope).map(p => range(p.id, p.name, p.path))}
+      </details>}
     </div>
     {!desk.projects.length ? <p>还没有项目</p> : !projects.length ? <>
       <p role="status">没有匹配的项目</p>
@@ -187,7 +194,8 @@ export function WorkLibrary({ desk, mode, scope, register, refresh, openChat, in
     return row.phase
   }
   function renderRow({ task, phase, description, date }: typeof rows[number], parent?: Task) {
-    const items = children.get(task.id) ?? []
+    const items = parent ? [] : children.get(task.id) ?? []
+    const summary = internalProgress([task, ...items.map(item => item.task)])
     const questions = items.flatMap(({ task: child }) => waiting(child).filter(q => !q.answer).map(q => ({ child, q })))
     const blocked = items.filter(row => row.phase === '需跟进' || row.phase === '进行中')
     const open = filtering || expanded.includes(task.id)
@@ -204,6 +212,7 @@ export function WorkLibrary({ desk, mode, scope, register, refresh, openChat, in
           </div>
           <h3 aria-label={`${phase} · ${task.goal}`}><strong>{task.goal}</strong> <span aria-hidden="true">↗</span></h3>
           <span className="row-detail">{items.length ? `整体下一步：${familyProgress(task)}` : parent ? familyProgress(task, parent) : description}</span>
+          {summary && <span className="row-detail">{summary}</span>}
         </a>
         {hits.has(task.id) && <CancelTask task={task} refresh={refresh} />}
       </div>

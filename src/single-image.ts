@@ -7,6 +7,9 @@ export function installSingleImages(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS single_images(
     taskId INTEGER PRIMARY KEY REFERENCES tasks(id), agentId INTEGER NOT NULL, projectId INTEGER NOT NULL,
     request TEXT NOT NULL, runId TEXT UNIQUE, expires INTEGER, claimed INTEGER, digest TEXT
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS internal_images(
+    runId TEXT PRIMARY KEY REFERENCES runs, request TEXT NOT NULL, expires INTEGER NOT NULL, claimed INTEGER, digest TEXT
   ) STRICT`)
 }
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
@@ -29,7 +32,9 @@ export function bindImage(db: DatabaseSync, taskId: number, runId: string) {
   if (!result.changes) throw Error('单图工作仅允许指定成员独立执行一次，不能重派或接续')
 }
 export function imageTicket(db: DatabaseSync, runId: string) {
-  const row = db.prepare('SELECT expires, request FROM single_images WHERE runId=?').get(runId)
+  const internal = db.prepare('SELECT expires, request FROM internal_images WHERE runId=?').get(runId)
+  const table = internal ? 'internal_images' : 'single_images'
+  const row = internal ?? db.prepare('SELECT expires, request FROM single_images WHERE runId=?').get(runId)
   if (!row) return
   const expires = Number(row.expires)
   return {
@@ -38,12 +43,12 @@ export function imageTicket(db: DatabaseSync, runId: string) {
       const request = JSON.stringify({ prompt: sha(prompt), references: references.map(sha) })
       if (transparent || request !== row.request) throw Error('单图请求与工作指定内容不同')
       const now = Date.now()
-      if (!db.prepare(`UPDATE single_images SET claimed=? WHERE runId=? AND claimed IS NULL AND expires>?
+      if (!db.prepare(`UPDATE ${table} SET claimed=? WHERE runId=? AND claimed IS NULL AND expires>?
         AND EXISTS(SELECT 1 FROM runs WHERE id=? AND status='running')`).run(now, runId, now, runId).changes)
         throw Error('单图已调用或已停止，禁止重发')
     },
     received(bytes: Buffer) {
-      if (!db.prepare('UPDATE single_images SET digest=? WHERE runId=? AND claimed IS NOT NULL AND digest IS NULL AND expires>?')
+      if (!db.prepare(`UPDATE ${table} SET digest=? WHERE runId=? AND claimed IS NOT NULL AND digest IS NULL AND expires>?`)
           .run(sha(bytes), runId, Date.now()).changes) throw Error('单图回执无效或已超时')
     },
   }

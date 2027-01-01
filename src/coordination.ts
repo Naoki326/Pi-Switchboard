@@ -12,6 +12,7 @@ import { choicesFor, requirementQuestion, type RequirementChoice } from './requi
 import { adoptionTools, type OverallSession } from './adoption-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 import { boardResult } from './run-context.ts'
+import { checkRound, roundWidth } from './team-rounds.ts'
 import { documentationGuide, documentationTool, type Documentation } from './documentation.ts'
 
 export interface Collaboration {
@@ -27,6 +28,7 @@ export interface Collaboration {
   questions: Map<string, RequirementChoice[]>
   workspace?: Workspace
   mode: 'owner' | 'member' | 'direct'
+  innerRound?: boolean
   dependencies?: (command: unknown) => unknown
   plan?: { nextStep: string; requests: { member: Performer; question: string; participate: boolean; private: boolean; develop: boolean }[] }
   review?: (member: Performer, question: string, signal: AbortSignal, journal: ActionJournal) => Promise<{ output: string; boardId: number }>
@@ -53,6 +55,7 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
   const instructions = [
     team.mode === 'owner'
       ? '你是当前负责人。自行组织工作，先用 post_board 公布计划。可用 dispatch_team 一次安排并行分工，结束本轮，系统收齐反馈后自动继续。不能因失败反复派发相同请求。汇总依据、分歧和下一步。'
+      : team.innerRound && consultants.length ? '你承担一项公开分工。可用 dispatch_team 请名单中的其他成员并行调查，不建工作、不改参与关系。安排后结束本轮，收齐后由你汇总回报直属安排人。说明失败与缺口，不重复派发，不代替负责人交付。'
       : team.mode === 'member' ? '你承担一项公开分工。可在黑板交流，结论和依据将署名公开。不要转派或代替负责人交付。'
       : '本次是具体委派，不改变负责人。',
     team.overall ? '已有或本轮新建子任务时，先 read_children 核对交付与证据，再用 review_child 明确选择。不足时用 revise_child 返工并重新复核，失败时调整安排；项目产物可用副本内的本地程序加工、测试，用 integrate_candidate 验证选定版本，证据要能对应实际产物。采用不等于集成、验收或上线。用 conclude_overall 核对整体；有缺口只能交阶段成果并列出缺口。综合报告须注明来源、分歧、判断依据、适用范围和未解项，不能靠票数决定。' : '',
@@ -132,19 +135,25 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
       return result('请结束本轮，系统将等待人工答复。')
     },
   }))
-  if (team.mode === 'owner' && consultants.length) tools.push(defineTool({
-    name: 'dispatch_team', label: '安排分工',
-    description: '一次提交本轮所有并行调查。默认问题和结果公开。private=true 表示定向咨询，仅发送问题，回信只交给你。需要长期跟进时才设 participate。nextStep 说明收齐后要做什么。成功后结束本轮，不用轮询。',
+  if ((team.mode === 'owner' || team.innerRound) && consultants.length) tools.push(defineTool({
+    name: 'dispatch_team', label: '安排分工', executionMode: 'sequential',
+    description: '一次提交本轮所有并行调查。默认问题和结果公开。private=true 表示定向咨询，仅发送问题，回信只交给你。nextStep 说明收齐后要做什么。成功后结束本轮，不用轮询。' +
+      (team.innerRound ? '内部调查不能指定 developerId 或邀请持续参与。' : '需要长期跟进时才设 participate。'),
     parameters: Type.Object({
       nextStep: nonempty,
-      developerId: Type.Optional(Type.Integer({ description: '仅项目工作可用。指定本轮唯一接续代码版本的公开分工成员。' })),
+      ...team.innerRound ? {} : { developerId: Type.Optional(Type.Integer({ description: '仅项目工作可用。指定本轮唯一接续代码版本的公开分工成员。' })) },
       requests: Type.Array(Type.Object({
-        agentId: Type.Integer(), presetId, question: nonempty, private: Type.Optional(Type.Boolean()), participate: Type.Optional(Type.Boolean()),
-      }), { minItems: 1 }),
-    }),
+        agentId: Type.Integer(), presetId, question: nonempty, private: Type.Optional(Type.Boolean()),
+        ...team.innerRound ? {} : { participate: Type.Optional(Type.Boolean()) },
+      }, { additionalProperties: false }), { minItems: 1, maxItems: roundWidth }),
+    }, { additionalProperties: false }),
     async execute(_, { nextStep, requests, developerId }) {
       signal.throwIfAborted()
       if (questions.size || team.plan) throw Error('已有等待安排，请结束本轮')
+      if (team.mode !== 'owner' && (developerId !== undefined || requests.some(r => r.participate))) {
+        throw Error('内部调查不能安排开发接续或变更参与关系')
+      }
+      checkRound(db, runId, requests.length)
       if (developerId !== undefined && (!cwd ||
           requests.filter(r => r.agentId === developerId && !r.private).length !== 1)) {
         throw Error('请在项目工作中为接续开发者安排一项明确的公开分工')
@@ -159,6 +168,8 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
           throw Error('这项调查已提升，请在新工作中跟进剩余目标')
         }
       }
+      signal.throwIfAborted()
+      if (questions.size || team.plan) throw Error('已有等待安排，请结束本轮')
       team.plan = { nextStep: nextStep.trim(), requests: assignments }
       return result('已记录。请结束本轮，正常结束后并行派发，全部返回后自动继续。')
     },

@@ -91,7 +91,8 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
       s.ownerChangeId IS r.ownerChangeId AS samePeriod, s.ownerChangeId, s.promptDeliveryState, s.id=r.sourceRunId AS selected
     FROM runs r LEFT JOIN runs s ON s.id=r.sessionFrom AND s.taskId=r.taskId
       AND s.agentId=r.agentId
-      AND s.access IS r.access AND s.cwd IS r.cwd AND s.parentRunId IS NULL
+      AND s.access IS r.access AND s.cwd IS r.cwd AND s.parentRunId IS r.parentRunId
+      AND (r.parentRunId IS NULL OR (s.id=r.resumedFrom AND s.assignment=r.assignment AND s.transferId=r.transferId))
     WHERE r.id=?`).get(id)!
   if (!source.id) return reserve(SessionManager.create(cwd, folder), source.sessionFrom ? 'separate' : null)
   if (!source.samePeriod) {

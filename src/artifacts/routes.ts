@@ -15,6 +15,16 @@ import { contentDigest, snapshot, type Snapshot } from './store.ts'
 type Artifact = Snapshot & { kind: 'legacy' | 'snapshot' }
 
 export function artifactFor(db: DatabaseSync, runId: string): Artifact | undefined {
+  // Internal snapshots have their own identity and never become a task delivery.
+  const internal = db.prepare(`SELECT r.taskId,r.cycle,r.executor,r.revision FROM runs r WHERE r.id=? AND r.status='succeeded' AND
+    (EXISTS (SELECT 1 FROM internal_runs i WHERE i.runId=r.id) OR (r.parentRunId IS NOT NULL AND r.assignment IS NOT NULL))`).get(runId)
+  if (internal) {
+    const saved = snapshot(db, runId)
+    if (!saved) return
+    if (saved.taskId !== internal.taskId || saved.cycle !== internal.cycle || saved.author !== internal.executor ||
+        saved.revision !== internal.revision) throw Error('内部作品与执行不匹配')
+    return { ...saved, kind: 'snapshot' }
+  }
   const row = db.prepare(`SELECT d.taskId,d.cycle,d.executor,d.revision,p.id AS projectId,
     d.feedback,o.basis,g.gaps,CASE WHEN a.runId IS NULL THEN d.output END AS output
     FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN projects p ON p.path=d.cwd

@@ -116,14 +116,16 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const collaboration = team && coordination(db, id, agent, project, signal, team, journal)
     const feedbackInstructions = work.feedback ? '本次处理针对所读交付的正式意见。请核对交回成果，实际代码修改以最终副本为准；修订文字成果或建议维持原状须用 deliver_feedback 交回完整报告。多项意见（按非空行编号，单行按顿号分项）即使改了代码也要用 deliver_feedback 的 items 逐项交回依据和缺口，未验证不能算解决。已有整体交付按 conclude_overall 核对。仅解释或收到子任务回报不算交付。\n' : ''
     const authoring = !work.feedbackCheck && team?.mode !== 'member'
-    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${authoring ? artifactInstructions + '\n' : ''}${feedbackInstructions}${collaboration?.instructions ?? ''}${mcp.instructions}`
-    const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime, imageTicket(db, id)) : []
+    const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${authoring ? artifactInstructions + '\n' : ''}${feedbackInstructions}${collaboration?.instructions ?? ''}${team?.innerRound ? '结束本分支时可用 artifact_help 与 prepare_handback 封存个人作品，不代表整项交付。' : ''}${work.isolated ? '' : mcp.instructions}`
+    const ticket = imageTicket(db, id)
+    const fileTools = workspace ? developmentTools(cwd, workspace, work.isolated && !ticket ? undefined : modelRuntime, ticket) : []
     if (authoring) fileTools.push(...artifactTools(db, dir, id, workspace))
+    else if (team?.innerRound) fileTools.push(...artifactTools(db, dir, id, workspace, true))
     if (work.feedback) fileTools.push(feedbackTool(db, work.feedback))
     if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))
     const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
     const host = extensionHost(db, dir, { provider: agent.provider, options: agent.choice?.options }, { kind: 'task', id: taskId })
-    const options = await host.options(modelRuntime, cwd, systemPrompt, [...fileTools, ...mcp.tools, workReader(db, id, work), ...collaboration?.tools ?? []],
+    const options = await host.options(modelRuntime, cwd, systemPrompt, [...fileTools, ...(work.isolated ? [] : [...mcp.tools, workReader(db, id, work)]), ...collaboration?.tools ?? []],
       journal.observe(checkpoint))
     if (signal.aborted) return 'stopped'
     const { manager, mode } = await openRunSession(db, dir, cwd, id, signal)

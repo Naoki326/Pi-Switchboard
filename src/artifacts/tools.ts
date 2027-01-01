@@ -16,7 +16,8 @@ const example = parseArtifact({ formatVersion: 1, title: '编辑稿', sections: 
 
 const result = (text: string) => ({ content: [{ type: 'text' as const, text }], details: undefined })
 
-export function artifactTools(db: DatabaseSync, dir: string, id: string, workspace?: Workspace): ToolDefinition[] {
+export function artifactTools(db: DatabaseSync, dir: string, id: string, workspace?: Workspace, handback = false): ToolDefinition[] {
+  const name = handback ? 'prepare_handback' : 'prepare_artifact'
   const tools: ToolDefinition[] = [
     defineTool({
       name: 'artifact_help', label: '查阅作品格式', description: '查看本机支持的作品格式、示例和交回方式。',
@@ -24,7 +25,7 @@ export function artifactTools(db: DatabaseSync, dir: string, id: string, workspa
       async execute(_, { topic }) {
         const views = workspace && await visibleViews(db, dir, id).catch(() => null)
         return result([
-          artifactInstructions, '调用 prepare_artifact 的示例参数：' + JSON.stringify({ draft: example }),
+          artifactInstructions.replace('prepare_artifact', name), '调用 ' + name + ' 的示例参数：' + JSON.stringify({ draft: example }),
           'formatVersion 为 1。区块 id 跨版本保持稳定。每块给 id、kind 和 text。支持 text、markdown、code、table、diagram。正文和清单合计最多 2 MiB。摘要、导图和专业投影可选。',
           workspace ? '资源用 assets 列出 id、mediaType、byteLength、digest（SHA-256 小写十六进制）、caption、relation（work、attachment、reference 或 evidence）。块填 kind 为 media 或 file，带 assetId 和 name。paths 为资源 ID 对应到本次副本相对路径的对象。单件最多 32 MiB，合计 256 MiB。'
             : '当前没有项目副本，仅支持内联正文，assets 留空。',
@@ -35,7 +36,7 @@ export function artifactTools(db: DatabaseSync, dir: string, id: string, workspa
       },
     }),
     defineTool({
-      name: 'prepare_artifact', label: '暂存作品', executionMode: 'sequential',
+      name, label: handback ? '暂存分工作品' : '暂存作品', executionMode: 'sequential',
       description: '暂存当前执行的完整作品和所选材料。参数示例见 artifact_help。失败须修正后重交。',
       parameters: Type.Object({ draft: Type.Unknown(), paths: Type.Optional(Type.Record(Type.String(), Type.String())) }),
       async execute(_, { draft, paths }) {

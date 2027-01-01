@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Desk, Task } from '../src/model.ts'
 import { api, Modal } from './forms.tsx'
+import { internalProgress } from './internal.ts'
 import { Candidates } from './Candidates.tsx'
 import { Overall } from './Overall.tsx'
 import { attempt, deliveries, familyProgress, taskLink } from './work.ts'
@@ -32,10 +33,14 @@ export function TaskFamily({ desk, task, refresh }: { desk: Desk; task: Task; re
     }
   }
   return <div className="task-family">
-    {!!children.length && <h2>子任务 · {children.length}</h2>}
+    {!!children.length && <>
+      <h2>子任务 · {children.length}</h2>
+      <small>{internalProgress(children)}</small>
+    </>}
     {children.map(child => <a className="task-relative" key={child.id} href={taskLink(child)}>
       <strong>#{child.id} {child.goal}</strong>
       <small>{child.archivedAt && '已归档 · '}{child.owner} 负责 · {familyProgress(child, task)}</small>
+      <small>{internalProgress([child])}</small>
     </a>)}
     {task.overall && task.projectId && <Candidates key={task.id} task={task} desk={desk} refresh={refresh} />}
     {task.overall && <Overall task={task} desk={desk} children={children} refresh={refresh} />}

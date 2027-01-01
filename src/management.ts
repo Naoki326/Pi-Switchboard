@@ -291,7 +291,7 @@ export const commands = [
   command('workflow_start', '运行指定版本工作流，可启动多次模型调用。', 'chat', { workflowId: id, projectId: maybeId, revision: id, input: Type.Record(Type.String(), Type.Unknown()) },
     async (ctx, { workflowId, ...a }) => {
       const result = await ctx.post(`/workflows/${workflowId}/start`, { ...a, requestId: requestId() }, ctx.signal)
-      ctx.taskIds.add(Number(result.taskId))
+      if (!result.seq) ctx.taskIds.add(Number(result.taskId))
       return result
     }),
   command('workflow_control', '通过、拒绝、重试或停止指定工作的流程步骤。', 'chat',
