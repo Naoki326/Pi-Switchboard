@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
+import { historicalDeliveries } from './historical-deliveries.ts'
 
 const question = '仅解释范围'
 const anchor = { runId: 'source', sectionId: 'legacy-source-L1-0' }
@@ -29,6 +30,7 @@ async function setup(side, root) {
   const now = new Date().toISOString()
   db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,endedAt,status,output)
     VALUES ('source','source',1,?,?,?,?,'succeeded','原说明：按当前筛选导出。')`).run(agent.name, agent.id, now, now)
+  historicalDeliveries(db, ['source'])
   state.run = db.prepare('SELECT id,taskId,agentId,sourceRunId,question,feedback,status FROM runs WHERE requestId=?')
   state.counts = db.prepare(`SELECT (SELECT count(*) FROM runs) runs, (SELECT count(*) FROM mail) mail,
     (SELECT count(*) FROM acceptances) accepted, (SELECT count(*) FROM deliveries) deliveries`)

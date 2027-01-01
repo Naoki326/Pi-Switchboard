@@ -345,7 +345,7 @@ for (const mode of ['交办卡', '自助修复', '答复继续']) {
     assert.deepEqual(report.changes.files, ['probe.test.cjs'])
     assert.ok(report.changes.patch.includes(app.marker))
     const events: Activity[] = report.events
-    assert.deepEqual(events.map(e => e.tool), ['read', 'write', 'bash'])
+    assert.deepEqual(events.map(e => e.tool), ['read', 'write', 'bash', 'submit_delivery'])
     assert.ok(events[0].result.includes(app.marker))
     assert.ok(events.every(e => !e.failed))
     assert.equal(events[2].exitCode, 0)

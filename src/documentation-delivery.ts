@@ -31,10 +31,9 @@ export function deliveryDocumentation(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS delivery_documentation (
     runId TEXT PRIMARY KEY REFERENCES runs, items TEXT NOT NULL, gaps INTEGER NOT NULL
   ) STRICT`)
-  const source = db.prepare(`SELECT items FROM delivery_documentation JOIN deliveries d ON d.id=runId
-    WHERE d.taskId=? AND d.id=? AND d.cwd=?`)
   function read(taskId: number, runId: string, cwd: string): Documentation[] {
-    const row = source.get(taskId, runId, cwd)
+    const row = db.prepare(`SELECT g.items FROM delivery_documentation g JOIN runs r ON r.id=g.runId
+      JOIN delivery_submissions s ON s.runId=g.runId WHERE r.taskId=? AND r.id=? AND r.cwd=?`).get(taskId, runId, cwd)
     return row ? JSON.parse(String(row.items)) : []
   }
   const replaced = db.prepare(`SELECT 1 FROM requirement_changes a JOIN requirement_changes b ON b.item=a.item

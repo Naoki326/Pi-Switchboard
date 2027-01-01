@@ -9,6 +9,7 @@ import { ownerFacts } from '../src/owner-facts.ts'
 import { ownerOutcomes } from '../src/owner-outcomes.ts'
 import { progressOf } from '../src/progress.ts'
 import { calls, launch } from './fixture.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { choices } from './delivery-fixture.ts'
 import { changeResource } from '../src/project-resources.ts'
 import { bindRun } from './project-resource-fixture.ts'
@@ -74,12 +75,13 @@ test('按交付编号区分最新、采用、验收；验收后重开保留历�
 const at = '2027-01-01T00:00:00.000Z'
 const cut = Date.parse(at)
 
-test('旧库补装问题索引不接管事务，交付查询只按执行编号查问题，不读取报告列', async t => {
+test('旧库补装问题索引不接管事务，交付按执行编号查提交事实，不读取报告列', async t => {
   const db = await isolated(t)
   db.exec(`DROP INDEX board_question_run;
     INSERT INTO runs(id,taskId,requestId,executor,agentId,startedAt,endedAt,status,output) VALUES
       ('v',8,'v','甲',1,'${at}','${at}','succeeded','报告'),('q',8,'q','甲',1,'${at}','${at}','succeeded','问题');
     INSERT INTO board(taskId,kind,author,runId,text,createdAt) VALUES(8,'question','甲','q','问题','${at}')`)
+  historicalDeliveries(db, ['v'])
   const version = db.prepare('PRAGMA user_version').get()
   const before = read(db, 7, cut)
   assert.deepEqual(before.deliveries.map(r => [r.runId, r.hasEvidence]), [['v', true]])
@@ -110,7 +112,9 @@ test('旧库补装问题索引不接管事务，交付查询只按执行编号�
       assert.equal(op.p5, 0xc0)
     }
   }
-  assert.ok(plans.some(line => /SEARCH board USING .*board_question_run.*runId=/.test(line)))
+  const questionPlan = prepare("EXPLAIN QUERY PLAN SELECT 1 FROM board WHERE runId=? AND kind='question'").all('q')
+  assert.ok(questionPlan.some(row => /SEARCH board USING .*board_question_run.*runId=/.test(String(row.detail))))
+  assert.ok(plans.some(line => /SEARCH .*delivery_submissions.*runId=/.test(line)))
   assert.ok(!plans.some(line => /SCAN board\b/.test(line)))
 })
 
@@ -127,7 +131,9 @@ test('父子周期独立，两版代码只采用旧版，上线不等于验收�
     INSERT INTO releases(id,requestId,runId,revision,status,message,updatedAt) VALUES
       ('r1','send','new','tree-b','succeeded','原始消息','${at}');
     INSERT INTO service_switches(releaseId,version,switchedAt,active) VALUES('r1','service-b','${at}',1)`)
-  for (const id of ['old', 'new', 'elsewhere']) bindRun(db, id, 1)
+  const versions = ['old', 'new', 'elsewhere']
+  for (const id of versions) bindRun(db, id, 1)
+  historicalDeliveries(db, versions)
   const result = read(db, 7, cut)
   assert.deepEqual(result.deliveries.map(d => [d.runId, d.actor, d.revision]), [['new','新开发','tree-b'],['old','原开发','tree-a']])
   assert.deepEqual(result.adoptions.map(a => [a.cycle, a.childCycle, a.actor, a.revision]), [[2,0,'原负责人','tree-a']])
@@ -169,6 +175,7 @@ test('局部失败、待答复、条件接续和重试各自解除，不影响�
   db.exec(`UPDATE supervised_runs SET state='resumed';
     INSERT INTO runs(id,taskId,requestId,executor,agentId,startedAt,endedAt,status,retryOf)
       VALUES('again',8,'again','甲',1,'${at}','${at}','succeeded','a')`)
+  historicalDeliveries(db, ['again'])
   const recovered = read(db, 7, cut)
   assert.deepEqual(recovered.waiting, [])
   assert.deepEqual(recovered.next, [])

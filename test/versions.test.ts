@@ -138,9 +138,12 @@ test('拒绝路径、伪造快照、跨项目、失配或缺失的树，失败�
   t.after(() => db.close())
   for (const [field, value] of [['status', 'failed'], ['access', 'inspect'], ['parentRunId', first.runId], ['nextStep', '继续'], ['cwd', app.second]]) {
     const before = db.prepare(`SELECT ${field} FROM runs WHERE id=?`).get(selected.runId)![field]
+    const hidden = ['status', 'parentRunId', 'nextStep'].includes(field)
+      ? db.prepare('DELETE FROM delivery_submissions WHERE runId=? RETURNING fact').get(selected.runId) : undefined
     db.prepare(`UPDATE runs SET ${field}=? WHERE id=?`).run(value, selected.runId)
     await assert.rejects(create({}), /交付/)
     db.prepare(`UPDATE runs SET ${field}=? WHERE id=?`).run(before, selected.runId)
+    if (hidden) db.prepare('INSERT INTO delivery_submissions(runId,fact) VALUES (?,?)').run(selected.runId, hidden.fact)
   }
   const blob = git('rev-parse', selected.tree + ':pixel.png')
   const file = join(origin, 'objects', blob.slice(0, 2), blob.slice(2))

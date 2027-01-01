@@ -299,14 +299,15 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       checks = verified
       return snapshot()
     }
+    const preview = () => children.get(id) || pinned.size ? snapshot(true) : undefined
     function finish(documentGaps: string[] = []) {
-      if (!children.get(id) && !pinned.size) return
-      const delivery = snapshot(true)
+      const delivery = preview()
+      if (!delivery) return
       delivery.gaps.push(...documentGaps)
       db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(runId, JSON.stringify(delivery))
     }
     return { adopted, get candidate() { return candidate }, integrate: projectId && !locked ? integrate : undefined,
-      reports, review, revise, conclude, deliveryBasis, finish }
+      reports, review, revise, conclude, deliveryBasis, preview, finish }
   }
   return { summary, session, basis, read }
 }

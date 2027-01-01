@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 import type { LiveView } from '../src/live.ts'
 import type { Mail } from '../src/mail.ts'
@@ -72,7 +74,14 @@ for (const kind of ['mail','run']) test(`执行中纠正、排队按 SDK 顺序�
   assert.match(requests[2].input, /再列证据/)
   await assert.rejects(app.request(endpoint, steer))
   const stats = await app.request(`/usage/${kind}/${id}`)
-  assert.equal(stats.single.replies, 3)
+  const turns = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => {
+    const { messages } = JSON.parse(line)
+    return messages.at(-1).role === 'tool' ? messages.at(-2).tool_calls[0].function.name : messages.at(-1).role
+  })
+  assert.deepEqual(turns, kind === 'run'
+    ? ['user', 'user', 'submit_delivery', 'user', 'submit_delivery']
+    : ['user', 'user', 'user'])
+  assert.equal(stats.single.replies, turns.length)
   assert.equal(!!stats.task, kind === 'run')
 })
 

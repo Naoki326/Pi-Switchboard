@@ -280,7 +280,10 @@ export function Board({
                 {failed.map(r => <a key={r.id} href={taskLink(task, r.parentRunId ?? r.id)}>
                   {r.executor} · {attempt(task,r.parentRunId ?? r.id)}{r.parentRunId ? '协作' : '执行'}失败
                 </a>)}
-                {previous && previous !== run && <a href={taskLink(task, previous.id)}>已有成果 · {attempt(task,previous.id)} · {previous.executor}</a>}
+                {previous && previous !== run && <a href={taskLink(task, previous.id)}>
+                  {!delivery && '查看已有成果：'}
+                  {isStage(previous) ? '阶段稿（有缺口）' : runLabel(task, previous)} · {attempt(task, previous.id)} · {previous.executor}
+                </a>}
               </div>
             </section>}
             {task.candidateStart && <div className="sb-origin">{task.startDetached && '历史'}候选起点 · {task.candidateStart.tree}</div>}
@@ -406,7 +409,7 @@ export function Board({
                     <MessageSquare />
                   </button>
                 ) : author}
-                <span className={'pill ' + (queued(run) ? 'queued' : run.status)}>
+                <span className={'pill ' + (queued(run) ? 'queued' : run.status)} data-kind={run.submission?.kind}>
                   {!run.agentId ? '旧版样本' : runLabel(task, run)}
                 </span>
                 <select
@@ -428,10 +431,10 @@ export function Board({
               </div>
               {run !== last && (
                 <a className="latest" href={taskLink(task, last.id)}>
-                  当前查看较早记录，查看最近启动的执行 <ArrowRight />
+                  当前查看较早记录，查看{attempt(task, last.id)}执行 · {isStage(last) ? '阶段稿（有缺口）' : runLabel(task, last)} <ArrowRight />
                 </a>
               )}
-              {run.agentId && !queued(run) && <Execution key={run.id} kind="run" id={run.id} active={run.status === 'running'}
+              {run.agentId && !queued(run) && <Execution key={`execution:${run.id}`} kind="run" id={run.id} active={run.status === 'running'}
                 compact={run.status === 'succeeded' && !run.parentRunId && !!run.sessionId}/>}
               {run.sessionFrom && run.sessionMode && <div className="connection">
                 <a href={taskLink(task, run.sessionFrom)}>

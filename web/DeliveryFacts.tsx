@@ -7,6 +7,7 @@ export function DeliveryFacts({ task, desk, reading, summary }: { task: Task; de
   const { latestDeliveryRunId, acceptedRunId, lastAcceptedRunId, adoptions } = deliveryFacts(task, parent?.overall)
   const run = task.runs.find(r => r.id === reading)
   const submission = run?.submission
+  const latest = task.runs.find(r => r.id === latestDeliveryRunId)?.submission
   if (!adoptions.length && !latestDeliveryRunId && !submission) return null
   function link(label: string, id: string, source = task) {
     const text = `${label} · ${attempt(source, id)}`
@@ -18,18 +19,18 @@ export function DeliveryFacts({ task, desk, reading, summary }: { task: Task; de
     {submission && <strong data-kind={submission.kind}>
       {submission.kind === 'historical' ? '历史交付' : submission.kind === 'stage' ? '阶段稿 · 有缺口' : '正式交付'}
     </strong>}
-    {reading && link(submission?.kind === 'stage' ? '所读阶段稿' : '所读交付', reading)}
-    {latestDeliveryRunId && link('最新交付', latestDeliveryRunId)}
-    {!summary && run?.revision && <span>{run.release?.relation === 'current' ? '服务运行中' : run.release ? '请核对服务版本' : '服务未切换'}</span>}
+    {reading && link(submission?.kind === 'stage' ? '所读' : '所读交付', reading)}
+    {latestDeliveryRunId && link(latest?.kind === 'formal' ? '最新交付（正式）' : '最新交付（历史）', latestDeliveryRunId)}
+    {!summary && run?.revision && <span className="submission-service">{run.release?.relation === 'current' ? '服务运行中' : run.release ? '请核对服务版本' : '服务未切换'}</span>}
     {!summary && submission && <>
       {submission.gaps.length > 0 && <div className="submission-gap">{submission.gaps.join('；')}</div>}
       <details className="submission-proof" key={submission.id}>
         <summary>查看交付依据</summary>
         <div>{submission.submitter} 提交{(submission.ownerChangeId != null) && ` · 负责人任期 #${submission.ownerChangeId}`}</div>
         {submission.kind === 'historical' && <div>按当时的记录保留，未补做核验。</div>}
-        {submission.versions.document && <div>文稿版本 {submission.versions.document.versionId}</div>}
-        {submission.versions.tree && <div>代码版本 {submission.versions.tree}</div>}
-        {submission.requirements.map(item => <div key={item.key}>要求 {item.key} · 修订 {item.decision}　{item.text || '已取消'}</div>)}
+        {submission.versions.document && <div>文稿版本 <code title={submission.versions.document.versionId}>{submission.versions.document.versionId.slice(0, 8)}</code></div>}
+        {submission.versions.tree && <div>代码版本 <code title={submission.versions.tree}>{submission.versions.tree.slice(0, 8)}</code></div>}
+        {submission.requirements.map(item => <div key={item.key}>要求　{item.text || '已取消'}{item.decision > 0 && `（修订 ${item.decision}）`}</div>)}
         {submission.verification.map((v, i) => <div key={i}>核对依据　{v}</div>)}
       </details>
     </>}

@@ -6,6 +6,7 @@ import { ownerReading, stillResponsible } from '../src/control-host.ts'
 import type { Mail } from '../src/mail.ts'
 import { ownerScope } from '../src/owner-scope.ts'
 import { ownerWindow } from '../src/owner-view.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { calls, launch } from './fixture.ts'
 
 test('父负责人按标题或编号只读指定子项，追问不混入兄弟或冒领署名', { timeout: 25000 }, async t => {
@@ -26,6 +27,7 @@ test('父负责人按标题或编号只读指定子项，追问不混入兄弟�
   run.run({ id: 'ledger-v2', task: 2, name: '方乔', agent: 2, at })
   run.run({ id: 'review', task: 2, name: '林深', agent: 1, at })
   run.run({ id: 'tax', task: 3, name: '唐宁', agent: 3, at })
+  historicalDeliveries(db, ['ledger-v1', 'ledger-v2', 'review', 'tax'])
   const queue = (question: string, replyTo?: number): Promise<Mail> => request('/mail', { agentId: 1, requestId: crypto.randomUUID(), question, replyTo })
   const ask = async (question: string, replyTo?: number) => finish((await queue(question, replyTo)).id)
   async function finish(id: number) {
@@ -76,6 +78,7 @@ test('父负责人按标题或编号只读指定子项，追问不混入兄弟�
   }
   await t.test('工作页带父项所读交付时，点名子项仍不得带出兄弟', async () => {
     run.run({ id: 'overall', task: 1, name: '林深', agent: 1, at: new Date().toISOString() })
+    historicalDeliveries(db, ['overall'])
     for (const question of ['只问子任务 #2 的整体进展', '只问子任务『核实汇总表』的进展如何？']) {
       const { id } = await request('/mail', { agentId: 1, requestId: crypto.randomUUID(), question, context: { taskId: 1, runId: 'overall' } })
       const answer = (await finish(id)).answer!

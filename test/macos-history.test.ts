@@ -39,6 +39,10 @@ async function projectHistory(t: TestContext, goal = '交付树回环') {
     const job = await waitRun(app, id, r => r.status === 'succeeded')
     const { changes, events } = await app.request(`/runs/${id}/report`)
     assert.equal(events[0].exitCode, 0, events[0].result)
+    if (source && question !== '只补说明') {
+      assert.equal(job.feedback?.response?.kind, 'revision')
+      assert.equal(job.output, events[0].result)
+    }
     const [path, files] = events[0].result.trim().split('\n')
     assert.ok(path.startsWith('/'))
     await assert.rejects(stat(path), { code: 'ENOENT' })
