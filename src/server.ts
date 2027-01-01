@@ -933,7 +933,7 @@ function commit<T>(write: (after: Effect[]) => T) {
   return result
 }
 const dependencies = mountDependencies(app, db, {
-  current: needs.current, materials: acceptedMaterials, commit, stop: requestStop,
+  current: needs.current, materials: acceptedMaterials, verifyMaterials, commit, stop: requestStop,
   retry: (id, after, planId) => retryRun(id, crypto.randomUUID(), after, undefined, true, undefined,
     { kind: 'dependency', arrangement: String(planId), generation: 1 }),
   dispatch(plan, start, evidence, after) {
@@ -1209,17 +1209,23 @@ function checkAssetReferences(art: Snapshot) {
 
 type AcceptanceRequest = { runId: string; revision?: string | null; latestRunId?: string; versions?: string }
 
-async function prepareAcceptance(id: number, body: AcceptanceRequest) {
-  const runId = body?.runId
-  const art = typeof runId === 'string' && db.prepare('SELECT 1 FROM tasks WHERE id=? AND acceptedAt IS NULL').get(id)
-    ? sealedDelivery(id, runId) : undefined
+async function verifyMaterials(id: number, runId: string) {
+  const art = sealedDelivery(id, runId)
   if (art) {
+    checkAssetReferences(art)
     try {
       for (const asset of art.draft.assets) await readAsset(dir, id, asset)
     } catch {
       invalid('封存作品缺失或损坏，请恢复后重新核对。', 409)
     }
   }
+  return art
+}
+
+async function prepareAcceptance(id: number, body: AcceptanceRequest) {
+  const runId = body?.runId
+  const art = typeof runId === 'string' && db.prepare('SELECT 1 FROM tasks WHERE id=? AND acceptedAt IS NULL').get(id)
+    ? await verifyMaterials(id, runId) : undefined
   return () => acceptDelivery(id, body, art)
 }
 
