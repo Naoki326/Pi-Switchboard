@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import type { Api, Model } from '@earendil-works/pi-ai'
 import { ModelRuntime, VERSION } from '@earendil-works/pi-coding-agent'
 import { capabilitySummary, extensionCatalog, sessionPreferences } from './capabilities.ts'
 import type { Options } from './choices.ts'
@@ -8,10 +9,10 @@ import type { sessionHandoff, SessionPin } from './native-session.ts'
 import { openPiExecution, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
 import { piArgs } from './pi-launch.ts'
 import { piTools } from './pi-tools.ts'
-import type { ActionJournal } from './run-actions.ts'
+import { fingerprint, type ActionJournal } from './run-actions.ts'
 
 export type PiExecution = Awaited<ReturnType<typeof openPiExecution>>
-type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'maxRetries'> & {
+type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'maxRetries' | 'verifyModel'> & {
   owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
   dir: string
   cwd: string
@@ -24,16 +25,31 @@ type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 
 }
 type Compact = ReturnType<typeof observePiExecution>['compact']
 
-async function selectedModel(provider: string, id: string) {
+function modelIdentity(target: Model<Api>) {
+  const { id, provider, input, inputLimits, contextWindow, maxTokens, reasoning, api, baseUrl } = target
+  return { model: { id, input, inputLimits, contextWindow }, provider, maxTokens, reasoning, api, baseUrl }
+}
+
+async function selectedModel(provider: string, id: string, signal: AbortSignal) {
   if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
-  const runtime = await ModelRuntime.create({ allowModelNetwork: false })
+  const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
   try {
     const target = runtime.getModel(provider, id)
     if (!target || target.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(target.baseUrl))
       throw Error('未核实 Pi 本地回环模型来源')
-    const { input, inputLimits, contextWindow, maxTokens, reasoning, api, baseUrl } = target
-    return { model: { id, input, inputLimits, contextWindow }, provider, maxTokens, reasoning, api, baseUrl }
+    return modelIdentity(target)
   } finally { await runtime.dispose() }
+}
+
+function pluginScope({ db, owner, scope, structured }: BusinessOptions) {
+  if (structured) return false
+  if (owner.kind === 'run') return scope.kind === 'task' &&
+    db.prepare('SELECT 1 FROM runs WHERE id=? AND taskId=?').get(owner.id, scope.id)
+  return scope.kind === 'mail' && db.prepare(`WITH RECURSIVE topic(id,replyTo,agentId) AS (
+    SELECT id,replyTo,agentId FROM mail WHERE id=? AND taskId IS NULL AND runId IS NULL AND fromId IS NULL
+    UNION ALL SELECT m.id,m.replyTo,m.agentId FROM mail m JOIN topic t ON m.id=t.replyTo AND m.id<t.id
+      AND m.agentId=t.agentId WHERE m.taskId IS NULL AND m.runId IS NULL AND m.fromId IS NULL
+  ) SELECT 1 FROM topic WHERE id=? AND replyTo IS NULL`).get(owner.id, scope.id)
 }
 
 export async function preparePiBusiness(input: BusinessOptions) {
@@ -43,8 +59,15 @@ export async function preparePiBusiness(input: BusinessOptions) {
     input.check()
   }
   check()
-  const target = await selectedModel(provider, model)
+  const dispatch = db.prepare(owner.kind === 'run'
+    ? `SELECT provider,model FROM runs WHERE id=? AND status='running'`
+    : `SELECT provider,model FROM mail WHERE id=? AND status='running'`).get(owner.id)
+  if (dispatch?.provider !== provider || dispatch.model !== model) throw Error('本次派发模型与选定来源不符')
+  if (plugins && !pluginScope(input)) throw Error('未核实本次派发的插件范围')
+  const target = await selectedModel(provider, model, signal)
+  check()
   const prefs = sessionPreferences(dir, options)
+  if (plugins && prefs.hasExtensions && owner.kind === 'run' && !input.journal) throw Error('缺少工作插件动作日志')
   const settings = prefs.settingsManager
   if (prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
   if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
@@ -52,9 +75,9 @@ export async function preparePiBusiness(input: BusinessOptions) {
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
   const args = piArgs('/bridge', { kind: 'execution', sessionFile: '/session' })
-  const environment = createHash('sha256').update(JSON.stringify([process.platform, process.arch, VERSION, args, target,
+  const environment = fingerprint([process.platform, process.arch, VERSION, args, target,
     capabilities.tools, capabilities.services, options?.flags, prefs.instructions, settings.getRetryEnabled(), plugins,
-    plugins && extensionCatalog(dir)])).digest('hex')
+    plugins && extensionCatalog(dir)])
   const pin: SessionPin = Object.freeze({ environment, method: 'none' })
   const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')
   let closed = false
@@ -63,6 +86,9 @@ export async function preparePiBusiness(input: BusinessOptions) {
     if (closed) throw Error('本次执行已结束')
     closed = true
     check()
+    const claim = db.prepare(`SELECT 1 FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND receipt IS NULL`)
+      .get(owner.kind, String(owner.id), opened.manager.getSessionId())
+    if (!claim || opened.manager.getCwd() !== input.cwd) throw Error('本次派发与会话不符')
     const selected = tools.filter(t => !disabled.has(t.name) && !(t.name === 'check_artifact_view' && disabled.has('read')))
     const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
       .openTools(signal, selected.map(t => t.name)) : undefined
@@ -77,13 +103,26 @@ export async function preparePiBusiness(input: BusinessOptions) {
           execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
             session: lease.session, tools: [...selected, ...pluginTools], context: input.context,
             maxRetries: settings.getRetryEnabled() ? undefined : 0,
+            verifyModel(actual) {
+              if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
+            },
             onEvent(event) { live.onEvent(event); input.onEvent?.(event) } })
           await live.bind(execution)
           check()
           value = await perform(execution, live.compact)
         } finally { await live.close() }
         check()
-        const restored = await lease.reclaim(execution)
+        const peer = execution
+        const restored = await lease.reclaim({
+          async entries() {
+            const snapshot = await peer.entries()
+            const last = snapshot.entries.at(-1)
+            if (last?.type !== 'custom' || last.customType !== `switchboard.${owner.kind}` || last.data !== owner.id)
+              throw Error('未核实本次派发结束')
+            return snapshot
+          },
+          close: peer.close,
+        })
         return { value, restored }
       } catch (error) {
         await execution?.close()
@@ -91,5 +130,5 @@ export async function preparePiBusiness(input: BusinessOptions) {
       }
     } finally { await extensions?.close() }
   }
-  return { pin, model: target.model, run, async close() { closed = true } }
+  return { pin, model: structuredClone(target.model), run, async close() { closed = true } }
 }

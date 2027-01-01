@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
-import type { AssistantMessage, Context, ImageContent, Usage } from '@earendil-works/pi-ai'
+import type { Api, AssistantMessage, Context, ImageContent, Model, Usage } from '@earendil-works/pi-ai'
 import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentToolUpdateCallback,
   type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
@@ -25,6 +25,7 @@ export type PiExecutionOptions = {
   check(): void
   provider: string
   model: string
+  verifyModel?(target: Model<Api>): void
   systemPrompt: string
   session?: string
   tools?: readonly PiExecutionTool[]
@@ -34,10 +35,12 @@ export type PiExecutionOptions = {
   onEvent?(event: JsonAgentSessionEvent): void
 }
 type Delivery = 'steer' | 'followUp'
+type OnInput = (snapshot: Reply<'get_entries'>['data']) => void
 type Turn = {
   settled: PromiseWithResolvers<void>
   streaming: boolean
   input: Input & { skill?: string }
+  onInput?: OnInput
   queued: Record<Delivery, Input[]>
   answer?: AssistantMessage
 }
@@ -65,7 +68,7 @@ function write(pipe: Writable, value: unknown) {
 }
 
 export async function openPiExecution(options: PiExecutionOptions) {
-  const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId } = options
+  const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId, verifyModel } = options
   const owner = { ...options.owner }
   const skill = options.skill && { ...options.skill }
   const stop = new AbortController()
@@ -81,6 +84,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const model = runtime.getModel(provider, modelId)
     if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
       throw Error('Pi 执行仅开放本地回环验证')
+    verifyModel?.(model)
     const auth = await runtime.getAuth(model, { signal })
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
@@ -166,6 +170,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         // Project fresh host facts only into this request, never into the private branch or its summary.
         if (project) context.messages = project(context.messages)
         verifyInput(context, active)
+        if (!active.answer && active.onInput) active.onInput(await entries())
         current()
       }
       const attempts = outbound(db).history(owner).length
@@ -270,12 +275,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
       if (response.data.disposition !== 'handled') throw Error('Pi 未接收追加消息')
     }
-    async function prompt(input: Input & { skill?: string }) {
+    async function prompt(input: Input & { skill?: string }, onInput?: OnInput) {
       current()
       checkImages(input)
       if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
       if (turn || compacting) throw Error('Pi 正在处理上一条消息')
-      const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }
+      const active: Turn = { settled: Promise.withResolvers<void>(), input, onInput, streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {
         const command = input.skill ? { message: `/skill:${input.skill} ${input.text}`, images: input.images }

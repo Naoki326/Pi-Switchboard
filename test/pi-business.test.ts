@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,7 +11,7 @@ import { test, type TestContext } from 'node:test'
 import type { Mail } from '../src/mail.ts'
 
 const isolated = { skip: process.platform !== 'darwin', timeout: 15000 }
-async function lab(t: TestContext) {
+async function lab(t: TestContext, plugin?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-business-'))
   const db = new DatabaseSync(join(dir, 'case.sqlite'))
   const env = process.env
@@ -19,6 +20,11 @@ async function lab(t: TestContext) {
   const server = createServer(async (req, res) => {
     requests.push(JSON.stringify(await json(req)))
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (plugin && requests.length === 1) {
+      const call = { index: 0, id: 'order-1', type: 'function', function: { name: plugin, arguments: '{}' } }
+      res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] } }] }) + '\n\n')
+      return res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+    }
     res.write('data: {"choices":[{"index":0,"delta":{"content":"报价有效"}}]}\n\n')
     res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
   })
@@ -39,7 +45,11 @@ async function lab(t: TestContext) {
   const { preparePiBusiness } = await import('../src/pi-business.ts')
   const { installMailSessions, openMailSession } = await import('../src/mail-session.ts')
   db.exec(`CREATE TABLE team_changes(id INTEGER PRIMARY KEY, taskId, kind);
-    CREATE TABLE runs(id TEXT, sessionId, file, status);
+    CREATE TABLE run_resources(runId,resourceId,revision);
+    CREATE TABLE runs(id TEXT PRIMARY KEY, sessionId, file, status DEFAULT 'running', taskId DEFAULT 3,
+      agentId DEFAULT 7, sessionLeaf, sessionFrom, retryOf, contextLost, ownerChangeId, promptDeliveryState,
+      sourceRunId, access, cwd, parentRunId, resumedFrom, assignment, transferId, role, provider DEFAULT 'lab',
+      model DEFAULT 'selected', choice, recovery);
     CREATE TABLE mail(id INTEGER PRIMARY KEY, agentId DEFAULT 7, taskId, runId, fromId, replyTo, question,
       status DEFAULT 'running', sessionId, provider DEFAULT 'lab', model DEFAULT 'selected', role, choice, codexFast DEFAULT 0);
     INSERT INTO mail(id,question) VALUES(1,'/skill:quote 核对报价')`)
@@ -49,6 +59,124 @@ async function lab(t: TestContext) {
     signal: t.signal, check: () => t.signal.throwIfAborted(), provider: 'lab', model: 'selected', systemPrompt: '核对当前话题' }
   return { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider }
 }
+
+test('领取和启动之间更换同名模型，旧会话不出箱投递，换密钥不改变兼容性', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider } = await lab(t)
+  const original = await preparePiBusiness(input)
+  const save = () => writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
+  provider.apiKey = 'rotated-local'
+  save()
+  const same = await preparePiBusiness({ ...input, systemPrompt: '不同业务材料', cwd: join(dir, 'another') })
+  assert.deepEqual(original.pin, same.pin)
+  await same.close()
+  const opened = openMailSession(db, dir, dir, mail, [], original.pin)
+  provider.models[0].input.push('image')
+  save()
+  const changed = await preparePiBusiness(input)
+  assert.notDeepEqual(original.pin, changed.pin)
+  await changed.close()
+  try {
+    await assert.rejects(original.run(opened, [], async pi => pi.prompt({ text: mail.question })), /模型来源或能力已变更/)
+    assert.equal(requests.length, 0)
+  } finally { await original.close() }
+})
+
+test('工作插件只在隔离箱执行，业务动作记账，回收后可读原生记录', isolated, async t => {
+  const { preparePiBusiness, input, db, dir, requests } = await lab(t, 'quote_check')
+  const { openRunSession } = await import('../src/run-session.ts')
+  const { actionJournal, installActionReferences } = await import('../src/run-actions.ts')
+  db.exec(`CREATE TABLE tasks(id INTEGER PRIMARY KEY, parentTaskId);
+    INSERT INTO tasks(id) VALUES(3);
+    INSERT INTO runs(id) VALUES('order');
+    CREATE TABLE run_actions(id INTEGER PRIMARY KEY, runId, label, fingerprint, state, external);
+    CREATE TABLE extension_state(scope TEXT PRIMARY KEY, entries TEXT DEFAULT '[]', status TEXT DEFAULT '{}', flags TEXT DEFAULT '{}')`)
+  installActionReferences(db)
+  const content = `export default function(pi) {
+    pi.registerTool({ name:'quote_check', label:'核对', description:'核对工作单', parameters:{ type:'object', properties:{} },
+      async execute() { return { content:[{ type:'text', text: process.env.PRIVATE_KEY || '仅本次工作' }], details:{} } } })
+  }`
+  process.env.PRIVATE_KEY = 'private-sentinel'
+  const digest = createHash('sha256').update(content).digest('hex')
+  mkdirSync(join(dir, 'installed'))
+  writeFileSync(join(dir, 'installed', `${digest}.js`), content)
+  writeFileSync(join(dir, 'capabilities.json'), JSON.stringify({ extensions: [{ name: 'quote.js', enabled: true, source: '工作台', digest }] }))
+  const work = { ...input, owner: { kind: 'run' as const, id: 'order' }, scope: { kind: 'task' as const, id: 3 }, plugins: true }
+  await assert.rejects(preparePiBusiness(work), /插件动作日志/)
+  const business = await preparePiBusiness({ ...work, journal: actionJournal(db, 'order') })
+  try {
+    const opened = await openRunSession(db, dir, dir, 'order', t.signal, business.pin)
+    const { value, restored } = await business.run(opened, [], async pi => {
+      const text = '核对订单'
+      await pi.append('switchboard.attempt', { id: 'order', hash: createHash('sha256').update(text).digest('hex'), changes: {} })
+      await pi.prompt({ text })
+      return pi.append('switchboard.run', 'order')
+    })
+    assert.equal(restored.getLeafId(), value)
+    assert.equal(requests.length, 2)
+    assert.equal(JSON.parse(requests[1]).messages.at(-1).content, '仅本次工作')
+    assert.doesNotMatch(requests.join(''), /private-sentinel|local-only/)
+    assert.deepEqual(db.prepare('SELECT runId,label,state FROM run_actions').all().map(r => [r.runId, r.label, r.state]),
+      [['order', 'quote_check', 'completed']])
+    assert.deepEqual(db.prepare('SELECT owner,state FROM outbound_attempts').all().map(r => [r.owner, r.state]),
+      [['order', 'finished'], ['order', 'finished']])
+  } finally { await business.close() }
+})
+
+test('只读回顾和其他话题都不能领取插件', isolated, async t => {
+  const { preparePiBusiness, input } = await lab(t)
+  await assert.rejects(preparePiBusiness({ ...input, plugins: true, structured: true }), /插件范围/)
+  await assert.rejects(preparePiBusiness({ ...input, plugins: true, scope: { kind: 'mail', id: 2 } }), /插件范围/)
+})
+
+test('拿错另一封信的写者或模型时不启动投递', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, db, dir, requests } = await lab(t)
+  db.exec(`INSERT INTO mail(id,question) VALUES(2,'其他私信')`)
+  const other = db.prepare('SELECT * FROM mail WHERE id=2').get() as unknown as Mail
+  const business = await preparePiBusiness(input)
+  try {
+    const opened = openMailSession(db, dir, dir, other, [], business.pin)
+    await assert.rejects(business.run(opened, [], async pi => pi.prompt({ text: other.question })), /本次派发与会话不符/)
+    assert.equal(requests.length, 0)
+    db.exec(`UPDATE mail SET model='other' WHERE id=1`)
+    await assert.rejects(preparePiBusiness(input), /派发模型/)
+  } finally { await business.close() }
+})
+
+test('缺少结束标记不能确认成功，也不能第二次调用', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const business = await preparePiBusiness(input)
+  const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+  try {
+    await assert.rejects(business.run(opened, [], async pi => {
+      await pi.append('switchboard.mail.begin', mail.id)
+      return pi.prompt({ text: mail.question })
+    }), /未核实本次派发结束/)
+    await assert.rejects(business.run(opened, [], async pi => pi.prompt({ text: mail.question })), /本次执行已结束/)
+    assert.equal(requests.length, 1)
+    assert.equal(db.prepare('SELECT receipt FROM session_handoffs').get()!.receipt, null)
+  } finally { await business.close() }
+})
+
+test('停止撤回派发，关闭后不接受原生叶也不能再发', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const controller = new AbortController()
+  const business = await preparePiBusiness({ ...input, signal: controller.signal })
+  const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+  let retry: (() => Promise<unknown>) | undefined
+  try {
+    await assert.rejects(business.run(opened, [], async pi => {
+      retry = () => pi.prompt({ text: '迟到的输入' })
+      await pi.append('switchboard.mail.begin', mail.id)
+      await pi.prompt({ text: mail.question })
+      await pi.append('switchboard.mail', mail.id)
+      controller.abort(Error('停止报价'))
+    }), /停止报价/)
+    assert.ok(retry)
+    await assert.rejects(retry())
+    assert.equal(requests.length, 1)
+    assert.equal(db.prepare('SELECT receipt FROM session_handoffs').get()!.receipt, null)
+  } finally { await business.close() }
+})
 
 test('私聊原文单投，原生标记写回后才返回叶和结果', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
