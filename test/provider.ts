@@ -88,6 +88,24 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
+  if (prompt === '本次问题：你负责的部分进展怎么样' || prompt === '本次问题：核实上轮对应的签收') {
+    const facts = system.match(/^本轮职责事实：(.+)$/m)?.[1]
+    const refs = facts ? JSON.parse(facts).明细.filter((item: { ref?: string }) => item.ref) : []
+    return stop('模拟转述：' + (facts ? JSON.stringify(refs) : '未收到职责事实'))
+  }
+  if (history.includes('工作目标：协作归集演练')) {
+    if (result) return stop('已收到：' + text(result.content))
+    if (prompt.includes('本轮分工：第二轮互查')) return invoke('consult', { agentId: 2, question: '你负责的部分进展怎么样' })
+    if (prompt.includes('本轮分工：')) return stop('复核记录已交回')
+    if (prompt.includes('按计划继续：第二轮结束')) return invoke('consult', { agentId: 2, question: '你负责的部分进展怎么样' })
+    if (prompt.includes('按计划继续：首轮结束')) return invoke('dispatch_team', { requests: [
+      { agentId: 2, question: '第二轮补查' }, { agentId: 3, question: '第二轮互查' },
+      { agentId: 2, private: true, question: '核实上轮对应的签收' },
+    ], nextStep: '第二轮结束' })
+    return invoke('dispatch_team', { requests: [
+      { agentId: 2, question: '首轮抽样' }, { agentId: 3, question: '整理验收规则冲突' },
+    ], nextStep: '首轮结束' })
+  }
   if (history.includes('工作目标：嵌套调查演练')) {
     const slow = history.includes('等待叶子')
     if (history.includes('两次汇合') && prompt.includes('按计划继续：方向乙')) {

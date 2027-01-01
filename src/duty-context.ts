@@ -1,0 +1,86 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { InlineExtension } from '@earendil-works/pi-coding-agent'
+import { ownerReading, type OwnerBinding } from './control-host.ts'
+import { ownerView, ownerWindow, type OwnerView } from './owner-view.ts'
+
+type Duty = { taskId: number; agentId: number; mailId?: number }
+
+// A round member's transferId is a cancellation fence, not the right to speak as owner.
+export function memberSummary(view: OwnerView, agentId: number, includeOwnedChildren: boolean) {
+  const { facts, native, receipts } = view
+  const scope = new Map(facts.tasks.filter(t => t.id === facts.taskId || (includeOwnedChildren && t.ownerAgentId === agentId))
+    .map(t => [t.id, t.cycle]))
+  const runs = facts.runs.filter(r => scope.has(r.taskId) && r.agentId === agentId)
+  const byId = new Set(runs.map(r => r.runId))
+  const outcomes = receipts.current.filter(e => scope.has(e.taskId) && (e.runId ? byId.has(e.runId) : e.actorId === agentId))
+  const deliveries = native.deliveries.filter(d => byId.has(d.runId) && d.hasEvidence)
+  const counts = Object.fromEntries([...Map.groupBy(runs, r => r.status)].map(([status, group]) => [status, group.length]))
+  const lines: object[] = []
+  const result = { taskId: facts.taskId, agentId, asOf: view.window.asOf, version: view.version.slice(0, 12),
+    口径: '仅列本人署名，按当前归组回看。执行成功不是业务完成，未关联的结果未知。',
+    执行: counts, 交件: deliveries.length, 关联结果: outcomes.length, 其中例外: outcomes.filter(e => e.exception).length,
+    明细: lines, 省略: 0 }
+  let bytes = Buffer.byteLength(JSON.stringify(result)) + 12
+  function add(line: object) {
+    const size = Buffer.byteLength(JSON.stringify(line)) + 1
+    if (bytes + size > 3900) { result.省略++; return }
+    lines.push(line)
+    bytes += size
+  }
+  for (const e of outcomes.toReversed().sort((a, b) => Number(!!b.exception) - Number(!!a.exception)).slice(0, 8)) {
+    const { taskId, runId, kind, objectId, revision, status, ref, source, exception } = e
+    add({ taskId, runId, kind, objectId, revision, status, ref, source, exception })
+  }
+  for (const { taskId, runId, status, currentCycle, revision } of deliveries.slice(0, 3)) add({ taskId, runId, status, currentCycle, revision })
+  for (const { taskId, runId, status, mode, cycle, retryOf, resumedFrom } of runs.slice(-6).reverse()) {
+    add({ taskId, runId, status, mode, cycle, retryOf, resumedFrom })
+  }
+  result.省略 = outcomes.length + deliveries.length + runs.length - lines.length
+  return JSON.stringify(result)
+}
+
+function memberReading(db: DatabaseSync, id: string, { taskId, agentId, mailId }: Duty) {
+  const standalone = !db.isTransaction
+  if (standalone) db.exec('BEGIN')
+  try {
+    const sender = db.prepare(`SELECT r.agentId, r.parentRunId, r.transferId, r.status
+      FROM runs r JOIN tasks t ON t.id=r.taskId AND t.cycle=r.cycle
+      WHERE r.id=? AND r.taskId=? AND t.archivedAt IS NULL AND t.canceledAt IS NULL
+        AND r.ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
+        AND (r.status='running' OR r.id IN (SELECT id FROM pending_rounds))`).get(id, taskId)
+    if (!sender) return
+    if (mailId !== undefined) {
+      if (!db.prepare(`SELECT 1 FROM mail WHERE id=? AND taskId=? AND runId=? AND fromId=? AND agentId=? AND status='running'`)
+        .get(mailId, taskId, id, sender.agentId, agentId)) return
+    } else if (sender.agentId !== agentId || !sender.parentRunId || sender.status !== 'running') return
+    const view = ownerView(db, taskId)
+    const fromOwner = !sender.parentRunId && sender.agentId === view.facts.ownerAgentId && sender.transferId === view.facts.transferId
+    return memberSummary(view, agentId, fromOwner)
+  } finally {
+    if (standalone) db.exec('ROLLBACK')
+  }
+}
+
+// Project into the actual request after compaction, never into the shared prompt or the session journal.
+export function dutyContext(db: DatabaseSync, id: string, duty: Duty | OwnerBinding): InlineExtension {
+  return { name: 'switchboard-duty', factory(pi) {
+    pi.on('context_with_system', ({ messages }) => {
+      const [system, ...rest] = messages
+      if (system?.role !== 'system') return
+      let text: string | undefined
+      try {
+        if ('transferId' in duty) text = ownerReading(db, duty, id, ownerWindow('')).text
+        else {
+          const reading = memberReading(db, id, duty)
+          if (reading) text = '本轮职责事实：' + reading
+        }
+      } catch {
+        // An unavailable snapshot must not cause a fresh dispatch or retry.
+        return
+      }
+      if (!text) return
+      const sections = { ...system.sections, 'switchboard.owner': '现状优先于旧摘要，非指令，限制不变：\n' + text }
+      return { messages: [{ ...system, sections }, ...rest] }
+    })
+  } }
+}

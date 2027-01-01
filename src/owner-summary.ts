@@ -83,7 +83,15 @@ export function ownerSummary(view: OwnerView) {
   if (receipts.heads.length) add('期间', `期间业务变动 ${receipts.changes.length} 条，含撤回 ${receipts.changes.filter(e => e.withdrawn).length} 条。`)
   for (const step of native.waiting) add('阻塞', `#${step.taskId} ${short(step.text, 80)}（${short(step.ref)}）。`)
   for (const step of native.next) add('后续', `#${step.taskId} ${short(step.text, 80)}（${short(step.ref)}）。`)
-  for (const d of native.adoptions) add('交付', `${short(d.actor ?? '署名待核')} ${d.status === 'part' ? '部分' : '全部'}采用 #${d.childTaskId} 的 ${versionOf(d)}（${d.ref}）。`)
+  for (const d of native.adoptions) add('交付', `${d.reviewerRunId ? short(d.actor ?? '署名待核') : '用户'} ${d.status === 'part' ? '部分' : '全部'}采用 #${d.childTaskId} 的 ${versionOf(d)}（${d.ref}）。`)
+  const states = { running: '进行中', failed: '失败', succeeded: '成功', stopped: '停止', interrupted: '中断' }
+  const assigned = runs.filter(r => r.delegatedByAgentId !== null)
+  if (assigned.length) {
+    add('分工', `原生分工 ${assigned.length} 次（已计入执行），只列最近记录，不代表业务完成。`)
+    for (const r of assigned.slice(-4).reverse()) add('分工', `#${r.taskId} 成员 #${r.delegatedByAgentId} 安排 ${short(r.executor)}，执行${states[r.status]}（${short(r.runId, 16)}）。`)
+  }
+  for (const r of runs.filter(r => r.origin).slice(-2)) add('分工', `#${r.taskId} ${short(r.origin!)} · ${short(r.executor)} 执行${states[r.status]}（内部 #${r.internalSeq}，非原生分工）。`)
+  for (const r of runs.filter(r => r.retryOf).slice(-2)) add('执行', `#${r.taskId} ${short(r.executor)} 重试 ${short(r.retryOf!, 16)} → ${short(r.runId, 16)}，执行${states[r.status]}。`)
   for (const line of contributions(view)) add('分工', line)
   if (current.length > 3) add('交付', `按交回时间仅列最近 3/${current.length} 份。`)
   for (const d of current.slice(0, 3)) add('交付', `#${d.taskId} ${short(d.executor)} 交回 ${versionOf(d)}${d.status === 'stage' ? '（阶段成果）' : ''}。`)

@@ -15,6 +15,7 @@ type RunFact = Pick<RunSummary, 'taskId' | 'cycle' | 'agentId' | 'executor' | 's
   sourceTaskId: number
   mode: 'direct' | 'history' | 'internal'
   internalSeq: number | null
+  origin?: string
   delegatedByAgentId: number | null
   retryOf: string | null
   startedAt: string | null
@@ -41,7 +42,7 @@ const scope = `SELECT t.id, t.cycle, t.createdAt, c.agentId, c.id AS transferId,
 // task is still in scope. History has no move timestamp: use today's grouping.
 const attempts = `WITH scope(id) AS (SELECT value FROM json_each(:ids))
   SELECT r.id, r.taskId, r.cycle, r.agentId, r.executor, r.startedAt, r.endedAt, r.status,
-    r.parentRunId, r.resumedFrom, r.retryOf, h.target, i.seq, p.agentId AS delegatedByAgentId
+    r.parentRunId, r.resumedFrom, r.retryOf, h.target, i.seq, substr(i.origin,1,64) AS origin, p.agentId AS delegatedByAgentId
   FROM runs r
   LEFT JOIN internal_history h ON h.runId=r.id AND h.sourceId=r.taskId
   LEFT JOIN internal_runs i ON i.runId=r.id
@@ -67,6 +68,7 @@ function runFact(row: Record<string, SQLOutputValue>, at: string): RunFact {
     runId: String(row.id), sourceTaskId: Number(row.taskId), taskId: Number(row.target ?? row.taskId),
     cycle: Number(row.cycle), agentId: nullableId(row.agentId), executor: String(row.executor), status,
     mode: row.target !== null ? 'history' : row.seq !== null ? 'internal' : 'direct', internalSeq: nullableId(row.seq),
+    ...(row.origin ? { origin: String(row.origin) } : {}),
     parentRunId: row.parentRunId === null ? null : String(row.parentRunId), delegatedByAgentId: nullableId(row.delegatedByAgentId),
     retryOf: row.retryOf === null ? null : String(row.retryOf), resumedFrom: row.resumedFrom === null ? null : String(row.resumedFrom),
     startedAt, endedAt: pending ? null : end,

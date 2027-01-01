@@ -5,6 +5,7 @@ import { mountLive, observeExecution } from './live.ts'
 import { installMailSessions, openMailSession } from './mail-session.ts'
 import { Type } from 'typebox'
 import type { DatabaseSync } from 'node:sqlite'
+import { dutyContext } from './duty-context.ts'
 import { finishFailure } from './sqlite-lock.ts'
 import type { Express } from 'express'
 import {
@@ -149,7 +150,9 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
     if (handoff) customTools.push(handoff.tool)
     if (control && briefIds.size) customTools.push(workBriefTool(control.workInfo.brief, briefIds))
     const options = await host.options(modelRuntime, cwd, systemPrompt, report ? [report.tool] : customTools,
-      ...report ? [report.extension] : [])
+      ...report ? [report.extension] : source ? [dutyContext(db, source.runId, {
+        taskId: source.taskId, agentId: mail.agentId, mailId: mail.id,
+      })] : [])
     const { manager, inherited } = openMailSession(db, dir, cwd, mail, branch)
     const { session } = await createAgentSession({
       ...options, modelRuntime, model, sessionManager: manager,
