@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { Type } from 'typebox'
@@ -55,7 +56,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
     sessions.push(pi)
     return pi
   }
-  return { requests, db, options, events, open }
+  return { requests, db, options, events, open, baseUrl: provider.baseUrl }
 }
 
 function requestTool(res: ServerResponse, name: string, args: object) {
@@ -82,7 +83,9 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
       return { content: [{ type: 'text', text }], details: { source: '本次报价' }, structuredContent: { size: text.length } }
     },
   }] })
-  await pi.prompt({ text: '读取本次报价' })
+  let receipts = 0
+  await pi.prompt({ text: '读取本次报价' }, () => { receipts++ })
+  assert.equal(receipts, 1)
   assert.deepEqual(calls, ['call-price:price.txt'])
   assert.deepEqual(requests[0].tools.map((tool: any) => tool.function.name), ['read'])
   assert.equal(requests[1].messages.at(-1).role, 'tool')
@@ -92,6 +95,31 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.ok(result && !result.isError)
   assert.deepEqual(result.result.structuredContent, { size: price.length })
   assert.deepEqual(result.result.details, { source: '本次报价' })
+})
+
+test('宿主先核实际模型来源，来源变化时不取认证也不发模型请求', darwin, async t => {
+  const { open, options, db, requests, baseUrl } = await lab(t, res => reply(res, '不应收到'))
+  let arrivals = 0
+  const other = createServer((_, res) => { arrivals++; res.end() }).listen(0, '127.0.0.1')
+  await once(other, 'listening')
+  t.after(() => { other.closeAllConnections(); other.close() })
+  const address = other.address()
+  assert.ok(address && typeof address !== 'string')
+  const changed = `http://127.0.0.1:${address.port}/v1`
+  // A missing lab key would mask the mismatch if authentication ran first.
+  const labModel = { api: 'openai-completions', baseUrl: changed, models: [{ id: options.model }] }
+  writeFileSync(join(process.env.HOME!, 'models.json'), JSON.stringify({ providers: { lab: labModel } }))
+  const mismatch = Error('本次选定的模型来源已变更')
+  await assert.rejects(open({ ...options, verifyModel(target) {
+    assert.equal(target.provider, 'lab')
+    assert.equal(target.id, 'selected')
+    assert.equal(target.api, 'openai-completions')
+    assert.equal(target.baseUrl, changed)
+    if (target.baseUrl !== baseUrl) throw mismatch
+  } }), error => error === mismatch)
+  assert.equal(arrivals, 0)
+  assert.equal(requests.length, 0)
+  assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
 })
 
 test('派发不借用试单身份，启动后修改配置不能把账本转给另一封信', darwin, async t => {
@@ -195,6 +223,46 @@ test('原生压缩也走受管出口，摘要留在分支并能继续下一轮',
   assert.match(JSON.stringify(requests.at(-1).messages), /回环3/)
   assert.equal(db.prepare("SELECT count(*) n FROM outbound_attempts WHERE state='finished'").get()!.n, requests.length)
 })
+
+test('工作首发前取得当次原生输入凭证，即使随后模型断流也不冒报完成', darwin, async t => {
+  const order: string[] = []
+  const { open, options, db } = await lab(t, res => {
+    order.push('HTTP')
+    usageFrame(res, 7, 'network_error')
+  })
+  const { receivedAttempt } = await import('../src/run-context.ts')
+  const id = crypto.randomUUID(), text = '/skill:quote 只引用原文'
+  const pi = await open({ ...options, owner: { kind: 'run', id } })
+  const hash = createHash('sha256').update(text).digest('hex')
+  const marker = await pi.append('switchboard.attempt', { id, hash, changes: {} })
+  await assert.rejects(pi.prompt({ text }, ({ entries, leafId }) => {
+    assert.ok(entries.some(e => e.id === marker))
+    assert.ok(receivedAttempt(entries, id))
+    const last = entries.at(-1)
+    assert.ok(last?.type === 'message' && last.message.role === 'user')
+    assert.equal(leafId, last.id)
+    assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
+    order.push('Pi')
+  }), /模型流中断/)
+  assert.deepEqual(order, ['Pi', 'HTTP'])
+  assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
+})
+
+for (const fail of ['凭证写入失败', '凭证写入后任期失效']) {
+  test(`${fail}时不得发出模型请求`, darwin, async t => {
+    const { open, options, db, requests } = await lab(t, res => reply(res, '不应收到'))
+    const reason = Error(fail)
+    let current = true
+    const pi = await open({ ...options, check() { if (!current) throw reason } })
+    await assert.rejects(pi.prompt({ text: '核对报价' }, () => {
+      if (fail === '凭证写入失败') throw reason
+      current = false
+    }), error => error === reason)
+    await pi.close()
+    assert.equal(requests.length, 0)
+    assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
+  })
+}
 
 test('原生标记随已选单枝交还，重开只继承该话题', darwin, async t => {
   const { open, options, requests } = await lab(t, (res, n) => reply(res, `报价${n}`))
