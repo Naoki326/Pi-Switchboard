@@ -380,6 +380,29 @@ test('文稿行末跨过 600 个 UTF-16 单元时只发原文，不制造替换�
   }
 })
 
+test('工作目标在第 600 个 UTF-16 单元截到高代理项，原文前缀仍可发送', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const prefix = 'a'.repeat(599)
+  const { id } = await app.request('/tasks', { goal: prefix + '🌿尾句' })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto(`${app.url}/#mail/new/${agentId}`)
+  await page.getByText('引用所见', { exact: true }).click()
+  await page.getByLabel('材料来源').selectOption('工作')
+  await page.getByRole('button', { name: prefix, exact: true }).click()
+  await page.getByLabel('对话内容', { exact: true }).fill('核对目标')
+  const sent = page.waitForResponse(r => r.url().endsWith('/api/mail') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  assert.equal((await sent).status(), 200)
+  await page.locator('.mail-answer').waitFor()
+  const [mail] = await app.request('/mail')
+  assert.deepEqual(mail.context.references, [{ kind: 'work', taskId: id, excerpt: prefix }])
+})
+
 test('按行引用交付后追加成员，仍定位到重复正文的第二处', { timeout: 25000 }, async t => {
   const app = await launch()
   t.after(app.close)
