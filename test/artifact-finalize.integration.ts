@@ -83,6 +83,7 @@ test('旧表原文保留，阶段说明、提问与待回应意见不封存，�
   t.after(app.close)
   const { id: agent } = await app.request('/agents', { name: '编辑', role: '编辑', provider: 'lab', model: 'scout' })
   await app.request('/tasks', { goal: '核实正文' })
+  const { historicalDeliveries } = await import('./historical-deliveries.ts')
   const file = join(app.dir,'board.sqlite')
   const db = new DatabaseSync(file)
   t.after(() => db.close())
@@ -100,6 +101,8 @@ test('旧表原文保留，阶段说明、提问与待回应意见不封存，�
       if (id === 'gap') db.prepare('INSERT INTO overall_deliveries VALUES(?,?)').run(id,JSON.stringify({ gaps: ['未收齐'] }))
       if (id === 'pending' || id === 'response') db.prepare('UPDATE runs SET feedback=? WHERE id=?')
         .run(JSON.stringify(id === 'pending' ? {} : { response: { items: [{ status: 'pending' }] } }),id)
+      // The old view included incomplete responses and gaps. Finalization must still reject them.
+      if (['first','second','gap','response','docs','next'].includes(id)) historicalDeliveries(db, [id])
       finalizeArtifact(db,id,ready)
     }
     run()

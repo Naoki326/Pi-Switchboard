@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import type { CodeStart } from '../src/model.ts'
 import { launch, prepare } from './fixture.ts'
 
@@ -54,11 +55,14 @@ export async function historyFixture(app: Awaited<ReturnType<typeof launch>>, op
   }
   const first = deliver(root, 'first')
   if (options.firstFailed) db.prepare("UPDATE runs SET status='failed' WHERE id=?").run(first.runId)
+  else historicalDeliveries(db, [first.runId])
   writeFileSync(join(work, 'pixel.png'), pixel)
   const selected = deliver(crypto.randomUUID(), 'chosen')
+  historicalDeliveries(db, [selected.runId])
   await options.beforeLatest?.(projectId, selected)
   writeFileSync(join(work, 'pixel.png'), white)
   const latest = deliver(crypto.randomUUID(), 'latest')
+  historicalDeliveries(db, [latest.runId])
   db.close()
   await app.request(path + '/accept', { runId: latest.runId, revision: latest.tree })
   await app.request(path + '/archive', { archived: true })
