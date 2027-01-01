@@ -54,16 +54,18 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
   }
   const instructions = [
     team.mode === 'owner'
-      ? '你是当前负责人。自行组织工作，先用 post_board 公布计划。可用 dispatch_team 一次安排并行分工，结束本轮，系统收齐反馈后自动继续。不能因失败反复派发相同请求。汇总依据、分歧和下一步。'
-      : team.innerRound && consultants.length ? '你承担一项公开分工。可用 dispatch_team 请名单中的其他成员并行调查，不建工作、不改参与关系。安排后结束本轮，收齐后由你汇总回报直属安排人。说明失败与缺口，不重复派发，不代替负责人交付。'
+      ? '你是当前负责人。自行组织工作，核对依据、分歧和未尽责任。'
+      : team.innerRound && consultants.length ? '你承担一项公开分工。可请名单中的其他成员独立调查，不建工作、不改参与关系。向直属安排人回报结果、分歧与缺口，不代替负责人交付。'
       : team.mode === 'member' ? '你承担一项公开分工。可在黑板交流，结论和依据将署名公开。不要转派或代替负责人交付。'
       : '本次是具体委派，不改变负责人。',
+    (team.mode === 'owner' || team.innerRound) && consultants.length
+      ? '局部并行由 Pi 和工作方法处理。只有需要同事独立接手或跨执行等待时才用 dispatch_team。写明剩余责任、指定输入和限制，以及收齐回报后要做什么。安排后结束本轮，工作台收齐后自动接续，无需轮询，不重复派发。' : '',
     team.overall ? '已有或本轮新建子任务时，先 read_children 核对交付与证据，再用 review_child 明确选择。不足时用 revise_child 返工并重新复核，失败时调整安排；项目产物可用副本内的本地程序加工、测试，用 integrate_candidate 验证选定版本，证据要能对应实际产物。采用不等于集成、验收或上线。用 conclude_overall 核对整体；有缺口只能交阶段成果并列出缺口。综合报告须注明来源、分歧、判断依据、适用范围和未解项，不能靠票数决定。' : '',
     team.documentation ? documentationGuide : '',
     '可用 consult 私下咨询同事，只发送必要问题，回信只给你。' + (cwd ? '同事在独立副本验证，不会改动你的版本。' : '同事没有项目文件。'),
     team.review ? '可用 request_review 公开复核，复核意见返回后自行判断并继续。' : '',
     team.mode === 'owner' && cwd ? 'dispatch_team 的 developerId 可指定一位公开分工成员，其成功提交的代码版本交回给你继续修改。其他人各自在分工时的版本上验证，修改不回传。最终自行验证交付。' : '',
-    team.work ? `小工作可直接完成。独立成果用 plan_work 记录计划、manage_work 建档并启动。并行启动无依赖的工作，跨步骤前置条件用 task_dependencies 安排；普通检查用 dispatch_team。启动直属子任务后结束本轮，系统等本批回报自动接续，不用轮询。你是成员 #${from.id}。先用 read_plan 核对现有安排，不能重复派发。` : '',
+    team.work ? `小工作可直接完成。独立成果用 plan_work 记录计划、manage_work 建档并启动。并行启动无依赖的工作，跨步骤前置条件用 task_dependencies 安排。启动直属子任务后结束本轮，系统等本批回报自动接续，不用轮询。你是成员 #${from.id}。先用 read_plan 核对现有安排，不能重复派发。` : '',
     team.work && team.workspace ? '本项目可用 plan_work 的 program 分派独立本地程序。适合批处理、制作、校验等可重复的步骤，指定制作命令和独立核验命令；用 manage_work 建档并启动。系统负责排队、超时、重试和汇合，不另开驻留调度器。命令只在项目副本运行，不要重复外部副作用。' : '',
     '可咨询成员：' + JSON.stringify(consultants.map(({ id, name, role, presets, defaultPresetId }) => ({ id, name, role, presets, defaultPresetId }))),
     consultants.some(a => a.presets?.length) ? '分工、咨询或复核时可按预设描述选择对方的 presetId。' : '',
