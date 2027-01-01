@@ -27,7 +27,7 @@ function longCatalog(dir: string, duplicate = false) {
   const root = join(dir, 'bundle')
   const entry = 'skills/pstack-poteto-mode/SKILL.md'
   const requirements = {
-    [`${books}/bug-fix.md`]: { roles: { reviewer: 'independent-proof' } },
+    [`${books}/bug-fix.md`]: { roles: { reviewer: 'independent-proof', ...(duplicate && { factCheck: 'cross-b' }) } },
     [`${books}/opening-a-pr.md`]: { dependencies: { bun: '1.3.5', childTmp: 'verified' } },
     ...(duplicate && { 'other/playbooks/bug-fix.md': { dependencies: { childTmp: 'vendor-check' }, roles: { reviewer: 'local-b' } } }),
   }
@@ -49,7 +49,8 @@ async function open(t: TestContext, width: number) {
   t.after(app.close)
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width, height: width === 320 ? 480 : width === 390 ? 844 : 900 }, isMobile: width < 500, hasTouch: width < 500 })
+  const height = width === 320 ? 480 : width === 390 ? 844 : 900
+  const page = await browser.newPage({ viewport: { width, height }, isMobile: width < 500, hasTouch: width < 500 })
   page.setDefaultTimeout(4500)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   return { app, page, button }
@@ -68,28 +69,33 @@ for (const width of [390, 1360, 320]) test(`长版本和多手册缺口不挡委
   const submit = button('委派工作')
   await executor.selectOption(String(agentId))
   await dialog.getByLabel('本次专业方法（可选）').selectOption(guide.revision)
-  if (width !== 320) {
-    for (const control of [close, executor, submit]) assert.ok(await control.evaluate(el => {
-      const r = el.getBoundingClientRect()
-      return [r.top + 4, r.bottom - 4].every(y => el.contains(document.elementFromPoint(r.x + r.width / 2, y)))
-    }), `选中方法后首屏应可操作 ${await control.getAttribute('aria-label') ?? await control.innerText()}`)
-  }
   const summary = dialog.getByRole('status').filter({ hasText: 'bug-fix.md' })
+  function unobstructed(el: Element) {
+    const r = el.getBoundingClientRect()
+    return [r.top + 4, r.bottom - 4].every(y => el.contains(document.elementFromPoint(r.x + r.width / 2, y)))
+  }
+  if (width !== 320) {
+    for (const control of [close, executor, submit, summary]) {
+      assert.ok(await control.evaluate(unobstructed), `首屏应可见 ${await control.getAttribute('aria-label') ?? await control.innerText()}`)
+    }
+  }
   const text = await summary.innerText()
   assert.match(text, /2 份手册受阻/)
   assert.match(text, /bug-fix.md.*复核.*reviewer/)
-  assert.match(text, /opening-a-pr.md.*bun 1.3.5.*子进程临时目录未核实/)
+  assert.match(text, /opening-a-pr.md.*bun 1.3.5.*childTmp verified/)
   assert.equal(text.match(/opening-a-pr.md/g)?.length, 1)
   assert.ok(text.includes(upstream.slice(0, 8)) && text.includes(guide.revision.slice(0, 8)))
-  assert.doesNotMatch(text, /[a-f0-9]{64}|childTmp|independent-proof|其余.*可用/)
+  assert.doesNotMatch(text, /[a-f0-9]{64}|子进程临时目录|independent-proof|其余.*可用/)
   await summary.getByText(/2 份手册受阻/).click()
   assert.ok((await summary.innerText()).includes(`${books}/opening-a-pr.md`))
   await summary.getByText(/来源 .*3a2a029e/).click()
-  assert.ok((await summary.innerText()).includes(upstream))
+  const expanded = await summary.innerText()
+  assert.ok(expanded.includes(upstream) && expanded.includes(guide.revision))
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
   await dialog.evaluate(el => { el.scrollTop = el.scrollHeight })
-  assert.ok(await submit.evaluate(el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + 10, r.y + 10)) }))
+  assert.ok(await submit.evaluate(unobstructed))
   await dialog.evaluate(el => { el.scrollTop = 0 })
+  assert.ok(await close.evaluate(unobstructed))
   await close.click()
   await dialog.waitFor({ state: 'hidden' })
   assert.deepEqual((await app.request('/tasks'))[0].runs, [])
@@ -104,21 +110,26 @@ test('同名手册按目录区分，供应方的其他要求保留原文', { tim
   const summary = await region.innerText()
   assert.match(summary, /3 份手册受阻/)
   assert.match(summary, /pstack-poteto-mode\/playbooks\/bug-fix.md/)
-  assert.match(summary, /other\/playbooks\/bug-fix.md/)
+  assert.match(summary, /other\/playbooks\/bug-fix.md.*复核模型 reviewer/)
+  assert.match(summary, /factCheck cross-b/)
   await capture(page, 'same-name-summary')
   await region.getByText(/3 份手册受阻/).click()
   const details = await region.innerText()
   assert.ok(details.includes(`${books}/bug-fix.md`))
   assert.match(details, /childTmp vendor-check/)
-  assert.match(details, /reviewer local-b/)
-  assert.match(details, /reviewer independent-proof/)
+  assert.match(details, /复核模型.*reviewer local-b/)
+  assert.match(details, /复核模型.*reviewer independent-proof/)
+  assert.match(details, /角色模型 factCheck cross-b/)
+  assert.match(details, /依赖 childTmp verified/)
+  assert.doesNotMatch(details, /子进程临时目录/)
   assert.ok(!details.includes(app.dir))
+  await region.evaluate(el => el.scrollIntoView({ block: 'center' }))
   await capture(page, 'same-name')
 })
 
 test('旧目录只带 blockers 时照常列出全部缺口', { timeout: 20000 }, async t => {
   const { app, page } = await open(t, 390)
-  const { blockers } = longCatalog(app.dir)
+  longCatalog(app.dir)
   await page.route('**/api/methods', async route => {
     const response = await route.fetch()
     const [method] = await response.json()
@@ -129,7 +140,9 @@ test('旧目录只带 blockers 时照常列出全部缺口', { timeout: 20000 },
   const region = page.getByRole('region', { name: '专业方法' })
   await region.getByText(/pstack-poteto-mode.*完整包/).waitFor()
   const text = await region.innerText()
-  for (const gap of blockers) assert.ok(text.includes(gap.replace('，实际 不可用', '（不可用）')))
+  assert.match(text, /bug-fix.md.*reviewer independent-proof（不可用）/)
+  assert.match(text, /opening-a-pr.md.*bun 1.3.5（不可用）/)
+  assert.match(text, /opening-a-pr.md.*childTmp verified（不可用）/)
 })
 
 for (const width of [390, 1360]) test(`在技能页核对方法修订和各手册缺口 · ${width}`, { timeout: 30000 }, async t => {
