@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { clampThinkingLevel } from '@earendil-works/pi-ai/compat'
 import type { Agent } from './model.ts'
-import { networkConfig, sessionPreferences } from './capabilities.ts'
+import { piLoopbackNetwork, sessionPreferences } from './capabilities.ts'
 import { performer } from './profiles.ts'
 import { TrialBlocked } from './management.ts'
 import { sessionRuntime } from './network.ts'
@@ -24,11 +24,8 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
   // P10 is limited to the isolated local workbench until caller binding and recovery are verified.
   if (process.env.SWITCHBOARD_LAB !== '1' || target.provider !== 'lab')
     throw new TrialBlocked('Pi 隔离试单仅开放本地回环验证')
-  const config = networkConfig(dir)
-  const proxies = config.mode === 'system' ? [process.env.HTTP_PROXY, process.env.http_proxy,
-    process.env.HTTPS_PROXY, process.env.https_proxy] : config.mode === 'custom' ? [config.url] : []
-  if (proxies.some(url => url && (!URL.canParse(url) || new URL(url).hostname !== '127.0.0.1')))
-    throw new TrialBlocked('Pi 隔离试单尚未验证非回环代理')
+  const config = piLoopbackNetwork(dir)
+  if (!config) throw new TrialBlocked('Pi 隔离试单尚未验证非回环代理')
   const owner = { kind: 'trial', id: crypto.randomUUID() } as const
   const { settingsManager, instructions } = sessionPreferences(dir, target.choice?.options, true)
   const systemPrompt = [`你是 ${target.name}。职责：${target.role}`,

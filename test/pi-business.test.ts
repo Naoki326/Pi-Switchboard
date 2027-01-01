@@ -60,6 +60,26 @@ async function lab(t: TestContext, plugin?: string, code?: string) {
   return { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider }
 }
 
+test('派发前阻断非回环代理，不绕过配置直连，也不把地址或凭据写入错误', isolated, async t => {
+  const { preparePiBusiness, input, dir, requests } = await lab(t)
+  const url = 'http://local:proxy-secret@192.0.2.1:8080'
+  const blocked = async () => {
+    await assert.rejects(preparePiBusiness(input), (error: Error) => {
+      assert.match(error.message, /非回环代理/)
+      assert.doesNotMatch(error.message, /proxy-secret|192\.0\.2\.1/)
+      return true
+    })
+    assert.deepEqual(requests, [])
+  }
+  for (const key of ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy']) {
+    process.env[key] = url
+    await blocked()
+    delete process.env[key]
+  }
+  writeFileSync(join(dir, 'network.json'), JSON.stringify({ mode: 'custom', url, noProxy: '127.0.0.1' }))
+  await blocked()
+})
+
 test('显式自包含单文件按来源及全文修订调用，缺包和同名改版不能冒用旧修订', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
   const markdown = '---\nname: quote\ndescription: 明确币种\n---\n本次请标注报价币种。'
