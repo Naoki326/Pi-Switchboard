@@ -6,7 +6,7 @@ import type { Workspace } from './development.ts'
 import type { mountMail } from './mail.ts'
 import { performer } from './profiles.ts'
 import type { Performer } from './choices.ts'
-import { briefSchema, actionSchema, type PlanTools } from './work-plan.ts'
+import { briefSchema, actionSchema, scheduling, type Scheduling, type PlanTools } from './work-plan.ts'
 import { proofSchema, type Requirement } from './requirements.ts'
 import { choicesFor, requirementQuestion, type RequirementChoice } from './requirement-answers.ts'
 import { adoptionTools, type OverallSession } from './adoption-tools.ts'
@@ -30,7 +30,7 @@ export interface Collaboration {
   mode: 'owner' | 'member' | 'direct'
   innerRound?: boolean
   dependencies?: (command: unknown) => unknown
-  plan?: { nextStep: string; requests: { member: Performer; question: string; participate: boolean; private: boolean; develop: boolean }[] }
+  plan?: { nextStep: string; requests: (Scheduling & { member: Performer; question: string; participate: boolean; private: boolean; develop: boolean })[] }
   review?: (member: Performer, question: string, signal: AbortSignal, journal: ActionJournal) => Promise<{ output: string; boardId: number }>
 }
 
@@ -143,7 +143,7 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
       nextStep: nonempty,
       ...team.innerRound ? {} : { developerId: Type.Optional(Type.Integer({ description: '仅项目工作可用。指定本轮唯一接续代码版本的公开分工成员。' })) },
       requests: Type.Array(Type.Object({
-        agentId: Type.Integer(), presetId, question: nonempty, private: Type.Optional(Type.Boolean()),
+        ...scheduling, agentId: Type.Integer(), presetId, question: nonempty, private: Type.Optional(Type.Boolean()),
         ...team.innerRound ? {} : { participate: Type.Optional(Type.Boolean()) },
       }, { additionalProperties: false }), { minItems: 1, maxItems: roundWidth }),
     }, { additionalProperties: false }),
@@ -158,9 +158,10 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
           requests.filter(r => r.agentId === developerId && !r.private).length !== 1)) {
         throw Error('请在项目工作中为接续开发者安排一项明确的公开分工')
       }
-      const assignments = requests.map(({ agentId, presetId, question, participate, private: personal }) => {
+      const assignments = requests.map(({ agentId, presetId, question, participate, private: personal, exclusive, timing }) => {
+        if (personal && (exclusive || timing)) throw Error('定向咨询沿用原投入，独占工程请安排公开分工')
         const member = recipient(agentId, presetId)
-        return { member, question: question.trim(), participate: !!participate, private: !!personal, develop: !personal && member.id === developerId }
+        return { member, question: question.trim(), exclusive, timing, participate: !!participate, private: !!personal, develop: !personal && member.id === developerId }
       })
       for (const a of assignments) {
         const prior = !a.private && work?.promoted(a.member.id, a.question, a.develop)

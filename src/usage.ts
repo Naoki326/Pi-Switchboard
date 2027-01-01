@@ -1,4 +1,5 @@
 import { sampleNow } from './sqlite-lock.ts'
+import { readInvestment } from './investment.ts'
 import { outbound } from './outbound.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
@@ -18,9 +19,11 @@ type Snapshot = Counters & { tokens: number | null; window: number | null; elaps
 function count(t: Counters, entry: SessionEntry) {
   let usage: Usage | undefined
   if (entry.type === 'message') {
-    if (entry.message.role === 'assistant') t.replies++
-    else if (entry.message.role !== 'toolResult' || !entry.message.usage) return
-    usage = entry.message.usage
+    const { message } = entry
+    if (message.role === 'assistant') {
+      if (message.content.some(part => part.type === 'toolCall' || (part.type === 'text' && part.text.trim()))) t.replies++
+    } else if (message.role !== 'toolResult' || !message.usage) return
+    usage = message.usage
   } else if (entry.type === 'compaction' || entry.type === 'branch_summary' || entry.type === 'usage') {
     if (entry.type === 'compaction') t.compactions++
     usage = entry.usage
@@ -167,11 +170,13 @@ export function mountUsage(app: Express, db: DatabaseSync): void {
     PRIMARY KEY(kind, source)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS usage_by_session ON usage_samples(kind, session)`)
+  const invested = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='investments'").get()
   app.get('/api/usage/:kind/:id', (req, res) => {
     const { kind, id } = req.params
     const result = kind === 'mail' || kind === 'run' ? report(db, kind, id) : null
     res.set('Cache-Control', 'no-store')
     if (!result) return res.sendStatus(404)
-    res.json(result)
+    const investment = invested && (kind === 'mail' || kind === 'run') ? readInvestment(db, kind, id) : undefined
+    res.json({ ...result, investment })
   })
 }

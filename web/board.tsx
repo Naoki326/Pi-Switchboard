@@ -57,8 +57,10 @@ import {
   changes,
   deliveries,
   historyPreviewSize,
-  mailStatus,
+  investmentNote,
+  mailLabel,
   pendingSelections,
+  queueReason,
   questionFor,
   summarize,
   taskLink,
@@ -233,7 +235,7 @@ export function Board({
       {related.map((m) => (
         <button key={m.id} onClick={() => openChat({ kind: 'thread', id: m.id })}>
           <Mail />
-          {m.fromName} 向 {m.toName} 咨询 · {mailStatus[m.status]}
+          {m.fromName} 向 {m.toName} 咨询 · {mailLabel(m)}
           <span className="end">查看原信</span>
         </button>
       ))}
@@ -262,7 +264,7 @@ export function Board({
               <span className="cut" title={project?.path}>{project?.name || '独立工作'}</span>
               <span>#{task.id}</span>
               {task.priority !== '普通' && <small>{task.priority}优先级</small>}
-              <span className="phase" data-phase={phase}>{phase}</span>
+              <span className="phase" data-phase={phase}>{phase === '进行中' && live && queued(live) ? '排队中' : phase}</span>
               {(!task.acceptedAt || task.canceledAt) && archive}
             </div>
             <h1>{task.goal}</h1>
@@ -345,7 +347,7 @@ export function Board({
             const id = target.parentRunId ?? target.id
             return <div className="line progress" key={target.id}>
               <strong className="flex">{target.executor} · {attempt(task, id)}{target.nextStep || target.parentRunId ? '分工' : '执行'}
-                {retry ? ' · 等待自动重试' : queued(target) && ' · 排队中'}</strong>
+                {retry ? ' · 等待自动重试' : queued(target) && ` · ${queueReason(target)}`}</strong>
               {id !== run?.id && <a href={taskLink(task, id)}>查看进度</a>}
               <button className="danger" disabled={busy} onClick={() => void send(`/runs/${target.id}/stop`, {})}>
                 <Square />
@@ -437,7 +439,9 @@ export function Board({
                   当前查看较早记录，查看{attempt(task, last.id)}执行 · {isStage(last) ? '阶段稿（有缺口）' : runLabel(task, last)} <ArrowRight />
                 </a>
               )}
-              {run.agentId && !queued(run) && <Execution key={`execution:${run.id}`} kind="run" id={run.id} lab={desk.lab} active={run.status === 'running'}
+              <RunSchedule run={run}/>
+              {run.agentId && !run.slot?.queued && <Execution key={`execution:${run.id}`} kind="run" id={run.id} lab={desk.lab}
+                active={run.status === 'running'} modelQueued={run.modelQueued}
                 compact={run.status === 'succeeded' && !run.parentRunId && !!run.sessionId}/>}
               {run.sessionFrom && run.sessionMode && <div className="connection">
                 <a href={taskLink(task, run.sessionFrom)}>
@@ -472,7 +476,7 @@ export function Board({
                 void refresh()
               }}/>}
               <ReleaseStatus run={viewing!} receipt={receipts[run.id]} select={id => selectRelease({ runId: run.id, id })} />
-              {queued(run) ? <p className="notice">等待空闲工位 · {slotProgress(run)}</p> : report.error ? (
+              {queued(run) ? null : report.error ? (
                 <div className="line" role="alert">
                   报告加载失败：{report.error}<button onClick={report.reload}>重新加载</button>
                 </div>
@@ -556,6 +560,15 @@ export function Board({
   )
 }
 
+function RunSchedule({ run }: { run: RunSummary }) {
+  const wait = queueReason(run)
+  if (!wait && !run.investment) return null
+  return <div className="sb-origin">
+    {wait && <div role="status"><strong>{wait}</strong>{run.slot?.queued && ` · ${slotProgress(run)}`}</div>}
+    {run.investment && investmentNote(run.investment)}
+  </div>
+}
+
 function Reviews({ task, run }: { task: Task; run: RunSummary }) {
   return task.reviews.filter(r => r.parentRunId === run.id).map(r => <Review key={r.id} task={task} review={r} />)
 }
@@ -576,7 +589,8 @@ function Review({ task, review }: { task: Task; review: RunSummary }) {
       <RunChecks task={task} run={review} delivery={false} />
     </>}
     {review.supervision ? <p>{supervisionProgress(review)}</p> : review.error && <div role="alert">{executionError(review.error)}</div>}
-    {review.slot && <p>{slotProgress(review)}</p>}
+    <RunSchedule run={review}/>
+    {review.slot && !queued(review) && <p>{slotProgress(review)}</p>}
     {queued(review) ? null : report.data ? <Report run={review} data={report.data} asked={false} /> :
       report.error ? <button onClick={report.reload}>重新加载复核</button> : <small>读取中…</small>}
   </details>
