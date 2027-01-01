@@ -427,7 +427,7 @@ export function Board({
                   当前查看较早记录，查看最近启动的执行 <ArrowRight />
                 </a>
               )}
-              {run.agentId && !queued(run) && <Execution key={run.id} kind="run" id={run.id} active={run.status === 'running'}
+              {run.agentId && !queued(run) && <Execution key={`execution:${run.id}`} kind="run" id={run.id} active={run.status === 'running'}
                 compact={run.status === 'succeeded' && !run.parentRunId && !!run.sessionId}/>}
               {run.sessionFrom && run.sessionMode && <div className="connection">
                 <a href={taskLink(task, run.sessionFrom)}>
