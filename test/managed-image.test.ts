@@ -12,6 +12,7 @@ import test, { type TestContext } from 'node:test'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import type { Workspace } from '../src/development.ts'
 import { extensionHost } from '../src/extension-host.ts'
+import { piImageTool } from '../src/image-gen.ts'
 import { sessionRuntime } from '../src/network.ts'
 import { outbound } from '../src/outbound.ts'
 import { actionJournal, installActionReferences } from '../src/run-actions.ts'
@@ -32,7 +33,7 @@ async function fixture(t: TestContext) {
   const arrivals: string[] = []
   const pending = Promise.withResolvers<void>()
   const server = createServer(async (req, res) => {
-    const body = await json(req)
+    const body = await json(req) as { prompt: string }
     arrivals.push(body.prompt)
     if (req.method !== 'POST' || req.url !== '/codex/images/generations' ||
         req.headers.authorization !== `Bearer ${token}` || req.headers['chatgpt-account-id'] !== 'lab') {
@@ -80,7 +81,6 @@ async function fixture(t: TestContext) {
 
 test('生图代理保留专用登录和单次票，普通图独立执行，已发送后停止须对账', { timeout: 12000 }, async t => {
   const { dir, origin, db, workspace, runtime, manager, journal, arrivals, pending, history } = await fixture(t)
-  const { piImageTool } = await import('../src/image-gen.ts')
   let saves = 0
   const single = piImageTool(workspace, runtime, manager, imageTicket(db, owner.id), journal, async () => { saves++ })
   const invoke = () => single.execute('img', { prompt: 'single' }, t.signal, () => {})
