@@ -52,4 +52,18 @@ test('选定零差异正式交付甲，从甲的源码另开副本，不续目�
     { encoding: 'utf8', timeout: 5000 }), '甲')
   assert.equal((await read(2)).acceptedAt, null)
   assert.equal(a.deliveryCommit, null)
+  await assert.rejects(app.request('/tasks/2/accept', { runId: a.id, revision: a.submission!.versions.tree }))
+})
+
+test('同一路径移除再登记为新资源，不能把甲的核验树带到新资源', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { arrange, read } = await setup(app)
+  await app.request('/projects/1/resources', { id: 1, revision: 1, remove: true })
+  await app.request('/projects/1/resources', { path: app.project })
+  const choose = await arrange()
+  await assert.rejects(choose(), /资源|项目/)
+  const film = await read(3)
+  assert.equal(film.dependencies[0].inputs[0].selection, undefined)
+  assert.equal(film.runs.length, 0)
 })
