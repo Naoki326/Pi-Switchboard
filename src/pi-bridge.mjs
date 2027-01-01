@@ -58,6 +58,9 @@ async function execution(pi) {
   }
   const { model, systemPrompt } = await config.promise
   let armed = false
+  pi.on('input', event => {
+    if (event.source === 'rpc' && event.text.startsWith('/skill:')) armed = true
+  })
   pi.on('before_agent_start', () => {
     // A late steering message must not start a fresh model turn after settlement.
     if (!armed) return disconnected()

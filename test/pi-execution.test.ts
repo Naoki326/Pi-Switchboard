@@ -55,6 +55,23 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   return { requests, db, options, events, open }
 }
 
+const skill = { name: 'quote', content: '---\nname: quote\ndescription: 核对报价\ndisable-model-invocation: true\n---\n核对币种和地区。' }
+
+test('只有本次显式选择展开，引用和重放按原文发送，图片不丢失', darwin, async t => {
+  const { open, options, requests } = await lab(t, res => reply(res, '收到'))
+  const pi = await open({ ...options, skill })
+  const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } as const
+  await pi.prompt({ text: '这张图', skill: 'quote', images: [image] })
+  const parts = requests[0].messages.at(-1).content
+  assert.match(parts[0].text, /^<skill name="quote" .*核对币种和地区。\n<\/skill>\n\n这张图$/s)
+  assert.equal(parts[1].image_url.url, `data:image/png;base64,${image.data}`)
+  const text = '/skill:quote 这张图'
+  await pi.prompt({ text })
+  assert.deepEqual(requests[1].messages.at(-1).content, [{ type: 'text', text }])
+  await assert.rejects(pi.prompt({ text, skill: 'other' }))
+  assert.equal(requests.length, 2)
+})
+
 test('503 后受管模型重试只结算当前 requestId 的成功终态', darwin, async t => {
   const { open, options, db, requests } = await lab(t, (res, n) => {
     if (n === 1) return res.writeHead(503, { 'Content-Type': 'application/json', 'retry-after-ms': '10' }).end('{"error":{"message":"busy"}}')
@@ -93,7 +110,6 @@ test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，�
   const pi = await open({ ...options, onEvent(event) {
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') started.resolve()
   } })
-  t.after(() => pi.close())
   const result = pi.prompt({ text: '核对订单' })
   await Promise.race([started.promise, result])
   await pi.send({ text: '/skill:quote 排队' }, 'followUp')
@@ -107,7 +123,6 @@ test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，�
 test('受管会话把命令字面发往选定回环，第二轮继承原生回答，两次出站均有账本', darwin, async t => {
   const { open, options, requests, db, events } = await lab(t, (res, n) => reply(res, `第${n}次报价`))
   const pi = await open(options)
-  t.after(() => pi.close())
   const text = '/literal {"text":"不能替换"}\n/skill:quote\u2028原话'
   const first = await pi.prompt({ text })
   assert.equal(first.stopReason, 'stop')

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
 import type { AssistantMessage, Context, ImageContent } from '@earendil-works/pi-ai'
-import type { JsonAgentSessionEvent, RpcCommand, RpcResponse } from '@earendil-works/pi-coding-agent'
+import { parseSkillBlock, stripFrontmatter, type JsonAgentSessionEvent, type RpcCommand, type RpcResponse } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
 import { openPiIsolation } from './pi-isolate.ts'
@@ -15,6 +15,7 @@ export type PiExecutionOptions = {
   provider: string
   model: string
   systemPrompt: string
+  skill?: { name: string; content: string }
   maxRetries?: number
   onEvent?(event: JsonAgentSessionEvent): void
 }
@@ -22,7 +23,7 @@ type Delivery = 'steer' | 'followUp'
 type Turn = {
   settled: PromiseWithResolvers<void>
   streaming: boolean
-  input: Input
+  input: Input & { skill?: string }
   queued: Record<Delivery, Input[]>
   answer?: AssistantMessage
 }
@@ -64,7 +65,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const auth = await runtime.getAuth(model, { signal })
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
-    const box = await openPiIsolation(signal, { kind: 'execution' })
+    const skill = options.skill && { ...options.skill }
+    const box = await openPiIsolation(signal, { kind: 'execution', skill })
     const fail = (error: unknown) => stop.abort(error)
     const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
     let turn: Turn | undefined
@@ -115,7 +117,17 @@ export async function openPiExecution(options: PiExecutionOptions) {
       if (!turn.answer && users.length !== 1) throw Error('Pi 首条输入不符')
       for (const user of users) {
         const expected = !turn.answer ? turn.input : turn.queued.steer.shift() ?? turn.queued.followUp.shift()
-        if (!expected || !isDeepStrictEqual(user.content, [{ type: 'text', text: expected.text }, ...expected.images ?? []]))
+        if (!expected) throw Error('Pi 未登记的追加消息')
+        let text = expected.text
+        if (!turn.answer && turn.input.skill && skill) {
+          const part = user.content[0]
+          const block = typeof part !== 'string' && part?.type === 'text' && parseSkillBlock(part.text)
+          if (!block || block.name !== skill.name || !block.location.endsWith(`/skills/${skill.name}/SKILL.md`) ||
+              !block.content.endsWith('\n\n' + stripFrontmatter(skill.content).trim()) || (block.userMessage ?? '') !== text.trim())
+            throw Error('Pi 未展开选定的方法修订')
+          text = part.text
+        }
+        if (!isDeepStrictEqual(user.content, [{ type: 'text', text }, ...expected.images ?? []]))
           throw Error('Pi 待发送内容或附件不符')
       }
       const attempts = outbound(db).history(owner).length
@@ -156,14 +168,18 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
       if (response.data.disposition !== 'handled') throw Error('Pi 未接收追加消息')
     }
-    async function prompt(input: Input) {
+    async function prompt(input: Input & { skill?: string }) {
       current()
+      if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
       if (turn) throw Error('Pi 正在处理上一条消息')
       const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {
-        const [response] = await Promise.all([rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify(input) }), active.settled.promise])
-        if (response.data.disposition !== 'handled' || active.answer?.stopReason !== 'stop') throw Error('Pi 未取得完整回答')
+        const command = input.skill ? { message: `/skill:${input.skill} ${input.text}`, images: input.images }
+          : { message: '/sb-input ' + JSON.stringify({ text: input.text, images: input.images }) }
+        const [response] = await Promise.all([rpc({ type: 'prompt', ...command }), active.settled.promise])
+        if (response.data.disposition !== (input.skill ? 'started' : 'handled') || active.answer?.stopReason !== 'stop')
+          throw Error('Pi 未取得完整回答')
         await idle()
         const last = (await entries()).entries.findLast(e => e.type === 'message')
         if (last?.type !== 'message' || last.message.role !== 'assistant' || last.message.stopReason !== 'stop' ||
