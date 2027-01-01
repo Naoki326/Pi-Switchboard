@@ -91,9 +91,13 @@ test('摘要失败保留原文；窗口可用时接续，溢出时明确失败�
   await setup(app, '模拟摘要失败')
   const a = await run(app)
   const b = await run(app, a.id, recent)
-  assert.equal(b.status, 'succeeded')
+  assert.equal(b.status, 'succeeded', b.error ?? undefined)
   assert.equal(b.output, '近期进度已核实')
   assert.equal(summaries(app).length, 1)
+  assert.match(summaries(app)[0].input, /早期交付原文/)
+  const attempts = (await app.request(`/usage/run/${b.id}`)).requests
+  assert.equal(attempts.filter((r: { status: number }) => r.status === 400).length, 1)
+  assert.ok(attempts.every((r: { state: string }) => r.state === 'finished'))
   const c = await run(app, b.id, '压缩后继续')
   assert.equal(c.output, '按新意见交付')
   const continued = calls(app.dir).find(c => c.input.endsWith('压缩后继续'))!
