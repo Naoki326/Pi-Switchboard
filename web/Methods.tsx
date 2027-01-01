@@ -53,7 +53,8 @@ function Origin({ method }: { method: Methods[number] }) {
 function condition(reason: HandbookReason, full = false) {
   if (typeof reason === 'string') return reason
   const { kind, name, expected } = reason
-  const raw = `${name} ${expected}`
+  const status = full && reason.actual === undefined ? '（未核实）' : ''
+  const raw = `${name} ${expected}${status}`
   if (kind === 'roles' && name === 'reviewer') return `需复核模型 ${full ? raw : name}`
   return full ? `需要${kind === 'roles' ? '角色模型' : '依赖'} ${raw}` : `需 ${raw}`
 }
