@@ -18,6 +18,11 @@ export function attempt(task: Task, id: string) {
   const index = task.runs.findIndex(r => r.id === root)
   return index < 0 ? '历史' : `第 ${task.runs.length - index} 次`
 }
+export function acceptanceRequested(task: Task, run: RunSummary) {
+  return run.workRevision === task.workRevision && !run.rejectedAt && !isStage(run) &&
+    (task.separateAcceptance || task.dependencies?.some(p => !p.withdrawn && !p.runId && !p.error &&
+      p.inputs.some(i => i.kind === 'acceptance' && i.source === task.id && (!i.runId || i.runId === run.id))))
+}
 export function pendingSelections(task: Task) {
   return pendingSteps(task).filter(p => !p.error && p.inputs.some(i => i.kind === 'selection' && !i.selection && !i.matched))
 }

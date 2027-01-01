@@ -18,7 +18,7 @@ import { hasActiveStation, historyProjects, internalProgress } from './internal.
 import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
-import { activeRuns, attempt, deliveries, familyProgress, pendingSelections, reopened, statuses, taskLink, time, waiting } from './work.ts'
+import { acceptanceRequested, activeRuns, attempt, deliveries, familyProgress, pendingSelections, reopened, statuses, taskLink, time, waiting } from './work.ts'
 import './today.css'
 
 type Props = {
@@ -72,9 +72,7 @@ export function brief(tasks: Task[]) {
     // 只从原黑板收集请求。父任务的进展引用不是另一份待办。
     const pending = waiting(task)
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
-    const selected = deliveries(task).find(r => r.workRevision === task.workRevision && !isStage(r) && !r.rejectedAt &&
-      (task.separateAcceptance || task.dependencies?.some(p => !p.withdrawn && !p.runId && !p.error &&
-        p.inputs.some(i => i.kind === 'acceptance' && i.source === task.id && (!i.runId || i.runId === r.id)))))
+    const selected = deliveries(task).find(r => acceptanceRequested(task, r))
     if (selected) review.push({ task, run: selected })
     if (task.workflowStatus === 'approval' || task.workflowStatus === 'failed' || task.workflowStatus === 'paused') {
       workflows.push(task)

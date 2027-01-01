@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch, 
 import { createPortal, flushSync } from 'react-dom'
 import { BookOpen, Maximize, MessageSquarePlus, Minimize, Network, NotebookText, X } from 'lucide-react'
 import type { RunSummary, Task } from '../src/model.ts'
-import { attempt, deliveries, runLabel, time } from './work.ts'
+import { acceptanceRequested, attempt, deliveries, runLabel, time } from './work.ts'
 import { CodeChanges, Download, Evidence, Formatted, Origin, useReport, type ReportData } from './history.tsx'
 import { clip, passage, readArtifact, resultStyle, type Artifact, type Excerpt, type TeamProposal } from './artifact.ts'
 import { Feedback } from './Feedback.tsx'
@@ -248,7 +248,7 @@ export function ReadingPage({ run, data, task, start, compare, secondary, read, 
   const long = artifact.kind === 'markdown' && !artifact.short
   const delivery = !!task && deliveries(task).some(v => v.id === run.id) && !isStage(run)
   const { reading, error, reload, readable, failure, retrySection } = useArtifact(run.id, run.taskId, text, data.hasArtifact, delivery, data.reportDigest)
-  const canAccept = task && onAccept && close && delivery && run.workRevision === task.workRevision && !run.rejectedAt
+  const canAccept = task && onAccept && close && delivery && acceptanceRequested(task, run)
   const failedSection = failure && reading?.sections.find(s => s.id === failure.id)
   const project = useProject(reading, pane, dispatch)
   const suggested = !secondary && task && project.notice?.suggestion && deliveries(task).find(v => v.id === project.notice?.suggestion)
