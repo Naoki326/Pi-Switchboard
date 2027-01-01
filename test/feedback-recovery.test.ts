@@ -88,7 +88,7 @@ test('成员处理失败后按已接收的意见继续，不能靠恢复会话�
 for (const duringCheck of [false, true]) test(`转交保留单独指定成员的交回，${duringCheck ? '中止在途旧核对' : '不唤醒前任'}，接手人可核对原稿`, async t => {
   const hold = Promise.withResolvers<void>()
   let turn = 0
-  const { app, task, submit, member, transfer } = await setup(t, async () => {
+  const { app, task, submit, member, source, transfer, ownerChangeId: previous } = await setup(t, async () => {
     if (++turn === (duringCheck ? 3 : 1)) await hold.promise
   })
   const successor = await app.request('/agents', { name: '北辰', role: '核对范围', provider: 'lab', model: 'scout' })
@@ -98,15 +98,29 @@ for (const duringCheck of [false, true]) test(`转交保留单独指定成员的
   hold.resolve()
   const returned = await waitRun(app, id, r => r.status !== 'running')
   assert.equal(returned.status, 'succeeded')
+  assert.equal(returned.agentId, member.id)
+  assert.equal(returned.feedback?.ownerChangeId, previous)
+  assert.equal(returned.feedback?.pending?.kind, 'report')
   assert.equal(returned.feedback?.response, undefined)
+  assert.equal(returned.submission, undefined)
+  assert.deepEqual(deliveries(await task()).map(r => r.id), [source.id])
   assert.match(returned.output, /仅导出状态为已付款的两笔订单/)
   assert.deepEqual((await task()).reviews.map(r => r.status), duringCheck ? ['stopped'] : [])
+  await assert.rejects(app.request(`/runs/${id}/retry`, { requestId: 'stale', ownerChangeId: previous }), /责任/)
   const next = await app.request(`/runs/${id}/retry`, { requestId: 'check', ownerChangeId })
   const done = await waitRun(app, next.id, r => r.status === 'succeeded')
   assert.equal(done.executor, '北辰')
+  assert.equal(done.sessionMode, 'separate')
+  assert.notEqual(done.sessionId, returned.sessionId)
+  assert.equal(done.submission?.ownerChangeId, ownerChangeId)
+  assert.equal(done.submission?.agentId, successor.id)
   assert.equal(done.feedback?.id, id)
   assert.equal(done.feedback?.response?.kind, 'report')
   assert.match(calls(app.dir).at(-1)!.input, /仅导出状态为已付款的两笔订单/)
+  const { input, messages } = calls(app.dir).at(-1)!
+  assert.ok(input.includes(member.name) && input.includes(source.id))
+  assert.deepEqual(messages.map((m: { role: string }) => m.role), ['system', 'user'])
+  assert.deepEqual(deliveries(await task()).map(r => r.id), [done.id, source.id])
 })
 
 test('主动停止后只按明确安排继续；处理中转交，新负责人按共享依据核对，不接手旧会话', async t => {
