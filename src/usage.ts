@@ -93,8 +93,15 @@ export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kin
   const totals = counters()
   save(totals, initial.contextUsage)
   let partial: Usage | undefined
+  let refresh: Promise<void> | undefined
   return {
     onEvent(event: JsonAgentSessionEvent) {
+      if (event.type === 'turn_end' || event.type === 'compaction_end') {
+        const task = execution.stats().then(({ contextUsage }) => {
+          if (refresh === task) save(totals, contextUsage)
+        }, () => {})
+        refresh = task
+      }
       if (event.type === 'message_update') {
         partial = event.usage
         return
@@ -110,6 +117,7 @@ export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kin
     },
     async close() {
       // Reconcile from native entries once, not from a full transcript on each delta.
+      await refresh
       try {
         const { entries } = await execution.entries()
         const { contextUsage } = await execution.stats()

@@ -23,15 +23,16 @@ async function board(t: TestContext, respond: (res: Response, n: number) => void
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
   t.after(() => { process.env = env; rmSync(dir, { recursive: true, force: true }) })
   const db = new DatabaseSync(':memory:')
-  db.exec(`CREATE TABLE mail(id INTEGER PRIMARY KEY, taskId INTEGER, sessionId TEXT);
-    INSERT INTO mail VALUES (7,NULL,NULL)`)
+  db.exec(`CREATE TABLE mail(id INTEGER PRIMARY KEY, taskId INTEGER, sessionId TEXT, status TEXT, sessionLeaf TEXT);
+    INSERT INTO mail VALUES (6,NULL,NULL,'succeeded','quote'), (7,NULL,NULL,'running',NULL)`)
   const { mountLive, observePiExecution } = await import('../src/live.ts')
   const { openPiExecution } = await import('../src/pi-execution.ts')
   const app = express()
   const inputs: string[] = []
-  app.use(express.json())
+  app.use(express.json({ limit: '1mb' }))
   app.post('/v1/chat/completions', (req, res) => {
-    inputs.push(req.body.messages.at(-1).content[0].text)
+    const content = req.body.messages.at(-1).content
+    inputs.push(typeof content === 'string' ? content : content[0].text)
     res.type('text/event-stream')
     respond(res, inputs.length)
   })
@@ -75,6 +76,8 @@ test('绑定前的原生历史不计为本次回复，关闭展示不交还会�
   const active = await usage()
   assert.equal(active.single.running, 1)
   assert.equal(active.single.replies, 1)
+  assert.equal(active.single.context, 107)
+  assert.equal(active.single.window, 100000)
   assert.equal((await view()).text, '报价2')
   await live.close()
   assert.equal((await view()).done, true)
@@ -138,4 +141,39 @@ test('原生首段后先排队再纠偏，同号补充只发一次，重连看�
   assert.equal(requests.length, 3)
   assert.equal(single.replies, 3)
   assert.equal(single.total, 321)
+})
+
+test('只有继承选定分支的活动会话消耗压缩安排，摘要计用量但不是回复', darwin, async t => {
+  const { live, pi, view, usage, url, inputs } = await board(t, (res, n) => reply(res, `报价${n}`))
+  await pi.prompt({ text: '最初报价' })
+  await pi.prompt({ text: 'a'.repeat(90000) })
+  await live.bind(pi)
+  const endpoint = url + '/api/live/mail/6/compact'
+  const schedule = async (method: string) => {
+    const res = await fetch(endpoint, { method, signal: AbortSignal.timeout(2000) })
+    assert.equal(res.status, 200)
+    return (await res.json()).scheduled
+  }
+  assert.equal(await schedule('POST'), true)
+  await live.compact(5)
+  assert.equal(await schedule('GET'), true)
+  await live.compact(6)
+  assert.equal(await schedule('GET'), false)
+  const compacted = (await usage()).single
+  assert.equal(compacted.compactions, 1)
+  assert.equal(compacted.replies, 0)
+  assert.equal(compacted.context, null)
+  assert.ok(inputs.length > 2)
+  assert.equal(compacted.total, (inputs.length - 2) * 107)
+  assert.ok((await view()).notes.some(n => n.label === '上下文压缩' && n.detail === '已完成'))
+  await pi.prompt({ text: '继续' })
+  await live.close()
+  await pi.close()
+  const final = (await usage()).single
+  assert.equal(final.compactions, 1)
+  assert.equal(final.replies, 1)
+  assert.equal(final.total, (inputs.length - 2) * 107)
+  assert.equal(await schedule('POST'), true)
+  await live.compact(6)
+  assert.equal(await schedule('GET'), true)
 })

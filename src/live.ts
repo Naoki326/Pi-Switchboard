@@ -94,9 +94,7 @@ function finish(view: LiveView, phase: string) {
   for (const note of view.notes) if (note.state === 'waiting' || note.state === 'active') note.state = 'unknown'
 }
 
-type LiveExecution = Pick<Awaited<ReturnType<typeof openPiExecution>>, 'send' | 'entries' | 'stats'> & {
-  compact?(): Promise<void>
-}
+type LiveExecution = Pick<Awaited<ReturnType<typeof openPiExecution>>, 'send' | 'entries' | 'stats' | 'compact'>
 
 export function observePiExecution(db: DatabaseSync, kind: Kind, id: string | number,
   signal: AbortSignal, interactive = true, structured = false) {
@@ -113,8 +111,8 @@ export function observePiExecution(db: DatabaseSync, kind: Kind, id: string | nu
       if (view || closing) throw Error('本次执行已绑定或结束')
       if (!instances.has(db)) return
       usage = await trackPiUsage(db, execution, kind, id)
-      view = observeView(db, kind, id, signal, interactive, structured, (mode, text) => execution.send({ text }, mode),
-        execution.compact && (() => execution.compact!()))
+      view = observeView(db, kind, id, signal, interactive, structured,
+        (mode, text) => execution.send({ text }, mode), () => execution.compact())
     },
     async compact(parent?: string | number | null) { await view?.compact(parent) },
     close() {
@@ -154,7 +152,7 @@ export function observeExecution(db: DatabaseSync, session: AgentSession, kind: 
 
 function observeView(db: DatabaseSync, kind: Kind, id: string | number, signal: AbortSignal,
   interactive: boolean, structured: boolean, send: (mode: 'steer' | 'followUp', text: string) => Promise<void>,
-  compact: (() => Promise<void>) | undefined) {
+  compact: () => Promise<void>) {
   const active = instances.get(db)!
   const key = `${kind}:${id}`
   const view: LiveView = { text: '', notes: [], started: Date.now(), done: false, canSend: false, phase: '正在准备' }
@@ -254,11 +252,8 @@ function observeView(db: DatabaseSync, kind: Kind, id: string | number, signal: 
   return {
     onEvent,
     async compact(parent?: string | number | null) {
-      if (!parent) return
-      if (!compact) {
-        if (db.prepare('SELECT 1 FROM compact_next WHERE key=?').get(`${kind}:${parent}`)) throw Error('当前执行不支持压缩')
-        return
-      }
+      if (!parent || view.done) return
+      signal.throwIfAborted()
       if (!db.prepare('DELETE FROM compact_next WHERE key=?').run(`${kind}:${parent}`).changes) return
       try { await compact() }
       catch (error) {
