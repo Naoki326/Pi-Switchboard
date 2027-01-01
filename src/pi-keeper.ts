@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Duplex } from 'node:stream'
 import { commandIdentity } from './macos-sandbox-members.ts'
 import { piArgs } from './pi-launch.ts'
+import type { PiExecutionBox } from './pi-isolate.ts'
 
 // The reaper must remain in the sandbox through the final two identity scans.
 // Only Pi keeps the bridge. Only the reaper and its waiter keep the control pipe.
@@ -31,7 +32,50 @@ done
 exit 0
 `
 
-function runtime(root: string) {
+// Pi checks the saved cwd at startup. Neither that path nor parentSession belongs in this box.
+function localSession(session: string, cwd: string) {
+  try {
+    const lines = session.trimEnd().split('\n')
+    const { type, version, id, timestamp } = JSON.parse(lines[0])
+    if (type !== 'session' || version !== 3 || typeof id !== 'string' || !id) throw Error()
+    lines[0] = JSON.stringify({ type, version, id, timestamp, cwd })
+    const seen = new Set<string>()
+    let leaf: string | null = null
+    for (let i = 1; i < lines.length; i++) {
+      const entry = JSON.parse(lines[i])
+      if (!entry.type || entry.type === 'session' || entry.parentId !== leaf ||
+          typeof entry.id !== 'string' || !entry.id || seen.has(entry.id)) throw Error()
+      seen.add(entry.id)
+      leaf = entry.id
+    }
+    return lines.join('\n') + '\n'
+  } catch { throw Error('本次 Pi 会话不是有效的单枝 JSONL') }
+}
+
+function prepareExecution(root: string, options: PiExecutionBox) {
+  // The host supplies size-checked images. Pi's resize worker cannot load Photon in this sandbox.
+  const agentDir = join(root, 'home/agent')
+  mkdirSync(agentDir)
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ images: { autoResize: false } }), { flag: 'wx', mode: 0o600 })
+  const sessionFile = join(root, 'home/session.jsonl')
+  if (options.session !== undefined) {
+    writeFileSync(sessionFile, localSession(options.session, join(root, 'work')), { flag: 'wx', mode: 0o600 })
+  }
+  let skillFile: string | undefined
+  if (options.skill !== undefined) {
+    const { name, content } = options.skill
+    if (typeof name !== 'string' || name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+      throw Error('本次 Pi 方法名称无效')
+    }
+    const dir = join(root, 'skills', name)
+    mkdirSync(dir, { recursive: true })
+    skillFile = join(dir, 'SKILL.md')
+    writeFileSync(skillFile, content, { flag: 'wx', mode: 0o400 })
+  }
+  return { kind: options.kind, sessionFile, skillFile }
+}
+
+function runtime(root: string, options: 'trial' | PiExecutionBox) {
   function fixed(path: string) {
     if (realpathSync(path) !== path) throw Error('Pi 运行时路径不能是链接')
     return path
@@ -60,6 +104,8 @@ function runtime(root: string) {
   const home = join(root, 'home')
   mkdirSync(cwd)
   mkdirSync(home)
+  const execution = options === 'trial' ? undefined : prepareExecution(root, options)
+  if (execution?.skillFile) files.push(execution.skillFile)
   const ancestors = new Set<string>()
   for (const file of [node, ...files, cwd]) {
     for (let dir = dirname(file); dir !== '/'; dir = dirname(dir)) ancestors.add(dir)
@@ -89,15 +135,15 @@ function runtime(root: string) {
   const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
     PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
   return { cwd, env, args: [...params, '-p', profile, '/bin/bash', '--noprofile', '--norc', '-c', supervise,
-    'supervisor', node, cli, ...piArgs(bridge)] }
+    'supervisor', node, cli, ...piArgs(bridge, execution)] }
 }
 
 function notify(message: string | number) {
   if (process.connected) process.send!(message, () => {})
 }
 
-function run(box: { root: string; canRemove: boolean }) {
-  const { cwd, env, args } = runtime(box.root)
+function run(box: { root: string; canRemove: boolean }, options: 'trial' | PiExecutionBox) {
+  const { cwd, env, args } = runtime(box.root, options)
   const identity = commandIdentity()
   const child = spawn('/usr/bin/sandbox-exec', [...identity.params, ...args], {
     cwd, env, stdio: [0, 1, 2, 'pipe', 'ignore', 5],
@@ -170,14 +216,18 @@ function run(box: { root: string; canRemove: boolean }) {
   })
 }
 
-try {
-  const box = { root: realpathSync(mkdtempSync(join(tmpdir(), 'sb-pi-'))), canRemove: true }
-  try { await run(box) } finally {
-    if (box.canRemove) rmSync(box.root, { recursive: true, force: true })
+process.once('message', async (options: 'trial' | PiExecutionBox) => {
+  if (!process.connected) return
+  try {
+    if (options !== 'trial' && options.kind !== 'execution') throw Error('未知 Pi 启动模式')
+    const box = { root: realpathSync(mkdtempSync(join(tmpdir(), 'sb-pi-'))), canRemove: true }
+    try { await run(box, options) } finally {
+      if (box.canRemove) rmSync(box.root, { recursive: true, force: true })
+    }
+  } catch (error) {
+    process.exitCode = 1
+    notify(`Pi 隔离不可用：${error instanceof Error ? error.message : error}`)
+  } finally {
+    if (process.connected) process.disconnect?.()
   }
-} catch (error) {
-  process.exitCode = 1
-  notify(`Pi 隔离不可用：${error instanceof Error ? error.message : error}`)
-} finally {
-  if (process.connected) process.disconnect?.()
-}
+})
