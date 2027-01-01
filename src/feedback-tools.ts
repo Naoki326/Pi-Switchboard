@@ -5,7 +5,7 @@ import type { FeedbackCheck, FeedbackWork } from './feedback.ts'
 
 const prepared = () => ({ content: [{ type: 'text' as const, text: '已准备，执行成功结束后提交。' }], details: undefined })
 
-export function feedbackTool(db: DatabaseSync, work: FeedbackWork) {
+export function feedbackTool(db: DatabaseSync, work: FeedbackWork, snapshot?: () => Promise<{ tree: string }>) {
   return defineTool({
     name: 'deliver_feedback', label: '交回意见报告', executionMode: 'sequential',
     description: '交回正式意见的修改（revision：以最终代码快照为准）、完整修订稿（report：原版有独立作品时先用 prepare_artifact 暂存完整新稿，artifact 仅为交付说明，换稿后须再次交回；旧报告用 artifact 提供全文）或维持原状报告（unchanged：impact、recommendation）。接续时若只需核实并交回已有阶段修改，用 revision 并写明核实依据 evidence。多项时用 items 一次交回各项，item 为原意见编号，从 1 起。verified 写验证依据，modified 仅修改未验证，blocked 写阻塞及 next，unchanged 写依据、impact 和 recommendation。',
@@ -41,6 +41,7 @@ export function feedbackTool(db: DatabaseSync, work: FeedbackWork) {
         if (!impact?.trim() || !recommendation?.trim()) throw Error('请补全影响和建议')
         work.report = { response: { kind, evidence, impact, recommendation }, output: `## 维持原状报告（未改代码）\n\n核查依据：${evidence}\n\n影响：${impact}\n\n建议：${recommendation}` }
       } else work.report = undefined
+      work.submittedTree = (await snapshot?.())?.tree
       work.checkpointEvidence = kind === 'revision' ? evidence : undefined
       work.items = results
       return prepared()

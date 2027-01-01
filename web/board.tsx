@@ -43,6 +43,7 @@ import { RunChecks } from './RequirementChecks.tsx'
 import { requirementVersions } from '../src/requirement-checks.ts'
 import { DeliveryBasis, Inquiry } from './Overall.tsx'
 import { DeliveryFacts } from './DeliveryFacts.tsx'
+import { isStage } from '../src/delivery-facts.ts'
 import { Avatar } from './avatar.tsx'
 import {
   activeRuns,
@@ -123,7 +124,8 @@ export function Board({
   const [pinned, pin] = useState<string>()
   useEffect(() => { pin(undefined) }, [runId])
   const version = runId ? executionRoot(task, runId) : pinned
-  const defaultRunId = task.acceptedRunId ?? (reopened(task) ? advanceFrom(task)?.id : last?.id)
+  const answerTo = last?.status === 'succeeded' && !last.submission && !last.feedback && last.question ? last.sourceRunId : null
+  const defaultRunId = task.acceptedRunId ?? (reopened(task) ? advanceFrom(task)?.id : answerTo ?? last?.id)
   const run = version ? task.runs.find((r) => r.id === version) : (task.runs.find((r) => r.id === defaultRunId) ?? last)
   const report = useReport(run && !queued(run) ? run : undefined)
   if (version && !run)
@@ -145,7 +147,7 @@ export function Board({
   const canAct = !historical && !live && !task.acceptedAt && !task.canceledAt && !questions.some((q) => !q.answer)
   const asked = run && questionFor(task, run)
   const delivery = run && deliveries(task).includes(run)
-  const canReview = delivery && canAct && report.data
+  const canReview = delivery && !isStage(run) && canAct && report.data
   const incomplete = run && (['failed', 'interrupted'].includes(run.status) || (run.feedback && run.status === 'stopped'))
   const continued = run && task.runs.find(r => r.retryOf === run.id)
   const scopeChanged = run && (run.cwd ? run.sourceProjectId !== project?.id : !!project?.resources.length)
@@ -156,10 +158,10 @@ export function Board({
   const action = history?.relation === 'older' ? '回退服务' : history?.relation === 'current' ? '当前运行中'
     : history?.relation || history?.rollbackId || (selected && !history) ? undefined
     : history && history.status !== 'succeeded' ? '重试上线此版本' : run?.release ? '重新合并此交付' : '上线此版本'
-  const canRelease = !historical && delivery && action && !releaseBlock(run, receipts[run.id])
+  const canRelease = !historical && delivery && !isStage(run) && action && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
   const focused = !!(delivery || stoppable.length || questions.length || task.acceptedAt || task.canceledAt || phase === '需跟进')
-  const startFrom = delivery && project && run.sourceProjectId === project.id && run.access === 'develop' && run.revision
+  const startFrom = delivery && !isStage(run) && project && run.sourceProjectId === project.id && run.access === 'develop' && run.revision
     ? { taskId: task.id, runId: run.id, tree: run.revision } : undefined
   const related = task.consultations.filter(m => m.runId === run?.id ||
     executionRoot(task, m.runId) === run?.id || questions.some(e => e.runId === m.runId))

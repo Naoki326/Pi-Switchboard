@@ -111,6 +111,16 @@ test('程序失败后从上步交付重建，带引号的输入只作数据，�
   }
 })
 
+test('程序明确交回原样文件，无改动时仍固定实际核验的树', async t => {
+  const { start } = await setup(t)
+  const { task, until } = await start([{ ...program, text: 'test -s README.md', verify: 'test -s README.md', submit: '核对原样程序' }])
+  await until(item => item.status === 'completed')
+  const [run] = (await task()).runs
+  assert.ok(run.inputTree)
+  assert.equal(run.submission?.versions.tree, run.inputTree)
+  assert.equal(run.deliveryCommit, undefined)
+})
+
 test('命令成功但核验失败，不交付也不接续下一步', { timeout: 60000 }, async t => {
   const { app, start } = await setup(t)
   const { taskId, task, until } = await start([{ ...program, verify: 'grep -qx approved result' }, { ...program, id: 'publish' }])

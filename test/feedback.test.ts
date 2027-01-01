@@ -54,7 +54,10 @@ test('正式意见只安排一次；解释、普通补充和无关新版均不�
   assert.equal(a.feedback?.response, undefined)
   assert.deepEqual(deliveries(await task()).map(r => r.id), [original.id])
   await assert.rejects(app.request(root + '/accept', { runId: a.id }), /交付/)
-  const other = await run('other', { sourceRunId: original.id, question: '仅解释范围' })
+  const answer = await run('answer', { sourceRunId: original.id, question: '仅解释范围' })
+  assert.equal(answer.submission, undefined)
+  assert.deepEqual(deliveries(await task()).map(r => r.id), [original.id])
+  const other = await run('other', { sourceRunId: original.id, question: '另交范围说明' })
   assert.equal(other.feedback, undefined)
   assert.deepEqual(deliveries(await task()).map(r => r.id), [other.id, original.id])
   assert.equal((await task()).runs.find(r => r.id === a.id)?.feedback?.response, undefined)
@@ -66,6 +69,8 @@ test('维持原状需要核查依据、影响和建议，报告本身不是验�
   assert.equal(incomplete.feedback?.response, undefined)
   const report = await submit('评估是否保留筛选')
   assert.equal(report.feedback?.response?.kind, 'unchanged')
+  assert.equal(report.submission?.versions.originalRunId, report.sourceRunId)
+  assert.equal(report.submission?.kind, 'formal')
   assert.match(report.output, /核查依据：样本中只有两笔符合条件[\s\S]*影响：清空筛选会带出其他订单[\s\S]*建议：保留筛选/)
   assert.equal(report.revision, null)
   assert.equal((await task()).acceptedAt, null)
@@ -96,6 +101,18 @@ test('按所读树核实实际改动，不拿继承的差异冒充修改；仅�
   const report = await app.request(`/runs/${revised.id}/report`)
   assert.match(report.changes.patch, /仅筛选结果/)
   assert.deepEqual(deliveries(await task()).map(r => r.id), [revised.id, original.id])
+})
+
+test('意见交回后换树或另添未核对文稿，都不能挂在原回应下', async t => {
+  const { submit, task, original } = await setup(t, true)
+  for (const question of ['意见交回后试改', '修改导出范围后追加文稿']) {
+    const result = await submit(question)
+    assert.notEqual(result.revision, original.revision)
+    assert.equal(result.submission, undefined)
+    assert.equal(result.feedback?.response, undefined)
+    assert.match(result.feedback!.gap!, /重新/)
+  }
+  assert.deepEqual(deliveries(await task()).map(run => run.id), [original.id])
 })
 
 test('指定成员修订报告，负责人必须核对对应成果，核对不代用户验收', async t => {

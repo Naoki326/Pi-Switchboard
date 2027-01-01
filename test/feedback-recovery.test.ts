@@ -8,7 +8,8 @@ import type { Task } from '../src/model.ts'
 import { deliveries } from '../web/work.ts'
 
 async function setup(t: TestContext, beforeReply: () => Promise<void>, project = false, goal = '核对导出说明') {
-  const app = await launch(undefined, { beforeReply })
+  let handling = false
+  const app = await launch(undefined, { beforeReply: async () => { if (handling) await beforeReply() } })
   t.after(app.close)
   const { request } = app
   const agent = (name: string) => request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })
@@ -24,6 +25,7 @@ async function setup(t: TestContext, beforeReply: () => Promise<void>, project =
   const ownerChangeId = await transfer(lead.id)
   const start = await request(root + '/runs', { agentId: lead.id, requestId: 'source' })
   const source = await waitRun(app, start.id, r => r.status === 'succeeded')
+  handling = true
   const submit = (question: string, agentId = lead.id, anchor?: object) => request(root + '/runs', { agentId, question, requestId: 'once',
     sourceRunId: source.id, review: { ownerChangeId, projectId, revision: source.revision, anchor } })
   return { app, task, submit, transfer, lead, member, source, ownerChangeId }
@@ -60,11 +62,11 @@ for (const duringCheck of [false, true]) test(`转交保留单独指定成员的
   const hold = Promise.withResolvers<void>()
   let turn = 0
   const { app, task, submit, member, transfer } = await setup(t, async () => {
-    if (++turn === (duringCheck ? 4 : 2)) await hold.promise
+    if (++turn === (duringCheck ? 3 : 1)) await hold.promise
   })
   const successor = await app.request('/agents', { name: '北辰', role: '核对范围', provider: 'lab', model: 'scout' })
   const { id } = await submit('修订说明并补上条件', member.id)
-  await waitRun(app, id, () => turn === (duringCheck ? 4 : 2))
+  await waitRun(app, id, () => turn === (duringCheck ? 3 : 1))
   const ownerChangeId = await transfer(successor.id)
   hold.resolve()
   const returned = await waitRun(app, id, r => r.status !== 'running')
@@ -84,14 +86,14 @@ test('主动停止后只按明确安排继续；处理中转交，新负责人�
   const hold = Promise.withResolvers<void>()
   let turn = 0
   const { app, task, submit, member, source, transfer, ownerChangeId } = await setup(t, async () => {
-    if ([3, 5].includes(++turn)) await hold.promise
+    if ([2, 4].includes(++turn)) await hold.promise
   })
   const { id } = await submit('修订说明并补上条件')
-  const received = await waitRun(app, id, () => turn === 3)
+  const received = await waitRun(app, id, () => turn === 2)
   await app.request(`/runs/${id}/stop`, {})
   await waitRun(app, id, r => r.status === 'stopped')
   const pending = await app.request(`/runs/${id}/retry`, { requestId: 'explicit' })
-  await waitRun(app, pending.id, () => turn === 5)
+  await waitRun(app, pending.id, () => turn === 4)
   const current = await transfer(member.id)
   hold.resolve()
   const old = await waitRun(app, pending.id, r => r.status !== 'running')

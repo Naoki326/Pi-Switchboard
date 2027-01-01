@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import type { launch } from './fixture.ts'
 
 export const team = {
@@ -40,6 +41,7 @@ export async function seed(app: Awaited<ReturnType<typeof launch>>) {
     add.run('foreign', 'foreign', 2, agent.id, now, now, '另一个任务的材料')
     db.prepare("UPDATE runs SET access='develop', revision=?, cwd=? WHERE id=?").run(revision.tree, app.project, codeId)
     db.prepare("INSERT INTO revisions VALUES(?,?)").run(codeId, JSON.stringify(revision))
+    historicalDeliveries(db, ['team', 'report', codeId, 'foreign'])
     for (const exit of [1, 0]) db.prepare(`INSERT INTO activity(runId,tool,path,detail,result,startedAt,endedAt,failed,exitCode)
       VALUES(?,'bash','','npm test',?,?,?,?,?)`).run(codeId, '记录 ' + exit, now, now, exit, exit)
   } finally { db.close() }
@@ -79,6 +81,7 @@ export async function seedReview(app: Awaited<ReturnType<typeof launch>>) {
     db.prepare(`INSERT INTO runs(id, requestId, taskId, executor, agentId, startedAt, endedAt, status, output, sourceRunId, question, choice)
       VALUES ('final','final',1,?,?,?,?,'succeeded',?,'report',?,?)`)
       .run(owner.name, owner.id, now, now, report, criteria, JSON.stringify({ id: 'verify', name: '复核' }))
+    historicalDeliveries(db, ['final'])
     for (const [id, name, note] of [['fields', '方乔', '核对导入字段和格式'], ['encoding', '陆明', '重试导出编码']]) {
       const agent = name === '方乔' ? { id: 1 } : await app.request('/agents', { name, role: note, model: 'scout', provider: 'lab' })
       db.prepare(`INSERT INTO runs(id, requestId, taskId, executor, agentId, startedAt, endedAt, status, output, parentRunId)

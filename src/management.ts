@@ -219,11 +219,13 @@ export const commands = [
         WHERE d.taskId=? AND (? IS NULL OR d.id=?) ORDER BY d.endedAt DESC, r.rowid DESC LIMIT 1`)
         .get(a.sourceTaskId, a.runId ?? null, a.runId ?? null) ?? null
       if (!a.runId) throw Error('核对版本需指定交付执行编号')
-      const row = db.prepare(`SELECT d.id,d.revision,d.access,t.projectId,p.id AS sourceProjectId,
+      const row = db.prepare(`SELECT d.id,coalesce(d.revision,json_extract(s.fact,'$.versions.tree')) AS revision,
+        d.access,t.projectId,p.id AS sourceProjectId,
         (SELECT status FROM releases WHERE runId=d.id AND revision=d.revision ORDER BY rowid DESC LIMIT 1) AS releaseStatus
-        FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN run_sources p ON p.runId=d.id
-        WHERE d.taskId=? AND d.id=? AND d.revision IS NOT NULL`).get(a.sourceTaskId, a.runId)
-      if (!row) return null
+        FROM deliveries d JOIN delivery_submissions s ON s.runId=d.id
+        JOIN tasks t ON t.id=d.taskId LEFT JOIN run_sources p ON p.runId=d.id
+        WHERE d.taskId=? AND d.id=?`).get(a.sourceTaskId, a.runId)
+      if (!row?.revision) return null
       let snapshotMatches = false
       try { snapshotMatches = revisionFor(db, a.runId, a.sourceTaskId)?.tree === row.revision }
       catch { /* Missing or inconsistent history is not a verified snapshot. */ }
