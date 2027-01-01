@@ -3,6 +3,7 @@ import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 
 // This extension is loaded alone from the read-only Pi package. No named listener or fallback provider.
 export default function install(pi) {
+  if (process.argv.includes('--session')) return execution(pi)
   let used = false
   pi.registerCommand('literal', {
     description: '发送本次试单原文',
@@ -26,6 +27,52 @@ export default function install(pi) {
           user?.role !== 'user' || typeof question !== 'string') throw Error('只允许一次无工具试单')
       used = true
       return trialStream(model, question, signal)
+    },
+  })
+}
+
+async function execution(pi) {
+  const pipe = new Socket({ fd: 5, readable: true, writable: true })
+  let pending = ''
+  const config = Promise.withResolvers()
+  let stream
+  function disconnected() {
+    config.reject(Error('Pi 执行桥已断开'))
+    pipe.destroy()
+  }
+  pipe.setEncoding('utf8').on('error', disconnected).on('close', disconnected).on('data', chunk => {
+    try {
+      const lines = (pending + chunk).split('\n')
+      pending = lines.pop()
+      for (const line of lines) receive(JSON.parse(line))
+    } catch { disconnected() }
+  })
+  function receive(frame) {
+    if (frame.type === 'configure') return config.resolve(frame)
+    if (frame.type !== 'model' || !stream) throw Error('未知执行帧')
+    stream.push(frame.event)
+    if (frame.event.type === 'done' || frame.event.type === 'error') {
+      stream.end()
+      stream = undefined
+    }
+  }
+  const { model, systemPrompt } = await config.promise
+  pi.on('before_agent_start', () => ({ systemPrompt }))
+  pi.registerCommand('sb-input', {
+    description: '发送本次消息原文',
+    handler(args) {
+      const { text, images = [] } = JSON.parse(args)
+      pi.sendUserMessage([{ type: 'text', text }, ...images], { expandPromptTemplates: false })
+    },
+  })
+  pi.registerProvider('switchboard', {
+    apiKey: 'local-placeholder', api: 'switchboard-execution', baseUrl: 'http://unused.invalid',
+    models: [{ ...model, id: 'execution', name: '受管执行' }],
+    streamSimple(_, context) {
+      if (stream || pi.getActiveTools().length) throw Error('Pi 派发范围不符')
+      stream = createAssistantMessageEventStream()
+      pipe.write(JSON.stringify({ type: 'model', context }) + '\n')
+      return stream
     },
   })
 }

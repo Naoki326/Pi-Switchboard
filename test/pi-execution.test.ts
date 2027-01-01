@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { json } from 'node:stream/consumers'
+import test, { type TestContext } from 'node:test'
+import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
+
+const darwin = { skip: process.platform !== 'darwin', timeout: 15000 }
+function delta(res: ServerResponse, content: string) {
+  res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content } }] }) + '\n\n')
+}
+function reply(res: ServerResponse, text: string) {
+  delta(res, text)
+  res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+}
+
+async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => void) {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-execution-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const requests: any[] = []
+  const server = createServer(async (req, res) => {
+    requests.push(await json(req))
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    respond(res, requests.length)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const provider = { baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'local-only',
+    models: [{ id: 'selected', input: ['text', 'image'] }] }
+  writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
+  const env = process.env
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
+  t.after(() => { process.env = env })
+  const { openPiExecution } = await import('../src/pi-execution.ts')
+  const events: JsonAgentSessionEvent[] = []
+  const options = { db, signal: AbortSignal.any([t.signal, AbortSignal.timeout(10000)]), owner: { kind: 'mail', id: 7 } as const,
+    provider: 'lab', model: 'selected', systemPrompt: '只核对报价', check() {}, onEvent: (e: JsonAgentSessionEvent) => events.push(e) }
+  return { requests, db, options, events, open: openPiExecution }
+}
+
+test('受管会话把命令字面发往选定回环，第二轮继承原生回答，两次出站均有账本', darwin, async t => {
+  const { open, options, requests, db, events } = await lab(t, (res, n) => reply(res, `第${n}次报价`))
+  const pi = await open(options)
+  t.after(() => pi.close())
+  const text = '/literal {"text":"不能替换"}\n/skill:quote\u2028原话'
+  const first = await pi.prompt({ text })
+  assert.equal(first.stopReason, 'stop')
+  assert.equal(requests[0].model, 'selected')
+  assert.match(requests[0].messages[0].content, /只核对报价/)
+  assert.equal(requests[0].tools?.length ?? 0, 0)
+  assert.deepEqual(requests[0].messages.at(-1).content, [{ type: 'text', text }])
+  await pi.prompt({ text: '/skill:quote 再核对' })
+  const history = requests[1].messages
+  assert.equal(history.at(-2).content, '第1次报价')
+  assert.deepEqual(history.at(-1).content, [{ type: 'text', text: '/skill:quote 再核对' }])
+  const { entries, leafId } = await pi.entries()
+  assert.equal(entries.at(-1)?.id, leafId)
+  assert.equal(entries.filter(e => e.type === 'message' && e.message.role === 'assistant').length, 2)
+  assert.equal(events.filter(e => e.type === 'agent_settled').length, 2)
+  await pi.close()
+  assert.equal(requests.length, 2)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM outbound_attempts WHERE kind='mail' AND owner='7' AND state='finished'").get()!.n, 2)
+})
