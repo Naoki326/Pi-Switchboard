@@ -265,6 +265,7 @@ export function WorkLibrary({ desk, mode, scope, register, refresh, openChat, in
           <div className="shelf-tabs" role="group" aria-label={scope === null ? '独立工作视图' : scope === undefined ? '跨项目视图' : '项目视图'}>
             {modes.map(([key, label]) => <a key={key} href={shelfLink(key, scope)} data-reading={`view-${key}`}
               aria-label={key === 'work' ? '工作' : label} aria-current={mode === key ? 'page' : undefined}>{label}</a>)}
+            <a href={scope === undefined ? '#artifacts' : `#artifacts/project/${scope ?? 'none'}`}>作品</a>
           </div>
         </header>
         {project && desk.practice !== 'active' && <ProjectResources project={project} tasks={desk.tasks} refresh={refresh} />}
