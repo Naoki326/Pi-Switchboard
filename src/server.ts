@@ -19,7 +19,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
-import { exclusiveKeys, investRun, investTask, modelQueued, readExclusive, readInvestment, sourceGate, type Investment } from './investment.ts'
+import { backfillInvestments, exclusiveKeys, investRun, investTask, modelQueued, readExclusive, readInvestment, sourceGate, type Investment } from './investment.ts'
 import { checkRound, finalReports } from './team-rounds.ts'
 import { continuations, installContinuations, type WorkWait } from './continuations.ts'
 import { supervision } from './supervision.ts'
@@ -1035,6 +1035,7 @@ const plans = workPlans(db, { dir, teams, requirements: needs, commit, stop: req
     return child
   },
 })
+transaction(() => backfillInvestments(db))
 const supervisor = supervision(db, { commit, retry(id, after) {
   const row = db.prepare('SELECT taskId,cwd,intent,transferId FROM runs WHERE id=?').get(id)!
   const program: Program | undefined = row.intent && JSON.parse(String(row.intent)).program

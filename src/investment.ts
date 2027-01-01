@@ -32,6 +32,20 @@ export function installInvestments(db: DatabaseSync, burst?: number) {
   }
 }
 
+export function backfillInvestments(db: DatabaseSync) {
+  // Filing creates a new task. Resolve older sources before their descendants.
+  const plans = db.prepare(`SELECT p.taskId,p.sourceId,p.promotedRun FROM work_plans p
+    JOIN tasks s ON s.id=p.sourceId AND s.projectId IS p.projectId
+    JOIN tasks t ON t.id=p.taskId AND t.projectId IS p.projectId
+    WHERE NOT EXISTS (SELECT 1 FROM investments WHERE taskId=p.taskId)
+      AND (p.promotedRun IS NULL OR EXISTS (SELECT 1 FROM runs WHERE id=p.promotedRun AND taskId=p.sourceId))
+    ORDER BY p.taskId`)
+  for (const row of plans.all()) {
+    investTask(db, Number(row.taskId), { sourceId: Number(row.sourceId),
+      investment: row.promotedRun ? readInvestment(db, 'run', String(row.promotedRun)) : undefined })
+  }
+}
+
 // This is an admission hint only. The actual HTTP target, capacity and any
 // later retries remain under the outbound ledger, including after admission.
 export function sourceGate(db: DatabaseSync, target: { provider: string; model: string }, signal: AbortSignal) {
