@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -129,13 +129,14 @@ async function diagnostic(t: TestContext) {
       function attempt(action) {
         try { action(); return 'allowed' } catch (error) { return error.code }
       }
-      pi.on('session_start', () => {
+      pi.on('session_start', (_, ctx) => {
         createInterface({ input: bridge }).on('line', async line => {
           const { worker, host, outside, port } = JSON.parse(line)
           const dir = dirname(worker)
           const read = path => readFileSync(path, 'utf8')
           const script = join(dir, 'check')
           const result = {
+            sessionId: ctx.sessionManager.getSessionId(),
             worker: read(worker), handbook: read(join(dir, 'playbooks/compare.md')),
             sibling: read(join(dir, '../other/SKILL.md')), data: [...readFileSync(join(dir, 'data.bin'))],
             writeBits: statSync(dir).mode & 0o222, executable: statSync(script).mode & 0o111,
@@ -156,6 +157,23 @@ async function diagnostic(t: TestContext) {
   return mod.openPiIsolation
 }
 
+async function saveBranch(t: TestContext, box: Awaited<ReturnType<typeof openPiIsolation>>) {
+  const lines = createInterface({ input: box.output, signal: t.signal })
+  box.input.write('{"type":"set_session_name","name":"订单复核"}\n')
+  for await (const line of lines) {
+    const reply = JSON.parse(line)
+    if (reply.type !== 'response') continue
+    assert.ok(reply.success)
+    if (reply.command === 'set_session_name') box.input.write('{"type":"get_state"}\n')
+    if (reply.command === 'get_state') {
+      const session = readFileSync(reply.data.sessionFile, 'utf8')
+      assert.match(session, /订单复核/)
+      return { session, id: reply.data.sessionId as string }
+    }
+  }
+  assert.fail('原生会话未保存')
+}
+
 test('换源后原箱和重开分支只读原修订，不可改写、执行包内文件或读取宿主材料', darwin, async t => {
   const { store, source } = fixture(t)
   const listener = createServer(socket => socket.destroy())
@@ -167,8 +185,11 @@ test('换源后原箱和重开分支只读原修订，不可改写、执行包�
   const { port } = address
   const open = await diagnostic(t)
   const original = pinMethodPackage(store, source)
-  const live = await open(t.signal, { kind: 'execution', methodPackage: original })
+  const header = { type: 'session', version: 3, id: crypto.randomUUID(), timestamp: new Date().toISOString(), cwd: '/original' }
+  const live = await open(t.signal, { kind: 'execution', session: JSON.stringify(header) + '\n', methodPackage: original })
   t.after(() => live.close())
+  const { session, id } = await saveBranch(t, live)
+  assert.equal(id, header.id)
   writeFileSync(join(source.root, 'tools/check/playbooks/compare.md'), '更新顺序')
   const updated = pinMethodPackage(store, source)
   renameSync(source.root, source.root + '-offline')
@@ -189,13 +210,15 @@ test('换源后原箱和重开分支只读原修订，不可改写、执行包�
         assert.equal(result.denied.length, 6)
         for (const code of result.denied) assert.match(code, /^(EPERM|EACCES)$/)
         assert.equal(result.writeBits, 0)
-        return
+        return result.sessionId
       }
       assert.fail('未收到箱内实读结果')
     } finally { await box.close() }
   }
-  await verify(live, '原始顺序')
+  assert.equal(await verify(live, '原始顺序'), id)
   const reopened = openMethodPackage(store, original.revision)
-  await verify(await open(t.signal, { kind: 'execution', methodPackage: reopened }), '原始顺序')
-  await verify(await open(t.signal, { kind: 'execution', methodPackage: updated }), '更新顺序')
+  const resumed = await open(t.signal, { kind: 'execution', session, methodPackage: reopened })
+  assert.equal(await verify(resumed, '原始顺序'), id)
+  const next = await open(t.signal, { kind: 'execution', methodPackage: updated })
+  assert.notEqual(await verify(next, '更新顺序'), id)
 })
