@@ -35,7 +35,8 @@ export function checkRound(db: DatabaseSync, id: string, count: number) {
 export function finalReports(db: DatabaseSync, id: string) {
   // Exactly one tip per assignment, including failed/interrupted continuations.
   // A successful planner without a successor is waiting, not a report.
-  const tips = db.prepare(`SELECT id,executor,assignment,status,access,revision,nextStep
+  const tips = db.prepare(`SELECT id,executor,assignment,status,access,revision,nextStep,
+      (SELECT inputTree FROM run_resources WHERE runId=r.id) AS inputTree
     FROM runs r WHERE parentRunId=? AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.resumedFrom=r.id)
     ORDER BY r.rowid`).all(id)
   if (tips.some(r => r.status === 'running' || (r.status === 'succeeded' && r.nextStep !== null))) return
