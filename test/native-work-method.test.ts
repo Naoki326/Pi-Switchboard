@@ -383,7 +383,7 @@ test('同源满载排队时重启，未入箱的委托重试只展开原修订�
   const received = db.prepare('SELECT hash FROM run_input_receipts WHERE runId=?')
   assert.equal(received.get(first)?.hash, sha(parseSkillBlock(inputs[0])!.userMessage!))
   const id = await start('核对原件，先不上线。引用 /skill:check')
-  const queued = await waitRun(app, id, r => !!r.modelQueued, 6000)
+  const queued = await waitRun(app, id, r => !!r.modelQueued && ticket.get(id, source)?.state === 'waiting', 6000)
   assert.equal(queued.slot?.busy, 1)
   const attemptId = ticket.get(id, source)?.attemptId
   assert.ok(attemptId)
@@ -455,8 +455,8 @@ test('已入箱后取消的准入票，即使没有发送时间和输入回执�
   await held.promise
   await app.request('/tasks', { goal: '检查工具名单。引用 /skill:check' })
   const { id } = await app.request('/tasks/2/runs', { agentId, requestId: 'blocked', method })
-  await waitRun(app, id, r => !!r.modelQueued)
   const ticket = db.prepare("SELECT attemptId,state,sentAt,status FROM outbound_attempts WHERE kind='run' AND owner=?")
+  await waitRun(app, id, r => !!r.modelQueued && ticket.get(id)?.state === 'waiting')
   const waiting = ticket.get(id)!
   assert.equal(waiting.state, 'waiting')
   db.exec(`CREATE TRIGGER refuse_pending BEFORE UPDATE OF promptDeliveryState ON runs
