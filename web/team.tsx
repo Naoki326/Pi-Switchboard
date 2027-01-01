@@ -76,7 +76,7 @@ type Row = ReturnType<typeof describe>
 const filters = [
   { key: 'all', label: '全部', match: () => true },
   { key: 'working', label: '执行/已回报', match: (r: Row) => !!(r.working.length || r.reported.length) },
-  { key: 'waiting', label: '待验收/等待', match: (r: Row) => !!(r.waiting.length || r.decision || r.review) },
+  { key: 'waiting', label: '等待与选择', match: (r: Row) => !!(r.waiting.length || r.decision || r.review) },
   { key: 'owner', label: '负责工作', match: (r: Row) => r.owned > 0 },
   { key: 'idle', label: '空闲', match: (r: Row) => r.member.state === 'idle' && !r.decision && !r.review },
 ] as const

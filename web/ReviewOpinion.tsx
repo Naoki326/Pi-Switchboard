@@ -78,14 +78,14 @@ export function ReviewOpinion({ task, desk, run, remaining, anchor, refresh, clo
   const verified = inspectRelease && proof?.origin === 'verified'
   const agent = desk.agents.find(a => a.id === assignment.agentId)
   const target = `${attempt(task, run.id)}成果 · ${run.executor}`
-  const blocked = task.acceptedAt ? '工作已验收，不能再提交成果意见。'
+  const blocked = task.closedAt ? '工作已结束，请从选定版继续。'
     : activeRuns(task).length || task.reviews.some(r => r.status === 'running') ? '工作正在执行或等待协作，请结束后再提交。'
     : waiting(task).some(q => !q.answer) ? '工作还有待答复的问题，请先答复。'
     : !current ? '所选交付已变化，请重新打开成果。' : ''
   const key = JSON.stringify([mode, text, mode === 'modify' && assignment])
   // The desk may observe a successful return before the POST receipt reaches the browser.
   const verifyReturn = mode === 'reject' && current?.rejectedAt && requests.current.has(key)
-  const cannotReject = run.cycle !== task.cycle ? '历史交付不能退回，可另行发起补充。'
+  const cannotReject = run.workRevision !== task.workRevision ? '历史交付不能退回，可另行发起补充。'
     : !run.revision ? '这次成果没有代码版本，不能退回。'
     : current?.rejectedAt ? '此版已退回，仍可交给成员修改。' : ''
   const cannotModify = scope.ownerChangeId !== (transfer?.id ?? null) || scope.projectId !== task.projectId

@@ -12,7 +12,7 @@ export function FeedbackContinuation({ task, run, started }: {
   const changed = ownerChangeId !== run.feedback?.ownerChangeId
   const needsOwner = run.feedback?.pending && !run.feedback.checkRunId && run.agentId !== run.feedback.ownerAgentId
   const question = questionFor(task, run)
-  if (!run.feedback || run.feedback.response || task.canceledAt || task.acceptedAt || task.cycle !== run.cycle ||
+  if (!run.feedback || run.feedback.response || task.canceledAt || task.closedAt || task.workRevision !== run.workRevision ||
       activeRuns(task).length || task.runs.some(r => r.retryOf === run.id) || task.projectId !== run.sourceProjectId ||
       (changed || needsOwner ? !task.ownerAgentId : run.agentDeleted) || (question && (!question.answer || !changed))) return null
   if (run.promptDeliveryState !== 'received' && run.promptDeliveryState !== 'unsent') return <p>送达状态未知，请先核对会话与工具记录，不重复投递。</p>

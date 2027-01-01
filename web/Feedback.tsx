@@ -8,12 +8,12 @@ import './feedback.css'
 
 function progress(task: Task, run: RunSummary) {
   const { response, gap, checkRunId } = run.feedback!
-  const accepted = task.acceptances.find(a => a.cycle === run.cycle)
+  const accepted = task.acceptances.find(a => a.runId === run.id)
   if (response) {
     const stage = isStage(run)
-    const next = accepted ? accepted.runId === run.id ? '已验收此版' : accepted.runId ? `本周期已验收${attempt(task, accepted.runId)}成果` : '本周期已验收'
+    const next = accepted ? '已验收此版' : run.completion ? '负责人已核对并完成'
       : run.rejectedAt ? '此版已退回，尚未启动新的修改' : task.canceledAt ? '工作已取消'
-      : stage ? '仍有缺口，可从这版补充' : task.ownerAgentId === null ? '请作为负责人核对成果，另行决定是否验收' : '请查看成果，决定是否验收'
+      : stage ? '仍有缺口，可从这版补充' : '已交回回应，可查看本版依据'
     return { status: stage ? '已有阶段交付' : '已有回应交付', next }
   }
   if (queued(run)) return { status: '排队中', next: `等空闲工位，由${run.executor}处理` }
@@ -22,7 +22,7 @@ function progress(task: Task, run: RunSummary) {
   if (run.status === 'running') return { status: '处理中', next: checkRunId ? `等${task.owner}核对交回成果` : `等${run.executor}交回成果` }
   const question = questionFor(task, run)
   const block = supervisionProgress(run) || gap || (question && !question.answer && question.text) || run.error || (run.status !== 'succeeded' && statuses[run.status])
-  const next = accepted ? '本周期已验收，要求新交付请明确重开' : task.canceledAt ? '工作已取消，继续处理请先重新开启'
+  const next = accepted ? '已验收此版，可从指定版继续' : task.canceledAt ? '工作已取消，继续处理请先重新开启'
     : question && !question.answer ? '请答复待决问题' : `尚未交回回应成果，待${task.owner}安排${block ? '处理阻塞' : '补充'}`
   return { status: block ? '受阻' : '待处理', block, next }
 }
@@ -41,7 +41,7 @@ export function Feedback({ task, source, read, close, onReview }: {
       <p>{original.question}</p>
       {task.runs.filter(r => r.feedback?.id === original.id).map((run, index) => {
         const { response, owner, ownerChangeId, checked, confirmedActions } = run.feedback!
-        const transferred = !index && (!response || isStage(run)) && !task.acceptedAt && run.cycle === task.cycle && ownerChangeId !== (transferFor(task)?.id ?? null)
+        const transferred = !index && (!response || isStage(run)) && !task.closedAt && run.workRevision === task.workRevision && ownerChangeId !== (transferFor(task)?.id ?? null)
         const { status, block, next } = progress(task, run)
         const label = `${response ? '打开回应交付' : '查看处理记录'} · ${attempt(task, run.id)}`
         return <div key={run.id} className="feedback-edition">

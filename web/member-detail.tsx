@@ -28,15 +28,15 @@ function Responsibility({ task, parent, id, items }: { task: Task; parent?: Task
   const questions = waiting(task)
   const versions = deliveries(task)
   const { latestDeliveryRunId, acceptedRunId, lastAcceptedRunId, adoptions } = deliveryFacts(task, parent?.overall)
-  const latest = versions.find(r => r.id === latestDeliveryRunId && r.cycle === task.cycle)
+  const latest = versions.find(r => r.id === latestDeliveryRunId && r.workRevision === task.workRevision)
   const adopted = new Set(adoptions.filter(a => a.childTaskId === task.id).map(a => a.runId))
   const selected = new Set([latest?.id, acceptedRunId, lastAcceptedRunId, ...adopted])
-  const pending = phase === '待复核' && latest && !latest.rejectedAt && !isStage(latest) && (!parent || task.separateAcceptance)
+  const pending = task.separateAcceptance && phase === '待你选择' && latest && !latest.rejectedAt && !isStage(latest)
   const badge = phase === '待答复' ? '等你决定' : pending ? '成果待你验收' : phase
   const targets = new Set([taskLink(task), ...questions.map(q => taskLink(task, q.runId ?? undefined))])
   for (const runId of selected) if (runId) targets.add(taskLink(task, runId))
   const links = items.filter(a => !targets.has(a.href) || a.label.startsWith('分工 · ') || a.label.startsWith('复核 · '))
-  const tone = phase === '待答复' ? 'decision' : phase === '待复核' || phase === '需跟进' ? 'waiting' : phase === '已验收' ? 'working' : 'related'
+  const tone = phase === '待答复' ? 'decision' : phase === '待你选择' || phase === '需跟进' ? 'waiting' : phase === '已验收' ? 'working' : 'related'
   return <div className="md-card" data-kind={tone}>
     <a className="md-main" href={taskLink(task)} data-detail-key={`work-${task.id}`}>
       <span className="md-line"><strong>#{task.id} {task.goal}</strong><span className="md-badge">{badge}</span></span>
@@ -54,7 +54,7 @@ function Responsibility({ task, parent, id, items }: { task: Task; parent?: Task
       if (!selected.has(run.id)) return null
       const accepted = acceptedRunId === run.id || lastAcceptedRunId === run.id
       const notes = []
-      if (accepted) notes.push(run.cycle === task.cycle ? '已验收' : '上次已验收')
+      if (accepted) notes.push(run.id === task.acceptedRunId ? '已验收' : '上次已验收')
       else if (run.rejectedAt) notes.push('已退回')
       else if (isStage(run)) notes.push('阶段成果')
       else if (latest === run && parent && !task.separateAcceptance && !adopted.has(run.id)) notes.push(`待${parent.owner}核对`)

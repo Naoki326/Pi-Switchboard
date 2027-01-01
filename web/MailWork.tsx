@@ -15,11 +15,11 @@ import { RunChecks } from './RequirementChecks.tsx'
 
 const ongoing = (task: Task) => [...activeRuns(task), ...task.reviews.filter(r => r.status === 'running')]
 function decisionTargets(task: Task) {
-  return deliveries(task).filter(r => r.cycle === task.cycle && !r.rejectedAt)
+  return deliveries(task).filter(r => r.workRevision === task.workRevision && !r.rejectedAt)
 }
 function options(task: Task): WorkAction[] {
   if (task.archivedAt) return ['restore']
-  if (task.acceptedAt || task.canceledAt) return ['archive']
+  if (task.closedAt || task.canceledAt) return ['archive']
   const actions: WorkAction[] = []
   const questions = waiting(task)
   if (questions.some(q => !q.answer)) actions.push('answer')
@@ -80,7 +80,7 @@ export function MailWork({ task, mail, desk, sync, active, focus, onInquiry }: {
     <a className="mail-work" href={taskLink(task)}>
       <strong>工作 #{task.id} · {task.goal} <ArrowUpRight /></strong>
       <small>{project} · 负责人：{task.owner}{task.archivedAt && ' · 已归档'}</small>
-      <small>当前：{phase.phase}{reopened(task) && ' · 新周期尚未执行'}</small>
+      <small>当前：{phase.phase}{reopened(task) && ' · 已选起点，尚未执行'}</small>
       <small>下一步：{phase.description}</small>
       <small>{latest ? `发布记录：${attempt(task, latest.runId)}成果 · ${latest.rollbackId && latest.status === 'succeeded'
         ? '已回退服务' : releaseLabels[latest.status]}` : '本工作没有上线记录'}</small>

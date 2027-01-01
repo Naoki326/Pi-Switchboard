@@ -43,8 +43,8 @@ export function requirements(db: DatabaseSync) {
     AND (v.parentRunId IS NULL OR v.status='succeeded')`
   const proof = db.prepare(`SELECT p.runId,p.quote,p.reason,v.executor reviewer,a.decision ${reviewed}
     JOIN requirement_receipts a ON a.runId=p.runId AND a.item=p.item
-    JOIN deliveries d ON d.id=p.runId JOIN tasks t ON t.id=d.taskId
-    WHERE p.item=? AND d.taskId=? AND d.cycle=t.cycle AND d.rejectedAt IS NULL ORDER BY p.id DESC LIMIT 1`)
+    JOIN deliveries d ON d.id=p.runId
+    WHERE p.item=? AND d.taskId=? AND d.rejectedAt IS NULL ORDER BY p.id DESC LIMIT 1`)
   function read(id: number): Requirement[] {
     const own = source.get(id)!
     const result: Requirement[] = []
@@ -104,7 +104,8 @@ export function requirements(db: DatabaseSync) {
     const { taskId, runId, key, quote, reason } = input
     const delivery = db.prepare(`SELECT d.output FROM deliveries d JOIN tasks t ON t.id=d.taskId
       JOIN runs v ON v.id=? JOIN tasks s ON s.id=v.taskId
-      WHERE d.taskId=? AND d.id=? AND s.id=? AND t.projectId IS s.projectId AND d.rejectedAt IS NULL AND d.cycle=t.cycle
+      WHERE d.taskId=? AND d.id=? AND s.id=? AND t.projectId IS s.projectId AND d.rejectedAt IS NULL AND v.workRevision=s.workRevision AND s.closedAt IS NULL
+        AND v.ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=s.id AND kind='transfer')
         AND ((v.parentRunId IS NULL AND t.parentTaskId=s.id) OR (s.id=t.id AND v.parentRunId=d.id AND v.sourceRunId=d.id))`)
       .get(reviewerRun, taskId, runId, reviewerTask)
     if (!delivery || !String(delivery.output).includes(quote)) throw Error('请摘录指定交付中的实际证据')

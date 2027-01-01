@@ -62,7 +62,7 @@ function memberReading(db: DatabaseSync, id: string, { taskId, agentId, mailId }
   if (standalone) db.exec('BEGIN')
   try {
     const sender = db.prepare(`SELECT r.agentId, r.parentRunId, r.transferId, r.status
-      FROM runs r JOIN tasks t ON t.id=r.taskId AND t.cycle=r.cycle
+      FROM runs r JOIN tasks t ON t.id=r.taskId AND t.workRevision=r.workRevision
       WHERE r.id=? AND r.taskId=? AND t.archivedAt IS NULL AND t.canceledAt IS NULL
         AND r.ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
         AND (r.status='running' OR r.id IN (SELECT id FROM pending_rounds))`).get(id, taskId)

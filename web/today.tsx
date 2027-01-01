@@ -35,6 +35,8 @@ type Execution = { task: Task; run: RunSummary }
 export function brief(tasks: Task[]) {
   const questions: { task: Task; entry: BoardEntry; live: boolean }[] = []
   const review: Execution[] = []
+  const choices = tasks.filter(t => !t.archivedAt && !t.closedAt && !t.canceledAt).flatMap(task =>
+    pendingSteps(task).filter(p => !p.error && p.inputs.some(i => i.kind === 'selection' && !i.selection)).map(plan => ({ task, plan })))
   const running: Task[] = []
   const advancing = new Set<Task>()
   const followUp: Execution[] = []
@@ -54,27 +56,29 @@ export function brief(tasks: Task[]) {
     families.get(parent)!.push(child)
   }
   for (const [parent, children] of families) {
-    if ([parent, ...children].every(task => task.archivedAt || task.acceptedAt || task.canceledAt)) families.delete(parent)
+    if ([parent, ...children].every(task => task.archivedAt || task.closedAt || task.canceledAt)) families.delete(parent)
   }
 
   for (const task of tasks) {
-    if (task.archivedAt || task.acceptedAt || task.canceledAt) continue
+    if (task.archivedAt || task.closedAt || task.canceledAt) continue
     const grouped = families.has(task) || parents.has(task)
     const [run] = task.runs
     const active = activeRuns(task)
     const underway = active.length > 0 || pendingSteps(task).length > 0 || task.reviews.some(r => r.status === 'running') ||
       hasActiveStation(task) ||
-      (run?.cycle === task.cycle && recovering(run))
+      (run && run.workRevision === task.workRevision && recovering(run))
     if (underway) advancing.add(parents.get(task) ?? task)
     if (!grouped && (underway || reopened(task))) running.push(task)
     // 只从原黑板收集请求。父任务的进展引用不是另一份待办。
     const pending = waiting(task)
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
+    const selected = deliveries(task).find(r => r.workRevision === task.workRevision && !isStage(r) && !r.rejectedAt &&
+      (task.separateAcceptance || task.dependencies?.some(p => !p.withdrawn && !p.runId && !p.error &&
+        p.inputs.some(i => i.kind === 'acceptance' && i.source === task.id && (!i.runId || i.runId === r.id)))))
+    if (selected) review.push({ task, run: selected })
     if (task.workflowStatus === 'approval' || task.workflowStatus === 'failed' || task.workflowStatus === 'paused') {
       workflows.push(task)
     } else if (parents.has(task)) {
-      const selected = task.separateAcceptance && deliveries(task).find(r => r.cycle === task.cycle && !r.rejectedAt)
-      if (selected) review.push({ task, run: selected })
       continue
     } else if (underway || reopened(task)) {
       // An internal attempt is not a request for the user to take over.
@@ -85,7 +89,7 @@ export function brief(tasks: Task[]) {
       else if (task.projectId === null) independent.push(task)
       else unassigned.push(task)
     } else if (deliveries(task).includes(run) && !run.rejectedAt) {
-      review.push({ task, run })
+      if (!grouped && !selected) ready.push(task)
     } else if (needsFollowUp(task)) {
       followUp.push({ task, run })
     } else if (!grouped && run.status === 'succeeded' && !active.length && !pending.length) {
@@ -94,11 +98,11 @@ export function brief(tasks: Task[]) {
   }
   const requests = [
     ...questions.filter(q => !q.entry.answer).map(q => q.task), ...workflows.filter(task => task.workflowStatus === 'approval'),
-    ...review.map(r => r.task), ...followUp.filter(r => r.run.rejectedAt).map(r => r.task),
+    ...choices.map(c => c.task), ...review.map(r => r.task), ...followUp.filter(r => r.run.rejectedAt).map(r => r.task),
   ]
   const workCount = new Set(requests.map(task => parents.get(task) ?? task)).size
   for (const task of requests) advancing.delete(parents.get(task) ?? task)
-  return { advancing: advancing.size, questions, workflows, review, running, followUp, unassigned, independent, ready, count: requests.length,
+  return { advancing: advancing.size, questions, workflows, choices, review, running, followUp, unassigned, independent, ready, count: requests.length,
     workCount, families, parents, requests }
 }
 
@@ -173,18 +177,21 @@ function headline(task: Task, parent?: Task) {
 }
 
 export function Today({ desk, refresh, letters, openChat, create, findWork }: Props) {
-  const { advancing, questions, workflows, review, running, followUp, unassigned, independent, ready, count, workCount, families, parents, requests } = brief(desk.tasks)
+  const completed = desk.tasks.filter(t => t.completion && !t.canceledAt && !t.archivedAt)
+    .sort((a, b) => b.completion!.completedAt.localeCompare(a.completion!.completedAt)).slice(0, 5)
+  const { advancing, questions, workflows, choices, review, running, followUp, unassigned, independent, ready, count, workCount, families, parents, requests } = brief(desk.tasks)
   const scopes = workScopes(desk)
   const needsMe = new Set(requests.map(task => parents.get(task) ?? task))
   questions.sort((a, b) => Number(!!a.entry.answer) - Number(!!b.entry.answer) || b.entry.id - a.entry.id)
   review.sort((a, b) => (b.run.endedAt ?? '').localeCompare(a.run.endedAt ?? ''))
-  const empty = !count && !followUp.length && !workflows.length && !questions.length && !families.size && !running.length && !unassigned.length && !independent.length && !ready.length
+  const empty = !completed.length && !count && !followUp.length && !workflows.length && !questions.length && !families.size && !running.length && !unassigned.length && !independent.length && !ready.length
   const pending = questions.filter(({ entry }) => !entry.answer).length
   const shortcuts = [
     ['workflows', '工作流', workflows.length],
     ['decisions', '待答复', pending],
     ['resume', '可继续', questions.length - pending],
-    ['reviews', '待复核', review.length],
+    ['choices', '待你选择', choices.length],
+    ['reviews', '约定验收', review.length],
     ['follow', '需跟进', followUp.length],
     ['families', '整体进展', families.size],
     ['running', '进行中', running.length],
@@ -208,9 +215,9 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
           ) : questions.length ? (
             '已记录答复，可按需继续'
           ) : running.length || families.size ? (
-            '暂无待复核或待答复事项'
+            '暂无需要你决定的事项'
           ) : followUp.length || workflows.length ? (
-            '有工作需跟进，暂无待复核或待答复事项'
+            '有工作需跟进，暂无需要你决定的事项'
           ) : ready.length ? (
             `有 ${ready.length} 件工作待推进`
           ) : unassigned.length ? (
@@ -254,6 +261,12 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
       {!count && <p className="today-clear">
         待办已清空，{advancing ? `同事仍在推进 ${advancing} 件工作。` : '暂无自行推进的工作。'}可在上方查找全部工作。
       </p>}
+      {choices.map(({ task, plan }, i) => <section className="today-decision" key={plan.id} id={i === 0 ? 'choices' : undefined}>
+        <div className="today-about"><strong>待你选择</strong>
+          <h3><a href={taskLink(task)}>为「{plan.step}」选版 <ArrowUpRight /></a></h3>
+          <p>{task.goal} · 其他步骤可独立推进</p>
+        </div>
+      </section>)}
       {workflows.map((task, i) => <section className="today-decision" key={task.id} id={i === 0 ? 'workflows' : undefined} tabIndex={-1}>
         <div className="today-about"><strong>{task.workflowStatus === 'approval' ? '工作流待确认' : task.workflowStatus === 'paused' ? '工作流已暂停' : '工作流失败'}</strong>
           <ProjectName task={task} desk={desk}/>
@@ -289,11 +302,11 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
 
       {review.length > 0 && (
         <section className="today-section" id="reviews" tabIndex={-1}>
-          <h2>待复核</h2>
+          <h2>约定验收</h2>
           {review.map(({ task, run }) => (
             <a key={run.id} className="today-review" href={taskLink(task, run.id)}>
               <div className="today-byline">
-                <strong className="answered">待核验交付</strong>
+                <strong className="answered">等待约定的验收</strong>
                 <ProjectName desk={desk} task={task} />
                 <span>
                   {run.executor} 提交了{attempt(task, run.id)}成果{isStage(run) ? ' · 阶段成果，仍有缺口' : ''}
@@ -334,7 +347,7 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
     <section aria-labelledby="need-me">
       <div className="today-col-head">
         <h2 id="need-me">需要我处理 · {count}</h2>
-        <small>拍板取舍与核验交付</small>
+        <small>拍板取舍与保留选择</small>
       </div>
       {sheet}
       {followUp.length > 0 && (
@@ -360,6 +373,11 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
         </section>
       )}
 
+      {!!completed.length && <section className="today-section"><h2>近期完成</h2>
+        {completed.map(task => <a className="today-review" key={task.id} href={taskLink(task, task.completion!.runId)}>
+          <strong>已完成 · {task.goal}</strong><span className="today-preview">{task.completion!.conclusion}</span>
+        </a>)}
+      </section>}
       {empty && (
         <section className="today-start">
           <h2>先找同事聊聊，或交代一件工作</h2>

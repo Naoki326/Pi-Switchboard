@@ -79,7 +79,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
   const decisions: Activity[] = []
   for (const task of desk.tasks) {
     // Archiving changes the shelf, not the lifecycle of a run or an open question.
-    if (task.acceptedAt || task.canceledAt) continue
+    if (task.closedAt || task.canceledAt) continue
     const { goal: title, owner } = task
     const active = [...task.runs, ...task.reviews].filter(r => r.status === 'running' || awaitingTeam(task, r))
     const questions = waiting(task)
@@ -140,7 +140,7 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       })
     }
     if (task.archivedAt) continue
-    const last = task.runs.find(r => r.cycle === task.cycle)
+    const last = task.runs.find(r => r.workRevision === task.workRevision)
     if (last?.agentId && !active.includes(last) && !questions.some(q => q.runId === last.id)) {
       const retry = recovering(last)
       add(last.agentId, { kind: retry ? 'waiting' : 'related', title, href: taskLink(task, last.id), execution: retry ? execution(last) : undefined,

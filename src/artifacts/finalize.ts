@@ -32,7 +32,7 @@ export function retryArtifact(db: DatabaseSync, runId: string) {
     JOIN artifact_drafts d ON d.runId=prior.id
     WHERE r.id=? AND prior.status IN ('interrupted','failed') AND r.agentId=prior.agentId
       AND r.ownerChangeId IS prior.ownerChangeId AND r.taskId=prior.taskId
-      AND r.cycle=prior.cycle AND r.cwd IS prior.cwd`).run(crypto.randomUUID(), runId)
+      AND r.workRevision=prior.workRevision AND r.cwd IS prior.cwd`).run(crypto.randomUUID(), runId)
 }
 
 export async function verifyDraft(db: DatabaseSync, dir: string, runId: string) {
