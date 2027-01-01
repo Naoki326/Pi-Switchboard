@@ -22,7 +22,7 @@ import { dutyContext } from './duty-context.ts'
 import { mcpTools } from './mcp.ts'
 import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
-import type { Run } from './model.ts'
+import type { Revision, Run } from './model.ts'
 import type { Performer } from './choices.ts'
 
 import type { ControlHost } from './management.ts'
@@ -42,6 +42,7 @@ interface Investigation {
   signal: AbortSignal
   team?: Collaboration
   workspace?: Workspace
+  inspection?: Pick<Revision, 'root' | 'tree'>
   access?: Run['access']
 }
 
@@ -93,7 +94,7 @@ export function developmentTools(cwd: string, workspace: Workspace, runtime?: Aw
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
 }
 
-export async function investigate({ received, progress, db, dir, id, prompt, work, agent, cwd: project, signal, team, workspace, access, control, checkpoint }: Investigation): Promise<'succeeded' | 'stopped'> {
+export async function investigate({ received, progress, db, dir, id, prompt, work, agent, cwd: project, signal, team, workspace, inspection, access, control, checkpoint }: Investigation): Promise<'succeeded' | 'stopped'> {
   if (signal.aborted) return 'stopped'
   const cwd = project ?? dir
   const readOnly = work.isolated && access === 'inspect'
@@ -122,7 +123,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const ticket = imageTicket(db, id)
     const tools = workspace ? developmentTools(cwd, workspace, work.isolated && !ticket ? undefined : modelRuntime, ticket) : []
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
-    if (authoring) fileTools.push(...artifactTools(db, dir, id, readOnly ? undefined : workspace))
+    if (authoring) fileTools.push(...artifactTools(db, dir, id, readOnly ? inspection : workspace))
     else if (team?.innerRound) fileTools.push(...artifactTools(db, dir, id, workspace, true))
     if (work.feedback) fileTools.push(feedbackTool(db, work.feedback))
     if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))

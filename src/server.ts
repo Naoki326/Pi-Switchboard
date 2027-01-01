@@ -279,6 +279,7 @@ async function execute(job: Job, parent?: AbortSignal) {
       } else {
         const { investigate } = await import('./pi.ts')
         status = await investigate({ db, dir, id, prompt, work, agent, cwd, team, signal, workspace, access, control,
+          inspection: scratch && prior ? { root: prior.root, tree: prior.tree } : undefined,
           received: () => needs.received(id, items), progress: () => slots.touch(id),
           checkpoint: workspace && access === 'develop' ? async () => save(await workspace!.snapshot()) : undefined })
       }

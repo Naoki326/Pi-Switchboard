@@ -1,13 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Workspace } from '../development.ts'
 import { isStage } from '../delivery-facts.ts'
-import { collectAssets, readAsset } from './assets.ts'
+import { collectAssets, readAsset, type AssetSource } from './assets.ts'
 import { readArtifactDraft } from './contract.ts'
 import { checkBasis, contentDigest } from './store.ts'
 import { indexRecord } from './versions.ts'
 
 export async function prepareArtifact(db: DatabaseSync, dir: string, runId: string,
-  workspace: Workspace | undefined, value: unknown, paths: Record<string, string> = {}) {
+  source: AssetSource | undefined, value: unknown, paths: Record<string, string> = {}) {
   const attempt = crypto.randomUUID()
   const row = db.prepare(`INSERT INTO artifact_drafts(runId,attempt)
     SELECT id,? FROM runs WHERE id=? AND status='running' AND (parentRunId IS NULL OR (assignment IS NOT NULL AND transferId IS NOT NULL AND EXISTS (SELECT 1 FROM tasks WHERE id=runs.taskId AND parentTaskId IS NOT NULL)))
@@ -17,7 +16,7 @@ export async function prepareArtifact(db: DatabaseSync, dir: string, runId: stri
   const { draft, warnings } = readArtifactDraft(value)
   const taskId = Number(row.taskId)
   checkBasis(db, taskId, draft)
-  await collectAssets(dir, taskId, workspace, draft.assets, paths)
+  await collectAssets(dir, taskId, source, draft.assets, paths)
   const manifest = JSON.stringify(draft)
   const digest = contentDigest(manifest)
   const result = db.prepare(`UPDATE artifact_drafts SET manifest=?,digest=? WHERE runId=? AND attempt=?
