@@ -190,7 +190,9 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
         const panel = commandSessions.get(db)?.get(key)
         try {
           await invoke({ kind: 'before_agent_start', text: question ?? text }, undefined, dialogs)
-          if (panel && taskId && dispatch.owner.kind === 'run' && dialogs?.answered()) panel.runId = dispatch.owner.id
+          if (panel && taskId && panel.taskId === taskId && dispatch.owner.kind === 'run' && dialogs?.answered()) {
+            panel.runId = dispatch.owner.id
+          }
         } finally { dialogs?.stop() }
       }
       // Keep the execution stream synchronous. Deliver only this turn's completed
@@ -224,6 +226,7 @@ type CommandSession = {
   version: string
   history: string[]
   path: string[]
+  taskId?: number
   runId?: string
   offset: number | null
 }
@@ -299,7 +302,9 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
       if (host.fast && action.kind === 'command' && action.name === 'codex-fast') codexFast = host.toggle()
       const { output, offset } = record(db, key, channel, reply, entries.length, path)
       if (dialogs) {
-        sessions.set(key, { channel, version, history, offset, runId, path })
+        // A shortcut may finish while the same panel is awaiting a Run's answer.
+        if (active) Object.assign(active, { history, offset, path })
+        else sessions.set(key, { channel, version, history, offset, taskId, runId, path })
         retained = true
       } else {
         const end = await channel.invoke({ kind: 'shutdown' })
