@@ -126,12 +126,12 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
     if (authoring) fileTools.push(...artifactTools(db, dir, id, readOnly ? inspection : workspace))
     else if (team?.innerRound) fileTools.push(...artifactTools(db, dir, id, workspace, true))
-    if (authoring && (!work.isolated || readOnly) && !work.feedback) fileTools.push(submissionTool(db, id, work, async () => {
+    const selectedTree = async () => {
       if (!workspace || access !== 'develop') return
-      if (team?.overall?.candidate) return team.overall.candidate.tree
-      return (await workspace.snapshot()).tree
-    }))
-    if (work.feedback) fileTools.push(feedbackTool(db, work.feedback, access === 'develop' ? workspace?.snapshot : undefined))
+      return team?.overall?.candidate?.tree ?? (await workspace.snapshot()).tree
+    }
+    if (authoring && (!work.isolated || readOnly) && !work.feedback) fileTools.push(submissionTool(db, id, work, selectedTree))
+    if (work.feedback) fileTools.push(feedbackTool(db, work.feedback, selectedTree))
     if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))
     const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
     const host = extensionHost(db, dir, { provider: agent.provider, options: agent.choice?.options }, { kind: 'task', id: taskId })
