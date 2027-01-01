@@ -60,7 +60,12 @@ test('按交付编号区分最新、采用、验收；验收后重开保留历�
   assert.deepEqual(result.adoptions.map(r => [r.reviewId, r.childTaskId, r.runId, r.status, r.actor]), [[reviewId, 2, adopted, 'part', '我']])
   assert.deepEqual(result.acceptances.map(r => [r.runId, r.status]), [[accepted, 'accepted']])
   assert.doesNotMatch(JSON.stringify(result), /复核旧模板|父任务内部记录|初稿|最后交回/)
-  await app.request('/tasks/2/after-accept', { action: 'reopen', requestId: 'reopen', acceptanceId: child.acceptances[0].id })
+  const receipt = await app.request('/tasks/2/after-accept', { action: 'reopen', requestId: 'reopen', acceptanceId: child.acceptances[0].id })
+  const [opened] = await app.request('/tasks')
+  assert.equal(opened.workRevision, receipt.entryId)
+  assert.equal(opened.startingRunId, accepted)
+  assert.equal(opened.closedAt, null)
+  assert.equal(opened.cycle, child.cycle)
   const reopened = read(db, 1)
   assert.deepEqual(reopened.adoptions, [])
   assert.equal(read(db, 2).phase, '进行中')
@@ -118,16 +123,16 @@ test('旧库补装问题索引不接管事务，交付按执行编号查提交�
   assert.ok(!plans.some(line => /SCAN board\b/.test(line)))
 })
 
-test('父子周期独立，两版代码只采用旧版，上线不等于验收，要求改变后原选择失效', async t => {
+test('父子修订独立，两版代码只采用旧版，上线不等于验收，要求改变后原选择失效', async t => {
   const db = await isolated(t)
-  db.exec(`UPDATE tasks SET cycle=2 WHERE id=7;
+  db.exec(`UPDATE tasks SET cycle=2,workRevision=17 WHERE id=7;
     INSERT INTO runs(id,taskId,requestId,executor,agentId,startedAt,endedAt,status,revision,cwd,access)
       SELECT 'old',8,'a','原开发',1,'${at}','${at}','succeeded','tree-a',path,'develop' FROM project_resources UNION ALL
       SELECT 'new',8,'b','新开发',1,'${at}','${at}','succeeded','tree-b',path,'develop' FROM project_resources UNION ALL
       SELECT 'elsewhere',10,'c','旁支',1,'${at}','${at}','succeeded','tree-c',path,'develop' FROM project_resources;
-    INSERT INTO child_reviews(parentTaskId,cycle,childTaskId,childCycle,runId,revision,requirementId,requirement,
+    INSERT INTO child_reviews(parentTaskId,cycle,workRevision,childTaskId,childCycle,childRevision,runId,revision,requirementId,requirement,
       decision,content,purpose,evidence,paths,reviewer,createdAt) VALUES
-      (7,2,8,0,'old','tree-a','7:0@0','目标','full','依据','用途','证据','["/private"]','原负责人','${at}');
+      (7,2,17,8,0,0,'old','tree-a','7:0@0','目标','full','依据','用途','证据','["/private"]','原负责人','${at}');
     INSERT INTO releases(id,requestId,runId,revision,status,message,updatedAt) VALUES
       ('r1','send','new','tree-b','succeeded','原始消息','${at}');
     INSERT INTO service_switches(releaseId,version,switchedAt,active) VALUES('r1','service-b','${at}',1)`)
@@ -182,6 +187,6 @@ test('局部失败、待答复、条件接续和重试各自解除，不影响�
   assert.deepEqual(recovered.deliveries.map(d => [d.runId, d.hasEvidence]), [['again', false]])
   db.exec(`INSERT INTO artifacts(runId,taskId,cycle,author,manifest,digest) VALUES('again',8,0,'甲','私有正文','摘要')`)
   assert.equal(read(db, 8, cut).deliveries[0].hasEvidence, true)
-  assert.equal(read(db, 8, cut).phase, '待复核')
+  assert.equal(read(db, 8, cut).phase, '已交回')
   assert.deepEqual(read(db, 9, cut).deliveries, [])
 })

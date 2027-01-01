@@ -7,8 +7,8 @@ import { changes, deliveries, runLabel, summarize } from '../web/work.ts'
 
 const slot = { queued: true, busy: 4, limit: 4, lastProgressAt: '2026-12-21T17:05:30Z' }
 function work(fields: Partial<RunSummary>): Task {
-  const run = { id: 'first', executor: '北辰', agentId: 1, status: 'running', cycle: 0, startedAt: slot.lastProgressAt, ...fields } as RunSummary
-  return { id: 1, cycle: 0, board: [], consultations: [], reviews: [], runs: [run], teamChanges: [],
+  const run = { id: 'first', executor: '北辰', agentId: 1, status: 'running', cycle: 0, workRevision: 7, startedAt: slot.lastProgressAt, ...fields } as RunSummary
+  return { id: 1, cycle: 0, workRevision: 7, closedAt: null, startingRunId: null, board: [], consultations: [], reviews: [], runs: [run], teamChanges: [],
     participantIds: [], acceptances: [], owner: '北辰', ownerAgentId: 1, agentId: null, projectId: null,
     createdAt: slot.lastProgressAt, creator: '我', priority: '普通', goal: '联调', context: '', criteria: '',
     acceptedAt: null, acceptedRunId: null, archivedAt: null, canceledAt: null }
@@ -74,7 +74,11 @@ test('故障只展示监督摘要，退避与阻塞有别；已接续不覆盖�
     taskRevision: '1:0@0', requirements: [{ key: '1:0', decision: 0, text: task.goal }],
     versions: { tree: 'a'.repeat(40) }, verification: ['核对联调版本'], gaps: [],
   }
-  assert.equal(progressOf(task).phase, '待复核')
-  task.acceptedAt = slot.lastProgressAt
+  assert.equal(progressOf(task).phase, '已交回')
+  assert.equal(summarize(task).phase, '已交回')
+  task.separateAcceptance = true
+  assert.deepEqual(progressOf(task), { phase: '待你选择', description: '按约定等待单独验收' })
+  task.acceptedRunId = task.runs[0].id
+  task.closedAt = task.acceptedAt = slot.lastProgressAt
   assert.equal(progressOf(task).phase, '已验收')
 })

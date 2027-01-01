@@ -20,7 +20,7 @@ test('task_get 区分同一代码的四份交付，交回顺序不同于启动�
   assert.deepEqual(await app.request('/tasks'), before)
 })
 
-test('重开未启动：最近交回仍是旧周期交付，上次验收可追溯但不算本周期验收', async t => {
+test('重开未启动：最近交回仍可查，但起点绑定上次选定的旧版，不能充当新修订验收', async t => {
   const app = await launch()
   t.after(app.close)
   const { accepted, latest } = await choices(app)
@@ -30,17 +30,23 @@ test('重开未启动：最近交回仍是旧周期交付，上次验收可追�
   const restored = await progress(app.request, 2)
   assert.equal(restored.cycle, 0)
   assert.equal(restored.acceptedRunId, accepted)
-  await app.request('/tasks/2/after-accept', { action: 'reopen', requestId: 'again', acceptanceId: child.acceptances[0].id })
+  const receipt = await app.request('/tasks/2/after-accept', { action: 'reopen', requestId: 'again', acceptanceId: child.acceptances[0].id })
   const opened = await progress(app.request, 2)
-  assert.equal(opened.cycle, 1)
+  assert.equal(opened.cycle, restored.cycle)
+  assert.equal(opened.workRevision, receipt.entryId)
+  assert.notEqual(opened.workRevision, restored.workRevision)
+  assert.equal(opened.startingRunId, accepted)
   assert.equal(opened.acceptedRunId, null)
   assert.equal(opened.lastAcceptedRunId, accepted)
   assert.equal(opened.latestDeliveryRunId, latest)
-  assert.match(opened.summary, /新周期尚未执行/)
+  assert.ok(opened.summary.includes(`起点为指定交付 ${accepted}，尚未执行`))
+  const [current] = await app.request('/tasks')
+  assert.equal(current.closedAt, null)
+  assert.deepEqual(current.runs, child.runs)
   assert.deepEqual(opened.adoptions, [])
 })
 
-test('取消后重新开启、失败后继续仍在原周期', async t => {
+test('取消后重新开启、失败后继续仍在原工作修订', async t => {
   let fail = true
   const app = await launch(undefined, { beforeReply: async () => {
     if (fail) { fail = false; throw Error('模拟执行失败') }
@@ -55,11 +61,14 @@ test('取消后重新开启、失败后继续仍在原周期', async t => {
   await request('/tasks/1/reopen', receipt)
   const reopened = await progress(request, 1)
   assert.equal(reopened.cycle, 0)
+  assert.equal(reopened.workRevision, 0)
+  assert.equal(reopened.startingRunId, null)
   assert.equal(reopened.latestDeliveryRunId, null)
   const retry = await request(`/runs/${id}/retry`, { requestId: 'retry' })
   await waitRun(app, retry.id, r => r.status === 'succeeded')
   const continued = await progress(request, 1)
   assert.equal(continued.cycle, 0)
+  assert.equal(continued.workRevision, reopened.workRevision)
   assert.equal(continued.latestDeliveryRunId, retry.id)
   assert.deepEqual(continued.acceptances, [])
 })

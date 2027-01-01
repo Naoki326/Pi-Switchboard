@@ -51,7 +51,7 @@ test('父负责人按标题或编号只读指定子项，追问不混入兄弟�
     const page = () => read.page({ category: 'runs' })
     assert.deepEqual(page().rows.map(r => r.taskId), [2, 2, 2])
     for (const sql of [
-      'UPDATE tasks SET cycle=1 WHERE id=1', 'UPDATE tasks SET cycle=1 WHERE id=2',
+      'UPDATE tasks SET workRevision=17 WHERE id=1', 'UPDATE tasks SET workRevision=18 WHERE id=2',
       'UPDATE tasks SET parentTaskId=NULL WHERE id=2',
       ...[1, 2].map(id => `INSERT INTO team_changes(taskId,kind,agentId,name,note,createdAt)
         VALUES(${id},'transfer',3,'唐宁','','${at}'),(${id},'transfer',${id},'原人','','${at}')`),

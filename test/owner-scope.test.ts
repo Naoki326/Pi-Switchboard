@@ -156,7 +156,7 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     selected(ask('工作 #7 进展如何', [source], { createdAt: times[3] }), 7)
     db.exec('ROLLBACK TO former; RELEASE former')
   })
-  await t.test('父责任和指定子项分别核对归属、周期和交接；无交接时子项仍可读', () => {
+  await t.test('父责任和指定子项分别核对归属、工作修订和交接；无交接时子项仍可读', () => {
     db.exec(`SAVEPOINT child;
       UPDATE tasks SET goal='核实汇总表' WHERE id=8;
       DROP TABLE IF EXISTS owner_answers;
@@ -172,7 +172,7 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     assert.deepEqual(ask('子任务 #8 转交给成员1，然后告诉我进展'), none)
     db.prepare('INSERT INTO owner_answers VALUES(1,7,1,0,?)').run(JSON.stringify(current))
     assert.deepEqual(selected(ask(follow, [source]), 7).focus, current)
-    for (const change of ['cycle=1', 'projectId=NULL', 'parentTaskId=NULL', "archivedAt='x'", "canceledAt='x'"]) {
+    for (const change of ['workRevision=17', 'projectId=NULL', 'parentTaskId=NULL', "archivedAt='x'", "canceledAt='x'"]) {
       db.exec(`SAVEPOINT move; UPDATE tasks SET ${change} WHERE id=8`)
       assert.deepEqual(ask(follow, [source]), stale, change)
       db.exec('ROLLBACK TO move; RELEASE move')
@@ -182,7 +182,7 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     assert.deepEqual(ask(follow, [source]), stale)
     db.exec('ROLLBACK TO child; RELEASE child')
   })
-  await t.test('200 封分支只批量读取关联，核对最近一次选择的交接世代和验收周期', () => {
+  await t.test('200 封分支只批量读取关联，核对最近一次选择的交接世代和工作修订', () => {
     db.exec(`DROP TABLE IF EXISTS owner_answers;
       CREATE TABLE owner_answers(mailId INTEGER PRIMARY KEY, taskId INTEGER, transferId INTEGER, cycle INTEGER);
       INSERT INTO owner_answers VALUES(1,100,3,0),(999,16,2,0)`)
@@ -198,10 +198,14 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     } finally { db.setAuthorizer(null) }
     db.exec('INSERT INTO owner_answers VALUES(197,7,1,0)')
     selected(ask(follow, branch), 7)
-    db.exec('UPDATE tasks SET cycle=1 WHERE id=7')
+    db.exec('UPDATE tasks SET workRevision=17 WHERE id=7')
     assert.deepEqual(ask(overview, branch), stale)
     selected(ask('财务导出进度如何', branch), 100)
-    db.exec('UPDATE owner_answers SET cycle=1 WHERE mailId=197')
+    assert.deepEqual(ask(follow, branch), stale)
+    // owner_answers.cycle 保存选定时的工作修订。新选择不改写旧话题的绑定。
+    db.exec('INSERT INTO owner_answers VALUES(198,7,1,17)')
+    assert.equal(selected(ask(follow, branch), 7).cycle, 17)
+    assert.deepEqual(ask(follow, branch.slice(3)), stale)
     transfer(7, null)
     transfer(7)
     assert.deepEqual(ask(follow, branch), stale)

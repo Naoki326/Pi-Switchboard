@@ -17,7 +17,11 @@ test('取消退回的工作：重启保留版本、讨论和执行；移出归�
   const first = await app.request(path + '/cancel', cancellationTarget(pending))
   assert.equal(summarize(await read(app)).phase, '已取消')
   await app.request(path + '/reopen', first)
-  assert.equal(summarize(await read(app)).phase, '待复核')
+  const resumed = await read(app)
+  assert.equal(summarize(resumed).phase, '已交回')
+  assert.equal(resumed.workRevision, pending.workRevision)
+  assert.equal(resumed.closedAt, null)
+  assert.equal(resumed.startingRunId, null)
   await app.request(path + '/reject', { runId: codeId, revision: revision.tree, reason: '仍有空字段' })
   const before = await read(app)
   const report = await app.request(`/runs/${codeId}/report`)
@@ -36,7 +40,7 @@ test('取消退回的工作：重启保留版本、讨论和执行；移出归�
   assert.match(canceled.board.at(-1)!.text, /取消工作/)
   assert.deepEqual(await next.request(`/runs/${codeId}/report`), report)
   const rows = prioritized((await next.request('/desk')).tasks)
-  assert.deepEqual(rows.map(row => row.phase), ['待复核', '已取消'])
+  assert.deepEqual(rows.map(row => row.phase), ['已交回', '已取消'])
   const send = (action: string, body: object) => next.request(path + '/' + action, body)
   const run = { agentId: owner.id, requestId: 'retry' }
   await assert.rejects(send('runs', run), /重新开启/)
@@ -55,7 +59,10 @@ test('取消退回的工作：重启保留版本、讨论和执行；移出归�
   assert.deepEqual(calls(app.dir), [])
   const { id } = await send('runs', run)
   await waitRun(next, id, r => r.status === 'succeeded')
-  assert.equal(summarize(await read(next)).phase, '待复核')
+  const returned = await read(next)
+  assert.equal(summarize(returned).phase, '已交回')
+  assert.equal(returned.runs[0].workRevision, pending.workRevision)
+  assert.equal(returned.closedAt, null)
   assert.equal(calls(app.dir).length, 1)
 })
 
@@ -111,7 +118,7 @@ test('取消待答复的子任务不取消父任务，重开后仍可答复原�
   assert.equal((await read(child.id)).runs.length, 1)
 })
 
-test('从建档到已验收都能取消；重开保留验收，旧页面不能越过取消开启新周期', async t => {
+test('从建档到已验收都能取消；重开保留验收，旧页面不能越过取消开启新修订', async t => {
   const app = await launch()
   t.after(app.close)
   const { request } = app
@@ -137,6 +144,9 @@ test('从建档到已验收都能取消；重开保留验收，旧页面不能�
   const restored = await read()
   assert.equal(summarize(restored).phase, '已验收')
   assert.equal(restored.acceptedRunId, run.id)
+  assert.equal(restored.closedAt, accepted.acceptedAt)
+  assert.equal(restored.workRevision, accepted.workRevision)
+  assert.equal(restored.startingRunId, null)
   assert.deepEqual(restored.acceptances, accepted.acceptances)
   assert.equal(calls(app.dir).length, 1)
 })
