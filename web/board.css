@@ -184,6 +184,10 @@ dialog:has(.brief-materials) > header {
   padding: 13px 18px;
   border-radius: 10px;
 }
+.progress[data-queued=true] {
+  color: var(--body);
+  background: var(--tint);
+}
 .verdict a {
   color: inherit;
   text-decoration: underline;

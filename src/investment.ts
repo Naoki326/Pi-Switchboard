@@ -1,0 +1,134 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { outbound } from './outbound.ts'
+import { Turns } from './turns.ts'
+
+export type Investment = {
+  account: string
+  reason: string
+  urgency: 'interactive' | 'unblock' | 'commitment' | 'background'
+  deferUntil?: string
+}
+
+export function installInvestments(db: DatabaseSync, burst?: number) {
+  db.exec(`CREATE TABLE IF NOT EXISTS investments (
+    taskId INTEGER UNIQUE REFERENCES tasks, runId TEXT UNIQUE REFERENCES runs, mailId INTEGER UNIQUE REFERENCES mail,
+    data TEXT NOT NULL CHECK(json_valid(data)), exclusive TEXT,
+    CHECK((taskId IS NOT NULL)+(runId IS NOT NULL)+(mailId IS NOT NULL)=1)
+  ) STRICT`)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('investments') WHERE name='exclusive'").get()) {
+    db.exec('ALTER TABLE investments ADD COLUMN exclusive TEXT')
+  }
+  const sources = new Map<string, Turns>()
+  outbound(db).choose = (source, waiting) => {
+    const turns = sources.get(source) ?? new Turns(burst)
+    sources.set(source, turns)
+    return turns.take(waiting.map(({ owner, attemptId }) => {
+      const { kind, id } = owner
+      const investment = kind === 'mail' || kind === 'run' ? readInvestment(db, kind, id) : undefined
+      return { attemptId, ...investment ?? { account: kind, urgency: 'commitment' as const } }
+    })).attemptId
+  }
+}
+
+// This is an admission hint only. The actual HTTP target, capacity and any
+// later retries remain under the outbound ledger, including after admission.
+export function sourceGate(db: DatabaseSync, target: { provider: string; model: string }, signal: AbortSignal) {
+  let source: string | null | undefined
+  async function resolve() {
+    const models = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
+    try {
+      const base = models.getModel(target.provider, target.model)?.baseUrl
+      source = base && URL.canParse(base) ? new URL(base).origin : null
+    } finally { await models.dispose() }
+  }
+  return () => {
+    if (source === null) return
+    if (source === undefined) {
+      if (db.prepare('SELECT 1 FROM outbound_attempts WHERE retryAt>? LIMIT 1').get(Date.now())) return resolve()
+      return
+    }
+    const row = db.prepare('SELECT max(retryAt) AS until FROM outbound_attempts WHERE source=? AND retryAt IS NOT NULL').get(source)!
+    const wait = Number(row.until) - Date.now()
+    if (wait > 0) return delay(Math.min(wait, 2_147_483_647), undefined, { signal })
+  }
+}
+
+export function modelQueued(db: DatabaseSync, kind: 'mail' | 'run', id: string | number) {
+  return !!db.prepare("SELECT 1 FROM outbound_attempts WHERE kind=? AND owner=? AND state='waiting' LIMIT 1").get(kind, String(id))
+}
+
+export function readInvestment(db: DatabaseSync, kind: 'task' | 'run' | 'mail', id: string | number): Investment | undefined {
+  const row = db.prepare(`SELECT data FROM investments WHERE ${kind}Id=?`).get(id)
+  return row && JSON.parse(String(row.data))
+}
+
+export function exclusiveKeys(input?: string[]): string[] | undefined {
+  if (input === undefined) return
+  if (!Array.isArray(input) || input.length > 16 || input.some(k => typeof k !== 'string' || !k.trim() || k.length > 160)) {
+    throw Error('请提供本次实际占用的设备或独占工程标识')
+  }
+  return [...new Set(input.map(key => key.trim()))].sort()
+}
+
+export function readExclusive(db: DatabaseSync, kind: 'task' | 'run', id: string | number): string[] | undefined {
+  const row = db.prepare(`SELECT exclusive FROM investments WHERE ${kind}Id=?`).get(id)
+  return row?.exclusive ? JSON.parse(String(row.exclusive)) : undefined
+}
+
+function validate(input: Investment) {
+  if (!input || typeof input.account !== 'string' || !input.account.trim() || input.account.length > 160 ||
+      typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 1000 ||
+      !['unblock', 'commitment', 'background'].includes(input.urgency) ||
+      (input.deferUntil !== undefined && (typeof input.deferUntil !== 'string' || !Number.isFinite(Date.parse(input.deferUntil)))) ||
+      Object.keys(input).some(k => !['account', 'reason', 'urgency', 'deferUntil'].includes(k))) throw Error('请核对投入归属、理由、紧迫性和可推迟时机')
+  return { ...input, account: input.account.trim() }
+}
+
+type Arrangement = {
+  exclusive?: string[]
+  timing?: Omit<Investment, 'account'>
+}
+
+function scheduled(base: Investment, timing?: Arrangement['timing']) {
+  return timing ? validate({ ...timing, account: base.account }) : base
+}
+
+export function investTask(db: DatabaseSync, id: number, plan: Arrangement & { investment?: Investment; sourceId?: number } = {}) {
+  const task = db.prepare('SELECT projectId,priority,parentTaskId FROM tasks WHERE id=?').get(id)!
+  const parent = plan.sourceId ?? Number(task.parentTaskId)
+  const base: Investment = plan.investment !== undefined ? validate(plan.investment) : parent ? taskInvestment(db, parent) : {
+    account: task.projectId ? `project:${task.projectId}` : `task:${id}`,
+    reason: `工作 #${id} · ${task.priority}优先级`,
+    urgency: task.priority === '高' ? 'unblock' : task.priority === '低' ? 'background' : 'commitment',
+  }
+  const investment = scheduled(base, plan.timing)
+  db.prepare('INSERT INTO investments(taskId,data,exclusive) VALUES (?,?,?)')
+    .run(id, JSON.stringify(investment), JSON.stringify(exclusiveKeys(plan.exclusive)) ?? null)
+  return investment
+}
+
+function taskInvestment(db: DatabaseSync, id: number): Investment {
+  return readInvestment(db, 'task', id) ?? investTask(db, id)
+}
+
+export function investRun(db: DatabaseSync, id: string, taskId: number,
+  plan: Arrangement & { resume?: string; branch?: string } = {}) {
+  const origin = plan.resume ?? plan.branch
+  const base = (origin && readInvestment(db, 'run', origin)) || taskInvestment(db, taskId)
+  // A new branch shares the investment, not necessarily the editor or device.
+  const exclusive = plan.resume ? readExclusive(db, 'run', plan.resume) :
+    exclusiveKeys(plan.exclusive) ?? (plan.branch ? undefined : readExclusive(db, 'task', taskId))
+  db.prepare('INSERT INTO investments(runId,data,exclusive) VALUES (?,?,?)')
+    .run(id, JSON.stringify(scheduled(base, plan.timing)), JSON.stringify(exclusive) ?? null)
+}
+
+export function investMail(db: DatabaseSync, id: number, replyTo: number | null, source?: { runId: string; from?: unknown }) {
+  const prior = replyTo && readInvestment(db, 'mail', replyTo)
+  const work = source && readInvestment(db, 'run', source.runId)
+  const investment: Investment = prior || (source?.from ? work : undefined) || {
+    account: work?.account ?? `topic:${replyTo ?? id}`, reason: '等待答复', urgency: 'interactive',
+  }
+  db.prepare('INSERT INTO investments(mailId,data) VALUES (?,?)').run(id, JSON.stringify(investment))
+}

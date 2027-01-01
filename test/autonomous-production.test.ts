@@ -59,12 +59,18 @@ test('负责人分派程序和成员，程序失败重试后再汇合，返工�
   t.after(app.close)
   const { id: projectId } = await app.request('/projects', { path: app.project })
   for (const name of ['统筹', '甲', '乙']) await app.request('/agents', { name, role: '制作', provider: 'lab', model: 'scout' })
-  await app.request('/tasks/advance', { goal: '无人值守合成程序分工', projectId, agentId: 1, requestId: 'machine' })
+  await app.request('/tasks/advance', { goal: '无人值守合成程序分工，独占调色台', projectId, agentId: 1, requestId: 'machine' })
   const done = await until(app, task => !!task.runs[0].overall?.candidateId, 45000)
   const tasks: Task[] = await app.request('/tasks')
   const runs = tasks.find(task => task.id === 3)!.runs
   assert.deepEqual(runs.map(r => r.status), ['succeeded', 'failed'])
   assert.equal(runs[0].retryOf, runs[1].id)
+  for (const run of runs) {
+    assert.deepEqual(run.exclusive, ['调色台'])
+    assert.deepEqual(run.investment, { account: `project:${projectId}`, urgency: 'unblock',
+      reason: '修复漏帧，推迟试色', deferUntil: '2028-01-01T10:00:00Z' })
+  }
+  assert.equal(done.runs[0].investment?.urgency, 'commitment')
   assert.match(runs[0].output, /核验通过/)
   assert.equal(done.runs.length, 2)
   assert.equal(done.candidates![0].verification?.code, 0)

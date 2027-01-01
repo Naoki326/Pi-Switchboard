@@ -119,7 +119,7 @@ function Details({ kind, id, active, lab }: Props) {
       {scope !== 'task' && <p>{continuity} · {scope === 'session' ? '最近' : '本次'}上下文估算 {number(context)}
         {limit ? ` / ${number(limit)}${context !== null ? `（${percent(context / limit)}）` : ''}` : ''}</p>}
       {scope !== 'single' && <p>已记录 {stats.recorded} / {stats.count} 次{scope === 'task' ? '，含关联咨询，按执行分别计时' : ''}</p>}
-      {stats.running > 0 && <p>执行中，仅统计已返回的用量。</p>}
+      {stats.running > 0 && <p>尚未结束，仅统计已返回的用量。</p>}
       {stats.partial && <p>{stats.interrupted ? '有中断记录。' : ''}数据不完整，仅列已知用量。</p>}
       {stats.total === null && cost === null ? <details>
         <summary>用量明细 · 总 Token 和费用未知 · 耗时 {duration(stats.elapsed)}</summary>
