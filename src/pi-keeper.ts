@@ -186,6 +186,7 @@ function notify(message: string | number | PiReady) {
 
 function run(box: Box, options: 'trial' | PiPreparation) {
   const { cwd, env, args, method } = runtime(box, options)
+  const blankUntil = options === 'trial' ? undefined : options.blankUntil
   const identity = commandIdentity()
   const child = spawn('/usr/bin/sandbox-exec', [...identity.params, ...args], {
     cwd, env, stdio: [0, 1, 2, 'pipe', 'ignore', 5],
@@ -236,6 +237,17 @@ function run(box: Box, options: 'trial' | PiPreparation) {
       } else if (phase === 'launching' && line === 'launched') {
         clearTimeout(timer)
         phase = 'running'
+        // Pi can block the host event loop in a synchronous credential command.
+        if (blankUntil !== undefined) {
+          const remaining = Number(blankUntil - process.hrtime.bigint()) / 1e6
+          if (remaining <= 0) return stop()
+          timer = setTimeout(() => stop(), Math.ceil(remaining))
+          process.once('message', message => {
+            if (phase !== 'running' || message !== 'bind' || process.hrtime.bigint() >= blankUntil) return stop()
+            clearTimeout(timer)
+            notify({ type: 'bound' })
+          })
+        }
         if (process.connected) notify({ type: 'ready', method })
         else stop()
       } else if (phase === 'running' && /^\d+$/.test(line)) {

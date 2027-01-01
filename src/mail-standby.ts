@@ -23,8 +23,8 @@ export function mailStandby(db: DatabaseSync, dir: string) {
     const { type, id, version, timestamp } = manager.getHeader()!
     const session = JSON.stringify({ type, id, version, timestamp, cwd: '.' }) + '\n'
     const controller = new AbortController()
-    const deadline = performance.now() + lifetime
-    const opening = openPiIsolation(controller.signal, { kind: 'execution', session, codemode: true })
+    const blankUntil = process.hrtime.bigint() + BigInt(lifetime) * 1_000_000n
+    const opening = openPiIsolation(controller.signal, { kind: 'execution', session, codemode: true, blankUntil })
     const timer = setTimeout(discard, lifetime)
     let closing: Promise<void> | undefined
     function close() {
@@ -40,7 +40,7 @@ export function mailStandby(db: DatabaseSync, dir: string) {
       return closing
     }
     function discard() { void close() }
-    function expired() { return performance.now() >= deadline }
+    function expired() { return process.hrtime.bigint() >= blankUntil }
     function take(mailId: number, signal: AbortSignal) {
       const file = manager.getSessionFile()!
       if (!idle.delete(slot) || expired() || lstatSync(file, { throwIfNoEntry: false }) ||
@@ -51,7 +51,7 @@ export function mailStandby(db: DatabaseSync, dir: string) {
       }
       signal.addEventListener('abort', discard, { once: true })
       let bound = false
-      async function bind(options: PiExecutionOptions, stop: AbortSignal) {
+      async function bind(options: PiExecutionOptions, stop: AbortSignal, verifyWriter: () => void) {
         if (bound || closing || expired() || options.db !== db || options.owner.kind !== 'mail' || options.owner.id !== mailId ||
             options.session !== session || options.skill || options.methodPackage || options.codemode !== true) {
           throw Error('Pi 备用会话与派发不符或已失效')
@@ -62,9 +62,12 @@ export function mailStandby(db: DatabaseSync, dir: string) {
         const box = await opening
         stop.throwIfAborted()
         signal.throwIfAborted()
-        if (closing || expired() || box.method || box.bridge.destroyed || box.output.destroyed || box.input.destroyed ||
+        if (closing || expired() || !box.bindBlank || box.method || box.bridge.destroyed || box.output.destroyed || box.input.destroyed ||
             (box.bridge as Socket).bytesRead !== 0 || (box.bridge as Socket).bytesWritten !== 0 ||
             (box.output as Socket).bytesRead !== 0 || (box.input as Socket).bytesWritten !== 0) throw Error('Pi 备用箱已失效或非空')
+        verifyWriter()
+        await box.bindBlank()
+        stop.throwIfAborted()
         return box
       }
       function configure() {

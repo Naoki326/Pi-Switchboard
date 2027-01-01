@@ -115,7 +115,7 @@ export async function openPiExecution(options: PiExecutionOptions, start?: MailS
     if (!auth?.auth.apiKey) throw options.missingMethodConfig?.() ?? Error('回环模型不可用')
     const target = model
     const source = outboundSource(target.baseUrl)
-    const box = start?.claim ? await start.claim.bind(options, signal)
+    const box = start?.claim ? await start.claim.bind(options, signal, start.verifyWriter)
       : await openPiIsolation(signal, { kind: 'execution', session, skill, codemode, methodPackage })
     const method = box.method && Object.freeze(box.method)
     const fail = (error: unknown) => stop.abort(error)

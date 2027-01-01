@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Mail } from '../src/mail.ts'
 import { calls, launch, serve, sessionFile, temporaryRoot } from './fixture.ts'
 import { simulator } from './provider.ts'
@@ -65,6 +66,51 @@ test('新私信只领取一次本工作台的新空会话，闲置后不补箱',
   assert.ok(boxes(app.dir).length <= 3)
   await poll(async () => boxes(app.dir).length === 0)
   assert.equal(calls(app.dir).length, 2)
+})
+
+test('领取后同步凭据命令卡住，空箱独立过期，迟到的凭据不能补投', { skip: process.platform !== 'darwin', timeout: 14000 }, async t => {
+  const app = await launch(undefined, { preload: localBoxes })
+  t.after(app.close)
+  const { id } = await app.request('/agents', recipient)
+  assert.equal((await ask(app, id, '首封')).status, 'succeeded')
+  const [box] = boxes(app.dir)
+  const { id: session } = JSON.parse(readFileSync(join(box, 'home/session.jsonl'), 'utf8'))
+  const path = join(app.dir, 'pi-config/models.json')
+  const config = JSON.parse(readFileSync(path, 'utf8'))
+  config.providers.lab.apiKey = '!touch "$HOME/pending"; /bin/sleep 3; echo lab-test-key'
+  writeFileSync(path, JSON.stringify(config))
+  const blocked = ask(app, id, '验证迟到')
+  await poll(async () => existsSync(join(app.dir, 'pending')))
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  const writer = db.prepare(`SELECT receipt FROM session_handoffs WHERE kind='mail' AND sessionId=?`)
+  assert.equal(writer.get(session)?.receipt, null)
+  await delay(2100)
+  const removed = !existsSync(box)
+  const result = await blocked
+  assert.ok(removed, '宿主仍卡在凭据核验时，应独立回收备用箱')
+  assert.equal(result.status, 'failed')
+  assert.equal(result.sessionId, session)
+  assert.equal(writer.get(session)?.receipt, null)
+  assert.equal(calls(app.dir).length, 1)
+  assert.deepEqual(boxes(app.dir), [])
+})
+
+test('已绑定的长回信不受未领取空箱到期影响', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+  let count = 0
+  const app = await launch(undefined, { preload: localBoxes, async beforeReply() {
+    if (++count === 2) await delay(2000)
+  } })
+  t.after(app.close)
+  const { id } = await app.request('/agents', recipient)
+  assert.equal((await ask(app, id, '首封')).status, 'succeeded')
+  const [box] = boxes(app.dir)
+  const header = JSON.parse(readFileSync(join(box, 'home/session.jsonl'), 'utf8'))
+  const second = await ask(app, id, '长回信')
+  assert.equal(second.sessionId, header.id)
+  assert.equal(second.status, 'succeeded', second.error ?? undefined)
+  assert.equal(count, 2)
+  assert.deepEqual(boxes(app.dir), [])
 })
 
 test('私信同号重取不重投，原生会话交回的叶与受管出口都属于这封信', { timeout: 25000 }, async t => {
