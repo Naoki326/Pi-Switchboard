@@ -75,11 +75,11 @@ for (const [width, height] of [[1360, 900], [390, 844], [320, 640]]) {
       const question = created.board.find(b => b.kind === 'question')!
       const next = await app.request(`/board/${question.id}/answer`, { text: '仅内网', resume: true })
       await waitRun(app, next.id, r => r.status === 'succeeded')
-      await receipt.filter({ hasText: '待复核' }).waitFor()
+      await receipt.filter({ hasText: '已交回' }).waitFor()
     }
     await checkLayout()
     await send('现在怎么样？')
-    await panel.locator('.mail-answer').filter({ hasText: width === 320 ? /工作 #1 · 核对离线条件/ : /工作 #1 · 比较离线方案.*待复核/s }).waitFor()
+    await panel.locator('.mail-answer').filter({ hasText: width === 320 ? /工作 #1 · 核对离线条件/ : /工作 #1 · 比较离线方案.*已交回/s }).waitFor()
     await panel.locator('.mail-composer').waitFor()
     await checkLayout()
     await panel.locator('.mail-answer').last().evaluate(el => el.scrollIntoView({ block: 'start' }))

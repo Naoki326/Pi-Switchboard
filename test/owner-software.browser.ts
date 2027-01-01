@@ -77,7 +77,15 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
     await form.getByLabel('负责人', { exact: true }).selectOption(String(lead.id))
     await button('确认转交').click()
     await button('请顾衡推进').waitFor()
-    return { desk, old, latest, latestTree, overall, probe, question, reviewId: review.id, agentId, ownerAgentId: lead.id, source }
+    const requestAcceptance = async () => {
+      await page.goto(`${desk}/${overall}`)
+      await page.getByRole('region', { name: '本次交付依据' }).locator(source).waitFor()
+      assert.equal(await button('验收任务').count(), 0)
+      await app.request('/tasks/1/dependencies', { target: 2, requestId: 'review-overall', step: '兼容性复查',
+        action: '核对验收选定的整体补丁', inputs: [{ source: 1, kind: 'acceptance', runId: overall }] })
+      await page.reload()
+    }
+    return { desk, old, latest, latestTree, overall, probe, question, reviewId: review.id, agentId, ownerAgentId: lead.id, source, requestAcceptance }
   } finally { db.close() }
 }
 
@@ -88,7 +96,7 @@ if (import.meta.main) test('软件交付：整体采用旧版，转交保留署�
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
-  const { desk, old, latest, latestTree, overall, probe, question, reviewId, agentId, ownerAgentId, source } = await softwareFixture(app, page)
+  const { old, latest, latestTree, overall, probe, question, reviewId, agentId, ownerAgentId, source, requestAcceptance } = await softwareFixture(app, page)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
   t.after(() => db.close())
   const group = () => ownerView(db, 1)
@@ -106,7 +114,7 @@ if (import.meta.main) test('软件交付：整体采用旧版，转交保留署�
   assert.deepEqual(submitted?.reviewIds, [reviewId])
   assert.deepEqual(before.native.acceptances, [])
   assert.deepEqual(before.native.releases, [])
-  assert.equal(before.native.phase, '待复核')
+  assert.equal(before.native.phase, '已交回')
   assert.deepEqual(before.native.waiting.map(w => [w.taskId,w.ref]), [[3,`board:${question}`]])
   await page.goto(`${app.url}/#desk/2/${old}`)
   assert.equal(await comparison.getByRole('link', { name: /最新交付/ }).getAttribute('href'), `#desk/2/${latest}`)
@@ -124,24 +132,26 @@ if (import.meta.main) test('软件交付：整体采用旧版，转交保留署�
   assert.deepEqual(group().native.waiting, [])
   assert.deepEqual(group().native.next, [])
   assert.equal(db.prepare('SELECT answer FROM board WHERE id=?').get(question)?.answer, '覆盖旧机型')
-  await page.goto(`${desk}/${overall}`)
+  await requestAcceptance()
   await button('验收任务').click()
   await button('确认验收').click()
   await button('重新打开').waitFor()
-  assert.equal(await comparison.getByRole('link', { name: /本周期验收/ }).getAttribute('href'), `#desk/1/${overall}`)
+  assert.equal(await comparison.getByRole('link', { name: /验收选定/ }).getAttribute('href'), `#desk/1/${overall}`)
   const accepted = group().native
   assert.equal(accepted.phase, '已验收')
   assert.deepEqual(accepted.acceptances.map(a => [a.taskId,a.runId,a.revision,a.status]), [[1,overall,revision.tree,'accepted']])
   await button('重新打开').click()
   await button('确认重新打开').click()
-  await page.locator('.notice').filter({ hasText: '新周期尚未执行' }).waitFor()
-  assert.equal(await comparison.getByRole('link', { name: /本周期验收/ }).count(), 0)
+  await page.locator('.notice').filter({ hasText: '已指定继续起点，尚未启动执行' }).waitFor()
+  assert.equal(await comparison.getByRole('link', { name: /验收选定/ }).count(), 0)
+  assert.equal(await comparison.getByRole('link', { name: /继续起点/ }).getAttribute('href'), `#desk/1/${overall}`)
   const previous = comparison.getByRole('link', { name: /上次验收/ })
   assert.equal(await previous.getAttribute('href'), `#desk/1/${overall}`)
   await previous.click()
   await page.getByRole('region', { name: '本次交付依据' }).locator(source).waitFor()
   const after = group()
-  assert.equal(after.facts.cycle, before.facts.cycle + 1)
+  assert.equal(after.facts.cycle, before.facts.cycle)
+  assert.notEqual(after.facts.workRevision, before.facts.workRevision)
   assert.equal(after.facts.ownerAgentId, ownerAgentId)
   assert.equal(after.native.phase, '进行中')
   assert.deepEqual(after.native.acceptances, [{ ...accepted.acceptances[0], status: 'historical' }])

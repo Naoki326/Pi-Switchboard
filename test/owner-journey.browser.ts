@@ -87,12 +87,12 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   historicalDeliveries(db, ['ledger-v2', 'payroll-private'])
   const review = await request('/tasks/1/child-review', { requirement: goal, runId: 'ledger-v2', decision: 'full',
     content: '二版对账文件', purpose: '汇总', evidence: '核对字段与行数' })
-  await request('/tasks/2/separate-acceptance', { cycle: 0, required: true })
+  await request('/tasks/2/separate-acceptance', { workRevision: 0, required: true })
   await request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
   const ask = await member(t, app, 1, 1)
   const adopted = ['财务导出', '负责人 成员 #1', '#2 方乔 交回 ledger-v2',
     `全部采用 #2 的 ledger-v2（review:${review.id}）`, '本级未见上线凭据']
-  const waiting = [...adopted, '本级本周期未见验收记录',
+  const waiting = [...adopted, '未记录人工验收，不据此推断完成',
     `#3 问题 #${question} 待答复`, '工作台等待 1 项', '尚无已登记安排']
   await ask('整体进展如何', { present: [...waiting, '业务凭据未接入', '当前例外 未知'],
     absent: /当前例外 0|本级已验收|执行失败，待跟进|对账文件 交回/ })
@@ -118,7 +118,7 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   const child = await member(t, app, 2, 2)
   const submitted = ['负责人 成员 #2', '#2 方乔 交回 ledger-v2', '方乔（本人） 执行过', ...current]
   await child('导出对账文件进展如何，验收了吗？', {
-    present: [...submitted, '本级本周期未见验收记录'], absent: /税额校验|sample v1|csv:obsolete|本级已验收/ })
+    present: [...submitted, '未记录人工验收，不据此推断完成'], absent: /税额校验|sample v1|csv:obsolete|本级已验收/ })
 
   await request(`/board/${question}/answer`, { text: '按逐票舍入处理', resume: false })
   await post(app.url, { ...batch, watermark: 3, events: [{ ...diff, eventId: 'corrected', sequence: 2,
@@ -126,30 +126,30 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   await request('/tasks/2/accept', { runId: 'ledger-v2' })
   await child('那现在呢，验收了吗？', {
     present: [...submitted, '本级已验收 ledger-v2'],
-    absent: /税额校验|sample v1|csv:obsolete|本级本周期未见验收记录/ })
+    absent: /税额校验|sample v1|csv:obsolete|未记录人工验收/ })
   const resolved = [...adopted, ...current, '税额校验 通过 1', '当前例外 0', '工作台等待 0 项']
-  await ask('那现在呢，整体有什么变化？', { present: [...resolved, '本级本周期未见验收记录'],
+  await ask('那现在呢，整体有什么变化？', { present: [...resolved, '未记录人工验收，不据此推断完成'],
     absent: /本级已验收|税额校验 差异|待答复|sample v1|csv:obsolete/ })
   run.run({ id: 'summary-v2', at: new Date().toISOString(), task: 1, name: '林深', agent: 1, status: 'succeeded', output: '财务汇总', retry: null })
   historicalDeliveries(db, ['summary-v2'])
   await request('/tasks/1/accept', { runId: 'summary-v2' })
   await ask('整体交付验收了吗？', { present: ['本级已验收 summary-v2', '#1 林深 交回 summary-v2', '林深（本人） 执行过',
     '#2 方乔 交回 ledger-v2', '全部采用 #2 的 ledger-v2', ...current, '当前例外 0'],
-    absent: /本级本周期未见验收记录|本级已验收 ledger-v2|税额校验 差异|待答复|sample v1|csv:obsolete/ })
+    absent: /未记录人工验收|本级已验收 ledger-v2|税额校验 差异|待答复|sample v1|csv:obsolete/ })
 })
 
-test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重开不沿用上周期验收', { timeout: 60000 }, async t => {
+test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重开不沿用旧修订验收', { timeout: 60000 }, async t => {
   const app = await launch()
   t.after(app.close)
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(8000)
-  const { ownerAgentId, reviewId, question, latestTree, overall, desk } = await softwareFixture(app, page)
+  const { ownerAgentId, reviewId, question, latestTree, overall, requestAcceptance } = await softwareFixture(app, page)
   const old = revision.tree.slice(0, 16), latest = latestTree.slice(0, 16)
   const common = ['修复冷启动兼容性', `负责人 成员 #${ownerAgentId}`,
     `#2 北辰 交回 ${old}`, `#2 北辰 交回 ${latest}`, '业务凭据未接入', '本级未见上线凭据']
-  const original = [...common, '周期 1', '本级待复核', '本级本周期未见验收记录', `#1 北辰 交回 ${old}`,
+  const original = [...common, '工作修订 0', '本级已交回', '未记录人工验收，不据此推断完成', `#1 北辰 交回 ${old}`,
     `全部采用 #2 的 ${old}…（review:${reviewId}）`, `#3 问题 #${question} 待答复`, '工作台等待 1 项']
   const absent = /顾衡 交回|顾衡 全部采用|采用 #2 的 c{16}|本级已验收|历史上线|当前例外 0/
   const ask = await member(t, app, 1, ownerAgentId, true)
@@ -161,17 +161,21 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   assert.ok(detail.includes(`${latest}…（最新交件，未见父项采用）`))
 
   await app.request(`/board/${question}/answer`, { text: '覆盖旧机型', resume: false })
-  await page.goto(`${desk}/${overall}`)
+  await requestAcceptance()
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await click('验收任务')
   await click('确认验收')
   await page.getByRole('button', { name: '重新打开', exact: true }).waitFor()
   await ask('现在整体交付验收了吗？', { present: [...common, `本级已验收 ${old}`, '工作台等待 0 项'],
-    absent: /本级已验收 c{16}|本级本周期未见验收记录|待答复|顾衡 交回/ })
+    absent: /本级已验收 c{16}|未记录人工验收|待答复|顾衡 交回/ })
   await click('重新打开')
   await click('确认重新打开')
-  await page.locator('.notice').filter({ hasText: '新周期尚未执行' }).waitFor()
+  await page.locator('.notice').filter({ hasText: '已指定继续起点，尚未启动执行' }).waitFor()
+  const reopened = (await app.request('/tasks')).find((task: { id: number }) => task.id === 1)
+  assert.notEqual(reopened.workRevision, 0)
+  assert.equal(reopened.closedAt, null)
+  assert.equal(reopened.startingRunId, overall)
   const fresh = await member(t, app, 1, ownerAgentId, true)
-  await fresh('这项工作现在进展如何？', { present: [...common, '周期 2', '本级进行中', '本级采用 0 项',
-    '本级本周期未见验收记录', '工作台等待 0 项'], absent: /本级已验收|采用 #2|#1 北辰 交回|待答复|顾衡 交回/ })
+  await fresh('这项工作现在进展如何？', { present: [...common, `工作修订 ${reopened.workRevision}`, '本级进行中', '本级采用 0 项',
+    '未记录人工验收，不据此推断完成', '工作台等待 0 项'], absent: /本级已验收|采用 #2|#1 北辰 交回|待答复|顾衡 交回/ })
 })

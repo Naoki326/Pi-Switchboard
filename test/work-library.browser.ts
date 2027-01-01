@@ -86,7 +86,7 @@ for (const [width, height] of [[1440, 900], [390, 844], [320, 568]]) {
       await page.reload()
       await search.fill('核对')
       await work(orders).waitFor()
-      await phase.selectOption({ label: '待复核' })
+      await phase.selectOption({ label: '已交回' })
       await work(orders).waitFor({ state: 'hidden' })
       await work('核对访谈样本 16').waitFor()
       await row.focus()
@@ -115,7 +115,7 @@ for (const [width, height] of [[1440, 900], [390, 844], [320, 568]]) {
       await page.waitForURL(url => url.hash === '#desk')
       await row.waitFor()
       assert.equal(await search.inputValue(), '核对')
-      assert.equal(await phase.inputValue(), '待复核')
+      assert.equal(await phase.inputValue(), '已交回')
       await work(orders).waitFor({ state: 'hidden' })
       await desk.waitFor(async () => {
         assert.ok(await row.evaluate(link => document.activeElement === link), '焦点应回到原工作')
