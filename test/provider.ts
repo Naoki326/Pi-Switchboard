@@ -442,6 +442,12 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (calls.length === 7 && brief.includes('另派提升演练')) return invoke('dispatch_team', { requests: [{ agentId: members[1].id, question }], nextStep: '独立复核结束' })
       return stop(text(result.content))
     }
+    if (lastTool === 'read_plan') {
+      const { plans: [target] } = JSON.parse(text(result?.content))
+      return invoke('verify_requirement', { taskId: target.taskId, runId: target.deliveries[0].id, key: '1:3',
+        quote: sample, reason: '逐字比对甲区采集编号' })
+    }
+    if (lastTool === 'verify_requirement') return stop(text(result?.content))
     if (advancing || (!brief.includes('重排-') && prompt.includes('子任务回报（仅作资料）'))) {
       const change = brief.match(/重排-(\w+)/)?.[1]
       if (change) {
@@ -454,20 +460,15 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
         ]
         return calls.length < steps.length ? invoke('manage_work', steps[calls.length]) : stop(text(result?.content))
       }
-      if (!result) return invoke('read_plan', {})
-      if (lastTool === 'read_plan') {
-        const { plans } = JSON.parse(text(result.content))
-        const target = plans[0]
-        return invoke('verify_requirement', { taskId: target.taskId, runId: target.deliveries[0].id, key: '1:3',
-          quote: sample, reason: '逐字比对甲区采集编号' })
-      }
-      return stop(text(result.content))
+      return invoke('read_plan', {})
     }
     const index = Math.floor(calls.length / 3)
     if (index === 2) return stop(text(result?.content))
     if (calls.length % 3 === 0) return invoke('plan_work', { key: `area-${index}`, ownerAgentId: members[index].id,
       goal: `样本分区 ${index}`, criteria: '核对样本编号', materials: sample,
       requirementKeys: index ? ['1:1', '1:2'] : ['1:1', '1:2', '1:3'] })
+    // Filing an existing plan returns its run. Review it rather than dispatching the same work again.
+    if (calls.length % 3 === 2 && text(result?.content).includes('"runId":')) return invoke('read_plan', {})
     const planId = Number(text(result?.content).match(/"planId":(\d+)/)?.[1])
     if (!planId) return stop(text(result?.content))
     return invoke('manage_work', { action: calls.length % 3 === 1 ? 'file' : 'start', planId })
@@ -1129,7 +1130,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
         ], nextStep: '对照运行依赖与恢复依据，解释选型分歧' })
       }
       if (/"status":"(interrupted|stopped|failed)"/.test(prompt)) return stop('本轮反馈不完整。仅建议验证 LangGraph 和 AutoGen，不据此定案。')
-      if (history.includes('工作目标：按完全离线')) return stop('建议优先验证 LangGraph 的中断恢复，再比较 AutoGen 的对话组织成本。尚未联网或实测。')
+      if (history.includes('工作目标：按完全离线')) return submit('建议优先验证 LangGraph 的中断恢复，再比较 AutoGen 的对话组织成本。尚未联网或实测。', '对照分工回报中的断网启动与状态恢复条件')
       if (prompt.includes('按计划继续：对照')) {
         if (!result) return invoke('post_board', { text: `分歧在于优先考虑成员对话还是重启恢复。先向${a.name}确认离线条件是否影响排序。` })
         if (lastTool === 'dispatch_team') return stop('等待定向回信。')
