@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { launch, prepare, waitRun } from './fixture.ts'
+import { calls, launch, prepare, waitRun } from './fixture.ts'
 import { progress } from './delivery-fixture.ts'
 
 export async function commission(app: Awaited<ReturnType<typeof launch>>, goal = '履约演练：复算两种付款的差额') {
@@ -54,4 +54,31 @@ test('阶段稿不误结；结束前要求改回同文也不再有效', async t 
   const changed = await commission(app)
   await assert.rejects(changed.run(true), /要求已变化/)
   assert.ok(!(await changed.read()).completion)
+})
+
+test('从指定的早版继续，重投不重复派发，过期修订拒绝，旧完成保持原版', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const task = await commission(app)
+  const first = await task.run(false)
+  const second = await task.run(true)
+  const state = await task.read()
+  const body = { requestId: 'again', runId: first.id, text: '再核对计税条件', transferId: task.transferId,
+    projectId: null, versions: '1:0@0', workRevision: state.workRevision }
+  const resume = (input: object) => app.request('/tasks/1/continue', input)
+  const result = await resume(body)
+  assert.deepEqual(await resume(body), result)
+  await assert.rejects(resume({ ...body, text: '换条件' }), /内容不同/)
+  const next = await waitRun(app, result.id, r => r.status === 'succeeded')
+  assert.equal(next.sourceRunId, first.id)
+  assert.equal(next.sessionFrom, first.id)
+  assert.match(calls(app.dir).at(-1)!.input, /再核对计税条件/)
+  const current = await task.read()
+  assert.equal(current.startingRunId, first.id)
+  assert.notEqual(current.workRevision, state.workRevision)
+  assert.equal(current.cycle, state.cycle)
+  assert.equal(current.runs[1].completion.runId, second.id)
+  assert.equal(current.runs.length, 3)
+  await assert.rejects(resume({ ...body, requestId: 'stale' }), /已变化/)
 })

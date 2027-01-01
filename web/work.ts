@@ -19,8 +19,9 @@ export function attempt(task: Task, id: string) {
   return index < 0 ? '历史' : `第 ${task.runs.length - index} 次`
 }
 export function advanceFrom(task: Task) {
-  const previous = task.acceptances?.at(-1)?.runId
-  return deliveries(task).find(r => r.cycle === task.cycle || r.id === previous)
+  const versions = deliveries(task).filter(r => !isStage(r) && !r.rejectedAt)
+  return versions.filter(r => r.workRevision === task.workRevision).sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''))[0]
+    ?? versions.find(r => r.id === task.startingRunId)
 }
 
 export function runLabel(task: Task, run: RunSummary) {
