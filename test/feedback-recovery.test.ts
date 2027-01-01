@@ -1,9 +1,10 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, waitRun } from './fixture.ts'
+import { mcpHttp } from './mcp-http.ts'
 import type { Task } from '../src/model.ts'
 import { deliveries } from '../web/work.ts'
 
@@ -268,17 +269,15 @@ test('补齐阶段交付时失败，接手人仍获得原版问题、已核实�
 test('中断重启后先查回执；接手人复核实际阶段快照再交回，不重复写入、不转发私聊', async t => {
   const { app, submit, source, member } = await setup(t, async () => {}, true)
   const { dir } = app
-  writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
-    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs'), 'recovery'], readOnly: ['operation_status'],
-  } } }))
-  const log = join(dir, 'calls.jsonl')
+  const service = await mcpHttp(t, dir)
   const { id } = await submit('核实已写入的范围')
   const deadline = Date.now() + 40000
-  while (!existsSync(log)) {
+  while (!service.calls().length) {
     assert.ok(Date.now() < deadline, '未收到发布操作')
     for (const approval of (await app.request('/desk')).approvals ?? []) await app.request(`/approvals/${approval.id}`, { approved: true })
     await delay(80)
   }
+  assert.deepEqual(service.calls(), [{ name: 'publish', arguments: { operationId: 'export-90' } }])
   const waiting = await waitRun(app, id, r => r.status === 'running')
   assert.ok(waiting.revision && waiting.revision !== source.revision)
   await app.close()
@@ -290,13 +289,14 @@ test('中断重启后先查回执；接手人复核实际阶段快照再交回�
   const [task]: Task[] = await next.request('/tasks')
   const team = await next.request(`/tasks/${task.id}/team`, { ownerAgentId: member.id, participantIds: [], revision: task.teamChanges.at(-1)!.id })
   const count = calls(dir).length
-  writeFileSync(join(dir, 'status'), 'unknown')
+  service.setState('unknown')
   const retry = await next.request(`/runs/${id}/retry`, { requestId: 'probe', ownerChangeId: team.teamChanges.at(-1).id })
   const blocked = await waitRun(next, retry.id, r => r.status === 'failed')
   assert.equal(blocked.feedback?.id, id)
   assert.match(blocked.error!, /publish.*待核对/)
   assert.equal(calls(dir).length, count)
-  writeFileSync(join(dir, 'status'), 'completed')
+  assert.deepEqual(service.calls().map(call => call.name), ['publish', 'operation_status'])
+  service.setState('completed')
   const last = await next.request(`/runs/${blocked.id}/retry`, { requestId: 'verified' })
   const done = await waitRun(next, last.id, r => r.status === 'succeeded', 40000)
   const { input, messages } = calls(dir).at(-1)!
@@ -308,5 +308,7 @@ test('中断重启后先查回执；接手人复核实际阶段快照再交回�
   const { changes, events } = await next.request(`/runs/${done.id}/report`)
   assert.match(changes.patch, /已付款的两笔/)
   assert.ok(!events.some((e: { tool: string }) => e.tool === 'write'))
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l).name), ['publish', 'operation_status', 'operation_status'])
+  const ledger = service.calls()
+  assert.deepEqual(ledger.map(call => call.name), ['publish', 'operation_status', 'operation_status'])
+  for (const check of ledger.slice(1)) assert.deepEqual(check.arguments, { tool: 'publish', operationId: 'export-90' })
 })
