@@ -65,6 +65,29 @@ test('独立私聊写入后失联，重启接续换号不重发，只用原号�
   assert.deepEqual(await next.request('/tasks'), [])
 })
 
+test('独立私聊只收到文本回信，按原号核实；缺少只读约定不查询也不重发', async t => {
+  for (const trusted of [true, false]) {
+    const app = await launch()
+    t.after(app.close)
+    await setup(app, 'recovery', trusted ? ['operation_status'] : [])
+    writeFileSync(join(app.dir, 'async-receipt'), 'text-only')
+    writeFileSync(join(app.dir, 'status'), 'running')
+    const held = await finished(app, await send(app))
+    assert.equal(held.status, 'failed')
+    assert.match(held.error!, trusted ? /仍在运行/ : /结果未知/)
+    writeFileSync(join(app.dir, 'status'), 'completed')
+    const retry = await app.request(`/mail/${held.id}/continue`, {})
+    assert.equal((await finished(app, retry.id)).status, trusted ? 'succeeded' : 'failed')
+    const [write, ...checks] = ledger(app)
+    assert.equal(write.name, 'publish')
+    assert.equal(checks.length > 0, trusted)
+    for (const check of checks) {
+      assert.equal(check.name, 'operation_status')
+      assert.equal(check.arguments.operationId, write.arguments.operationId)
+    }
+  }
+})
+
 test('独立私聊不能拿同号的审阅回执冒充存档', async t => {
   const app = await launch()
   t.after(app.close)

@@ -24,9 +24,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         continue // write committed, no response
       }
       const state = existsSync('async-receipt') ? readFileSync('async-receipt', 'utf8') : null
-      result = state !== null
-        ? { content: [], structuredContent: { operationId: params.arguments.operationId, state: state === 'id-only' ? undefined : state || 'running' } }
-        : { isError: true, content: [{ type: 'text', text: '回执丢失' }] }
+      if (state === 'text-only') result = { content: [{ type: 'text', text: '已受理' }] }
+      else if (state === null) result = { isError: true, content: [{ type: 'text', text: '回执丢失' }] }
+      else result = { content: [], structuredContent: { operationId: params.arguments.operationId, state: state === 'id-only' ? undefined : state || 'running' } }
     } else {
       const { operationId } = params.arguments
       const found = readFileSync('calls.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l))
