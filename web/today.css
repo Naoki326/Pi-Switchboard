@@ -291,6 +291,8 @@
   font-weight: 400;
   line-height: 1.65;
 }
+.today .today-completed { padding-block: 4px; scroll-margin-block: 16px; }
+.today-completed .end { display: inline-flex; align-items: center; color: var(--blue); font-weight: 600; }
 .today-entry:has(> svg) { position: relative; }
 .today-entry:has(> svg) > strong { padding-right: 22px; }
 .today-entry > svg { position: absolute; top: 16px; right: 0; color: var(--muted); }

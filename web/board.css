@@ -114,6 +114,8 @@
 .dependencies .line { flex-wrap: wrap; }
 .dependencies a, .dependencies summary { color: var(--blue); cursor: pointer; }
 .dependencies button { min-height: 42px; white-space: normal; }
+.dependencies .selection-option { margin-block: 6px; }
+.dependencies .selection-option a { line-height: 1.5; font-size: 13px; }
 .work-meta .cut { min-width: 0; flex: 0 1 auto; }
 .work-meta > :not(.cut) { flex: none; }
 .work-meta { flex-wrap: nowrap; }

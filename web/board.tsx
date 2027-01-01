@@ -57,6 +57,7 @@ import {
   deliveries,
   historyPreviewSize,
   mailStatus,
+  pendingSelections,
   questionFor,
   summarize,
   taskLink,
@@ -161,7 +162,8 @@ export function Board({
     : history && history.status !== 'succeeded' ? '重试上线此版本' : run?.release ? '重新合并此交付' : '上线此版本'
   const canRelease = !historical && delivery && !isStage(run) && action && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
-  const focused = !!(delivery || stoppable.length || questions.length || task.closedAt || task.canceledAt || phase === '需跟进')
+  const selecting = phase === '待你选择' && pendingSelections(task).length > 0
+  const focused = !!(selecting || delivery || stoppable.length || questions.length || task.closedAt || task.canceledAt || phase === '需跟进')
   const startFrom = delivery && !isStage(run) && project && run.sourceProjectId === project.id && run.access === 'develop' && run.revision
     ? { taskId: task.id, runId: run.id, tree: run.revision } : undefined
   const related = task.consultations.filter(m => m.runId === run?.id ||
@@ -188,7 +190,8 @@ export function Board({
       {task.archivedAt ? <><ArchiveRestore />移出归档</> : <><Archive />归档工作</>}
     </button>
   )
-  const responsibility = <Responsibility {...props} advance={(agentId, transferId) => show({ action: 'advance', transferId, agentId })} />
+  const dependencies = <Dependencies key={task.id} {...props} />
+  const responsibility = <Responsibility {...props} selecting={selecting} advance={(agentId, transferId) => show({ action: 'advance', transferId, agentId })} />
   const connections = run && <>
     {run.question && (
       <div className="connection">
@@ -352,6 +355,7 @@ export function Board({
             </div>
           })}
           {prompts}
+          {selecting && dependencies}
           {canAct && !delivery && (!asked || !mayResume(task, run!) || scopeChanged) && (
             <div className="setup">
               {!run && !task.ownerAgentId && (
@@ -361,7 +365,7 @@ export function Board({
                 </>
               )}
               {desk.agents.length ? (
-                <button className={task.ownerAgentId ? '' : 'primary'} onClick={() => show(run && !scopeChanged && !incomplete ? { action: 'retry', run } : { action: 'start' })}>
+                <button className={task.ownerAgentId || selecting ? '' : 'primary'} onClick={() => show(run && !scopeChanged && !incomplete ? { action: 'retry', run } : { action: 'start' })}>
                   <Send />
                   {scopeChanged ? '按当前范围委派' : incomplete ? '另行委派' : task.ownerAgentId ? '单独委派' : run?.sourceRunId ? '重新补充' : run ? '再次委派' : '安排工作'}
                 </button>
@@ -373,7 +377,7 @@ export function Board({
           <div className="work-detail">
             <WorkPlan {...props} run={run} delivery={delivery} />
             {!task.parentTaskId && task.internalOf == null && <TaskFamily {...props} />}
-            <Dependencies key={task.id} {...props} />
+            {!selecting && dependencies}
           </div>
           <section className="blackboard" aria-label="任务黑板" ref={blackboard} data-context-section="blackboard" data-context-label="共享黑板">
             <div className="line">

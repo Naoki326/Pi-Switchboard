@@ -25,7 +25,7 @@ function RequirementRow({ task, item, run, check, edit }: {
   const [panel, show] = useState<'history' | 'proof'>()
   const owned = item.sourceId === task.id
   const history = task.board.filter(entry => entry.requirementKey === item.key)
-  const status = check?.proof ? '成果已证明' : check?.received ? '待核对' : '未确认收到'
+  const status = check?.proof ? '成果已证明' : !check?.received ? '未确认收到' : task.completion ? '证据待核对' : '待核对'
   const toggle = (value: 'history' | 'proof') => show(panel === value ? undefined : value)
   return <li className="req-row" data-context-section="requirements" data-context-label={`现行要求 · ${item.key}${item.decision ? ` · 决定 #${item.decision}` : ''}`}>
     <button className="req-title" aria-expanded={panel === 'history'} onClick={() => toggle('history')}>
@@ -62,6 +62,7 @@ function RequirementRow({ task, item, run, check, edit }: {
 export function WorkPlan({ task, run, delivery, refresh }: {
   task: Task; run?: RunSummary; delivery?: boolean; refresh: () => Promise<void>
 }) {
+  const heading = task.completion ? '现行要求' : '要求与验收'
   const items = task.requirements ?? []
   const checks = new Map(run ? requirementChecks(items, run.requirementReceipts ?? []).map(c => [c.key, c]) : [])
   const [editing, edit] = useState<Requirement>()
@@ -86,9 +87,9 @@ export function WorkPlan({ task, run, delivery, refresh }: {
         {p.taskId && p.requirements.map(i => <Evidence key={i.key} taskId={p.taskId!} item={i} />)}
       </div>)}
     </section>}
-    {!!items.length && <section className="task-family req-list" aria-label="要求与验收" data-context-section="requirements" data-context-label="现行要求与验收标准">
+    {!!items.length && <section className="task-family req-list" aria-label={heading} data-context-section="requirements" data-context-label="现行要求与验收标准">
       <header>
-        <h2>要求与验收</h2>
+        <h2>{heading}</h2>
         {run && <small>{attempt(task, run.id)}{delivery ? '交付' : '执行'} · {run.executor}</small>}
       </header>
       <ul>{items.map(item => <RequirementRow key={`${item.key}:${item.decision}:${run?.id}`}

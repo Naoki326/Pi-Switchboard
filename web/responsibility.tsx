@@ -10,7 +10,7 @@ import './responsibility.css'
 
 type Props = { desk: Desk; task: Task; refresh: () => Promise<void> }
 
-export function Responsibility({ desk, task, refresh, advance }: Props & { advance: (agentId: number, transferId: number) => void }) {
+export function Responsibility({ desk, task, refresh, advance, selecting }: Props & { selecting: boolean; advance: (agentId: number, transferId: number) => void }) {
   const [editing, edit] = useState<'team' | 'takeback'>()
   const owner = task.ownerAgentId
   const participants = desk.agents.filter(a => task.participantIds.includes(a.id))
@@ -52,8 +52,8 @@ export function Responsibility({ desk, task, refresh, advance }: Props & { advan
       : <div className="handover-note">交接说明 · {transfer.note}</div>)}
     <Rounds task={task} />
     {editable && owner && !deleted && transfer && !pending && !live && <div className="line kickoff">
-      <small className="flex">{delivered ? '可复核本次成果，或再推进一轮。' : '启动前选择可协作的同事。需要你决定时会暂停。'}</small>
-      <button className={delivered ? '' : 'primary'} onClick={() => advance(owner, transfer.id)}><Play />请{task.owner}推进</button>
+      <small className="flex">{selecting ? '选版只影响约定的步骤，其他工作可继续推进。' : delivered ? '可复核本次成果，或再推进一轮。' : '启动前选择可协作的同事。需要你决定时会暂停。'}</small>
+      <button className={delivered || selecting ? '' : 'primary'} onClick={() => advance(owner, transfer.id)}><Play />请{task.owner}推进</button>
     </div>}
     {editing && <TeamDialog desk={desk} task={task} refresh={refresh} takeback={editing === 'takeback'} close={() => edit(undefined)} />}
   </section>
