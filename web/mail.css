@@ -184,6 +184,7 @@
   width: 100%; display: block; field-sizing: content; min-height: 58px; max-height: max(58px, 14dvh);
   padding: 8px; line-height: 1.5; border: none; background: transparent; outline: none; resize: vertical;
 }
+.mail-plugin-draft { display: block; padding: 6px 8px; background: var(--tint); color: var(--blue); font-size: 13px }
 .mail-replying { color: var(--muted); margin: 6px 8px 0; line-height: 18px }
 .mail-hint { line-height: 1.4; font-size: 12px }
 .mail-cost strong { color: var(--ink) }
@@ -249,7 +250,7 @@
 }
 @media (max-height: 700px) {
   .mail-composer, .mail-pending { padding-block: 6px; gap: 4px }
-  .mail-composer textarea { min-height: 44px; height: 44px }
+  .mail-composer textarea { min-height: 44px; max-height: calc(4lh + 16px) }
   .mail-replying { display: none }
   .mail-detail { padding-block: 6px }
 }
