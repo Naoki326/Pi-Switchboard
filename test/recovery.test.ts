@@ -251,6 +251,21 @@ test('接续步骤重试与执行恢复沿同一条回执链核对，交接后�
   assert.equal((await task()).runs.length, 3)
 })
 
+test('未核实隔离的 stdio MCP 被拒绝，模型声称发布也没有外部投递或交件', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  publisher(app, 'unknown')
+  await app.request('/tasks', { goal: '同轮重复发布' })
+  const { id } = await app.request(path, dispatch)
+  const run = await waitRun(app, id, r => r.status !== 'running')
+  const { events } = await app.request(`/runs/${id}/report`)
+  assert.match(run.output, /声称已经发布/)
+  assert.match(JSON.stringify(events), /MCP 服务 fixture 尚未验证隔离/)
+  assert.equal(existsSync(join(app.dir, 'calls.jsonl')), false)
+  assert.ok(!run.submission)
+})
+
 test('同轮重复发布：丢回执后不能再写，未知不能冒充交付，核实后才可继续', async t => {
   const app = await launch()
   t.after(app.close)
@@ -264,6 +279,7 @@ test('同轮重复发布：丢回执后不能再写，未知不能冒充交付�
   })
   assert.equal(actions().filter(a => a === 'publish').length, 1)
   assert.ok(actions().includes('operation_status'))
+  assert.ok(!failed.submission)
   assert.equal(failed.status, 'failed')
   assert.match(failed.error!, /publish.*待核对/)
   await assert.rejects(app.request('/tasks/1/accept', { runId: id }))
