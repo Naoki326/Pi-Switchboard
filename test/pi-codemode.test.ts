@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import { outbound } from '../src/outbound.ts'
 import { actionJournal, installActionReferences } from '../src/run-actions.ts'
@@ -61,6 +62,27 @@ async function lab(t: TestContext, code: string) {
   }
   return { db, home, run, requests, events, controller }
 }
+
+test('Pi 安装缺少原生脚本 worker 或 QuickJS 时仅阻断 Codemode，开箱即说明缺失能力', darwin, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-incomplete-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const agent = 'node_modules/@earendil-works/pi-coding-agent'
+  for (const file of ['src/pi-isolate.ts', 'src/pi-keeper.ts', 'src/pi-launch.ts', 'src/pi-bridge.mjs',
+    'src/macos-sandbox-members.ts', `${agent}/package.json`, `${agent}/dist/bundle`, 'node_modules/jiti',
+    'node_modules/quickjs-wasi/package.json']) {
+    cpSync(join(import.meta.dirname, '..', file), join(root, file), {
+      recursive: true, filter: path => !path.endsWith('/codemode-worker.js'),
+    })
+  }
+  const entry = pathToFileURL(join(root, 'src/pi-isolate.ts')).href
+  const { openPiIsolation } = await import(entry) as typeof import('../src/pi-isolate.ts')
+  const start = (codemode: boolean) => openPiIsolation(t.signal, { kind: 'execution', codemode }).then(box => box.close())
+  await assert.rejects(start(true), /Codemode.*worker/)
+  const worker = `${agent}/dist/bundle/chunks/codemode-worker.js`
+  cpSync(join(import.meta.dirname, '..', worker), join(root, worker))
+  await assert.rejects(start(true), /Codemode.*QuickJS 运行时/)
+  await start(false)
+})
 
 test('禁用 Codemode 时不声明工具，也不执行模型沿用的旧调用', darwin, async t => {
   const { requests, run } = await lab(t, `store('price', 42); return '已保存报价'`)

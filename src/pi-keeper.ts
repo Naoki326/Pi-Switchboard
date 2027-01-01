@@ -101,6 +101,7 @@ function runtime(root: string, options: 'trial' | PiExecutionBox) {
   if (pkg.name !== '@earendil-works/pi-coding-agent' || pkg.version !== '1.11.0'
     || dep.name !== 'jiti' || dep.version !== pkg.dependencies.jiti) throw Error('Pi 运行时版本不符')
   if (options !== 'trial' && options.codemode === true) {
+    if (!files.includes(join(chunks, 'codemode-worker.js'))) throw Error('Codemode 缺少 Pi 自带的 QuickJS worker')
     const quickjs = join(modules, 'quickjs-wasi')
     try {
       const metadata = fixed(join(quickjs, 'package.json'))
