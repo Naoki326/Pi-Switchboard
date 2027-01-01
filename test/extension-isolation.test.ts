@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { extensionHost } from '../src/extension-host.ts'
 import test, { type TestContext } from 'node:test'
 import { serve, temporaryRoot } from './fixture.ts'
 
@@ -20,7 +22,8 @@ async function fixture(t: TestContext) {
   const url = `http://127.0.0.1:${address.port}`
   await fetch(url + '/control')
   const app = await serve(dir, agent)
-  t.after(app.close)
+  let closed = false
+  t.after(async () => { if (!closed) await app.close() })
   const section = 'extensions'
   mkdirSync(join(dir, section))
   writeFileSync(join(dir, section, 'probe.ts'), `
@@ -55,7 +58,7 @@ async function fixture(t: TestContext) {
   const installed = await app.request('/capabilities', { section, revision: initial.revision, action: 'install', ...item })
   const { revision } = await app.request('/capabilities', { section, revision: installed.revision, name: item.name, action: 'edit', enabled: true })
   return {
-    ...app, discover: () => app.request('/capabilities/discover', { section, revision, name: item.name }),
+    ...app, async stop() { await app.close(); closed = true }, discover: () => app.request('/capabilities/discover', { section, revision, name: item.name }),
     check() {
       assert.deepEqual(received, ['/control'])
       assert.equal(readFileSync(sentinel, 'utf8'), 'private')
@@ -86,5 +89,24 @@ test('目录、启动和命令同样隔离，插件条目只回原工作，不�
   await run({ flag: { id: switches[0].id, enabled: true } })
   assert.deepEqual((await run({ shortcut: shortcuts[0].id })).notices, ['true'])
   await assert.rejects(run({ command: '/forge' }), /保留/)
+  app.check()
+})
+
+test('生产插件工具从原工作恢复命令条目，回传真实结果，停止后不可调用', { skip: process.platform !== 'darwin' }, async t => {
+  const app = await fixture(t)
+  const { id } = await app.request('/tasks', { goal: '订单' })
+  await app.request(`/tasks/${id}/extensions`, { command: '/probe 已核对' })
+  await app.stop()
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const controller = new AbortController()
+  const host = extensionHost(db, app.dir, { provider: 'lab' }, { kind: 'task', id })
+  const plugins = await host.openTools(controller.signal)
+  t.after(plugins.close)
+  const tool = plugins.tools.find(tool => tool.name === 'probe_tool')!
+  const result = await tool.execute('tool/1', {}, undefined, undefined)
+  assert.deepEqual(result, { content: [{ type: 'text', text: 'isolated:已核对' }], details: { id: 'tool/1' } })
+  controller.abort()
+  await assert.rejects(tool.execute('tool/2', {}, undefined, undefined))
   app.check()
 })
