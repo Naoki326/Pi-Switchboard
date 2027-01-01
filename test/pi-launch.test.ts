@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseArgs } from '../node_modules/@earendil-works/pi-coding-agent/dist/cli/args.js'
+import { parseArgs } from '@earendil-works/pi-coding-agent'
 import { piArgs } from '../src/pi-launch.ts'
 
 test('Pi 只打开本次的完整路径，不续最近会话，不启用内建工具或自动发现', () => {
