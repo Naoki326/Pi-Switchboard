@@ -3,10 +3,13 @@ import type { Task } from '../src/model.ts'
 import { taskLink } from './work.ts'
 
 function outcome(task: Task, id: string) {
+  const first = task.runs.find(run => run.id === id)
+  if (!first) return
   const attempts = new Set([id])
-  let actual = task.runs.find(run => run.id === id)
+  let actual = first
   for (const run of task.runs.toReversed()) {
-    if (run.feedback?.id === id || run.retryOf && attempts.has(run.retryOf)) {
+    if (run.workRevision !== first.workRevision) continue
+    if (run.feedback?.id === id || run.retryOf && attempts.has(run.retryOf) || run.resumedFrom && attempts.has(run.resumedFrom)) {
       attempts.add(run.id)
       actual = run
     }
