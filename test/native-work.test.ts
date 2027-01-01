@@ -9,6 +9,29 @@ import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
 const dispatch = { agentId: 1, requestId: 'one-work' }
 const path = '/tasks/1/runs'
 
+test('工作仅按需读取单文件，成员停用 load_skill 后不再提供工具或正文', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const { revision } = await app.request('/capabilities')
+  await app.request('/capabilities', { section: 'skills', action: 'add', revision, enabled: true,
+    markdown: '---\nname: verify\ndescription: 核对订单\n---\n逐单核对税号' })
+  const run = async () => {
+    const task = await app.request('/tasks', { goal: '调用技能测试' })
+    const { id } = await app.request(`/tasks/${task.id}/runs`, { agentId, requestId: crypto.randomUUID() })
+    return waitRun(app, id, run => run.status === 'succeeded')
+  }
+  assert.match((await run()).output, /逐单核对税号/)
+  const profile = `/agents/${agentId}/profile`
+  await app.request(profile, { ...await app.request(profile), base: { flags: { 'tools:load_skill': false } } })
+  assert.equal((await run()).output, '未加载技能')
+  const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  assert.equal(wire.length, 3)
+  assert.doesNotMatch(wire[0], /逐单核对税号/)
+  assert.match(JSON.parse(wire[1]).messages.at(-1).content, /逐单核对税号/)
+  assert.doesNotMatch(wire[2], /load_skill|逐单核对税号/)
+})
+
 test('工作关闭 read 时不会自动读取项目材料，也不暴露项目视图工具', { timeout: 30000 }, async t => {
   const app = await launch()
   t.after(app.close)
