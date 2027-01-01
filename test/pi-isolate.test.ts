@@ -69,28 +69,49 @@ async function executionFixture(t: TestContext) {
   cpSync(join(app, 'src/pi-launch.ts'), join(root, 'src/pi-launch.ts'))
   writeFileSync(join(root, 'src/pi-bridge.mjs'), `
     import { Socket } from 'node:net'
-    import { readdirSync } from 'node:fs'
+    import { chmodSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
     export default function (pi) {
+      const bridge = new Socket({ fd: 5, readable: true, writable: true })
       pi.registerProvider('switchboard', {
         apiKey: 'local-placeholder', api: 'test', baseUrl: 'http://unused.invalid',
-        models: ['execution', 'trial'].map(id => ({ id, name: id, reasoning: false, input: ['text'],
+        models: ['execution', 'trial'].map(id => ({ id, name: id, reasoning: false, input: ['text', 'image'],
           contextWindow: 128000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
-        streamSimple() { throw Error('禁止模型请求') },
+        streamSimple(model, context) {
+          bridge.write(JSON.stringify(context.messages.findLast(m => m.role === 'user')) + '\\n')
+          throw Error('禁止模型请求')
+        },
       })
       pi.on('session_start', () => {
-        const bridge = new Socket({ fd: 5, readable: true, writable: true })
-        bridge.write(JSON.stringify({ pid: process.pid, cwd: process.cwd(), files: readdirSync('.') }) + '\\n')
+        let method
+        const index = process.argv.indexOf('--skill')
+        if (index !== -1) {
+          const file = process.argv[index + 1]
+          method = { file, content: readFileSync(file, 'utf8') }
+          try { chmodSync(file, 0o600) } catch (e) { method.chmod = e.code }
+          try { writeFileSync(file, 'changed') } catch (e) { method.write = e.code }
+        }
+        bridge.write(JSON.stringify({ pid: process.pid, cwd: process.cwd(), files: readdirSync('.'), method }) + '\\n')
       })
     }`)
   const { openPiIsolation } = await load()
-  return async () => {
-    const box = await openPiIsolation(t.signal, { kind: 'execution' })
+  return async (session?: string, skill?: { name: string; content: string }) => {
+    const box = await openPiIsolation(t.signal, { kind: 'execution', session, skill })
     t.after(() => box.close())
     const proof = await line(box.bridge)
-    box.input.write('{"type":"get_state"}\n')
-    const state = await line(box.output)
-    assert.equal(state.success, true)
-    return { box, proof, state: state.data }
+    const lines = createInterface({ input: box.output, signal: t.signal })[Symbol.asyncIterator]()
+    async function rpc(type: string, fields = {}) {
+      box.input.write(JSON.stringify({ type, ...fields }) + '\n')
+      for (;;) {
+        const { value, done } = await lines.next()
+        assert.ok(!done, 'RPC 提前断开')
+        const response = JSON.parse(value)
+        if (response.type !== 'response') continue
+        assert.equal(response.command, type)
+        assert.equal(response.success, true)
+        return response.data
+      }
+    }
+    return { box, proof, state: await rpc('get_state'), rpc }
   }
 }
 
@@ -107,6 +128,68 @@ test('新执行使用本次独立的原生会话文件，空工作目录，关�
   await first.box.close()
   assert.ok(!alive(first.proof.pid) && !existsSync(dirname(first.proof.cwd)))
   assert.ok(alive(second.proof.pid))
+})
+
+test('同一原生会话的两个选枝只读到各自输入，追加只落本次私有文件', { skip, timeout: 12000 }, async t => {
+  const open = await executionFixture(t)
+  const timestamp = '2026-12-31T00:00:00.000Z'
+  const header = { type: 'session', version: 3, id: '019fffff-2222-7000-abcd-000000000001', timestamp }
+  const source = { ...header, cwd: '/original/project', parentSession: '/original/other.jsonl' }
+  const root = { type: 'message', id: '00000001', parentId: null, timestamp,
+    message: { role: 'user', content: '开始核对', timestamp: Date.parse(timestamp) } }
+  const order = { type: 'custom', customType: 'example', data: '订单', id: '00000002', parentId: root.id, timestamp }
+  const price = { ...order, data: '报价', id: '00000003' }
+  const branch = (leaf: typeof order) => [source, root, leaf].map(row => JSON.stringify(row)).join('\n') + '\n'
+  const a = await open(branch(order))
+  const b = await open(branch(price))
+  for (const [execution, leaf] of [[a, order], [b, price]] as const) {
+    assert.equal(execution.state.sessionId, header.id)
+    assert.deepEqual(execution.proof.files, [])
+    const snapshot = await execution.rpc('get_entries')
+    assert.deepEqual(snapshot.entries.slice(0, 2), [root, leaf])
+    assert.equal(snapshot.leafId, snapshot.entries.at(-1).id)
+    const saved = readFileSync(execution.state.sessionFile, 'utf8').split('\n')
+    assert.deepEqual(JSON.parse(saved[0]), { ...header, cwd: execution.proof.cwd })
+    assert.equal(saved[2], JSON.stringify(leaf))
+  }
+  const untouched = readFileSync(b.state.sessionFile, 'utf8')
+  await a.rpc('set_session_name', { name: '订单复核' })
+  const { entries, leafId } = await a.rpc('get_entries')
+  assert.equal(entries.at(-1).name, '订单复核')
+  assert.equal(entries.at(-1).id, leafId)
+  const saved = readFileSync(a.state.sessionFile, 'utf8').trimEnd().split('\n')
+  assert.deepEqual(saved.slice(1).map(row => JSON.parse(row)), entries)
+  assert.ok(!JSON.stringify(entries).includes('报价'))
+  await a.box.close()
+  assert.ok(!existsSync(a.state.sessionFile))
+  assert.equal(readFileSync(b.state.sessionFile, 'utf8'), untouched)
+  assert.ok(!untouched.includes('订单'))
+})
+
+test('原生 Pi 只发现本次指定的手动方法，箱内不能改权限或覆盖原件', { skip, timeout: 10000 }, async t => {
+  const open = await executionFixture(t)
+  const content = '---\nname: check-order\ndescription: 核对订单\ndisable-model-invocation: true\n---\n逐条核对。\n'
+  const { box, proof, rpc } = await open(undefined, { name: 'check-order', content })
+  const { commands } = await rpc('get_commands')
+  assert.deepEqual(commands.map((c: { name: string }) => c.name), ['skill:check-order'])
+  assert.equal(commands[0].source, 'skill')
+  assert.deepEqual(proof.files, [])
+  assert.equal(proof.method.content, content)
+  assert.equal(proof.method.chmod, 'EPERM')
+  assert.ok(['EACCES', 'EPERM'].includes(proof.method.write))
+  assert.equal(readFileSync(proof.method.file, 'utf8'), content)
+  await box.close()
+  assert.ok(!existsSync(proof.method.file))
+})
+
+test('隔离执行的原生输入把已校验的 PNG 原样交给桥，不替换成缺图提示', { skip, timeout: 10000 }, async t => {
+  const open = await executionFixture(t)
+  const { box, rpc } = await open()
+  const image = { type: 'image', mimeType: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }
+  await rpc('prompt', { message: '核对截图', images: [image] })
+  const user = await line(box.bridge)
+  assert.deepEqual(user.content, [{ type: 'text', text: '核对截图' }, image])
 })
 
 test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运行时、连接回环或浏览器', { skip, timeout: 10000 }, async t => {
