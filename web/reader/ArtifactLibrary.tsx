@@ -2,14 +2,13 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import type { Mail, MailContext } from '../../src/mail.ts'
 import { DocumentChoices } from '../References.tsx'
 import { Plus } from 'lucide-react'
-import type { ArtifactDraft } from '../../src/artifacts/contract.ts'
-import type { ArtifactVersion, VersionRef } from '../../src/artifacts/versions.ts'
+import type { ArtifactVersion, VersionRef, openVersion } from '../../src/artifacts/versions.ts'
 import type { Desk } from '../../src/model.ts'
 import { api } from '../forms.tsx'
 import { time } from '../work.ts'
 import './library.css'
 
-type OpenVersion = ArtifactVersion & { draft: ArtifactDraft; gaps: string[] }
+type OpenVersion = Awaited<ReturnType<typeof openVersion>>
 const link = ({ artifactId, versionId }: VersionRef) => `#artifacts/${artifactId}/${versionId}`
 const label = (v: ArtifactVersion) => `${v.parentVersionId ? '候选' : '原版'} · ${v.versionId.slice(0, 8)}`
 
@@ -68,14 +67,16 @@ export function ArtifactLibrary({ projects, route, add, mail }: {
       api(`/artifacts/${encodeURIComponent(key)}/versions/${encodeURIComponent(sub)}`).then(open, e => fail(e.message))
     }
   }, [key, scoped, sub])
-  const items = versions?.filter(v => key && !scoped ? v.artifactId === key : scope === undefined || v.projectId === scope)
-  const reading = key && !scoped
+  const reading = !!key && !scoped
+  const items = versions?.filter(v => reading ? v.artifactId === key : scope === undefined || v.projectId === scope)
   const source = current && items?.find(v => v.versionId === current.parentVersionId)
   const block = ref && current?.draft.sections.find(s => s.id === ref.sectionId)?.blocks.find(b => b.id === ref.blockId)
   const matched = block && 'text' in block && ref && block.text.startsWith(ref.excerpt, ref.start)
   useEffect(() => {
     if (matched) document.querySelector('.version-spread mark')?.scrollIntoView({ block: 'center' })
   }, [matched])
+  const download = (path: string) => current?.runId
+    ? `./api/runs/${encodeURIComponent(current.runId)}/artifact/${path}?taskId=${current.taskId}&digest=${current.digest}` : undefined
   return <section className="version-library">
     <header>
       <div>
@@ -103,7 +104,14 @@ export function ArtifactLibrary({ projects, route, add, mail }: {
             {source && <> · 来自 <a href={link(source)}>{label(source)}</a></>}
             {current.runId && <> · <a href={`#desk/${current.taskId}/${encodeURIComponent(current.runId)}`}>原工作记录</a></>}
           </div>
-          {current.gaps.map(gap => <p role="alert" key={gap}>{gap}</p>)}
+          {current.gaps.map((gap, i) => <p role="alert" key={current.missingAssetIds[i]}>{gap}</p>)}
+          {current.runId && <div className="line version-files">
+            {!current.gaps.length && <a download href={download('export')}>导出作品</a>}
+            {current.draft.assets.map(asset => !current.missingAssetIds.includes(asset.id) &&
+              <a key={asset.id} data-asset-id={asset.id} download={asset.caption} href={download('assets/' + encodeURIComponent(asset.id))}>
+                下载{asset.relation === 'work' ? '原件' : '附件'} · {asset.caption}
+              </a>)}
+          </div>}
           {current.draft.sections.map(section => <section key={section.id} data-section={section.id}>
             <h2>{section.title}</h2>
             {section.blocks.map(b => <Fragment key={b.id}>
@@ -125,9 +133,15 @@ export function ArtifactLibrary({ projects, route, add, mail }: {
         </nav>
       </div> : <div className="version-list">
         {items?.length === 0 && <p>还没有作品。可以直接保存文稿，无需新建工作。</p>}
-        {items?.map(v => <a key={v.versionId} href={link(v)}>
-          <b>{v.title}</b><span>{label(v)}</span><span>{project(v.projectId)} · {v.author}</span><time>{time(v.createdAt)}</time>
-        </a>)}
+        {Array.from(Map.groupBy(items ?? [], v => v.artifactId), ([id, group]) => {
+          const first = group.find(v => !v.parentVersionId) ?? group[0]
+          return <div key={id} role="group" aria-label={`${first.title} · ${group.length} 版`}>
+            {group.length > 1 && <h2>{first.title} <small>共 {group.length} 版</small></h2>}
+            {group.map(v => <a key={v.versionId} href={link(v)}>
+              <b>{v.title}</b><span>{label(v)}</span><span>{project(v.projectId)} · {v.author}</span><time>{time(v.createdAt)}</time>
+            </a>)}
+          </div>
+        })}
       </div>}
   </section>
 }

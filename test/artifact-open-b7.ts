@@ -9,7 +9,8 @@ import { chromium, type Browser, type Locator, type Response } from 'playwright-
 import { sha } from './artifact-baseline.ts'
 import { rehearsal, type Delivery } from './artifact-projects.ts'
 
-const { values: { smoke, project, width } } = parseArgs({ options: {
+const { values: { smoke, project, width, versions } } = parseArgs({ options: {
+  versions: { type: 'boolean' },
   smoke: { type: 'boolean', default: false }, project: { type: 'string' }, width: { type: 'string' },
 } })
 assert.ok(project === undefined || project === 'N1' || project === 'S', '--project N1|S')
@@ -181,7 +182,8 @@ async function reader(browser: Browser, doc: Delivery, name: string, target: Tar
   return { open, close: () => page.close() }
 }
 
-test('B7 专业视图冷开和热开至首图可操作', { timeout: 1800000 }, async t => {
+if (versions) await import('./artifact-open-versions.ts')
+else test('B7 专业视图冷开和热开至首图可操作', { timeout: 1800000 }, async t => {
   mkdirSync('.scratch', { recursive: true })
   process.env.TMPDIR = resolve('.scratch')
   console.log(out)
