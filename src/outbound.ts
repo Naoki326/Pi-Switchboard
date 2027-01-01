@@ -144,6 +144,15 @@ class Outbound {
     if (!this.#admissions.has(key)) this.#starting.set(key, source)
   }
 
+  // A selected turn still owns its ticket, but needs no wire capacity during recovery.
+  lendAdmission(owner: RequestOwner) {
+    const key = ownerKey(owner)
+    const entry = this.#admissions.get(key)
+    if (!entry?.granted || this.#starting.has(key)) return
+    this.#starting.set(key, entry.source)
+    this.#pump(entry.source)
+  }
+
   #releaseStart(key: string) {
     const source = this.#starting.get(key)
     if (!source) return
@@ -171,7 +180,9 @@ class Outbound {
     const used = this.#db.prepare(`SELECT count(*) AS n FROM outbound_attempts
       WHERE source=? AND state IN ('sending','sent','unknown')`).get(source)!
     let count = Number(used.n)
-    for (const entry of this.#admissions.values()) if (entry.source === source && entry.granted) count++
+    for (const [key, entry] of this.#admissions) {
+      if (entry.source === source && entry.granted && !this.#starting.has(key)) count++
+    }
     if (count >= this.#limit) return 'full'
     for (const pending of this.#starting.values()) if (pending === source && ++count >= this.#limit) return 'preparing'
     return 'free'
