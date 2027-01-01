@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
@@ -69,7 +69,7 @@ async function setup(t: TestContext, beforeReply?: () => Promise<void>) {
     const { revision } = await app.request('/capabilities')
     await app.request('/capabilities', { revision, section: 'tools', name: 'read', enabled })
   }
-  return { app, dir, receipt, read, method: register(dir, 'alpha') }
+  return { app, dir, db, receipt, read, method: register(dir, 'alpha') }
 }
 
 test('待执行时换包，明确调用只展开原修订，原生回执仍指向原要求', { timeout: 30000 }, async t => {
@@ -172,6 +172,45 @@ test('明确调用送达后模型拒绝，按回执重建时不再展开原方�
   assert.match(wire[1].input, /不要上线/)
   assert.doesNotMatch(wire[1].input, /<skill name=|核对手册/)
   assert.equal(receipt(next.id), sha(wire[1].input))
+})
+
+test('显式工作缺本地模型配置时不领写者，补回后同号重试只展开原修订一次', { timeout: 20000 }, async t => {
+  const { app, dir, db, receipt, method } = await setup(t)
+  const { agentId } = await prepare(app)
+  const file = join(dir, 'pi-config', 'models.json')
+  const original = readFileSync(file, 'utf8')
+  const missing = JSON.parse(original)
+  delete missing.providers.lab.apiKey
+  writeFileSync(file, JSON.stringify(missing))
+  await app.request('/tasks', { goal: '私信回执核对。先不上线，引用 /skill:check' })
+  const { id } = await app.request('/tasks/1/runs', { agentId, method, requestId: 'choose' })
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  assert.equal(failed.error, '回环模型不可用')
+  assert.equal(failed.promptDeliveryState, 'unsent')
+  assert.deepEqual((await app.request(`/usage/run/${id}`)).requests, [])
+  assert.equal(readFileSync(join(dir, 'requests.jsonl'), 'utf8'), '')
+  writeFileSync(file, original)
+  register(dir, 'beta')
+  const retry = () => app.request(`/runs/${id}/retry`, { requestId: 'repair' })
+  const [a, b] = await Promise.all([retry(), retry()])
+  assert.equal(a.id, b.id)
+  const sent = await waitRun(app, a.id, r => r.status === 'succeeded')
+  assert.equal((await retry()).id, sent.id)
+  assert.deepEqual(sent.method, { ...method, invoke: false })
+  const wire = calls(dir)
+  assert.equal(wire.length, 1)
+  const block = parseSkillBlock(wire[0].input)
+  assert.equal(block?.name, 'check', wire[0].input)
+  assert.match(block.content, /核对手册 alpha/)
+  assert.match(block.userMessage!, /先不上线，引用 \/skill:check/)
+  assert.equal(receipt(sent.id), sha(block.userMessage!))
+  assert.equal(failed.sessionId, null)
+  assert.equal(db.prepare("SELECT 1 FROM session_handoffs WHERE kind='run' AND owner=?").get(id), undefined)
+  assert.equal(receipt(id), undefined)
+  const plain = await app.request('/tasks/1/runs', { agentId, requestId: 'plain' })
+  assert.equal((await waitRun(app, plain.id, r => r.status === 'succeeded')).method, undefined)
+  assert.equal(calls(dir).length, 2)
+  assert.doesNotMatch(calls(dir)[1].input, /<skill name=|核对手册/)
 })
 
 test('关闭 read 挡住首投，恢复后同一委托只展开原修订一次，字面命令保留原文', { timeout: 20000 }, async t => {
