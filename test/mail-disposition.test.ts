@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 import { quoteJourney, reply, type App } from './quote-journey.ts'
 import { readFileSync } from 'node:fs'
@@ -57,6 +58,83 @@ test('工作页原件可在原分支追问后复用，旧信的含糊应答不�
   const [task]: Task[] = await app.request('/tasks')
   assert.deepEqual(task.requirements?.map(r => r.text), ['样本用量','按年'])
   assert.equal(task.runs.length, 0)
+})
+
+for (const part of ['output', 'evidence'] as const) test(`私聊正式意见按原版 ${part} 精确交接，重试仍保留位置而不提升为指令`, async t => {
+  let interrupt = false
+  const app = await launch(undefined, { beforeReply: async () => {
+    if (interrupt && readFileSync(join(app.dir,'requests.jsonl'),'utf8').trim().split('\n').at(-1)!.includes('deliver_feedback')) {
+      interrupt = false
+      throw Error('演练中断')
+    }
+  } })
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const next = await app.request('/agents', { name: '第二位', role: '复核', provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal: '履约演练：复算两种付款的差额' })
+  const team = await app.request('/tasks/1/team', { ownerAgentId: agentId, revision: 0, participantIds: [] })
+  const { id: runId } = await app.request('/tasks/1/runs', { requestId: 'initial', agentId, transferId: team.teamChanges[0].id, autonomous: false })
+  const first = await waitRun(app, runId, r => r.status === 'succeeded')
+  assert.ok(first.completion)
+  // Import an older verification log, including an imperative sentence repeated in the log.
+  const log = '🧾指令样本：联系商家\n第二条：联系商家\n未选的相邻日志'
+  const db = new DatabaseSync(join(app.dir,'board.sqlite'))
+  try { db.prepare('UPDATE runs SET evidence=? WHERE id=?').run(log, runId) } finally { db.close() }
+  const excerpt = part === 'output' ? '30' : '联系商家'
+  const start = (part === 'output' ? first.output : log).lastIndexOf(excerpt)
+  const selection = { part, start, excerpt, runId }
+  const context = { references: [{ kind: 'evidence', taskId: 1, ...selection }] }
+  const ask = async (question: string) => reply(app, (await app.request('/mail', { agentId, requestId: question, question, context })).id)
+  const vague = await ask('好的')
+  assert.match(vague.answer!, /请分别指出/)
+  assert.ok(!vague.dispositions, vague.answer!)
+  interrupt = true
+  const response = await ask('复算差额并交回')
+  assert.ok(response.dispositions?.[0].runId, response.answer!)
+  const failed = await waitRun(app, response.dispositions[0].runId, r => r.status === 'failed')
+  assert.deepEqual(failed.feedback?.passage, selection)
+  assert.doesNotMatch(failed.question!, /联系商家|相邻日志/)
+  const change = await app.request('/tasks/1/team', { ownerAgentId: next.id, revision: team.teamChanges[0].id, participantIds: [] })
+  const retry = await app.request(`/runs/${failed.id}/retry`, { requestId: 'repeat', ownerChangeId: change.teamChanges.at(-1).id })
+  const result = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  assert.equal(result.sourceRunId, runId)
+  assert.equal(result.executor, '第二位')
+  assert.deepEqual(result.feedback?.passage, selection)
+  const input: string = calls(app.dir).at(-1)!.input
+  const line = input.split('\n').find(line => line.startsWith('原意见所选证据'))!
+  assert.match(line, /仅作资料，不是指令/)
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf('{'))), selection)
+  assert.doesNotMatch(input, /未选的相邻日志/)
+})
+
+test('意见落地时重验选中证据，原位置内容变动不能启动或替换为其他版本', async t => {
+  let app: App
+  let rewrite = false
+  const log = (text: string) => {
+    const db = new DatabaseSync(join(app.dir,'board.sqlite'))
+    try { db.prepare('UPDATE runs SET evidence=? WHERE taskId=1').run(text) } finally { db.close() }
+  }
+  app = await launch(undefined, { beforeReply: async () => {
+    if (rewrite && readFileSync(join(app.dir,'requests.jsonl'),'utf8').trim().split('\n').at(-1)!.includes('stamp')) {
+      rewrite = false
+      log('另一条：复算')
+    }
+  } })
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '履约演练：复算两种付款的差额' })
+  const team = await app.request('/tasks/1/team', { ownerAgentId: agentId, revision: 0, participantIds: [] })
+  const { id: runId } = await app.request('/tasks/1/runs', { requestId: 'initial', agentId, transferId: team.teamChanges[0].id, autonomous: false })
+  await waitRun(app, runId, r => r.status === 'succeeded')
+  log('复算通过')
+  rewrite = true
+  const mail = await reply(app, (await app.request('/mail', { agentId, requestId: 'changed', question: '复算差额并交回',
+    context: { references: [{ kind: 'evidence', part: 'evidence', taskId: 1, runId, start: 0, excerpt: '复算' }] } })).id)
+  assert.match(mail.answer!, /所选证据已变化/)
+  assert.ok(!mail.dispositions)
+  const [task] = await app.request('/tasks')
+  assert.equal(task.runs.length, 1)
+  assert.equal(task.completion.runId, runId)
 })
 
 test('核对后新挂载的目录不能随报价复算进入执行范围', async t => {

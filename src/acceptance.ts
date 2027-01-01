@@ -34,7 +34,7 @@ export function acceptanceHistory(db: DatabaseSync) {
     checks: snapshot ? JSON.parse(String(snapshot)) : undefined })) as unknown as Acceptance[]
 }
 
-type Start = (taskId: number, transferId: number, source: string, question: string, requestId: string, entryId: number, feedback?: { anchor?: unknown }) => {
+type Start = (taskId: number, transferId: number, source: string, question: string, requestId: string, entryId: number, feedback?: import('./feedback.ts').FeedbackSelection) => {
   id: string; start: () => void
 }
 
@@ -49,7 +49,7 @@ function startFrom(db: DatabaseSync, taskId: number, runId: string | null, entry
 
 export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
   versions: (taskId: number) => string, schedule: Start) {
-  function continueTask(taskId: number, body: Static<typeof continuation>, feedback?: { anchor?: unknown }) {
+  function continueTask(taskId: number, body: Static<typeof continuation>, feedback?: import('./feedback.ts').FeedbackSelection) {
       const { runId, requestId, text, transferId, projectId, workRevision } = body
       const stamp = JSON.stringify([runId, text, transferId, projectId, workRevision, body.versions, ...feedback ? [feedback] : []])
       const previous = db.prepare(`SELECT r.id,b.continuation FROM runs r LEFT JOIN board b ON b.taskId=r.taskId AND b.requestId=r.requestId
