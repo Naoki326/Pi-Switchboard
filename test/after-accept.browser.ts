@@ -4,8 +4,8 @@ import { chromium } from 'playwright-core'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { contentDigest } from '../src/artifacts/store.ts'
-import { assignOwner, codeId, report, seed } from './artifact-fixture.ts'
-import { calls, launch } from './fixture.ts'
+import { assignOwner, codeId, report, revision, seed } from './artifact-fixture.ts'
+import { calls, launch, waitRun } from './fixture.ts'
 import type { Task } from '../src/model.ts'
 
 // 历史导出样本是需要单独验收的子项，验收哪一版仍由人在阅览器指定。
@@ -171,13 +171,23 @@ for (const fromReport of [false, true]) test(`指定验收旧版：从${fromRepo
   assert.deepEqual(await offered(), fromReport ? [] : ['report'])
   assert.deepEqual(calls(app.dir), [])
   if (!fromReport) {
+    await assert.rejects(app.request('/tasks/1/accept', { runId: codeId, revision: revision.tree }), /接续/)
     await reader.getByRole('button', { name: '验收主读整份交付' }).click()
     const accepted = page.waitForResponse(r => r.url().endsWith('/accept'))
     await page.getByRole('button', { name: '确认验收' }).click()
     const response = await accepted
     assert.equal(response.request().postDataJSON().runId, 'report')
     assert.ok(response.ok(), await response.text())
-    assert.equal((await app.request('/tasks')).find((t: Task) => t.id === 1).acceptedRunId, 'report')
+    await app.request('/tasks/1/accept', { runId: 'report' })
+    const tasks: Task[] = await app.request('/tasks')
+    assert.equal(tasks.find(t => t.id === 1)!.acceptedRunId, 'report')
+    const child = tasks.find(t => t.id === target)!
+    assert.equal(child.runs.length, 1, JSON.stringify(child.dependencies))
+    await waitRun(app, child.runs[0].id, r => r.status === 'succeeded')
+    const received = calls(app.dir)
+    assert.equal(received.length, 1)
+    assert.match(received[0].input, /两种导出格式不兼容/)
+    assert.doesNotMatch(received[0].input, /交付说明：修复导出/)
   }
 })
 
