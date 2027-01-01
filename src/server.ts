@@ -278,8 +278,8 @@ async function execute(job: Job, parent?: AbortSignal) {
         verified = await runProgram(db, dir, id, cwd, workspace, job.program, signal, () => slots.touch(id))
         if (job.program.step.submit && !work.isolated) {
           const log = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
-          work.submission = { report: `${job.program.step.submit}\n${log}`, tree: verified.tree, gaps: [],
-            evidence: `程序步骤 ${job.program.step.id} 在独立副本核验通过，版本 ${verified.tree}` }
+          work.submission = { report: String(log), tree: verified.tree, gaps: [],
+            evidence: `${job.program.step.submit}：程序步骤 ${job.program.step.id} 在独立副本核验通过，版本 ${verified.tree}` }
         }
         status = 'succeeded'
       } else {
@@ -905,8 +905,9 @@ const flows = mountWorkflows(app, db, transaction, createTask, (item, step, inpu
   const job = schedule({ task: openTask(taskId), agent, consultants, collaborate: true,
     scope, question: null, requestId: crypto.randomUUID(), source: previous })
   if (previous) {
-    const last = db.prepare('SELECT output FROM runs WHERE id=?').get(previous)!
-    job.work.delivery = '上一位成员的交付：' + last.output
+    const last = db.prepare(`SELECT r.output,EXISTS (SELECT 1 FROM deliveries d WHERE d.id=r.id) AS delivered
+      FROM runs r WHERE r.id=?`).get(previous)!
+    job.work.delivery = (last.delivered ? '上一位成员的交付：' : '上一步的产物（不是正式交付）：') + last.output
   }
   job.prompt += '\n工作流步骤：' + text
   return ready(job, 'workflow', step.id, generation)
