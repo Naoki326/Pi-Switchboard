@@ -3,6 +3,7 @@ import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { calls, launch, prepare } from './fixture.ts'
 import type { Mail } from '../src/mail.ts'
 
@@ -56,6 +57,7 @@ test('同一负责人按新引用切换工作，只读核对原件并回指另�
     const now = new Date().toISOString()
     db.prepare(`INSERT INTO runs(id, requestId, taskId, executor, agentId, startedAt, endedAt, status, output, evidence)
       VALUES ('proof','proof',2,'北辰',?,?,?,'succeeded','交付','复算通过')`).run(agentId, now, now)
+    historicalDeliveries(db, ['proof'])
   } finally { db.close() }
   const proof = { kind: 'evidence', taskId: 2, runId: 'proof', part: 'evidence', start: 0, excerpt: '复算通过' }
   await ask('进度呢？', { references: [proof] }, prior.id)

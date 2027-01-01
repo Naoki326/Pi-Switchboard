@@ -108,6 +108,7 @@ test('只读正式交付，退回和旧周期保留，分工、阶段和失败�
   assert.equal((await fetch(url)).status, 200)
   for (const change of ["status='failed'", "parentRunId='team'", 'agentId=NULL', "nextStep='wait'", "feedback='{}'"]) {
     db.exec(`BEGIN; UPDATE runs SET ${change} WHERE id='report'`)
+    if (change !== 'agentId=NULL') db.exec("DELETE FROM delivery_submissions WHERE runId='report'")
     assert.equal(artifactFor(db, 'report'), undefined)
     db.exec('ROLLBACK')
   }

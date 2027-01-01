@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { rmSync, writeFileSync } from 'node:fs'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { oldHost, round } from './continuation-fixture.ts'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -43,6 +44,7 @@ test('公会大厅修复上线不等于解阻，原版本核查和另一路交�
   const runId = crypto.randomUUID(), releaseId = crypto.randomUUID(), revision = 'a'.repeat(40)
   db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,endedAt,status,output,revision,cwd,access)
     VALUES (?,?,2,'北辰',?,?,?,'succeeded','修复已交回',?,?,'develop')`).run(runId,runId,agentId,at,at,revision,f.app.project)
+  historicalDeliveries(db, [runId])
   db.prepare(`INSERT INTO releases(id,requestId,runId,revision,status,message,updatedAt)
     VALUES (?,?,?,?,'succeeded','已上线',?)`).run(releaseId,releaseId,runId,revision,at)
   db.close()
@@ -219,6 +221,13 @@ test('子任务程序已派发后失联，不用程序重试次数重发未知�
   const child = tasks.find(task => task.id === 3)!
   assert.equal(child.runs[0].status, 'interrupted')
   assert.equal(child.runs[0].supervision?.state, 'blocked')
+  // 负责人和另一子任务仍可能在恢复工作区，等它们收尾后再核对程序没有重发。
+  const settled = await t.waitFor(async () => {
+    const current: Task[] = await f.app.request('/tasks')
+    assert.ok(current.every(task => task.runs.every(run => run.status !== 'running')))
+    return current
+  }, { timeout: 15000 })
+  assert.deepEqual(settled.find(task => task.id === child.id)!.runs.map(run => run.id), [child.runs[0].id])
 })
 
 test('已认领后失联，监督不再另起尝试', { timeout: 30000 }, async t => {

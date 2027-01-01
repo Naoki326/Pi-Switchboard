@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { chromium } from 'playwright-core'
 import { revision } from './artifact-fixture.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { launch } from './fixture.ts'
 import { ownerDialog, productionRows, requestCount } from './owner-dialog.ts'
 import { receiptSource } from './owner-receipt-fixture.ts'
@@ -83,6 +84,7 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   const question = db.prepare(`INSERT INTO board(taskId,kind,author,agentId,runId,text,createdAt)
     VALUES(3,'question','唐宁',3,'tax','税额尾差如何处理？',?)`).run(now).lastInsertRowid
   run.run({ id: 'payroll-private', at: now, task: 4, name: '林深', agent: 1, status: 'succeeded', output: '旁支工资.csv', retry: null })
+  historicalDeliveries(db, ['ledger-v2', 'payroll-private'])
   const review = await request('/tasks/1/child-review', { requirement: goal, runId: 'ledger-v2', decision: 'full',
     content: '二版对账文件', purpose: '汇总', evidence: '核对字段与行数' })
   await request('/tasks/2/separate-acceptance', { cycle: 0, required: true })
@@ -129,6 +131,7 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   await ask('那现在呢，整体有什么变化？', { present: [...resolved, '本级本周期未见验收记录'],
     absent: /本级已验收|税额校验 差异|待答复|sample v1|csv:obsolete/ })
   run.run({ id: 'summary-v2', at: new Date().toISOString(), task: 1, name: '林深', agent: 1, status: 'succeeded', output: '财务汇总', retry: null })
+  historicalDeliveries(db, ['summary-v2'])
   await request('/tasks/1/accept', { runId: 'summary-v2' })
   await ask('整体交付验收了吗？', { present: ['本级已验收 summary-v2', '#1 林深 交回 summary-v2', '林深（本人） 执行过',
     '#2 方乔 交回 ledger-v2', '全部采用 #2 的 ledger-v2', ...current, '当前例外 0'],

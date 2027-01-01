@@ -127,6 +127,7 @@ test('显式反馈仅绑定同工作交付，防止错版重放，不发信、�
   assert.equal(calls(app.dir).length, 0)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
+  const code = db.prepare('DELETE FROM delivery_submissions WHERE runId=? RETURNING fact').get(codeId)!
   for (const state of ["status='running'", "nextStep='等待'", "parentRunId='team'", "status='failed'"]) {
     db.prepare(`UPDATE runs SET ${state} WHERE id=?`).run(codeId)
     await assert.rejects(post({ ...note, artifactRunId: codeId, requestId: state }), /不能反馈/)
@@ -135,6 +136,8 @@ test('显式反馈仅绑定同工作交付，防止错版重放，不发信、�
     }
     db.prepare("UPDATE runs SET status='succeeded', nextStep=NULL, parentRunId=NULL WHERE id=?").run(codeId)
   }
+  db.prepare('INSERT INTO delivery_submissions(runId,fact) VALUES (?,?)').run(codeId, code.fact)
+  db.exec("DELETE FROM delivery_submissions WHERE runId='team'")
   db.exec("INSERT INTO board(taskId,kind,author,runId,text,createdAt) VALUES(1,'question','方乔','team','请确认范围',datetime('now'))")
   await assert.rejects(post({ ...note, requestId: 'pending' }), /不能反馈/)
   db.exec("UPDATE board SET answer='已答复' WHERE kind='question'")
@@ -240,6 +243,7 @@ test('提出意见：服务端对三种提交复查任务与交付，拒绝错�
   await assert.rejects(reject({ revision: 'wrong' }))
   await assert.rejects(reject({ runId: 'team', revision: null }))
   await assert.rejects(reject({ reason: '  ' }))
+  db.exec("DELETE FROM delivery_submissions WHERE runId='report'")
   for (const state of ["status='running'", "nextStep='等待'"]) {
     db.exec(`UPDATE runs SET ${state} WHERE id='report'`)
     await allBlocked()
