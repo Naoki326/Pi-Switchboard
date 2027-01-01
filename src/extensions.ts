@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { InMemoryCredentialStore, InMemoryModelsStore } from '@earendil-works/pi-ai'
+import { classifierErrorResult, imageErrorResult } from '@earendil-works/pi-ai/utils/model-operations'
 import { extensionPackages, selectPackage } from './extension-packages.ts'
 import {
   createCodemodeExtension, DefaultResourceLoader, getAgentDir, SettingsManager, type ToolDefinition, type InlineExtension,
-  type ExtensionRuntime, ModelRuntime,
+  type ExtensionRuntime, type ModelRegistry, ModelRuntime,
 } from '@earendil-works/pi-coding-agent'
 
 const projectTools = ['read', 'ls', 'grep', 'edit', 'write', 'bash']
@@ -129,6 +130,31 @@ export function commandModels() {
   return ModelRuntime.create({
     credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), refreshOnCreate: false,
   })
+}
+
+export function restrictProviderTransports(models: ModelRuntime) {
+  const blocked = (name: string) => { throw Error(`扩展提供方 ${name} 的自定义传输未接入受管模型出口`) }
+  const register = models.registerProvider.bind(models)
+  models.registerProvider = (name, config) => {
+    if (config.streamSimple || config.images || config.classifiers) blocked(name)
+    register(name, config)
+  }
+  models.registerNativeProvider = provider => blocked(provider.id)
+}
+
+export function restrictModelRegistry(registry: ModelRegistry, reason: string) {
+  const blocked = () => { throw Error(reason) }
+  registry.getApiKeyForProvider = async () => undefined
+  registry.getApiKeyAndHeaders = async () => ({ ok: false, error: reason })
+  registry.getProviderAuth = async () => undefined
+  registry.getProvider = () => undefined
+  registry.getRegisteredNativeProvider = () => undefined
+  registry.getRegisteredProviderConfig = () => undefined
+  registry.stream = blocked
+  registry.streamSimple = blocked
+  registry.complete = async () => blocked()
+  registry.classify = async model => classifierErrorResult(model, Error(reason))
+  registry.generateImages = async model => imageErrorResult(model, Error(reason))
 }
 
 // The SDK otherwise flushes these queues before bindExtensions can subscribe to errors.
