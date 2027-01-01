@@ -10,6 +10,7 @@ import { outbound } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
 import { trialRpc } from './pi-rpc.ts'
+import { trackTrialUsage } from './usage.ts'
 
 async function openTrial(signal: AbortSignal) {
   try { return await openPiIsolation(signal) }
@@ -19,7 +20,8 @@ async function openTrial(signal: AbortSignal) {
   }
 }
 
-export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, question: string, caller: AbortSignal) {
+export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, question: string, caller: AbortSignal,
+    onDispatch?: (id: string) => void) {
   caller.throwIfAborted()
   const target = performer(db, agent)
   // P10 is limited to the isolated local workbench until caller binding and recovery are verified.
@@ -31,7 +33,8 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
   const { settingsManager, instructions } = sessionPreferences(dir, target.choice?.options, true)
   const systemPrompt = [`你是 ${target.name}。职责：${target.role}`,
     '这是一次无工具的模拟接单验证，只用中文回答拟采取的行动及拟稿。不能声称已进行外部操作。', instructions].filter(Boolean).join('\n\n')
-  return trialRpc(openTrial, question, caller, async function* (signal) {
+  let usage: ReturnType<typeof trackTrialUsage> | undefined
+  const request = async function* (signal: AbortSignal) {
     const runtime = await sessionRuntime(config, db, owner, signal)
     try {
       signal.throwIfAborted()
@@ -46,9 +49,13 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
       if (!db.prepare('SELECT 1 FROM active_agents WHERE id=?').get(agent.id)) throw Error('试单成员已停用')
       const retry = settingsManager.getRetrySettings()
       const thinking = clampThinkingLevel(model, settingsManager.getDefaultThinkingLevel() ?? 'medium')
+      usage = trackTrialUsage(db, owner.id)
+      onDispatch?.(owner.id)
       const events = runtime.streamSimple(model, { systemPrompt, messages: [{ role: 'user', content: question, timestamp: Date.now() }] },
         { signal, reasoning: thinking === 'off' ? undefined : thinking, maxRetries: retry.enabled ? retry.maxRetries : 0 })
       for await (const event of events) {
+        const message = event.type === 'done' ? event.message : event.type === 'error' ? event.error : event.partial
+        usage.observe(message.usage)
         if (event.type === 'done') {
           const attempt = outbound(db).history(owner).at(-1)
           if (attempt?.state !== 'finished' || attempt.source !== outboundSource(model.baseUrl) || attempt.status !== 200)
@@ -57,5 +64,11 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
         yield event
       }
     } finally { await runtime.dispose() }
-  })
+  }
+  let answered = false
+  try {
+    const answer = await trialRpc(openTrial, question, caller, request)
+    answered = true
+    return answer
+  } finally { usage?.close(answered) }
 }

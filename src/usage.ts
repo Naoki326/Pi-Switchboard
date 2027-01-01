@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { sampleNow } from './sqlite-lock.ts'
 import { readInvestment } from './investment.ts'
 import { outbound } from './outbound.ts'
@@ -60,9 +61,9 @@ function countUsage(t: Counters, usage?: Usage) {
 // process sees the last durable checkpoint, never the time spent offline.
 const clocks = new WeakMap<DatabaseSync, Map<string, number>>()
 
-function usageWriter(db: DatabaseSync, kind: Kind, id: string | number, sessionId: string) {
+function usageWriter(db: DatabaseSync, kind: Kind | 'trial', id: string | number, sessionId: string) {
   const key = `${kind}:${id}`
-  const active = clocks.get(db)!
+  const active = usageClocks(db)
   const start = performance.now()
   const save = db.prepare(`INSERT INTO usage_samples(kind, source, session, sample) VALUES(?,?,?,?)
     ON CONFLICT(kind, source) DO UPDATE SET sample=excluded.sample, session=excluded.session`)
@@ -78,6 +79,30 @@ function usageWriter(db: DatabaseSync, kind: Kind, id: string | number, sessionI
       console.warn('未能保存本次用量统计')
       return false
     }
+  }
+}
+
+export function trackTrialUsage(db: DatabaseSync, id: string) {
+  const save = usageWriter(db, 'trial', id, id)
+  let latest = counters()
+  let closed = false
+  countUsage(latest)
+  save(latest, undefined)
+  return {
+    observe(usage: Usage) {
+      if (closed) return
+      // One no-tool turn. Pi reports cumulative values, not increments per event or HTTP retry.
+      const sample = counters()
+      countUsage(sample, usage)
+      if ((!sample.reported && !sample.priced) || isDeepStrictEqual(sample, latest)) return
+      latest = sample
+      save(latest, undefined)
+    },
+    close(answered: boolean) {
+      closed = true
+      latest.replies = answered ? 1 : 0
+      save(latest, undefined, true)
+    },
   }
 }
 
@@ -169,7 +194,9 @@ type Row = {
   sample: string | null; seq: number | null; mode: string | null
 }
 
-function aggregate(db: DatabaseSync, rows: Row[], scope: 'single' | 'session' | 'task') {
+type Sample = { kind: Kind | 'trial'; source: string; sample: string | null }
+
+function aggregate(db: DatabaseSync, rows: Sample[], scope: 'single' | 'session' | 'task') {
   const sum = counters()
   let elapsed = 0, recorded = 0, interrupted = 0, running = 0
   let latest: Snapshot | undefined
@@ -231,18 +258,35 @@ function report(db: DatabaseSync, kind: Kind, id: string) {
 
 export type UsageReport = NonNullable<ReturnType<typeof report>>
 
-export function mountUsage(app: Express, db: DatabaseSync): void {
-  outbound(db)
-  if (!clocks.has(db)) clocks.set(db, new Map())
+function trialReport(db: DatabaseSync, id: string): UsageReport | null {
+  const requests = outbound(db).report({ kind: 'trial', id })
+  const row = db.prepare("SELECT sample FROM usage_samples WHERE kind='trial' AND source=?").get(id)
+  if (!row && !requests.length) return null
+  const single = aggregate(db, [{ kind: 'trial', source: id, sample: row ? String(row.sample) : null }], 'single')
+  if (!single.replies) single.partial = single.partialCost = true
+  return { requests, single, session: null, task: null, mode: null, reused: false }
+}
+
+function usageClocks(db: DatabaseSync) {
+  const active = clocks.get(db)
+  if (active) return active
   db.exec(`CREATE TABLE IF NOT EXISTS usage_samples (
     kind TEXT NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, sample TEXT NOT NULL,
     PRIMARY KEY(kind, source)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS usage_by_session ON usage_samples(kind, session)`)
+  const running = new Map<string, number>()
+  clocks.set(db, running)
+  return running
+}
+
+export function mountUsage(app: Express, db: DatabaseSync): void {
+  outbound(db)
+  usageClocks(db)
   const invested = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='investments'").get()
   app.get('/api/usage/:kind/:id', (req, res) => {
     const { kind, id } = req.params
-    const result = kind === 'mail' || kind === 'run' ? report(db, kind, id) : null
+    const result = kind === 'trial' ? trialReport(db, id) : kind === 'mail' || kind === 'run' ? report(db, kind, id) : null
     res.set('Cache-Control', 'no-store')
     if (!result) return res.sendStatus(404)
     const investment = invested && (kind === 'mail' || kind === 'run') ? readInvestment(db, kind, id) : undefined

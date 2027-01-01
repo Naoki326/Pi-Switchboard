@@ -28,7 +28,7 @@ export interface ControlHost {
   transaction: <T>(write: () => T) => T
   post: (path: string, payload: object, signal: AbortSignal) => Promise<Record<string, unknown>>
   abilities: () => object
-  trial: (agent: Agent, question: string, signal: AbortSignal) => Promise<string>
+  trial: (agent: Agent, question: string, signal: AbortSignal, onDispatch?: (id: string) => void) => Promise<string>
 }
 export type ControlSession = ControlHost & {
   actor: number; taskIds: Set<number>; signal: AbortSignal
@@ -107,9 +107,20 @@ async function trial(ctx: ControlSession, agentId: number, question: string, rev
     if (member.revision !== revision) throw new TrialBlocked('成员配置已变更，请重新核对')
     return member.agent
   }
-  const answer = await ctx.trial(current(), question, ctx.signal)
-  ctx.signal.throwIfAborted()
-  return { agentId, name: current().name, answer, simulation: true }
+  let receipt: { trialId: string; usagePath: string } | undefined
+  try {
+    const answer = await ctx.trial(current(), question, ctx.signal, trialId => {
+      receipt = { trialId, usagePath: `/api/usage/trial/${trialId}` }
+    })
+    ctx.signal.throwIfAborted()
+    return { agentId, name: current().name, answer, simulation: true, ...receipt }
+  } catch (cause) {
+    if (!receipt) throw cause
+    const reason = cause instanceof TrialBlocked ? cause.message : '模拟接单未完成'
+    const failure = new TrialBlocked(`${reason}。本次用量：${receipt.usagePath}`, { cause })
+    if (cause instanceof DOMException) failure.name = cause.name
+    throw failure
+  }
 }
 function automation(db: DatabaseSync, table: 'workflows' | 'event_sources') {
   return db.prepare(`SELECT id,revision,json_extract(config,'$.name') AS name,json_extract(config,'$.enabled') AS enabled FROM ${table}`).all()
