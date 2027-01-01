@@ -23,6 +23,7 @@ type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 
   scope: Parameters<typeof extensionHost>[3]
   options?: Options
   method?: { kind: 'single-file'; name: string; source: '工作台' | '文件'; revision: string }
+  consultationRunId?: string
   plugins?: boolean
   journal?: ActionJournal
   interactive?: boolean
@@ -77,6 +78,15 @@ function selectedMethod({ dir, options, method }: BusinessOptions) {
   return { name: method.name, content: skill.markdown }
 }
 
+function consultationScope({ db, owner, scope, consultationRunId, cwd, dir }: BusinessOptions) {
+  if (owner.kind !== 'mail' || scope.kind !== 'task' || !consultationRunId) return false
+  // The task may have acquired a project since the sender asked the question.
+  return !!db.prepare(`SELECT 1 FROM mail m JOIN runs r ON r.id=m.runId AND r.taskId=m.taskId AND r.agentId=m.fromId
+    WHERE m.id=? AND m.taskId=? AND r.id=? AND r.parentRunId IS NULL
+      AND ((r.access IS NULL AND r.cwd IS NULL AND ?=?) OR (r.access='develop' AND r.cwd=?))`)
+    .get(owner.id, scope.id, consultationRunId, cwd, dir, cwd)
+}
+
 function pluginScope({ db, owner, scope, structured }: BusinessOptions) {
   if (structured) return false
   if (owner.kind === 'run') return scope.kind === 'task' &&
@@ -113,7 +123,8 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
-  if (!plugins || structured || interactive === false || dispatch.access === 'inspect') disabled.add('codemode')
+  const scriptScope = input.consultationRunId ? consultationScope(input) : plugins && interactive !== false
+  if (!scriptScope || structured || dispatch.access === 'inspect') disabled.add('codemode')
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
   const codemode = enabled('codemode')
   const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
