@@ -7,7 +7,7 @@ import { extensionCatalog, sessionPreferences } from './capabilities.ts'
 import { extensionDialogs, mountDialogs } from './extension-dialogs.ts'
 import { extensionTerminal } from './extension-terminal.ts'
 import { appendHistory, commandHistory, mailBranch } from './extension-history.ts'
-import { commandModels, registerModels, restrictModelRegistry } from './extensions.ts'
+import { commandModels, registerModels, restrictModelRegistry, restrictProviderTransports } from './extensions.ts'
 import { extensionControls, extensionState, type FlagChange } from './extension-controls.ts'
 import { codexFastPath, codexFastProviders, fastSwitch, rootTask } from './codex-fast.ts'
 import type { Options } from './choices.ts'
@@ -107,6 +107,7 @@ export function extensionHost(db: DatabaseSync, dir: string, target: { provider:
       // Pi loads inline observers last. Refresh flags before any plugin reads the next payload.
       const index = loaded.extensions.findIndex(e => e.path === '<inline:switchboard-flags>')
       loaded.extensions.unshift(...loaded.extensions.splice(index, 1))
+      restrictProviderTransports(models)
     }
     registerModels(loaded.runtime, models, report)
     controls = extensionControls(db, () => key, loaded, names)

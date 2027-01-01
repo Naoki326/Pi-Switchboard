@@ -132,6 +132,16 @@ export function commandModels() {
   })
 }
 
+export function restrictProviderTransports(models: ModelRuntime) {
+  const blocked = (name: string) => { throw Error(`扩展提供方 ${name} 的自定义传输未接入受管模型出口`) }
+  const register = models.registerProvider.bind(models)
+  models.registerProvider = (name, config) => {
+    if (config.streamSimple || config.images || config.classifiers) blocked(name)
+    register(name, config)
+  }
+  models.registerNativeProvider = provider => blocked(provider.id)
+}
+
 export function restrictModelRegistry(registry: ModelRegistry, reason: string) {
   const blocked = () => { throw Error(reason) }
   registry.getApiKeyForProvider = async () => undefined
