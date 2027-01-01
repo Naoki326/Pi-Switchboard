@@ -52,11 +52,8 @@ function cleanup(dir: string) {
   rmSync(dir, { recursive: true, force: true })
 }
 
-async function setup(t: TestContext, beforeReply?: () => Promise<void>) {
-  const app = await launch(undefined, {
-    preload: new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'),
-    beforeReply,
-  })
+async function setup(t: TestContext, beforeReply?: () => Promise<void>, preload = new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"')) {
+  const app = await launch(undefined, { preload, beforeReply })
   const { dir } = app
   const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true, timeout: 1500 })
   t.after(async () => {
@@ -214,6 +211,41 @@ test('显式工作缺本地模型配置时不领写者，补回后同号重试�
   assert.equal((await waitRun(app, plain.id, r => r.status === 'succeeded')).method, undefined)
   assert.equal(calls(dir).length, 2)
   assert.doesNotMatch(calls(dir)[1].input, /<skill name=|核对手册/)
+})
+
+test('领写者后配置消失，明确拒发的委托重试首展原修订，不确认旧交接', { timeout: 20000 }, async t => {
+  const { app, dir, db, receipt, method } = await setup(t, undefined, new URL('./drop-method-config.mjs', import.meta.url))
+  const { agentId } = await prepare(app)
+  const file = join(dir, 'pi-config', 'models.json')
+  const original = readFileSync(file)
+  await app.request('/tasks', { goal: '先不上线，引用 /skill:check' })
+  const { id } = await app.request('/tasks/1/runs', { agentId, method, requestId: 'choose' })
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  assert.equal(failed.error, '回环模型不可用')
+  assert.equal(failed.promptDeliveryState, 'unsent')
+  assert.ok(failed.sessionId)
+  const claim = () => db.prepare("SELECT sessionId,file,scope,receipt FROM session_handoffs WHERE kind='run' AND owner=?").get(id)!
+  const pending = claim()
+  assert.equal(pending.sessionId, failed.sessionId)
+  assert.equal(pending.receipt, null)
+  assert.equal(readFileSync(join(dir, 'requests.jsonl'), 'utf8'), '')
+  writeFileSync(file, original)
+  register(dir, 'beta')
+  const retry = () => app.request(`/runs/${id}/retry`, { requestId: 'repair' })
+  const [a, b] = await Promise.all([retry(), retry()])
+  assert.equal(a.id, b.id)
+  const sent = await waitRun(app, a.id, r => r.status === 'succeeded')
+  assert.notEqual(sent.sessionId, failed.sessionId)
+  assert.deepEqual(sent.method, { ...method, invoke: false })
+  assert.deepEqual(claim(), pending)
+  assert.equal(receipt(id), undefined)
+  const wire = calls(dir)
+  assert.equal(wire.length, 1)
+  const block = parseSkillBlock(wire[0].input)
+  assert.equal(block?.name, 'check', wire[0].input)
+  assert.match(block.content, /核对手册 alpha/)
+  assert.match(block.userMessage!, /先不上线，引用 \/skill:check/)
+  assert.equal(receipt(sent.id), sha(block.userMessage!))
 })
 
 test('关闭 read 挡住首投，恢复后同一委托只展开原修订一次，字面命令保留原文', { timeout: 20000 }, async t => {

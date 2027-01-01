@@ -36,6 +36,7 @@ export type PiExecutionOptions = {
   model: string
   network?: Network
   verifyModel?(target: Model<Api>): void
+  missingMethodConfig?(): Error
   systemPrompt: string
   session?: string
   tools?: readonly PiExecutionTool[]
@@ -109,7 +110,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
     if (thinkingLevel !== undefined && !levels.includes(thinkingLevel))
       throw Error(`模型 ${modelId} 不支持思考级别 ${thinkingLevel}`)
     const auth = await runtime.getAuth(model, { signal })
-    if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
+    if (auth?.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
+    if (!auth?.auth.apiKey) throw options.missingMethodConfig?.() ?? Error('回环模型不可用')
     const target = model
     const source = outboundSource(target.baseUrl)
     const box = await openPiIsolation(signal, { kind: 'execution', session, skill, codemode, methodPackage })
