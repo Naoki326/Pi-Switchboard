@@ -566,6 +566,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       return invoke('write', { path: 'probe.test.cjs', content: `require('node:assert').equal(require('node:fs').readFileSync('marker.txt','utf8'),${JSON.stringify(marker)})` })
     }
     if (lastTool === 'write') return invoke('bash', { command: 'node --test probe.test.cjs' })
+    if (lastTool === 'bash') return submit(text(result.content), 'node --test probe.test.cjs 对照 marker.txt')
     return stop(text(result.content))
   }
   if (prompt === '模拟工单：启动异常') {
@@ -830,7 +831,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
 
   if (history.includes('工作目标：核对原生网页截图')) {
     if (!result) return invoke('bash', { command: 'node test/macos-preview.mjs', timeout: 12 })
-    return stop('![网页验证](evidence/preview.png)')
+    return submit('![网页验证](evidence/preview.png)', text(result.content))
   }
 
   if (history.includes('工作目标：核对副本读写')) {
@@ -840,7 +841,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (calls.length === 2) return invoke('edit', { path, edits: [{ oldText: '起点', newText: '工具修改' }] })
     if (calls.length === 3) return invoke('bash', { command: 'cat message.txt && printf +shell >> message.txt' })
     if (calls.length === 4) return invoke('read', { path })
-    return stop(text(result.content))
+    return submit(text(result.content), '对照文件工具和命令行读写的 message.txt')
   }
   if (history.includes('工作目标：复验变更')) {
     const path = 'probe.txt'
@@ -869,14 +870,21 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return submit('交付说明 ' + tag)
   }
 
+  const finishRevision = () => {
+    const receipt = text(result?.content)
+    return stop(receipt === '已准备，执行成功结束后提交。' ? JSON.parse(lastCall!.arguments).evidence : receipt)
+  }
   if (history.includes('工作目标：交付项目工作导航')) {
+    if (lastTool === 'deliver_feedback') return finishRevision()
     const command = (script: string) => invoke('bash', { command: `echo "workspace=$PWD" && ${script}` })
     const path = 'web/app.tsx'
     const nav = (name: string) => `['desk', '${name}', BriefcaseBusiness]`
     const edit = (from: string, to: string) => invoke('edit', { path, edits: [{ oldText: nav(from), newText: nav(to) }] })
     if (lastTool === 'bash') {
       const output = text(result?.content)
-      return stop(output.includes('独立工作') && !prompt.includes('补充要求：') ? `${output}\n截图：evidence/preview.png` : output)
+      if (prompt.includes('本轮分工：')) return stop(output)
+      if (available.has('deliver_feedback')) return invoke('deliver_feedback', { kind: 'revision', evidence: output })
+      return submit(output.includes('独立工作') ? `${output}\n截图：evidence/preview.png` : output, '构建后点击项目工作并截图')
     }
     if (prompt.includes('补充要求：另版')) {
       if (!result) return edit('项目工作', '另一版导航')
@@ -902,6 +910,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   if (history.includes('工作目标：原样交回开发分工')) {
+    if (result && lastTool === 'bash' && prompt.includes('按计划继续：')) return submit(text(result.content), '读取开发者快照中的 result')
     if (result) return stop(text(result.content))
     if (prompt.includes('本轮分工：')) {
       const command = system.includes('验证副本') ? 'echo experiment > result' : 'echo developer > result'
@@ -919,7 +928,11 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       return invoke('deliver_feedback', { kind: 'report', evidence: '只读核对原代码起点和文件内容',
         artifact: '补充说明：沿用原代码版本，未另行修改文件。\n' + text(result.content) })
     }
-    if (result) return stop(text(result.content))
+    if (result && lastTool === 'bash') {
+      if (available.has('deliver_feedback')) return invoke('deliver_feedback', { kind: 'revision', evidence: text(result.content) })
+      return submit(text(result.content), '逐项读回交付树的文件名和内容')
+    }
+    if (lastTool === 'deliver_feedback') return finishRevision()
     const change = prompt.includes('补充要求：另版') ? 'printf later > title && touch later.txt'
       : prompt.includes('补充要求：补注') ? 'printf note > note.txt'
       : prompt.includes('补充要求：') ? ':'
@@ -932,7 +945,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
 
   if (history.includes('工作目标：历史交付回环')) {
     if (prompt.includes('接续执行')) return stop('只读核对已完成')
-    if (result) return stop(text(result.content))
+    if (result) return submit(text(result.content), '核对 version.txt 所在版本')
     const command = prompt.includes('补充要求：新版') ? 'printf latest > version.txt && touch later.txt'
       : prompt.includes('补充要求：摘录') ? 'cat version.txt && cp version.txt excerpt.txt'
       : prompt.includes('补充要求：只读') ? 'cat version.txt'
@@ -944,6 +957,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!result) return invoke('bash', { command: `cat src/start.ts && node -e "console.log(require('fs').readFileSync('pixel.png').toString('base64'))" && ls -1` })
     if (lastTool !== 'bash') {
       if (lastTool === 'request_review') return invoke('ask_human', { question: '需要补充吗？' })
+      if (lastTool === 'write' && (owner || prompt.includes('补充要求：'))) return submit('检查完成', '核对指定源码和图片后写入补充文件')
       return stop('检查完成')
     }
     const write = (path: string) => invoke('write', { path, content: 'new task' })
@@ -971,6 +985,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     } else if (!result) {
       return invoke('bash', { command: `test "$(cat parallel.txt)" = base && ${part && part !== 'base' ? `printf ${part} > parallel.txt && ` : ''}cat parallel.txt` })
     }
+    if (owner && lastTool === 'bash') return submit(text(result?.content), '读回原副本 parallel.txt')
     return stop(text(result?.content))
   }
 
@@ -1053,7 +1068,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       return invoke('request_review', { agentId: consultants(messages)[0].id, question: '检查新增类型' })
     }
     if (lastTool === 'request_review') return invoke('ask_human', { question: '需要再补一个类型吗？' })
-    return submit('模拟模型发起了编辑和构建，请以真实命令结果为准。')
+    const report = '模拟模型发起了编辑和构建，请以真实命令结果为准。'
+    return lastTool === 'ask_human' ? stop(report) : submit(report)
   }
 
   if (prompt.includes('接续演练：核查原阻塞') && available.has('task_dependencies')) {

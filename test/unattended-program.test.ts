@@ -31,7 +31,7 @@ test('无模型、提交进程退出，硬中断后先挂起，明确重试从�
     { id: 'build', kind: 'program', agentId: 1, timeoutSeconds: 20, retries: 2,
       text: 'if [ "$SWITCHBOARD_ATTEMPT" = 1 ]; then echo partial > result; echo started; sleep 16; exit 1; fi; test ! -e result && cat input > result',
       verify: 'test "$(cat result)" = original && echo temporary > scratch' },
-    { id: 'release', kind: 'program', agentId: 1, timeoutSeconds: 10, retries: 0,
+    { id: 'release', kind: 'program', agentId: 1, timeoutSeconds: 10, retries: 0, submit: '交回已校验的 bundle',
       text: 'test ! -e scratch && cat result result > bundle', verify: 'test "$(cat bundle)" = originaloriginal && echo verified' },
   ] }
   const client = `
