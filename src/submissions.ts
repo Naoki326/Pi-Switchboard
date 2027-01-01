@@ -63,7 +63,7 @@ export function submitDelivery(db: DatabaseSync, runId: string, handback: Handba
   const fact: Submission = { id: crypto.randomUUID(), kind: gaps.length ? 'stage' : 'formal',
     submitter: String(run.executor), agentId: Number(run.agentId), ownerChangeId: run.ownerChangeId as number | null,
     taskRevision: requirementVersions(items), requirements: items.map(({ key, decision, text }) => ({ key, decision, text })),
-    versions: { tree: run.revision ? String(run.revision) : undefined, candidateId: overall?.candidateId,
+    versions: { tree: handback.tree ?? (run.revision ? String(run.revision) : undefined), candidateId: overall?.candidateId,
       reportDigest: contentDigest(String(run.output)), originalRunId: run.originalRunId ? String(run.originalRunId) : undefined },
     verification: [handback.evidence, ...overall?.checks.map(c => c.evidence).filter((s): s is string => !!s) ?? []], gaps }
   db.prepare('INSERT INTO delivery_submissions(runId,fact) VALUES (?,?)').run(runId, JSON.stringify(fact))

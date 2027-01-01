@@ -103,6 +103,18 @@ test('按所读树核实实际改动，不拿继承的差异冒充修改；仅�
   assert.deepEqual(deliveries(await task()).map(r => r.id), [revised.id, original.id])
 })
 
+test('意见交回后换树或另添未核对文稿，都不能挂在原回应下', async t => {
+  const { submit, task, original } = await setup(t, true)
+  for (const question of ['意见交回后试改', '修改导出范围后追加文稿']) {
+    const result = await submit(question)
+    assert.notEqual(result.revision, original.revision)
+    assert.equal(result.submission, undefined)
+    assert.equal(result.feedback?.response, undefined)
+    assert.match(result.feedback!.gap!, /重新/)
+  }
+  assert.deepEqual(deliveries(await task()).map(run => run.id), [original.id])
+})
+
 test('指定成员修订报告，负责人必须核对对应成果，核对不代用户验收', async t => {
   const { app, task, submit, original, agent } = await setup(t)
   const member = await agent('青禾')

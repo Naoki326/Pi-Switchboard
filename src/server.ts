@@ -306,9 +306,12 @@ async function execute(job: Job, parent?: AbortSignal) {
           save(result)
           if (work.submission?.tree && work.submission.tree !== result.tree) throw Error('提交后代码已改变，请重新核对')
           // Opening the previous attempt's copy isn't a handback. Require a new change or explicit verification.
-          if (work.feedback?.checkpointEvidence && result.tree !== (work.feedback.originalTree ?? startingTree)) {
-            if (work.feedback.submittedTree !== result.tree) throw Error('提交意见后代码已改变，请重新核对')
-            work.feedback.changedTree = result.tree
+          if (work.feedback) {
+            const { submittedTree, report, checkpointEvidence, originalTree, attempt } = work.feedback
+            if ((submittedTree && submittedTree !== result.tree) || (report && result.tree !== startingTree)) {
+              attempt.gap = '代码与交回的意见报告不符，请重新核对并提交'
+              work.feedback.report = undefined
+            } else if (checkpointEvidence && result.tree !== (originalTree ?? startingTree)) work.feedback.changedTree = result.tree
           }
           const returning = !work.isolated && status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment &&
             !(team?.work && supervisor.unreviewed(id))
@@ -384,7 +387,8 @@ async function execute(job: Job, parent?: AbortSignal) {
         }
         if ((work.isolated && access !== 'inspect') || assignment) return finalizeArtifact(db, id, artifact)
         const response = work.feedback?.attempt.response
-        const submission = response ? { evidence: response.evidence, gaps: [], draftAttempt: artifact?.attempt } : work.submission
+        const submission = response ? { evidence: response.evidence, gaps: [], tree: work.feedback?.submittedTree,
+          draftAttempt: work.feedback?.report?.draft?.attempt } : work.submission
         if (submission && !review) {
           const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
           if (requirementVersions(items) !== requirementVersions(needs.current(taskId).requirements)) throw Error('现行要求已变化，未提交')
@@ -1528,9 +1532,9 @@ function connect(task: Dispatch['task'], job: Job, consultants: Agent[], collabo
 async function checkFeedback(id: string, work: FeedbackWork, executor: number, consultants: Agent[] | undefined,
   cwd: string | null, signal: AbortSignal, artifact: Awaited<ReturnType<typeof verifyDraft>>) {
   const { attempt, report, originalArtifact } = work
-  if (!work.changedTree && report?.response.kind === 'report' &&
-      (report.draft?.attempt !== artifact?.attempt || report.draft?.digest !== artifact?.digest)) {
+  if (report?.draft?.attempt !== artifact?.attempt || report?.draft?.digest !== artifact?.digest) {
     work.report = undefined
+    work.changedTree = undefined
     attempt.gap = '交回后的草稿已改变，请重新用 deliver_feedback 交回修订稿'
     return
   }

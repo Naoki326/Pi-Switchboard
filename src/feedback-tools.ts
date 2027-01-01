@@ -41,7 +41,7 @@ export function feedbackTool(db: DatabaseSync, work: FeedbackWork, snapshot?: ()
         if (!impact?.trim() || !recommendation?.trim()) throw Error('请补全影响和建议')
         work.report = { response: { kind, evidence, impact, recommendation }, output: `## 维持原状报告（未改代码）\n\n核查依据：${evidence}\n\n影响：${impact}\n\n建议：${recommendation}` }
       } else work.report = undefined
-      work.submittedTree = kind === 'revision' ? (await snapshot?.())?.tree : undefined
+      work.submittedTree = (await snapshot?.())?.tree
       work.checkpointEvidence = kind === 'revision' ? evidence : undefined
       work.items = results
       return prepared()

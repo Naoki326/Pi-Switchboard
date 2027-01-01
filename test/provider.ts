@@ -301,6 +301,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       quote: '第 17 行导出为 CSV', reason: '比对样本行与导出格式' })
   }
   if (brief.startsWith('工作目标：核对导出说明')) {
+    if (prompt.includes('意见交回后试改')) {
+      if (!result) return invoke('deliver_feedback', { kind: 'unchanged', evidence: '逐行核对 export.txt', impact: '沿用范围', recommendation: '保持原样' })
+      if (lastTool === 'deliver_feedback') return invoke('write', { path: 'export.txt', content: '未交回的试改' })
+      return stop('试改结束')
+    }
+    if (prompt.includes('修改导出范围后追加文稿') && lastTool === 'deliver_feedback') return invoke('prepare_artifact', { draft: {
+      formatVersion: 1, title: '未核对的新稿', assets: [], sections: [{ id: 'body', title: '正文', blocks: [{ id: 'line', kind: 'text', text: '新稿' }] }],
+    } })
     if (history.includes('核查条件再修订')) {
       if (!result) return invoke('post_board', { text: '两笔订单符合范围，尚待明确条件' })
       if (lastTool === 'post_board' && !prompt.includes('本次继续依据：') && !prompt.includes('接续执行')) return invoke('ask_human', { question: '需要核实什么条件？' })
@@ -341,6 +349,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       kind: 'unchanged', evidence: '样本中只有两笔符合条件', recommendation: '保留筛选',
       impact: prompt.includes('缺少影响') ? ' ' : '清空筛选会带出其他订单',
     })
+    if (prompt.includes('交回缺少文档的阶段稿')) return submit('已核对导出范围，使用说明还没补齐。', '核对 export.txt', ['项目文档缺失，还需补上导出方法。'])
     if (prompt.includes('小人何时会动')) return stop('小人在移动时才会播放动作。')
     if (prompt.includes('另交范围说明')) return submit('范围说明第二版', '复查筛选条件')
     return stop('不建议改。')

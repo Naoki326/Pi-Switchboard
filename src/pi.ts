@@ -131,7 +131,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       if (team?.overall?.candidate) return team.overall.candidate.tree
       return (await workspace.snapshot()).tree
     }))
-    if (work.feedback) fileTools.push(feedbackTool(db, work.feedback, workspace?.snapshot))
+    if (work.feedback) fileTools.push(feedbackTool(db, work.feedback, access === 'develop' ? workspace?.snapshot : undefined))
     if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))
     const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
     const host = extensionHost(db, dir, { provider: agent.provider, options: agent.choice?.options }, { kind: 'task', id: taskId })
