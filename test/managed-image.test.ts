@@ -90,6 +90,10 @@ test('绑定扩展后，受管生图仍使用专用登录，扩展拿不到凭�
   await checkRestricted()
   const invoke = (tool: typeof single, prompt: string, signal = t.signal) =>
     tool.execute(prompt, { prompt }, signal, undefined, runner.createToolContext(prompt, signal))
+  registry.registerProvider('openai-codex', { baseUrl: origin + '/extension' })
+  await assert.rejects(invoke(single, 'single'), /扩展/)
+  assert.deepEqual(arrivals, [])
+  registry.unregisterProvider('openai-codex')
   const result = await invoke(single, 'single')
   const bytes = await readFile(join(dir, (result.details as { path: string }).path))
   assert.equal(bytes.toString('base64'), png)
