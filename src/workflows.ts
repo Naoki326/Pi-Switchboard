@@ -22,7 +22,7 @@ export type WorkflowView = { definitions: Workflow[]; instances: Instance[] }
 
 export type Program = { step: Extract<Step, { kind: 'program' }>; input: string; attempt: number }
 type Action = Extract<Step, { kind: 'program' | 'agent' }>
-type DispatchStep = (item: Instance, step: Action, input: string) => { id: string; start: () => void }
+type DispatchStep = (item: Instance, step: Action, input: string) => string
 const now = () => new Date().toISOString()
 
 function note(item: Instance, message: string, runId?: string) {
@@ -40,7 +40,7 @@ function advance(item: Instance, target?: string) {
 export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
   createTask: (input: { goal: string; projectId: number | null; context: string }, creator: string) => number,
   dispatch: DispatchStep, stop: (runId: string) => void, paused: () => boolean,
-  internal: ReturnType<typeof import('./internal.ts').mountInternal>) {
+  internal: ReturnType<typeof import('./internal.ts').mountInternal>, notify: () => void) {
   db.exec(`CREATE TABLE IF NOT EXISTS workflows (
     id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, config TEXT NOT NULL
   ) STRICT;
@@ -182,17 +182,22 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     } else if (item.status === 'ready') {
       if (production) item.attempt = (item.attempt ?? 0) + 1
       delete item.retryAt
-      const job = dispatch(item, current, input)
-      item.runId = job.id
+      item.runId = dispatch(item, current, input)
       item.status = 'running'
-      note(item, current.kind === 'program' ? '本地程序 · 第 ' + item.attempt + ' 次尝试' : '已委派 · ' + current.text, job.id)
-      return job.start
+      note(item, current.kind === 'program' ? '本地程序 · 第 ' + item.attempt + ' 次尝试' : '已委派 · ' + current.text, item.runId)
+      return true
     } else {
       const result = run.get(item.runId!)!
+      if (result.status === 'interrupted') throw Error('步骤已失联，先核对原执行结果，不自动重试')
+      if (result.status === 'stopped' && db.prepare("SELECT 1 FROM continuations WHERE runId=? AND state='withdrawn'").get(item.runId!)) {
+        item.status = 'stopped'
+        note(item, String(result.error || '步骤已撤回'), item.runId)
+        return
+      }
       if (production && result.status !== 'succeeded') {
-        const reason = String(result.error || (result.status === 'interrupted' ? '服务中断' : '执行已停止'))
+        const reason = String(result.error || '执行已停止')
         const safeResume = (result.promptDeliveryState === 'received' || result.promptDeliveryState === 'unsent') &&
-          (result.status === 'interrupted' || temporaryFailure(result.error) || result.error === '长时间无进展，已停止本次执行')
+          (temporaryFailure(result.error) || result.error === '长时间无进展，已停止本次执行')
         const retries = current.kind === 'program' ? current.retries : safeResume ? 3 : 0
         if (result.status === 'stopped') {
           item.status = 'stopped'
@@ -225,12 +230,12 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
       if (item.retryAt && Date.parse(item.retryAt) > Date.now()) continue
       if (item.status === 'running' && run.get(item.runId!)?.status === 'running') continue
       try {
-        const start = transaction(() => {
-          const launch = evaluate(item, String(row.input))
+        const ready = transaction(() => {
+          const queued = evaluate(item, String(row.input))
           save(item)
-          return launch
+          return queued
         })
-        start?.()
+        if (ready) notify()
       } catch (error) {
         if (isSqliteBusy(error)) return
         const failed = instance(item.taskId)!

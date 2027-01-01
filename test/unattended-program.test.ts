@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { temporaryRoot } from './fixture.ts'
 
-test('无模型、提交进程退出，硬中断后从原快照重建，核验副本不污染整体交付', { timeout: 60000 }, async t => {
+test('无模型、提交进程退出，硬中断后先挂起，明确重试从原快照重建，核验副本不污染整体交付', { timeout: 60000 }, async t => {
   const root = temporaryRoot('unattended-')
   const dir = join(root, 'board'), project = join(root, 'source')
   mkdirSync(project)
@@ -64,6 +64,15 @@ test('无模型、提交进程退出，硬中断后从原快照重建，核验�
   db.exec('BEGIN; SELECT count(*) FROM runs')
   const release = delay(1600).then(() => db.exec('COMMIT'))
   const next = await boot().finally(() => release)
+  await until("SELECT 1 FROM workflow_tasks WHERE json_extract(state,'$.status')='failed'")
+  const { instances: [held] } = await (await fetch(next.url + '/api/workflows', { signal: AbortSignal.timeout(4000) })).json()
+  assert.match(held.log.at(-1).message, /失联/)
+  assert.equal(db.prepare('SELECT count(*) n FROM runs').get()!.n, 1)
+  const retry = await fetch(next.url + '/api/workflows/tasks/' + held.taskId, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(4000),
+    body: JSON.stringify({ action: 'retry', revision: held.revision }),
+  })
+  assert.ok(retry.ok, await retry.text())
   await until("SELECT 1 FROM workflow_tasks WHERE json_extract(state,'$.status')='completed'")
   const runs = db.prepare('SELECT id,status,output,deliveryCommit,revision,retryOf,sourceRunId FROM runs ORDER BY rowid').all()
   assert.deepEqual(runs.map(r=>r.status), ['interrupted','succeeded','succeeded'])

@@ -71,7 +71,7 @@ interface Host {
   current(id: number): { goal: string }
   commit<T>(write: (after: Effect[]) => T): T
   stop(id: string, after: Effect[]): boolean
-  retry(id: string, after: Effect[]): string
+  retry(id: string, after: Effect[], planId: number): string
   dispatch(plan: Dependency, start: { runId: string; prior: Revision } | undefined, evidence: string, after: Effect[]): string
 }
 
@@ -288,15 +288,33 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     return withdraw(p => {
       if (delegation && (p.organizer !== delegation.sourceId || p.organizerTransfer !== delegation.sourceTransfer ||
           (p.target === id && p.transfer !== delegation.transferId))) return false
-      return p.organizer === id || p.target === id || (!p.runId && p.inputs.some(i => i.source === id))
+      return p.organizer === id || p.target === id || (p.inputs.some(i => i.source === id) &&
+        (!p.runId || !!db.prepare("SELECT 1 FROM continuations WHERE runId=? AND state='ready'").get(p.runId)))
     }, `#${id} ${reason}`, after)
   }
   function requireActive(id: string) {
     if (db.prepare(`SELECT 1 FROM dependency_runs r JOIN task_dependencies p ON p.id=r.planId
       WHERE r.runId=? AND json_extract(p.plan,'$.withdrawn') IS NOT NULL`).get(id)) throw Error('原接续已撤下，请重新安排')
   }
+  function requireInputs(id: number, runId: string) {
+    const row = db.prepare('SELECT plan FROM task_dependencies WHERE id=? AND runId=?').get(id, runId)
+    if (!row) throw Error('接续安排与执行不符')
+    const plan: Plan = JSON.parse(String(row.plan))
+    const target = task(plan.target)
+    if (plan.withdrawn || plan.transfer !== target.transfer || plan.organizerTransfer !== task(plan.organizer).transfer) {
+      throw Error('原接续已撤下或已交接')
+    }
+    for (const input of plan.inputs) {
+      const source = task(input.source)
+      const { matched, releaseId } = input
+      collect(plan, input)
+      if (source.projectId !== plan.projectId || source.family !== target.family || source.canceledAt ||
+          !input.matched || input.matched.id !== matched?.id || input.matched.revision !== matched.revision || input.releaseId !== releaseId) {
+        throw Error('接续输入或核查依据已变化')
+      }
+    }
+  }
   function reconcile() {
-    // 原安排与新 Run 在同一写事务内绑定。提交后才执行；重启只核查未启动的安排，不重放中断尝试。
     const waiting = all().filter(p => !p.runId && !p.error && !p.withdrawn)
     if (!waiting.length) return
     host.commit(after => {
@@ -322,7 +340,13 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
               output: db.prepare('SELECT output FROM deliveries WHERE id=?').get(i.matched!.id)!.output }))
             plan.satisfiedAt = new Date().toISOString()
             // Both retry entry points must reconcile the same action receipts and stage snapshot.
-            plan.runId = plan.retryRunId ? host.retry(plan.retryRunId, after) : host.dispatch(plan, start, JSON.stringify(evidence), after)
+            db.exec('SAVEPOINT dependency_dispatch')
+            try {
+              plan.runId = plan.retryRunId ? host.retry(plan.retryRunId, after, plan.id) : host.dispatch(plan, start, JSON.stringify(evidence), after)
+            } catch (error) {
+              db.exec('ROLLBACK TO dependency_dispatch')
+              throw error
+            } finally { db.exec('RELEASE dependency_dispatch') }
           }
         } catch (e) { plan.error = String(e) }
         if (JSON.stringify(plan) !== before) save(plan)
@@ -360,5 +384,5 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     return result
   }
   app.post('/api/tasks/:id/dependencies', (req,res) => res.json(manage(Number(req.params.id),req.body)))
-  return { list, reconcile, withdraw, withdrawFor, requireActive, questions, context, manage }
+  return { list, reconcile, withdraw, withdrawFor, requireActive, requireInputs, questions, context, manage }
 }

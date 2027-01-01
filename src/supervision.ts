@@ -99,6 +99,7 @@ export function supervision(db: DatabaseSync, host: Host) {
   }
   const pending = db.prepare(`SELECT r.id,r.status,r.taskId,r.error,r.promptDeliveryState,s.attempt,s.state,s.dueAt,
       json_extract(r.intent,'$.program.step.retries') programRetries,
+      EXISTS(SELECT 1 FROM continuations WHERE runId IN (r.id,s.batch)) continuation,
       EXISTS(SELECT 1 FROM supervised_runs first WHERE first.runId=s.batch AND first.leader IS NOT NULL) child,
       t.archivedAt,t.canceledAt,t.acceptedAt,t.cycle<>r.cycle OR r.ownerChangeId IS NOT
         (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer') AS invalidated,
@@ -112,6 +113,10 @@ export function supervision(db: DatabaseSync, host: Host) {
       const id = String(row.id)
       if (row.continued || row.status === 'succeeded' || row.status === 'stopped') {
         mark(id, 'done')
+        continue
+      }
+      if (row.status === 'interrupted' && (row.continuation || row.programRetries !== null)) {
+        mark(id, 'blocked', '接续已失联，请先核对投递和执行结果')
         continue
       }
       if (row.invalidated || row.archivedAt || row.canceledAt || row.acceptedAt || row.superseded) {
