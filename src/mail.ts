@@ -4,6 +4,7 @@ import { referenceTools, type DocumentReference } from './mail-references.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { mountLive, observeExecution } from './live.ts'
 import { installMailSessions, openMailSession } from './mail-session.ts'
+import { installMailActions, mailActions } from './mail-actions.ts'
 import { Type } from 'typebox'
 import type { DatabaseSync } from 'node:sqlite'
 import { dutyContext } from './duty-context.ts'
@@ -108,8 +109,10 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
   const { role, choice } = db.prepare('SELECT role,choice FROM mail WHERE id=?').get(mail.id)!
   const saved: Choice | undefined = choice ? JSON.parse(String(choice)) : undefined
   const policy = db.prepare('SELECT confirmTools FROM mail WHERE id=?')
+  const effects = !source && !report && mail.taskId === null && mail.runId === null && mail.fromId === null
+    ? mailActions(db, topicId, mail.id, branch) : undefined
   const scope = source ? { mailId: mail.id } : {
-    mailId: mail.id, topicId, allowAll: () => policy.get(topicId)?.confirmTools === 0,
+    mailId: mail.id, topicId, effects, allowAll: () => policy.get(topicId)?.confirmTools === 0,
   }
   const references = [mail, ...branch].flatMap(m => m.context ? [m.context] : [])
   const briefIds = new Set(workIds)
@@ -191,6 +194,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
       const attachmentInfo = !inherited || restoreSources || mail.attachments?.length ? files.context : ''
       manager.appendCustomEntry('switchboard.mail.begin', mail.id)
       await session.prompt(attachmentInfo ? attachmentInfo + '\n\n' + prompt : prompt, { expandPromptTemplates: false, images: files.images })
+      await effects?.reconcile(mcp.lookup)
       const unavailable = report?.unavailable()
       if (unavailable) return { answer: unavailable, leaf: null }
       const last = session.messages.findLast(m => m.role === 'assistant')
@@ -250,6 +254,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     db.exec('ALTER TABLE mail ADD COLUMN citations TEXT')
   }
   installMailSessions(db)
+  installMailActions(db)
   installOwnerAnswers(db)
   mountLive(app, db)
   const extensions = mountExtensionHost(app, db, dir)

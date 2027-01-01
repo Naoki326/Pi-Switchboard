@@ -10,10 +10,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' },
   }
   if (method === 'tools/list') result = { tools: (recovery ? ['operation_status', 'publish'] : ['lookup', 'publish']).map(name => ({
-    name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: !recovery || name === 'operation_status' },
+    name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: !recovery || (name === 'operation_status' && process.argv[3] !== 'no-hint') },
   })) }
   if (method === 'tools/call') {
     appendFileSync('calls.jsonl', JSON.stringify(params) + '\n')
+    if (params.name === 'publish' && process.argv[3] === 'lost') continue
     result = { content: [{ type: 'text', text: params.name === 'lookup' ? (process.argv[2] ?? '查到记录') : '已模拟发布' }] }
   }
   if (recovery && method === 'tools/call') {

@@ -5,6 +5,7 @@ import { McpClient, StdioTransport, StreamableHttpTransport, validateMcpServerCo
 import { Type } from 'typebox'
 import { fingerprint, type ActionJournal, type ExternalAction } from './run-actions.ts'
 import type { Approval } from './model.ts'
+import type { mailActions } from './mail-actions.ts'
 import { controlName, controlTransport, readOnlyCommands } from './control-mcp.ts'
 import type { ControlSession } from './management.ts'
 
@@ -39,7 +40,7 @@ const result = (value: unknown) => ({ content: [{ type: 'text' as const, text: J
 
 // Only direct mail supplies a topic policy. Task tools, including private
 // consultations, continue to use the server's read-only allowlist.
-type MailScope = { mailId: number; topicId?: number; allowAll?: () => boolean }
+type MailScope = { mailId: number; topicId?: number; allowAll?: () => boolean; effects?: ReturnType<typeof mailActions> }
 
 export function mcpTools(dir: string, source: string, signal: AbortSignal, flags: Record<string, boolean> = {}, mail?: MailScope, management?: ControlSession | 'inspect', journal?: ActionJournal) {
   const file = join(dir, 'mcp.json')
@@ -96,11 +97,16 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
     }
     const available = await client.listTools({ signal: active })
     const allowAll = mail?.allowAll?.()
+    const trustedRead = (tool: typeof available[number]) => Array.isArray(readOnly) && readOnly.includes(tool.name) && tool.annotations?.readOnlyHint === true
     const tools = available.map(tool => ({
       name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
-      approval: !allowAll && !(Array.isArray(readOnly) && readOnly.includes(tool.name) && tool.annotations?.readOnlyHint === true),
+      approval: !allowAll && !trustedRead(tool),
     }))
-    return { client, tools }
+    const isReadOnly = (name: string) => {
+      const tool = available.find(t => t.name === name)
+      return tool && trustedRead(tool)
+    }
+    return { client, tools, isReadOnly }
   }
   const names = [...servers.keys()]
   if (builtin) names.unshift(controlName)
@@ -133,11 +139,12 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         active.throwIfAborted()
         const business = { ...args }
         if (operationId) delete business[field ?? 'operationId']
-        const finish = server !== controlName && selected.approval && journal?.reserveExternal(key, {
+        const effects = mail?.effects ?? journal
+        const finish = server !== controlName && !found.isReadOnly?.(tool) && effects?.reserveExternal(key, {
           server, tool, operationId, field, connection: fingerprint(config[server] ?? null), effect: fingerprint(business),
         })
         if (finish === null) {
-          await journal!.reconcile(lookup, true)
+          await effects!.reconcile(lookup, true)
           throw Error('原动作已核实完成，未重复执行。请使用已有结果。')
         }
         const response = await found.client.callTool(tool, args, { signal: active })
@@ -146,7 +153,7 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
           const receipt = response.structuredContent as { operationId?: unknown; state?: unknown } | undefined
           const matches = receipt?.operationId === undefined || receipt.operationId === operationId
           if (matches && (receipt?.state === undefined || receipt.state === 'completed')) finish()
-          else await journal!.reconcile(lookup, true)
+          else await effects!.reconcile(lookup, true)
         }
         return result(response)
       },
@@ -167,8 +174,8 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
   // Optional read-only protocol. Never replay a write to discover its status.
   async function lookup({ server, tool, operationId, connection }: ExternalAction) {
     if (!operationId || !servers.has(server) || fingerprint(config[server]) !== connection) return
-    const { client, tools } = await discover(server)
-    if (!tools.some(t => t.name === 'operation_status' && !t.approval)) return
+    const { client, isReadOnly } = await discover(server)
+    if (!isReadOnly?.('operation_status')) return
     const response = await client.callTool('operation_status', { tool, operationId }, { signal })
     const status = response.structuredContent as { operationId?: string; state?: string } | undefined
     if (!response.isError && status?.operationId === operationId) return status.state

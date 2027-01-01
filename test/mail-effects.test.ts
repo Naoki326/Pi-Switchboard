@@ -8,10 +8,10 @@ import { poll } from './workbench-fixture.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
 
-async function setup(app: App) {
+async function setup(app: App, mode = 'recovery', readOnly = ['operation_status'], flags: string[] = []) {
   await app.request('/agents', { name: '北辰', role: '核查报价', provider: 'lab', model: 'scout' })
   writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
-    command: process.execPath, args: [resolve('test/mcp-fixture.mjs'), 'recovery'], readOnly: ['operation_status'],
+    command: process.execPath, args: [resolve('test/mcp-fixture.mjs'), mode, ...flags], readOnly,
   } } }))
 }
 
@@ -62,4 +62,44 @@ test('独立私聊写入后失联，重启接续换号不重发，只用原号�
   assert.equal(writes().length, 2)
   assert.notEqual(writes()[1].arguments.operationId, original.arguments.operationId)
   assert.deepEqual(await next.request('/tasks'), [])
+})
+
+test('默认私聊不能把免确认当成只读凭据，只有单边声明时不自动查询或重发', async t => {
+  for (const hint of [true, false]) {
+    const app = await launch()
+    t.after(app.close)
+    await setup(app, 'recovery', hint ? [] : ['operation_status'], hint ? [] : ['no-hint'])
+    writeFileSync(join(app.dir, 'status'), 'completed')
+    const first = await finished(app, await send(app))
+    assert.equal(first.status, 'failed')
+    assert.match(first.error!, /结果未知.*待核对/)
+    const retry = await app.request(`/mail/${first.id}/continue`, {})
+    assert.equal((await finished(app, retry.id)).status, 'failed')
+    assert.deepEqual(ledger(app).map(c => c.name), ['publish'])
+  }
+})
+
+test('私聊停止后接续，即使模型只回复文字，也不能把未查明的写入当作成功', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app, '查到记录', ['lookup'], ['lost'])
+  const id = await send(app, '外部操作测试 A')
+  await poll(async () => ledger(app).find(c => c.name === 'publish'))
+  await app.request(`/mail/${id}/stop`, {})
+  assert.equal((await finished(app, id)).status, 'stopped')
+  const next = await app.request(`/mail/${id}/continue`, {})
+  const held = await finished(app, next.id)
+  assert.equal(held.status, 'failed')
+  assert.match(held.error!, /待核对/)
+  assert.deepEqual(ledger(app).map(c => c.name), ['lookup', 'publish'])
+})
+
+test('同话题可重复只读查询，已正常答复后另一条明确请求不借用无操作号的旧回执', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app, '查到记录', ['lookup'])
+  const first = await finished(app, await send(app, '外部操作测试 A'))
+  const second = await finished(app, await send(app, '外部操作测试 A', first.id))
+  assert.equal(second.status, 'succeeded', second.error ?? '')
+  assert.deepEqual(ledger(app).map(c => c.name), ['lookup', 'publish', 'lookup', 'publish'])
 })
