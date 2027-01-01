@@ -324,7 +324,9 @@ async function execute(job: Job, parent?: AbortSignal) {
           if (returning) {
             const current = team?.documentation ?? []
             const taskId = team?.taskId ?? Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
-            const records = selected ? documents.continued(taskId, selected, cwd!, current) : current
+            // An automatic recheck resumes the stage tree without a user-selected source.
+            const documentSource = selected ?? job.priorRunId
+            const records = documentSource ? documents.continued(taskId, documentSource, cwd!, current) : current
             documentation = await documents.verify(output, result, cwd!, records, overall?.deliveryBasis(result.tree))
           }
           const delivery = returning && access === 'develop' && result.files.length &&
@@ -400,8 +402,8 @@ async function execute(job: Job, parent?: AbortSignal) {
       if (status === 'succeeded' && !team?.questions.size) {
         if (work.submission) db.prepare('UPDATE runs SET output=? WHERE id=?').run(work.submission.report, id)
         overall?.finish(documentation?.gaps)
-        if (team?.work && overall) supervisor.recheck(id, adoptions.basis(id)?.gaps ?? [])
-        if (work.feedback) feedback.finish(id, work.feedback, adoptions.basis(id))
+        const basis = adoptions.basis(id)
+        if (work.feedback) feedback.finish(id, work.feedback, basis)
         if (documentation) {
           documents.save(id, documentation)
           db.prepare('UPDATE runs SET output=? || output WHERE id=?').run(documentation.note + '\n\n', id)
@@ -414,9 +416,11 @@ async function execute(job: Job, parent?: AbortSignal) {
         if (submission && !review) {
           const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
           if (requirementVersions(items) !== requirementVersions(needs.current(taskId).requirements)) throw Error('现行要求已变化，未提交')
-          submitDelivery(db, id, submission, artifact, items, adoptions.basis(id), documentation?.gaps)
+          submitDelivery(db, id, submission, artifact, items, basis, documentation?.gaps)
           finishCommitment(db, id, work, requirementVersions(items))
         }
+        // A recheck schedules new work. It is not a dispatch in place of the handback above.
+        if (team?.work && overall) supervisor.recheck(id, basis?.gaps ?? [])
       }
     })
   } catch (e) {
