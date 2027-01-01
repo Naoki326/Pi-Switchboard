@@ -70,7 +70,7 @@ function stored(db: DatabaseSync, key: string): Entry[] {
   return entries.filter(e => !e.customType.startsWith('switchboard.'))
 }
 
-function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply) {
+function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply, seen: number) {
   const status = Object.create(null)
   for (const [name, text] of Object.entries(reply.status)) status[name] = text ? plain(text) : null
   const notices = reply.notices.map(plain)
@@ -81,12 +81,15 @@ function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply) {
     notices.push(message)
   }
   const entries = stored(db, key)
+  // A command may have waited for input while a tool committed to the same scope.
+  // Only advance the sandbox cursor if its local order still matches the committed order.
+  const offset = reply.added.length && entries.length !== seen ? null : seen + reply.added.length
   for (const { customType, data } of reply.added) entries.push({ customType, data })
   const changes = JSON.stringify(status)
   db.prepare(`INSERT INTO extension_state(scope,entries,status) VALUES (?,?,json_patch('{}',?))
     ON CONFLICT(scope) DO UPDATE SET entries=excluded.entries, status=json_patch(status,?)`)
     .run(key, JSON.stringify(entries), changes, changes)
-  return { notices, status: Object.values(status).filter(Boolean), editorText: reply.editorText }
+  return { offset, output: { notices, status: Object.values(status).filter(Boolean), editorText: reply.editorText } }
 }
 
 export function extensionHost(db: DatabaseSync, dir: string, target: Target, scope: Scope) {
@@ -107,7 +110,7 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
     if (!channel) return { tools: [], close: async () => {} }
     const controls = extensionControls(db, key, channel.entries)
     let closed = false
-    let offset = 0
+    let offset: number | null = 0
     let pending = Promise.resolve()
     const close = async () => {
       closed = true
@@ -117,12 +120,11 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
       signal.throwIfAborted()
       if (closed) throw Error('插件已停止')
       const entries = stored(db, key)
-      const reply = await channel.invoke({ ...action, history: entries.slice(offset), flags: controls.apply().values,
+      const reply = await channel.invoke({ ...action, rebuild: offset === null, history: entries.slice(offset ?? 0), flags: controls.apply().values,
         model: target.model && { provider: target.provider, id: target.model } }, update)
       signal.throwIfAborted()
       if (closed) throw Error('插件已停止')
-      record(db, key, channel, reply)
-      offset = entries.length + reply.added.length
+      offset = record(db, key, channel, reply, entries.length).offset
       return reply.tool
     }
     try {
@@ -192,8 +194,7 @@ type CommandSession = {
   channel: Channel
   version: string
   history: string[]
-  offset: number
-  generation: number
+  offset: number | null
 }
 const commandSessions = new WeakMap<DatabaseSync, Map<string, CommandSession>>()
 
@@ -251,15 +252,16 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
       const which = action.kind === 'shortcut' ? controls.shortcut(action.id) : undefined
       if (!channel || !interactive) return { ...result, status: extensionState(db, key).extensionStatus ?? [], notices: [] }
       const entries = stored(db, key)
-      const previous = messages.slice(active?.history.length ?? 0).map(m => m.entry).filter(e => e.type === 'message'
+      const rebuild = active?.offset === null
+      const previous = messages.slice(rebuild ? 0 : active?.history.length ?? 0).map(m => m.entry).filter(e => e.type === 'message'
         ? !['branchSummary', 'compactionSummary'].includes(e.message.role) : !e.customType.startsWith('switchboard.'))
-      const reply = await channel.invoke({ ...action, ...which, editorText, flags: values,
+      const reply = await channel.invoke({ ...action, ...which, editorText, flags: values, rebuild,
         model: target && { provider, id: target.model }, history: [...previous, ...entries.slice(active?.offset ?? 0)] }, undefined, dialogs)
       if (generation !== started) throw Error('插件配置已改变')
       if (host.fast && action.kind === 'command' && action.name === 'codex-fast') codexFast = host.toggle()
-      const output = record(db, key, channel, reply)
+      const { output, offset } = record(db, key, channel, reply, entries.length)
       if (dialogs) {
-        sessions.set(key, { channel, version, generation: started, history, offset: entries.length + reply.added.length })
+        sessions.set(key, { channel, version, history, offset })
         retained = true
       } else {
         const end = await channel.invoke({ kind: 'shutdown' })

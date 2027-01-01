@@ -124,6 +124,7 @@ async function load(paths) {
     terminal.begin(frame.editorText ?? '')
     for (const [name, value] of Object.entries(frame.flags ?? {})) runner.setFlagValue(name, value)
     const oldLeafId = manager.getLeafId()
+    if (frame.rebuild) manager.newSession()
     for (const entry of frame.history ?? []) {
       if (entry.type === 'message') manager.appendMessage(entry.message)
       else manager.appendCustomEntry(entry.customType, entry.data)

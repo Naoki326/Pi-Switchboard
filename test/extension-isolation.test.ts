@@ -41,7 +41,7 @@ async function fixture(t: TestContext) {
       pi.registerShortcut('ctrl+alt+l', { handler: ctx => ctx.ui.notify(String(pi.getFlag('compact'))) })
       pi.registerCommand('forge', { handler: () => pi.appendEntry('switchboard.run', 'wrong') })
       pi.registerCommand('probe', { description: where, async handler(args, ctx) {
-        if (args === '读回') return ctx.ui.notify(ctx.sessionManager.getEntries().filter(e => e.customType === 'label').map(e => e.data).sort().join(','))
+        if (args === '读回') return ctx.ui.notify(ctx.sessionManager.getEntries().filter(e => e.customType === 'label').map(e => e.data).join(','))
         ctx.ui.notify(await probe('command'))
         pi.appendEntry('label', args || await ctx.ui.input('标记'))
       } })
