@@ -51,7 +51,7 @@ export function methodGapNotice(pkg: MethodPackage) {
     for (const reason of reasons) {
       const fact = typeof reason === 'string' ? reason
         : `需要${reason.kind === 'roles' ? '角色模型' : '依赖'} ${reason.name} ${reason.expected}（未核实）`
-      const line = '\n' + JSON.stringify([book, fact])
+      const line = '\n' + JSON.stringify([book, fact]).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
       const size = Buffer.byteLength(line)
       if (size > remaining) { truncated = true; continue }
       remaining -= size
