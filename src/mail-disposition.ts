@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { Type, type Static } from 'typebox'
 import type { HandoffHost, prepareHandoff } from './handoff.ts'
 import { brief } from './handoff-schema.ts'
+import { readInvestment, type Investment } from './investment.ts'
 import { digest } from './mail-control.ts'
 import { canReview, recordPost } from './board.ts'
 import type { Mail } from './mail.ts'
@@ -36,6 +37,7 @@ export const disposition = {
 type Action = Static<typeof disposition.action>
 export type Disposition = {
   scope: string; start: number; kind: Action['kind']; message: string; taskId?: number; runId?: string; sourceRunId?: string; reference?: number; referenceMailId?: number; entryId?: number
+  investment?: Investment
 }
 
 export function installDispositions(db: DatabaseSync) {
@@ -111,6 +113,7 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
     const { task, runId, stamp, progress } = target(input)
     inspected.set(stamp, { input, taskId: task.id, runId })
     return { stamp, taskId: task.id, runId, goal: task.goal, owner: task.owner, ...progress,
+      investment: readInvestment(db, 'task', task.id),
       requirements: task.requirements?.map(({ key, decision, text }) => ({ key, decision, text })) }
   }
   async function dispose({ scope, start, action }: { scope: string; start?: number; action: Action }, signal: AbortSignal) {
@@ -156,6 +159,7 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
         launch = created.launch
         receipt.taskId = created.taskId
         receipt.runId = created.runId
+        receipt.investment = readInvestment(db, 'task', created.taskId)
         receipt.message = `${brief.goal} · ${start ? owner + '负责' : '仅建档'}`
       }
       if (action.kind === 'clarify') receipt.message = '待决问题：' + action.question

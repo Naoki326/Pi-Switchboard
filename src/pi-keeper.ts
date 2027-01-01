@@ -34,13 +34,22 @@ exit 0
 
 // Pi checks the saved cwd at startup. Neither that path nor parentSession belongs in this box.
 function localSession(session: string, cwd: string) {
-  const end = session.indexOf('\n')
   try {
-    const { type, version, id, timestamp } = JSON.parse(end < 0 ? session : session.slice(0, end))
-    if (type !== 'session' || version !== 3 || !id || typeof id !== 'string') throw Error()
-    const header = JSON.stringify({ type, version, id, timestamp, cwd })
-    return header + (end < 0 ? '' : session.slice(end).trimEnd()) + '\n'
-  } catch { throw Error('本次 Pi 会话头无效') }
+    const lines = session.trimEnd().split('\n')
+    const { type, version, id, timestamp } = JSON.parse(lines[0])
+    if (type !== 'session' || version !== 3 || typeof id !== 'string' || !id) throw Error()
+    lines[0] = JSON.stringify({ type, version, id, timestamp, cwd })
+    const seen = new Set<string>()
+    let leaf: string | null = null
+    for (let i = 1; i < lines.length; i++) {
+      const entry = JSON.parse(lines[i])
+      if (!entry.type || entry.type === 'session' || entry.parentId !== leaf ||
+          typeof entry.id !== 'string' || !entry.id || seen.has(entry.id)) throw Error()
+      seen.add(entry.id)
+      leaf = entry.id
+    }
+    return lines.join('\n') + '\n'
+  } catch { throw Error('本次 Pi 会话不是有效的单枝 JSONL') }
 }
 
 function prepareExecution(root: string, options: PiExecutionBox) {
