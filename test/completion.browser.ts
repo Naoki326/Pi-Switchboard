@@ -120,8 +120,10 @@ for (const width of [1360, 390]) test(`我只为正片选版，负责人核对�
     assert.match(await choices.innerText(), /已为「正片」选定第 1 次执行的交付/)
     assert.doesNotMatch(await choices.innerText(), /等我为这一步选版/)
     const requirements = page.getByRole('region', { name: '现行要求', exact: true })
-    await requirements.getByRole('button', { name: '证据待核对' }).click()
-    assert.match(await requirements.innerText(), /尚无复核证据/)
+    assert.match(await requirements.innerText(), /单项证据供查阅，无需你逐项验收/)
+    await requirements.getByRole('button', { name: '暂无单项复核证据' }).click()
+    assert.match(await requirements.innerText(), /本次执行已收到要求，尚无复核证据/)
+    assert.doesNotMatch(await requirements.innerText(), /待核对|成果已证明/)
     await shot('proof')
     const before = calls(app.dir).length
     await more.click()
