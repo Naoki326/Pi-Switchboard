@@ -10,6 +10,8 @@ import { ownerOutcomes } from '../src/owner-outcomes.ts'
 import { progressOf } from '../src/progress.ts'
 import { calls, launch } from './fixture.ts'
 import { choices } from './delivery-fixture.ts'
+import { changeResource } from '../src/project-resources.ts'
+import { bindRun } from './project-resource-fixture.ts'
 import { seedOwner } from './owner-fixture.ts'
 
 function read(db: DatabaseSync, id: number, at = Date.now()) {
@@ -26,6 +28,7 @@ async function isolated(t: TestContext) {
     rmSync(app.dir, { recursive: true, force: true })
     rmSync(app.dir + '-samples', { recursive: true, force: true })
   })
+  changeResource(db, 1, { path: app.project })
   db.exec(`INSERT INTO tasks(id,goal,creator,owner,createdAt,projectId,parentTaskId)
     SELECT 8,'软件','我','我',createdAt,1,7 FROM tasks WHERE id=7 UNION ALL
     SELECT 9,'验证','我','我',createdAt,1,7 FROM tasks WHERE id=7 UNION ALL
@@ -115,15 +118,16 @@ test('父子周期独立，两版代码只采用旧版，上线不等于验收�
   const db = await isolated(t)
   db.exec(`UPDATE tasks SET cycle=2 WHERE id=7;
     INSERT INTO runs(id,taskId,requestId,executor,agentId,startedAt,endedAt,status,revision,cwd,access)
-      SELECT 'old',8,'a','原开发',1,'${at}','${at}','succeeded','tree-a',path,'develop' FROM projects UNION ALL
-      SELECT 'new',8,'b','新开发',1,'${at}','${at}','succeeded','tree-b',path,'develop' FROM projects UNION ALL
-      SELECT 'elsewhere',10,'c','旁支',1,'${at}','${at}','succeeded','tree-c',path,'develop' FROM projects;
+      SELECT 'old',8,'a','原开发',1,'${at}','${at}','succeeded','tree-a',path,'develop' FROM project_resources UNION ALL
+      SELECT 'new',8,'b','新开发',1,'${at}','${at}','succeeded','tree-b',path,'develop' FROM project_resources UNION ALL
+      SELECT 'elsewhere',10,'c','旁支',1,'${at}','${at}','succeeded','tree-c',path,'develop' FROM project_resources;
     INSERT INTO child_reviews(parentTaskId,cycle,childTaskId,childCycle,runId,revision,requirementId,requirement,
       decision,content,purpose,evidence,paths,reviewer,createdAt) VALUES
       (7,2,8,0,'old','tree-a','7:0@0','目标','full','依据','用途','证据','["/private"]','原负责人','${at}');
     INSERT INTO releases(id,requestId,runId,revision,status,message,updatedAt) VALUES
       ('r1','send','new','tree-b','succeeded','原始消息','${at}');
     INSERT INTO service_switches(releaseId,version,switchedAt,active) VALUES('r1','service-b','${at}',1)`)
+  for (const id of ['old', 'new', 'elsewhere']) bindRun(db, id, 1)
   const result = read(db, 7, cut)
   assert.deepEqual(result.deliveries.map(d => [d.runId, d.actor, d.revision]), [['new','新开发','tree-b'],['old','原开发','tree-a']])
   assert.deepEqual(result.adoptions.map(a => [a.cycle, a.childCycle, a.actor, a.revision]), [[2,0,'原负责人','tree-a']])

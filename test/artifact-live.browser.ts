@@ -7,6 +7,7 @@ import { recordViews } from '../src/artifacts/catalog.ts'
 import { moduleDigest } from '../src/artifacts/view-package.ts'
 import { catalogFixture, packages, sample } from './artifact-catalog-fixture.ts'
 import { launch } from './fixture.ts'
+import { bindRun } from './project-resource-fixture.ts'
 
 const play = ['抬头', '回望']
 const output = JSON.stringify({ n: 1, play })
@@ -33,6 +34,8 @@ test('旧交付打开时发现项目包，按原字段选段，撤包不动历�
   t.after(() => db.close())
   db.prepare("UPDATE runs SET output=?, cwd=? WHERE id='report'").run(output, app.project)
   db.prepare("UPDATE runs SET output=?, cwd=? WHERE id='team'").run('核对说明', app.project)
+  bindRun(db, 'report', 1)
+  bindRun(db, 'team', 1)
   const api = '/runs/report/artifact'
   const before = await app.request(api)
   assert.equal(before.catalog, undefined)
@@ -89,6 +92,7 @@ test('本机发现拒绝链接、内容替换、跨项目、错误或有歧义�
   const { db, start } = await catalogFixture(app)
   t.after(() => db.close())
   db.prepare("UPDATE runs SET output=?, cwd=? WHERE id='report'").run(output, app.project)
+  bindRun(db, 'report', 1)
   const p = plugin()
   packages(app.project, [p])
   const path = '/runs/report/artifact/views'
