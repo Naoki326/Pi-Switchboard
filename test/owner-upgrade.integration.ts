@@ -43,6 +43,31 @@ function database(dir: string) {
   } finally { db.close() }
 }
 
+function checkLedger(dir: string, letters: Mail[], sentBeforeUpgrade: number) {
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
+  try {
+    const work = { account: 'project:1', reason: '工作 #7 · 普通优先级', urgency: 'commitment' }
+    const topic = { account: `topic:${letters[0].id}`, reason: '等待答复', urgency: 'interactive' }
+    const investments = db.prepare(`SELECT taskId,runId,mailId,exclusive,data FROM investments
+      ORDER BY taskId IS NULL,taskId,mailId`).all()
+    assert.deepEqual(investments.map(({ data, ...owner }) => ({ ...owner, data: JSON.parse(String(data)) })), [
+      ...[7, 16].map(taskId => ({ taskId, runId: null, mailId: null, exclusive: null, data: work })),
+      ...letters.map(({ id }) => ({ taskId: null, runId: null, mailId: id, exclusive: null, data: topic })),
+    ])
+
+    const replies = letters.slice(1)
+    const attempts = db.prepare('SELECT kind,owner,source FROM outbound_attempts ORDER BY rowid').all()
+    assert.equal(attempts.length, requestCount(dir) - sentBeforeUpgrade)
+    assert.deepEqual([...new Set(attempts.map(a => `${a.kind}:${a.owner}`))], replies.map(m => `mail:${m.id}`))
+    const sources = db.prepare('SELECT source FROM outbound_sources').all()
+    assert.deepEqual(new Set(sources.map(s => s.source)), new Set(attempts.map(a => a.source)))
+    assert.deepEqual(db.prepare('SELECT * FROM outbound_bindings').all(), [])
+    assert.deepEqual(db.prepare('SELECT * FROM run_methods').all(), [])
+    const sessions = db.prepare('SELECT kind,owner,sessionId FROM session_handoffs ORDER BY rowid').all()
+    assert.deepEqual(sessions.map(s => [s.kind, s.owner, s.sessionId]), replies.map(m => ['mail', String(m.id), m.sessionId]))
+  } finally { db.close() }
+}
+
 const base = process.env.OWNER_BASE
 
 test('升级后拒绝不兼容的旧软件，重启仍保留原信、指定交付、回执和读取版本，不重发', {
@@ -65,6 +90,15 @@ test('升级后拒绝不兼容的旧软件，重启仍保留原信、指定交�
   let app = await start(old.launch, 0)
   try {
     const { agentId } = seedOwner(dir)
+    const legacy = new DatabaseSync(join(dir, 'board.sqlite'))
+    try {
+      const brief = { key: 'sample', goal: '样片工作线16', ownerAgentId: agentId, criteria: '核对样片', requirementKeys: [] }
+      const plan = legacy.prepare(`INSERT INTO work_plans(sourceId,taskId,projectId,sourceTransfer,transferId,planKey,brief)
+        SELECT 7,16,1,src.id,dst.id,?,? FROM team_changes src, team_changes dst
+        WHERE src.taskId=7 AND dst.taskId=16 AND src.kind='transfer' AND dst.kind='transfer'`)
+        .run(brief.key, JSON.stringify(brief))
+      assert.equal(plan.changes, 1)
+    } finally { legacy.close() }
     const goal = '比较旧版交付方案'
     const { id } = await app.request('/tasks', { goal })
     const run = await app.request(`/tasks/${id}/runs`, { agentId, requestId: 'old-delivery' })
@@ -75,14 +109,20 @@ test('升级后拒绝不兼容的旧软件，重启仍保留原信、指定交�
     assert.deepEqual(original.context, { taskId: 7 })
     const letters = [original]
     const before = database(dir)
-    const added = ['artifact_versions', 'continuations', 'delivery_submissions', 'mail_actions', 'mail_dispositions', 'outcome_batches', 'outcome_receipts', 'owner_answers', 'project_resources', 'run_action_refs', 'run_resources']
+    const added = [
+      'artifact_versions', 'continuations', 'delivery_submissions', 'investments', 'mail_actions', 'mail_dispositions',
+      'outbound_attempts', 'outbound_bindings', 'outbound_sources', 'outcome_batches', 'outcome_receipts',
+      'owner_answers', 'project_resources', 'run_action_refs', 'run_methods', 'run_resources', 'session_handoffs',
+    ]
     assert.deepEqual(before.tables.filter(name => added.includes(name)), [])
     const counts = productionRows(dir)
     const history = async () => {
       const tasks: Task[] = await app.request('/tasks')
       const task = tasks.find(task => task.id === id)!
       assert.equal(task.acceptedRunId, delivery.id)
-      assert.equal(task.runs.find(r => r.id === delivery.id)?.output, delivery.output)
+      const accepted = task.runs.find(r => r.id === delivery.id)!
+      assert.equal(accepted.output, delivery.output)
+      assert.equal(accepted.sessionId, delivery.sessionId)
       const root = tasks.find(task => task.id === 7)!
       assert.equal(root.ownerAgentId, agentId)
       assert.doesNotMatch(JSON.stringify(root.board), /私聊样本/)
@@ -91,12 +131,14 @@ test('升级后拒绝不兼容的旧软件，重启仍保留原信、指定交�
     }
     const preserved = await history()
     assert.equal(preserved.internal?.length, 79)
+    const sent = requestCount(dir)
     const checkHistory = async () => {
       assert.deepEqual(await history(), preserved)
       const mail: Mail[] = await app.request('/mail')
-      const content = ({ id, agentId, question, answer, context, replyTo, status, taskId }: Mail) =>
-        ({ id, agentId, question, answer, context, replyTo, status, taskId })
+      const content = ({ id, agentId, question, answer, context, replyTo, status, taskId, sessionId }: Mail) =>
+        ({ id, agentId, question, answer, context, replyTo, status, taskId, sessionId })
       assert.deepEqual(mail.reverse().map(content), letters.map(content))
+      checkLedger(dir, letters, sent)
     }
     const restart = async (boot: typeof launch, step: number) => {
       const requests = requestCount(dir)
@@ -108,7 +150,6 @@ test('升级后拒绝不兼容的旧软件，重启仍保留原信、指定交�
 
     const post = receiptSource(dir, 7, 1)
     const batch = replayBatch(true)
-    const sent = requestCount(dir)
     await app.close()
     await assert.rejects(launch(dir, { preload: new URL('./interrupt-action-upgrade.mjs', import.meta.url) }), /服务启动失败 79/)
     const partial = database(dir)
