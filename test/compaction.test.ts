@@ -64,6 +64,7 @@ test('未配置压缩时不改变已保存的重试；工作台、成员和预�
   await app.request('/capabilities', { revision: inherited.revision, section: 'settings',
     settings: { ...inherited.settings, compaction: false } })
   const a = await run(app)
+  assert.equal(a.status, 'succeeded', a.error)
   await app.close()
   const next = await launch(app.dir, { contextWindow: windowSize })
   t.after(next.close)
@@ -76,6 +77,9 @@ test('未配置压缩时不改变已保存的重试；工作台、成员和预�
     presets: [{ id: 'off', name: '保留原文', description: '', options: { compaction: false } }] })
   const c = await run(next, b.id, '压缩后继续', 'off')
   assert.equal(c.status, 'succeeded')
+  const history = JSON.stringify(calls(next.dir).at(-1)!.messages)
+  assert.match(history, /早期交付原文/)
+  assert.match(history, /近期意见标记/)
   assert.equal(summaries(next).length, 0)
   const d = await run(next, c.id, '压缩后继续', 'base')
   assert.equal(d.status, 'succeeded')
