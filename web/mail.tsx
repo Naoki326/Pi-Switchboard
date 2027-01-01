@@ -213,8 +213,8 @@ function Topics({ desk, topics, select, index, drafts, active, query = '', filte
 type Draft = {
   text: string
   turn?: TurnOptions
-  context?: MailContext
-  dismissedTaskId?: number
+  // Undefined follows the page. Null means the user explicitly cleared this draft's sources.
+  context?: MailContext | null
   files?: File[]
   handoffRevision?: string
   confirmTools?: boolean
@@ -383,7 +383,7 @@ function Composer({
       }}
     >
       {draft.context && <DraftAnchor desk={desk} context={draft.context}
-        change={context => { if (!draft.sending) update({ context, dismissedTaskId: context ? undefined : draft.context?.taskId }) }} />}
+        change={context => { if (!draft.sending) update({ context: context ?? null }) }} />}
       {!confirm && !command && !draft.sending && <ReferencePicker desk={desk} letters={letters} add={insert}/>}
       {!confirm && <PresetPicker agent={agent} value={draft.presetId} disabled={draft.sending}
         change={presetId => update({ presetId })}/>}
@@ -426,7 +426,7 @@ function Composer({
           <TurnPicker value={draft.turn} change={turn => update({ turn })}/>
         </>}
         {work?.taskId && !draft.context && <button type="button" disabled={draft.sending}
-          onClick={() => update({ context: { taskId: work.taskId, runId: work.runId }, dismissedTaskId: undefined })}>
+          onClick={() => update({ context: { taskId: work.taskId, runId: work.runId } })}>
           ＋ #{work.taskId}
         </button>}
         {fast && <FastButton {...fast} disabled={draft.sending}/>}
@@ -721,10 +721,10 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
     const selection = consumed.current !== context && (context.selection || context.references)
     consumed.current = context
     if (!writable || draft.sending || retry) return
-    if (!selection && (chat.kind !== 'person' || !context.taskId || draft.dismissedTaskId === context.taskId || hasDraft(draft))) return
+    if (!selection && (chat.kind !== 'person' || !context.taskId || draft.context === null || hasDraft(draft))) return
     const incoming = selection || !context.taskId ? context : { taskId: context.taskId, runId: context.runId }
     if (!selection && draft.context?.taskId === incoming.taskId && draft.context?.runId === incoming.runId) return
-    setDrafts(all => ({ ...all, [key]: { ...draft, context: appendContext(draft.context, incoming), dismissedTaskId: undefined, requestId: undefined } }))
+    setDrafts(all => ({ ...all, [key]: { ...draft, context: appendContext(draft.context, incoming), requestId: undefined } }))
   }, [visible, writable, context, key, chat.kind, draft, retry])
   const canFast = agent && desk.codexFastProviders?.includes((draft.turn?.model ?? selected(agent, draft.presetId)?.model ?? agent).provider)
   const write = (value: Draft) => setDrafts((all) => ({ ...all, [key]: value }))
@@ -752,7 +752,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
     const origin = view.current
     const requestId = draft.requestId ?? crypto.randomUUID()
     const task = desk.tasks.find(t => t.id === currentTaskId)
-    const fixed = draft.context?.references || draft.context?.selection || draft.requestId || retry
+    const fixed = draft.context === null || draft.context?.references || draft.context?.selection || draft.requestId || retry
     const sendingContext = fixed ? draft.context : visibleDocument() ??
       (task && draft.context?.taskId === task.id ? workContext(task) : draft.context)
     write({ ...draft, context: sendingContext, requestId, sending: true })
@@ -769,7 +769,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
         return
       }
       sent = await sendMail({ requestId, agentId, presetId: draft.presetId, question: draft.text, turn: draft.turn, replyTo: prior?.id,
-        context: commandOnly(draft) ? undefined : sendingContext,
+        context: commandOnly(draft) ? undefined : sendingContext ?? undefined,
         codexFast: !prior && canFast ? (retry ? current.codexFast : draft.codexFast) : undefined,
         extensionDraft: current ? undefined : draft.extension?.id,
         handoffRevision: handoffCommand(draft.text) ? draft.handoffRevision : undefined,

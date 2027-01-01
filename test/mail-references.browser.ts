@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { writeFileSync } from 'node:fs'
+import { renameSync, writeFileSync } from 'node:fs'
+import { catalogFixture, packages, sample } from './artifact-catalog-fixture.ts'
+import { contentDigest } from '../src/artifacts/store.ts'
+import type { ArtifactVersion } from '../src/artifacts/versions.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { seed } from './artifact-fixture.ts'
 import test from 'node:test'
@@ -153,6 +156,121 @@ for (const width of [1440, 390]) test(`两版报价与旧信只进原分支，�
   assert.equal(await fresh.locator('[data-block]').count(), 0)
   await snap('missing', fresh)
   assert.deepEqual(await app.request('/tasks'), [])
+})
+
+for (const [width, remove] of [[1440, '移除第 1 项'], [390, '移除上下文']] as const) {
+  test(`文稿旁${remove}后只发问题，下一封未选才附上现场 · ${width}`, { timeout: 30000 }, async t => {
+    const app = await launch()
+    t.after(app.close)
+    await prepare(app)
+    const text = '只在私稿出现的费率 13.5%'
+    const version = await app.request('/artifacts', { requestId: 'v1', title: '报价', text })
+    const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
+    t.after(() => browser.close())
+    const phone = width === 390
+    const page = await browser.newPage({ viewport: { width, height: 844 }, hasTouch: phone, isMobile: phone })
+    page.setDefaultTimeout(5000)
+    const press = (el: Locator) => phone ? el.tap() : el.click()
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const editor = page.getByLabel('对话内容', { exact: true })
+    await page.goto(`${app.url}/#artifacts/${version.artifactId}/${version.versionId}`)
+    await press(page.getByText('引用文稿', { exact: true }))
+    await press(button(text))
+    await press(button('找北辰聊聊'))
+    await press(button(remove))
+    assert.equal(await page.locator('.ref-item').count(), 0)
+    await editor.fill('只发这个问题')
+    await press(button('发送'))
+    await page.locator('.mail-answer').waitFor()
+    assert.equal((await app.request('/mail'))[0].context, undefined)
+    assert.doesNotMatch(JSON.stringify(calls(app.dir)[0].messages), /私稿出现的费率/)
+    if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${width}-removed.png`) })
+    await editor.fill('这里呢')
+    await press(button('发送'))
+    await page.locator('.mail-answer').nth(1).waitFor()
+    const [visible] = (await app.request('/mail'))[0].context.references
+    assert.equal(visible.versionId, version.versionId)
+    assert.equal(visible.excerpt, text)
+    assert.ok(calls(app.dir)[1].input.includes(text))
+    assert.deepEqual(await app.request('/tasks'), [])
+  })
+}
+
+test('直接拖动正文中的几个字，只带对应的字符范围', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const version = await app.request('/artifacts', { requestId: 'v1', title: '报价', text: '保留。仅选其中。不要后句。' })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  page.setDefaultTimeout(4000)
+  await page.goto(`${app.url}/#artifacts/${version.artifactId}/${version.versionId}`)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('对话').click()
+  await button('找北辰聊聊').click()
+  const editor = page.getByLabel('对话内容', { exact: true })
+  const dest = (await editor.boundingBox())!
+  const pos = await page.locator('[data-block]').evaluate(el => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    const s = window.getSelection()!
+    s.setBaseAndExtent(el.firstChild!, 3, el.firstChild!, 7)
+    const box = s.getRangeAt(0).getBoundingClientRect()
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  })
+  await page.mouse.move(pos.x, pos.y)
+  await page.mouse.down()
+  await page.waitForTimeout(250) // macOS requires a hold before dragging a text selection.
+  await page.mouse.move(dest.x + 20, dest.y + 16, { steps: 16 })
+  await page.mouse.move(dest.x + 21, dest.y + 16)
+  await page.mouse.up()
+  await page.locator('.ref-item').waitFor()
+  assert.equal(await editor.inputValue(), '')
+  await editor.fill('只看本句')
+  await button('发送').click()
+  await page.locator('.mail-answer').waitFor()
+  const [ref] = (await app.request('/mail'))[0].context.references
+  assert.equal(ref.start, 3)
+  assert.equal(ref.excerpt, '仅选其中')
+})
+
+test('撤掉项目视图后从答复回封存原件，换同名版本也不猜位置', { timeout: 35000 }, async t => {
+  const initial = await launch()
+  const { db, start } = await catalogFixture(initial)
+  const { id } = start()
+  const raw = '首款 800 元。\n退出期为十天。'
+  try {
+    packages(initial.project, [sample('first')])
+    const source = JSON.parse(String(db.prepare('SELECT manifest FROM artifacts WHERE runId=?').get(id)!.manifest))
+    source.sections[0].blocks[0].text = raw
+    const manifest = JSON.stringify(source)
+    db.prepare('UPDATE artifacts SET manifest=?, digest=? WHERE runId=?').run(manifest, contentDigest(manifest), id)
+  } finally { db.close(); await initial.close() }
+  const app = await launch(initial.dir)
+  t.after(app.close)
+  const path = `/runs/${id}/artifact`
+  assert.equal((await app.request(path)).catalog.views[0].name, 'first')
+  const taskList = await app.request('/tasks')
+  const version = (await app.request('/artifacts') as ArtifactVersion[]).find(v => v.runId === id)!
+  const old = { kind: 'document', artifactId: version.artifactId, versionId: version.versionId,
+    sectionId: 's', blockId: 'b', start: 0, excerpt: '首款 800 元。' }
+  const letter = await app.request('/mail', { agentId: 1, question: '查原稿的退出期', requestId: 'quote', context: { references: [old] } })
+  renameSync(join(app.project, 'artifact-views'), join(app.dir, 'withdrawn'))
+  assert.equal((await app.request(path)).catalog, undefined)
+  await app.request(`/mail/${letter.id}/wake`, {})
+  const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(6000)
+  await page.goto(`${app.url}/#mail/${letter.id}`)
+  await page.getByRole('link').filter({ hasText: '答复指向' }).click()
+  assert.equal(await page.locator('[data-block] mark').innerText(), '退出期为十天。')
+  assert.equal(await page.locator('[data-block]').textContent(), raw)
+  assert.deepEqual(await app.request('/tasks'), taskList)
+  const other = await app.request('/artifacts', { requestId: 'lookalike', title: version.title, text: raw })
+  await page.goto(`${app.url}/#artifacts/${other.artifactId}/${other.versionId}/reply/${letter.id}/0`)
+  await page.getByText(/没有可核对的对应位置/).waitFor()
+  assert.equal(await page.locator('mark').count(), 0)
 })
 
 test('同事的兄弟分支不共用选区；未手选时发送才固定版本、排序和可见行', { timeout: 45000 }, async t => {

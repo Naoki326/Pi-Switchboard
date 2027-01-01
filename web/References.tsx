@@ -6,7 +6,7 @@ import { deliveries } from './work.ts'
 import { useReportOutput } from './ProjectQuote.tsx'
 import './references.css'
 
-export function appendContext(current: MailContext | undefined, next: MailContext): MailContext {
+export function appendContext(current: MailContext | null | undefined, next: MailContext): MailContext {
   if (!current?.references && !current?.selection) return next
   const parts = (context: MailContext): ContextReference[] => context.references ??
     (context.selection ? [{ kind: 'clip', excerpt: context.selection.excerpt }] : [])
@@ -48,15 +48,16 @@ export function ReferenceLinks({ refs, mailId, reply = false }: { refs: ContextR
 // Keep excerpts on this page. The drag payload alone cannot supply a source or an identity.
 const format = 'application/x-switchboard-reference'
 let dragging: MailContext | undefined
+export function beginReferenceDrag(transfer: DataTransfer, context: MailContext) {
+  dragging = context
+  transfer.setData(format, 'reference')
+  transfer.effectAllowed = 'copy'
+  window.addEventListener('dragend', () => { dragging = undefined }, { once: true })
+}
 export function dragSource(context: MailContext) {
   return { draggable: true,
-    onDragStart(event: DragEvent) {
-      dragging = context
-      event.dataTransfer.setData(format, 'reference')
-      event.dataTransfer.effectAllowed = 'copy'
-    },
+    onDragStart(event: DragEvent) { beginReferenceDrag(event.dataTransfer, context) },
     onDragEnd(event: DragEvent) {
-      dragging = undefined
       const picker = event.currentTarget.closest('details.ref-picker')
       if (event.dataTransfer.dropEffect === 'copy' && picker instanceof HTMLDetailsElement) picker.open = false
     },

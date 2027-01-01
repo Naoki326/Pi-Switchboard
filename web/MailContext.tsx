@@ -3,7 +3,7 @@ import type { MailContext, MailSelection } from '../src/mail.ts'
 import type { Desk, Task } from '../src/model.ts'
 import { InquiryForm } from './Overall.tsx'
 import { deliveries, taskLink } from './work.ts'
-import { dragSource, ReferenceDraft, selectedDocument } from './References.tsx'
+import { beginReferenceDrag, dragSource, ReferenceDraft, selectedDocument } from './References.tsx'
 import './context.css'
 
 type Anchor = { desk: Desk; context: MailContext }
@@ -183,6 +183,11 @@ export function PageSelection({ task, onChat, onInquiry }: SelectionProps) {
     const events = new AbortController()
     const { signal } = events
     document.addEventListener('selectionchange', update, { signal })
+    document.addEventListener('dragstart', event => {
+      if (!event.dataTransfer || !(event.target instanceof Node)) return
+      const selected = readSelection(taskId)
+      if (selected && selected.range.intersectsNode(event.target)) beginReferenceDrag(event.dataTransfer, selected.context)
+    }, { signal })
     document.addEventListener('pointerdown', down, { signal, capture: true })
     document.addEventListener('pointercancel', reset, { signal })
     document.addEventListener('click', click, { signal, capture: true })
