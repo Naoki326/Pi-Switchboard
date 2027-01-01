@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
-import { outbound } from './outbound.ts'
+import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { Turns } from './turns.ts'
 
@@ -71,9 +71,8 @@ export function backfillInvestments(db: DatabaseSync) {
   }
 }
 
-// This is an admission hint only. The actual HTTP target, capacity and any
-// later retries remain under the outbound ledger, including after admission.
-export function sourceGate(db: DatabaseSync, target: { provider: string; model: string }, signal: AbortSignal) {
+export function sourceGate(db: DatabaseSync, target: { provider: string; model: string }, signal: AbortSignal, owner: RequestOwner) {
+  const ledger = outbound(db)
   let source: string | null | undefined
   async function resolve() {
     const models = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
@@ -82,16 +81,21 @@ export function sourceGate(db: DatabaseSync, target: { provider: string; model: 
       source = base && URL.canParse(base) ? outboundSource(base) : null
     } finally { await models.dispose() }
   }
-  return () => {
+  function check() {
     if (source === null) return
     if (source === undefined) {
-      if (db.prepare('SELECT 1 FROM outbound_attempts WHERE retryAt>? LIMIT 1').get(Date.now())) return resolve()
+      if (ledger.congested() || db.prepare('SELECT 1 FROM outbound_attempts WHERE retryAt>? LIMIT 1').get(Date.now())) return resolve()
       return
     }
     const row = db.prepare('SELECT max(retryAt) AS until FROM outbound_attempts WHERE source=? AND retryAt IS NOT NULL').get(source)!
     const wait = Number(row.until) - Date.now()
     if (wait > 0) return delay(Math.min(wait, 2_147_483_647), undefined, { signal })
+    return ledger.admit(source, owner, signal)
   }
+  return Object.assign(check, {
+    yield: () => ledger.yieldAdmission(owner),
+    close: () => ledger.cancelAdmission(owner),
+  })
 }
 
 export function modelQueued(db: DatabaseSync, kind: 'mail' | 'run', id: string | number) {

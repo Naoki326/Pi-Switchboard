@@ -324,7 +324,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     try {
       if (round && slots && slot) {
         const investment = mail.investment ?? { account: 'legacy', urgency: 'commitment' as const }
-        await slots.acquire(slot, { ...investment, sourceGate: sourceGate(db, mail, signal) }, signal, () => {
+        await slots.acquire(slot, { ...investment, sourceGate: sourceGate(db, mail, signal, { kind: 'mail', id: mail.id }) }, signal, () => {
           timedOut = true
           round.abort()
         })

@@ -14,7 +14,11 @@ type Attempt = {
   state: 'waiting' | 'sending' | 'sent' | 'finished' | 'unknown' | 'cancelled' | 'failed'
   status: number | null; remaining: number | null; reset: string | null; retryAt: number | null
 }
-type Pending = { item: Waiting; start: () => void }
+type Pending = { item: Waiting; start: () => void; selected?: boolean }
+type Admission = {
+  source: string; item: Waiting; requestId: string; granted: boolean; dispose: () => void
+}
+const ownerKey = ({ kind, id }: RequestOwner) => `${kind}:${id}`
 export type StreamReceipt = { onEnd?: (confirmed: boolean) => void }
 const ledgers = new WeakMap<DatabaseSync, Outbound>()
 
@@ -63,6 +67,7 @@ class Outbound {
   readonly #receipts: ReturnType<typeof reconciliation>
   readonly explicitLimit = process.env.SWITCHBOARD_MODEL_LIMIT !== undefined
   readonly #queues = new Map<string, Pending[]>()
+  readonly #admissions = new Map<string, Admission>()
   readonly #timers = new Map<string, NodeJS.Timeout>()
   choose = (_source: string, waiting: readonly Waiting[]) => waiting[0].attemptId
 
@@ -89,14 +94,20 @@ class Outbound {
     this.#receipts = reconciliation(db, this.confirmEnd.bind(this))
   }
 
-  history(owner: RequestOwner) {
+  #attempts(owner: RequestOwner) {
     return this.#db.prepare(`SELECT attemptId,requestId,source,state,queuedAt,sentAt,endedAt,status,remaining,reset,retryAt
       FROM outbound_attempts WHERE kind=? AND owner=? ORDER BY rowid`).all(owner.kind, String(owner.id)) as Attempt[]
   }
 
+  history(owner: RequestOwner) {
+    // Pi counts dispatches since its input check. A queued admission is not a dispatch yet.
+    const staged = this.#admissions.get(ownerKey(owner))
+    return this.#attempts(owner).filter(row => row.attemptId !== staged?.item.attemptId)
+  }
+
   report(owner: RequestOwner) {
     const group = this.#db.prepare('SELECT label FROM outbound_sources WHERE source=?')
-    return this.history(owner).map(entry => {
+    return this.#attempts(owner).map(entry => {
       const recheck = entry.state === 'unknown' ? this.#receipts.condition(entry.source, entry.attemptId)
         : entry.state === 'waiting' ? this.#receipts.condition(entry.source) : undefined
       return { ...entry, source: String(group.get(entry.source)!.label), ...(recheck && { recheck }) }
@@ -116,6 +127,69 @@ class Outbound {
     return !!result.changes
   }
 
+  #enqueue(source: string, owner: RequestOwner, requestId: string) {
+    const item = { attemptId: crypto.randomUUID(), owner, queuedAt: Date.now() }
+    this.#db.prepare('INSERT INTO outbound_sources(source) VALUES(?) ON CONFLICT(source) DO NOTHING').run(source)
+    this.#db.prepare(`INSERT INTO outbound_attempts(attemptId,requestId,kind,owner,source,state,queuedAt)
+      VALUES(?,?,?,?,?,'waiting',?)`).run(item.attemptId, requestId, owner.kind, String(owner.id), source, item.queuedAt)
+    return item
+  }
+
+  congested() {
+    return this.#admissions.size > 0 || !!this.#db.prepare(`SELECT 1 FROM outbound_attempts
+      WHERE state IN ('sending','sent','unknown') GROUP BY source HAVING count(*)>=? LIMIT 1`).get(this.#limit)
+  }
+
+  #full(source: string) {
+    const used = this.#db.prepare(`SELECT count(*) AS n FROM outbound_attempts
+      WHERE source=? AND state IN ('sending','sent','unknown')`).get(source)!
+    let count = Number(used.n)
+    for (const entry of this.#admissions.values()) if (entry.source === source && entry.granted) count++
+    return count >= this.#limit
+  }
+
+  // Contend with real outgoing requests before opening a workspace. Only the selected
+  // first dispatch holds a place, and route consumes that same ticket exactly once.
+  admit(source: string, owner: RequestOwner, signal: AbortSignal) {
+    const key = ownerKey(owner)
+    let entry = this.#admissions.get(key)
+    if (entry?.granted || (!entry && !this.#full(source))) return
+    if (!entry) {
+      const requestId = crypto.randomUUID()
+      const item = this.#enqueue(source, owner, requestId)
+      const stop = () => this.cancelAdmission(owner)
+      signal.addEventListener('abort', stop, { once: true })
+      entry = { item, source, requestId, granted: false, dispose: () => signal.removeEventListener('abort', stop) }
+      this.#admissions.set(key, entry)
+    }
+    const ticket = entry
+    return new Promise<void>(resolve => {
+      const queue = this.#queues.get(source) ?? []
+      this.#queues.set(source, queue)
+      queue.push({ item: ticket.item, start: () => { ticket.granted = true; resolve() } })
+      this.#pump(source)
+    })
+  }
+
+  yieldAdmission(owner: RequestOwner) {
+    const entry = this.#admissions.get(ownerKey(owner))
+    if (!entry?.granted) return
+    entry.granted = false
+    this.#pump(entry.source)
+  }
+
+  cancelAdmission(owner: RequestOwner) {
+    const key = ownerKey(owner)
+    const entry = this.#admissions.get(key)
+    if (!entry) return
+    this.#admissions.delete(key)
+    entry.dispose()
+    const queue = this.#queues.get(entry.source)
+    const index = queue?.findIndex(p => p.item === entry.item) ?? -1
+    if (index >= 0) queue!.splice(index, 1)
+    this.#finish(entry.source, entry.item.attemptId, 'cancelled', false)
+  }
+
   #pump(source: string) {
     const queue = this.#queues.get(source)
     if (!queue) return
@@ -130,13 +204,11 @@ class Outbound {
         this.#timers.set(source, setTimeout(() => this.#pump(source), Math.min(wait, 2_147_483_647)))
         return
       }
-      const used = this.#db.prepare(`SELECT count(*) AS n FROM outbound_attempts
-        WHERE source=? AND state IN ('sending','sent','unknown')`).get(source)!
-      if (Number(used.n) >= this.#limit) {
+      if (this.#full(source)) {
         if (recheck) this.#timers.set(source, setTimeout(() => this.#pump(source), 1000).unref())
         return
       }
-      const selected = this.choose(source, queue.map(p => p.item))
+      const selected = queue.find(p => p.selected)?.item.attemptId ?? this.choose(source, queue.map(p => p.item))
       const index = queue.findIndex(p => p.item.attemptId === selected)
       if (index < 0) {
         if (!queue.length) break
@@ -178,7 +250,7 @@ class Outbound {
 
   // One Pi stream may dispatch multiple HTTP attempts, including SDK retries.
   route(dispatcher: Dispatcher, owner: RequestOwner, signal?: AbortSignal, expires?: number, stream?: StreamReceipt) {
-    const requestId = crypto.randomUUID()
+    let requestId: string = crypto.randomUUID()
     if (expires !== undefined) {
       const deadline = AbortSignal.timeout(Math.max(0, expires - Date.now()))
       signal = signal ? AbortSignal.any([signal, deadline]) : deadline
@@ -191,11 +263,16 @@ class Outbound {
       if (receiptFailure) throw receiptFailure
       if (redirected) throw Error('受管请求不跟随提供方重定向')
       const source = outboundSource(String(options.origin))
-      const attemptId = crypto.randomUUID()
-      const item = { attemptId, owner, queuedAt: Date.now() }
-      db.prepare('INSERT INTO outbound_sources(source) VALUES(?) ON CONFLICT(source) DO NOTHING').run(source)
-      db.prepare(`INSERT INTO outbound_attempts(attemptId,requestId,kind,owner,source,state,queuedAt)
-        VALUES(?,?,?,?,?,'waiting',?)`).run(attemptId, requestId, owner.kind, String(owner.id), source, item.queuedAt)
+      const key = ownerKey(owner)
+      const entry = this.#admissions.get(key)
+      const selected = entry?.granted && entry.source === source
+      if (selected) {
+        this.#admissions.delete(key)
+        entry.dispose()
+        requestId = entry.requestId
+      } else if (entry) this.cancelAdmission(owner)
+      const item = selected ? entry.item : this.#enqueue(source, owner, requestId)
+      const { attemptId } = item
       const queue = this.#queues.get(source) ?? []
       this.#queues.set(source, queue)
       const wire = { forward: false, refused: false }
@@ -307,7 +384,7 @@ class Outbound {
         // Undici passes null for dispatch errors before a connection exists.
         handler.onResponseError?.(waiting ?? null!, cancelled)
       }
-      queue.push({ item, start })
+      queue.push({ item, start, selected })
       if (signal?.aborted) stop()
       else {
         signal?.addEventListener('abort', stop, { once: true })

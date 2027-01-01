@@ -114,7 +114,7 @@ test('映射地址的 429 归入 IPv4 来源，退避期间让出独占设备', 
   assert.ok(attempt.retryAt)
 
   const slots = new WorkSlots(2)
-  const gate = sourceGate(db, { provider: 'lab', model: 'scout' }, signal)
+  const gate = sourceGate(db, { provider: 'lab', model: 'scout' }, signal, { kind: 'run', id: '甲' })
   async function enter(account: string, sourceGate?: typeof gate) {
     await slots.acquire(account, { account, urgency: 'commitment', exclusive: ['录音室'], sourceGate }, signal, assert.fail)
     const at = Date.now()

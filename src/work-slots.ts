@@ -10,7 +10,8 @@ interface SlotStatus {
   limit: number
 }
 
-type SlotRequest = Ticket & { exclusive?: readonly string[]; sourceGate?: () => Promise<void> | undefined }
+type SourceGate = { (): Promise<void> | undefined; yield(): void; close(): void }
+type SlotRequest = Ticket & { exclusive?: readonly string[]; sourceGate?: SourceGate }
 
 interface Waiting extends SlotRequest {
   parked?: boolean
@@ -25,6 +26,7 @@ interface Waiting extends SlotRequest {
 }
 
 interface Active {
+  sourceGate?: SourceGate
   exclusive: readonly string[]
   lastProgressAt: string
   timeout: () => void
@@ -94,9 +96,12 @@ export class WorkSlots {
       if (this.#queue.get(w.id) !== w) return
       w.parked = false
       this.#fill()
+      // A different job may now hold the device. Never keep model capacity while waiting for it.
+      if (this.#queue.has(w.id)) w.sourceGate?.yield()
     }, error => {
       if (this.#queue.get(w.id) !== w) return
       w.signal.removeEventListener('abort', w.abort)
+      w.sourceGate?.close()
       this.#queue.delete(w.id)
       w.reject(error)
       this.#fill()
@@ -114,7 +119,7 @@ export class WorkSlots {
       this.#queue.delete(waiting.id)
       const { exclusive, timeout } = waiting
       for (const key of exclusive) this.#held.add(key)
-      const run: Active = { exclusive, lastProgressAt: new Date().toISOString(), timeout, timer: undefined }
+      const run: Active = { exclusive, sourceGate: waiting.sourceGate, lastProgressAt: new Date().toISOString(), timeout, timer: undefined }
       this.#active.set(waiting.id, run)
       this.#arm(run)
       waiting.resolve()
@@ -140,6 +145,7 @@ export class WorkSlots {
     const run = this.#active.get(id)
     if (!run) return
     clearTimeout(run.timer)
+    run.sourceGate?.close()
     this.#active.delete(id)
     for (const key of run.exclusive) {
       this.#held.delete(key)
