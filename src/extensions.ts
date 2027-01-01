@@ -11,7 +11,7 @@ import {
 const projectTools = ['read', 'ls', 'grep', 'edit', 'write', 'bash']
 export const switches = ['codemode', 'image_gen', ...projectTools]
 const hostTools = [...projectTools, 'powershell', 'find']
-const reserved = new Set([...hostTools, 'codemode', 'image_gen', 'load_skill', 'mcp_list', 'mcp_call', 'read_work_brief', 'prepare_handoff', 'artifact_help', 'prepare_artifact', 'prepare_handback', 'check_artifact_view',
+const reserved = new Set([...hostTools, 'codemode', 'image_gen', 'load_skill', 'mcp_list', 'mcp_call', 'read_work_brief', 'prepare_handoff', 'submit_delivery', 'artifact_help', 'prepare_artifact', 'prepare_handback', 'check_artifact_view',
   'read_board', 'post_board', 'record_documentation', 'deliver_feedback', 'verify_feedback', 'ask_human', 'dispatch_team', 'consult', 'request_review'])
 
 export type LocalExtension = { name: string; source: 'Pi' | '工作台' | 'Pi 包'; digest: string; version?: string; managed?: boolean }

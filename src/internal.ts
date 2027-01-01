@@ -33,13 +33,6 @@ export function installInternal(db: DatabaseSync) {
     workflowId INTEGER NOT NULL, revision INTEGER NOT NULL, projectId INTEGER NOT NULL REFERENCES projects,
     taskId INTEGER NOT NULL REFERENCES tasks, PRIMARY KEY(workflowId,projectId)
   ) STRICT;`)
-  // Internal handbacks can have immutable artifacts, not an acceptable delivery
-  // of the enclosing goal. Keep every pre-existing delivery predicate intact.
-  const sql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='deliveries'").get()!.sql)
-  if (!sql.includes('internal_runs')) db.exec(`BEGIN;
-    DROP VIEW deliveries;
-    ${sql} AND NOT EXISTS (SELECT 1 FROM internal_runs i WHERE i.runId=runs.id);
-    COMMIT;`)
 }
 
 export function internalHistory(db: DatabaseSync, taskId: number) {

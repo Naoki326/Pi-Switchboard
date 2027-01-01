@@ -322,6 +322,7 @@ export interface FeedbackAttempt {
 }
 
 export interface RunSummary {
+  submission?: import('./submissions.ts').Submission
   slot?: { queued: boolean; position?: number; lastProgressAt: string; busy: number; limit: number }
   supervision?: { state: 'retry' | 'blocked' | 'waiting' | 'resumed'; detail: string; dueAt?: string }
   requirementReceipts?: import('./requirements.ts').RequirementReceipt[]

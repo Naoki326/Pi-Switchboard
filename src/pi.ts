@@ -1,5 +1,6 @@
 import { isContextOverflow } from '@earendil-works/pi-ai'
 import { extname } from 'node:path'
+import { submissionTool } from './submission-tool.ts'
 import { artifactInstructions, artifactTools } from './artifacts/tools.ts'
 import { feedbackTool, feedbackCheckTool } from './feedback-tools.ts'
 import { actionJournal } from './run-actions.ts'
@@ -125,6 +126,11 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
     if (authoring) fileTools.push(...artifactTools(db, dir, id, readOnly ? inspection : workspace))
     else if (team?.innerRound) fileTools.push(...artifactTools(db, dir, id, workspace, true))
+    if (authoring && !work.isolated && !work.feedback) fileTools.push(submissionTool(db, id, work, async () => {
+      if (!workspace || access !== 'develop') return
+      if (team?.overall?.candidate) return team.overall.candidate.tree
+      return (await workspace.snapshot()).tree
+    }))
     if (work.feedback) fileTools.push(feedbackTool(db, work.feedback))
     if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))
     const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)

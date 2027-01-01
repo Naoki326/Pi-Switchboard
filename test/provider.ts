@@ -80,6 +80,9 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  const submit = (report: string, evidence: string, gaps: string[] = []) => available.has('submit_delivery')
+    ? invoke('submit_delivery', { report, evidence, gaps }) : stop(report)
+  if (lastTool === 'submit_delivery') return stop('已提交，请查看原件。')
   if (system.includes('context summarization assistant')) return stop('模拟摘要：早期核对完毕')
   if (system.includes('本轮工作事实：') && !prompt.endsWith('进度呢？查原稿的退出期')) {
     if (!lastTool && available.has('read_owner_evidence') && prompt.includes('完整核算')) return invoke('read_owner_evidence', { category: 'summary' })
@@ -292,7 +295,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('阶段交付：阅读页')
   }
   if (brief.startsWith('工作目标：核对导出样本')) {
-    if (!prompt.includes('公开复核请求：')) return stop('第 17 行导出为 CSV，保留列名。')
+    if (!prompt.includes('公开复核请求：')) return submit('第 17 行导出为 CSV，保留列名。', '比对样本第 17 行')
     if (result) return stop(text(result.content))
     return invoke('verify_requirement', { taskId: 1, runId: prompt.match(/所选成果：(\S+)/)![1], key: '1:1',
       quote: '第 17 行导出为 CSV', reason: '比对样本行与导出格式' })
@@ -332,7 +335,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (!result) return invoke('write', { path: 'export.txt', content })
       return stop('已写入：' + content)
     }
-    if (!prompt.includes('补充要求：')) return stop('原说明：按当前筛选导出。')
+    if (!prompt.includes('补充要求：')) return submit('原说明：按当前筛选导出。', '核对导出条件与说明')
     if (!result && /评估是否保留筛选|缺少影响的建议/.test(prompt)) return invoke('deliver_feedback', {
       kind: 'unchanged', evidence: '样本中只有两笔符合条件', recommendation: '保留筛选',
       impact: prompt.includes('缺少影响') ? ' ' : '清空筛选会带出其他订单',
