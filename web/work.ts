@@ -18,6 +18,9 @@ export function attempt(task: Task, id: string) {
   const index = task.runs.findIndex(r => r.id === root)
   return index < 0 ? '历史' : `第 ${task.runs.length - index} 次`
 }
+export function deliveryLabel(task: Task, id: string) {
+  return `${attempt(task, id)}执行的交付`
+}
 export function acceptanceRequested(task: Task, run: RunSummary) {
   return run.workRevision === task.workRevision && !run.rejectedAt && !isStage(run) &&
     (task.separateAcceptance || task.dependencies?.some(p => !p.withdrawn && !p.runId && !p.error &&
@@ -70,7 +73,7 @@ export function summarize(task: Task) {
   }
   const accepted = task.runs.find(r => r.id === task.acceptedRunId)
   const open = task.board.find(e => e.kind === 'question' && !e.answer && !e.environmentResolvedAt)
-  const detail = phase === '已完成' && task.completion ? `已完成 · ${attempt(task, task.completion.runId)}交付`
+  const detail = phase === '已完成' && task.completion ? `已完成 · ${deliveryLabel(task, task.completion.runId)}`
     : phase === '已验收' && accepted ? `${accepted.executor} 的${attempt(task, accepted.id)}成果`
     : phase === '待答复' && open ? `${description}：${open.remainingQuestion ?? open.text}` : description
   return { title: task.goal, phase, description: detail, rank: phases.indexOf(phase) }

@@ -375,7 +375,7 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
         {completed.map(task => <a className="today-entry today-completed" key={task.id} href={taskLink(task, task.completion!.runId)}>
           <strong>已完成 · {task.goal}</strong>
           <span className="today-preview">{task.completion!.conclusion}</span>
-          <span className="line">{attempt(task, task.completion!.runId)}交付 · 不自动上线
+          <span className="line">{attempt(task, task.completion!.runId)}执行 · 不自动上线
             <span className="end">查看交付 <ArrowUpRight /></span>
           </span>
         </a>)}

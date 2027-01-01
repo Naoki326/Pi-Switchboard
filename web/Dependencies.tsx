@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Desk, Task } from '../src/model.ts'
 import type { Dependency, Input } from '../src/dependencies.ts'
 import { api, Modal } from './forms.tsx'
-import { activeRuns, attempt, deliveries, pendingSelections, runLabel, taskLink, time } from './work.ts'
+import { activeRuns, attempt, deliveries, deliveryLabel, pendingSelections, runLabel, taskLink, time } from './work.ts'
 import { isStage } from '../src/delivery-facts.ts'
 import { queued, supervisionProgress } from '../src/progress.ts'
 
@@ -24,7 +24,7 @@ function InputEditor({ sources }: { sources: Task[] }) {
     </select></label>
     <label>指定交付<select key={source + kind} name="runId" required={verify}>
       <option value="">{verify ? '选择修复交付' : kind === 'acceptance' || kind === 'selection' ? '由我选定交付'  : '下一份符合条件的交付'}</option>
-      {runs.map(r => <option key={r.id} value={r.id}>{attempt(task,r.id)} · {r.executor} · {r.revision?.slice(0,12) || time(r.endedAt!)}</option>)}
+      {runs.map(r => <option key={r.id} value={r.id}>{attempt(task,r.id)}执行 · {r.executor} · {r.revision?.slice(0,12) || time(r.endedAt!)}</option>)}
     </select></label>
     {verify ? <label>原阻塞条件<input required name="condition" key={source} placeholder="例如：能够检出原交付" /></label>
       : <input type="hidden" name="condition" />}
@@ -109,13 +109,14 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
           const report = source?.runs.find(r => r.id === fact?.id)
           return <div key={i}>
             {input.matched ? '已取得' : plan.withdrawn ? '原等' : '等'} {source ? <a href={taskLink(source)}>{label(source)}</a> : `#${input.source}`} {input.sourceStep}{!input.selection && ` · ${kinds[input.kind]}`}
-            {input.selection && <div>已为「{input.selection.purpose}」选定{source && attempt(source, input.selection.runId)}交付 · {input.selection.submissionId.slice(0, 8)}</div>}
+            {input.selection && <div>已为「{input.selection.purpose}」选定{source ? deliveryLabel(source, input.selection.runId) : '交付'} · {input.selection.submissionId.slice(0, 8)}</div>}
             {canChange && source && input.kind === 'selection' && !input.selection && !plan.error && <div>
               <strong>请为「{plan.step}」选择起点</strong>，条件满足后由{plan.executor}自动接续。
               {deliveries(source).filter(r => r.workRevision === source.workRevision && r.submission?.kind === 'formal' && !r.rejectedAt && (!input.runId || r.id === input.runId)).map(r =>
                 <div key={r.id} className="line selection-option">
-                  <a href={taskLink(source, r.id)}>{attempt(source, r.id)} · {r.submission!.submitter} · {r.submission!.id.slice(0, 8)}<br />查看内容 ↗</a>
-                  <button className="primary" disabled={busy} onClick={() => submit({ op: 'choose', planId: plan.id, inputIndex: i, runId: r.id, submissionId: r.submission!.id })}>选{attempt(source, r.id)}用于{plan.step}</button>
+                  <a href={taskLink(source, r.id)}>{attempt(source, r.id)}执行 · {r.submission!.submitter} · {r.submission!.id.slice(0, 8)}<br />查看内容 ↗</a>
+                  <button className="primary" disabled={busy} aria-label={`选${deliveryLabel(source, r.id)}用于${plan.step}`}
+                    onClick={() => submit({ op: 'choose', planId: plan.id, inputIndex: i, runId: r.id, submissionId: r.submission!.id })}>选这版用于{plan.step}</button>
                 </div>)}
             </div>}
             {input.condition && <div>原阻塞：{input.condition} · {input.matched ? '核查通过' : input.releaseId ? '已上线，待现场核查通过' : '等待指定修复上线'}</div>}

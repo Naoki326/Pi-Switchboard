@@ -90,7 +90,7 @@ export function WorkPlan({ task, run, delivery, refresh }: {
     {!!items.length && <section className="task-family req-list" aria-label={heading} data-context-section="requirements" data-context-label="现行要求与验收标准">
       <header>
         <h2>{heading}</h2>
-        {run && <small>{attempt(task, run.id)}{delivery ? '交付' : '执行'} · {run.executor}</small>}
+        {run && <small>{attempt(task, run.id)}执行{delivery && '的交付'} · {run.executor}</small>}
       </header>
       <ul>{items.map(item => <RequirementRow key={`${item.key}:${item.decision}:${run?.id}`}
         task={task} item={item} run={run} check={checks.get(item.key)} edit={() => { fail(''); edit(item) }} />)}</ul>
