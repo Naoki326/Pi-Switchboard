@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
@@ -18,7 +18,7 @@ async function install(t: TestContext, missingRuntime = false) {
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = missingRuntime ? join(base, 'src') : base
   if (missingRuntime) mkdirSync(root)
-  for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-terminal.ts']) {
+  for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-snapshot.ts', 'extension-terminal.ts']) {
     copyFileSync(join(import.meta.dirname, '../src', file), join(root, file))
   }
   copyFileSync(join(import.meta.dirname, 'extension-probe.mjs'), join(root, 'extension-worker.mjs'))
@@ -38,8 +38,9 @@ async function line(output: Readable) {
 test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不能访问宿主、网络或模型桥', { skip, timeout: 10000 }, async t => {
   const { root, openExtensionIsolation } = await install(t)
   const paths = ['second.ts', 'first.js'].map(name => join(root, name))
-  writeFileSync(paths[0], `export default (pi: any) => pi.registerCommand('second', { handler() {} })`)
-  writeFileSync(paths[1], `export default pi => pi.registerCommand('first', { handler() {} })`)
+  writeFileSync(paths[0], `import { label } from './first.js'
+    export default (pi: any) => pi.registerCommand(label, { handler() {} })`)
+  writeFileSync(paths[1], `export const label = 'second'; export default pi => pi.registerCommand('first', { handler() {} })`)
   const files = ['studio.db', 'other.jsonl', 'auth.json', 'other.ts'].map(name => join(root, name))
   for (const file of files) writeFileSync(file, 'host-only')
   const connections: string[] = []
@@ -56,6 +57,7 @@ test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不�
   assert.deepEqual(proof.errors, [])
   assert.deepEqual(proof.commands, ['second', 'first'])
   assert.deepEqual(proof.entries, box.paths)
+  assert.deepEqual(readdirSync(dirname(box.paths[0])).sort(), ['first.js', 'second.ts'])
   assert.deepEqual(proof.accessible, [])
   assert.deepEqual(proof.writable, [])
   assert.deepEqual(proof.initial, [[], [], []])
@@ -89,6 +91,19 @@ test('拒绝链接、缺失或非绝对入口，不回传宿主私有路径，�
   rmSync(worker)
   symlinkSync(join(import.meta.dirname, 'extension-probe.mjs'), worker)
   await blocked(join(root, 'extension-terminal.ts'))
+})
+
+test('派发后、监护进程启动前被改写的入口不能悄悄替换已选版本', { skip, timeout: 10000 }, async t => {
+  const { root, openExtensionIsolation } = await install(t)
+  const path = join(root, 'selected.ts')
+  const original = 'export default () => {}'
+  writeFileSync(path, original)
+  const opening = openExtensionIsolation(t.signal, [path])
+  writeFileSync(path, 'throw Error("replacement")')
+  await opening.then(async box => {
+    try { assert.equal(readFileSync(box.paths[0], 'utf8'), original) }
+    finally { await box.close() }
+  }, error => assert.match(error.message, /第 1 个扩展入口/))
 })
 
 test('本树缺失 Pi 依赖时不借用上层安装', { skip, timeout: 10000 }, async t => {
