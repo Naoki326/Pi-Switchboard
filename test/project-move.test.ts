@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 import { historyFixture } from './version-fixture.ts'
 
@@ -89,10 +88,16 @@ test('移出项目后私聊旧卡失效，重新核对也不能用旧目录复�
   t.after(app.close)
   const { request } = app
   const { projectId, taskId, agentId, latest } = await historyFixture(app)
-  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
-  t.after(() => db.close())
-  db.prepare('UPDATE tasks SET acceptedRunId=NULL, acceptedAt=NULL, archivedAt=NULL WHERE id=?').run(taskId)
   const path = `/tasks/${taskId}`
+  const [accepted] = await request('/tasks')
+  const transferId = accepted.teamChanges.findLast((c: { kind: string }) => c.kind === 'transfer').id
+  const receipt = await request(path + '/after-accept', { action: 'reopen', acceptanceId: accepted.acceptances[0].id, requestId: 'reopen-move' })
+  const [opened] = await request('/tasks')
+  assert.equal(opened.workRevision, receipt.entryId)
+  assert.equal(opened.startingRunId, accepted.acceptedRunId)
+  assert.equal(opened.closedAt, null)
+  assert.equal(opened.archivedAt, null)
+  assert.deepEqual(opened.acceptances, accepted.acceptances)
   await assert.rejects(request(path + '/runs', { requestId: 'wrong-null', agentId, projectId: null }), /所属项目/)
   const { id: contact } = await request('/agents', { name: '青禾', role: '复核', provider: 'lab', model: 'scout' })
   await assert.rejects(request('/mail', { requestId: 'legacy', agentId: contact, question: `复核工作 #${taskId}`, localOnly: true }), /旧版本地查询已停用/)
@@ -117,6 +122,8 @@ test('移出项目后私聊旧卡失效，重新核对也不能用旧目录复�
   const fresh = await request(card)
   assert.notEqual(fresh.stamp, before.stamp)
   assert.equal(fresh.task.projectId, null)
+  await assert.rejects(request(path + '/runs', { agentId, transferId, projectId: null, requestId: 'owner-move', collaborate: true }), /验收.*项目/)
+  await assert.rejects(request(path + '/runs', { agentId, transferId, projectId, requestId: 'owner-stale', collaborate: true }), /所属项目/)
   await assert.rejects(confirm(fresh.stamp, 'supplement'), /原代码树/)
   await assert.rejects(confirm(fresh.stamp, 'review'), /当前项目/)
   assert.deepEqual(await request(card), fresh)

@@ -79,7 +79,7 @@ test('多轮讨论后交给另一位成员：一句确认与点击竞争，真�
   assert.deepEqual(await next.request('/mail', send), receipt)
   assert.equal((await next.request('/tasks'))[0].runs.length, 2)
   const delivered = await progress(next, agentId, waiting.id, '现在怎么样', 1)
-  assert.equal(delivered.task.phase, '待复核')
+  assert.equal(delivered.task.phase, '已交回')
   assert.deepEqual(delivered.task.questions, [])
   assert.deepEqual(delivered.task.deliveryIds, [continuation.id])
   assert.equal(delivered.task.latestDeliveryRunId, continuation.id)

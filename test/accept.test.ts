@@ -69,10 +69,10 @@ test('指定旧稿验收重检交付与要求，拒绝损坏作品，恢复后�
   const versions = async () => requirementVersions((await app.request('/tasks')).find((t: { id: number }) => t.id === 1).requirements)
   const body = { runId: 'report', latestRunId: codeId, versions: await versions() }
   await assert.rejects(accept({ ...body, latestRunId: 'report' }), /本轮/)
-  for (const change of ["rejectedAt='now'", 'agentId=NULL', "status='running'", 'cycle=1']) {
+  for (const change of ["rejectedAt='now'", 'agentId=NULL', "status='running'", 'workRevision=1']) {
     db.exec(`UPDATE runs SET ${change} WHERE id='report'`)
     await assert.rejects(accept(body), /本轮/)
-    db.exec("UPDATE runs SET rejectedAt=NULL,agentId=1,status='succeeded',cycle=0 WHERE id='report'")
+    db.exec("UPDATE runs SET rejectedAt=NULL,agentId=1,status='succeeded',workRevision=0 WHERE id='report'")
   }
   db.exec("INSERT INTO board(taskId,kind,author,runId,text,createdAt) VALUES(1,'question','方乔','team','范围？',datetime('now'))")
   await assert.rejects(accept(body), /本轮/)
