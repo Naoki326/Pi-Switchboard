@@ -1285,7 +1285,7 @@ function acceptDelivery(id: number, body: AcceptanceRequest, verified: Snapshot 
     }
     invalid('该任务已验收，不能更换成果', 409)
   }
-  if (owesFeedback(db, id)) invalid('尚有未回应的正式意见，请先补齐', 409)
+  if (owesFeedback(db, id)) invalid('尚有未回应的正式意见，请先补齐，再验收交付成果', 409)
   const current = sealedDelivery(id, runId)
   if (current?.digest !== verified?.digest) invalid('封存作品已变化，请重新核对。', 409)
   if (current) checkAssetReferences(current)
