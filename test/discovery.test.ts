@@ -202,30 +202,46 @@ test('本地目录扩展按入口检查工具重名，加载报错指出插件�
   assert.deepEqual(calls(dir), [])
 })
 
-test('按需发现 MCP 只列工具，Codemode 嵌套调用仍需审批，拒绝不执行', async t => {
+test('按需发现 MCP 只列工具，Codemode 嵌套调用仍需审批，拒绝不执行', { timeout: 45000 }, async t => {
+  const { mcpHttp } = await import('./mcp-http.ts')
+  const { messages } = await import('./fixture.ts')
   const app = await launch()
   t.after(app.close)
   const { agentId } = await prepare(app)
   const { request, dir } = app
-  writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
-    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs')], readOnly: ['lookup'],
-  } } }))
+  const service = await mcpHttp(t, dir, { mode: '查到记录' })
   const { revision } = await request(path)
   const result = await request(path + '/discover', { section: 'mcp', revision, name: 'fixture' })
   assert.deepEqual(result.tools, [{ name: 'lookup', approval: false }, { name: 'publish', approval: true }])
   assert.deepEqual(calls(dir), [])
-  const task = await request('/tasks', { goal: '脚本外部操作' })
-  const run = await request(`/tasks/${task.id}/runs`, { agentId, requestId: 'script' })
-  const deadline = Date.now() + 15000
-  let approval
-  while (!approval && Date.now() < deadline) {
-    approval = (await request('/desk')).approvals?.[0]
-    if (!approval) await setTimeout(50)
+  assert.deepEqual(service.calls(), [])
+
+  for (const approved of [false, true]) {
+    const task = await request('/tasks', { goal: '脚本外部操作' })
+    const run = await request(`/tasks/${task.id}/runs`, { agentId, requestId: approved ? 'control' : 'script' })
+    const deadline = Date.now() + 15000
+    let approval
+    while (!approval && Date.now() < deadline) {
+      approval = (await request('/desk')).approvals?.[0]
+      if (!approval) await setTimeout(50)
+    }
+    const input = { server: 'fixture', tool: 'publish', args: {} }
+    assert.partialDeepStrictEqual(approval, input)
+    assert.deepEqual(service.calls(), [])
+    await request(`/approvals/${approval.id}`, { approved })
+    const done = await waitRun(app, run.id, r => r.status === 'succeeded')
+    assert.match(done.output, approved ? /已模拟发布/ : /拒绝/)
+    assert.ok(done.sessionId)
+    const script = messages(dir, done.sessionId).find(m => m.role === 'toolResult' && m.toolName === 'codemode')
+    assert.equal(script?.nestedCalls?.complete, true)
+    assert.equal(script.nestedCalls.calls.length, 1)
+    const [nested] = script.nestedCalls.calls
+    assert.equal(nested.name, 'mcp_call')
+    assert.deepEqual(nested.arguments, input)
+    assert.equal(nested.status, approved ? 'ok' : 'error')
+    if (!approved) assert.match(nested.error, /拒绝/)
+    assert.deepEqual(service.calls(), approved ? [{ name: 'publish', arguments: {} }] : [])
   }
-  assert.equal(approval?.tool, 'publish')
-  await request(`/approvals/${approval.id}`, { approved: false })
-  assert.match((await waitRun(app, run.id, r => r.status === 'succeeded')).output, /拒绝/)
-  assert.ok(!existsSync(join(dir, 'calls.jsonl')))
 })
 
 test('停用项目工具不回落到 Pi 宿主实现，其他工具保持可用', async t => {
