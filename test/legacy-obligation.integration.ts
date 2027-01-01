@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
+import type { Activity } from '../src/model.ts'
 import { calls, launch, waitRun } from './fixture.ts'
+import { mcpHttp } from './mcp-http.ts'
 
 // Point LEGACY_BASE at a checkout of 1056896 with its test dependencies installed.
 const base = process.env.LEGACY_BASE
@@ -92,44 +93,62 @@ for (const repeat of [false, true]) test(`旧意见先查回执，${repeat ? '�
   const ownerChangeId = team.teamChanges.at(-1).id
   const start = await request('/tasks/1/runs', { requestId: 'source', agentId })
   const report = await old.waitRun(before, start.id, r => r.status === 'succeeded')
-  writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: { command: process.execPath,
-    args: [resolve('test/mcp-fixture.mjs'), 'recovery'], readOnly: ['operation_status'] } } }))
+  const service = await mcpHttp(t, dir)
   const { id } = await request('/tasks/1/runs', { agentId, requestId: 'edit', question: '核实已写入的范围',
     sourceRunId: report.id, review: { ownerChangeId, projectId, revision: report.revision } })
-  const log = join(dir, 'calls.jsonl')
-  const actions = () => readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line).name)
   const deadline = Date.now() + 20000
-  while (!existsSync(log)) {
+  while (!service.calls().length) {
     assert.ok(Date.now() < deadline, '未收到回环操作')
     for (const approval of (await request('/desk')).approvals ?? []) await request(`/approvals/${approval.id}`, { approved: true })
     await delay(80)
   }
+  const publish = { name: 'publish', arguments: { operationId: 'export-90' } }
+  const check = { name: 'operation_status', arguments: { tool: 'publish', operationId: 'export-90' } }
+  assert.deepEqual(service.calls(), [publish])
+  const waiting = await old.waitRun(before, id, r => r.status === 'running')
+  assert.ok(waiting.revision && waiting.revision !== report.revision)
+  const prior = old.calls(dir)
+  assert.ok(prior.some(call => call.input.includes('咨询原文仅林深可见')))
   await before.close()
   const app = await launch(dir)
   t.after(app.close)
   const lost = await waitRun(app, id, r => r.status === 'interrupted')
-  const count = calls(dir).length
-  assert.deepEqual(actions(), ['publish'])
+  assert.equal(lost.revision, waiting.revision)
+  assert.equal(lost.feedback?.response, undefined)
+  assert.equal(calls(dir).length, prior.length)
+  assert.deepEqual(service.calls(), [publish])
   if (!repeat) await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '核对导出说明，按回执只读核实旧稿' })
-  writeFileSync(join(dir, 'status'), 'unknown')
+  service.setState('unknown')
   const first = await app.request(`/runs/${id}/retry`, { requestId: 'check', ownerChangeId })
   const blocked = await waitRun(app, first.id, r => r.status === 'failed')
   assert.match(blocked.error!, /publish.*待核对/)
   assert.equal(blocked.feedback?.id, id)
-  assert.equal(calls(dir).length, count)
-  assert.deepEqual(actions(), ['publish', 'operation_status'])
-  writeFileSync(join(dir, 'status'), 'completed')
+  assert.equal(blocked.promptDeliveryState, 'unsent')
+  assert.equal(calls(dir).length, prior.length)
+  assert.deepEqual(service.calls(), [publish, check])
+  service.setState('completed')
   const next = await app.request(`/runs/${first.id}/retry`, { requestId: 'verified', ownerChangeId })
   const done = await waitRun(app, next.id, r => r.status !== 'running')
   assert.equal(done.feedback?.id, id)
   assert.equal(done.revision, lost.revision)
-  assert.deepEqual(actions(), ['publish', 'operation_status', 'operation_status'])
+  assert.deepEqual(service.calls(), [publish, check, check])
+  const resumed = calls(dir).slice(prior.length)
+  assert.equal(resumed.length, 1)
+  const { messages, input } = resumed[0]
+  assert.doesNotMatch(JSON.stringify(messages), /咨询原文仅林深可见/)
+  for (const expected of [report.id, lost.question!, '清单已核实两笔，等发布回执', 'publish 已核实完成']) assert.ok(input.includes(expected), expected)
+  const { changes, events } = await app.request(`/runs/${done.id}/report`)
+  assert.match(changes.patch, /已付款的两笔/)
+  assert.ok(!events.some((e: Activity) => e.tool === 'write'))
   if (repeat) {
     assert.equal(done.status, 'failed')
     assert.match(done.error!, /无法确认本次输入与原操作的关系/)
     assert.equal(done.feedback?.response, undefined)
+    assert.equal(done.submission, undefined)
+    assert.ok(events.some((e: Activity) => e.tool === 'mcp_call' && e.failed))
   } else {
     assert.equal(done.status, 'succeeded', done.error ?? undefined)
+    assert.ok(events.some((e: Activity) => e.tool === 'read' && e.path === 'export.txt' && !e.failed))
     assert.equal(done.feedback?.response?.kind, 'revision')
     assert.equal(done.submission?.kind, 'formal')
     assert.match(done.feedback!.response!.evidence, /已付款的两笔/)
