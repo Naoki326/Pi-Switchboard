@@ -142,6 +142,49 @@ test('Pi 终态写入遇读锁时报告失败，落账后只放行已排队的�
   assert.equal(ledger.history(run)[0].state, 'finished')
 })
 
+test('回包头遇锁，撤销不补发，重开后仍要核对原请求编号才解除占位', { timeout: 5000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'outbound-unknown-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'board.sqlite')
+  const db = studio(t, path)
+  const ledger = outbound(db)
+  const reply = Promise.withResolvers<void>()
+  const received: string[] = []
+  const url = await provider(t, async (req, res) => {
+    req.resume()
+    received.push(req.url!)
+    await reply.promise
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'x-request-id': 'still-running' })
+    res.end('data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n')
+  })
+  const call = await chat(t, db, url)
+  const first = call(AbortSignal.timeout(3000))
+  await t.waitFor(() => assert.equal(received.length, 1))
+  const cancel = new AbortController()
+  const queued = managedFetch(db, mail, direct, url + '/cancel', { signal: cancel.signal })
+  assert.equal(ledger.history(mail)[0].state, 'waiting')
+  const reader = new DatabaseSync(path, { readOnly: true })
+  try {
+    reader.exec('BEGIN; SELECT count(*) FROM outbound_attempts')
+    cancel.abort()
+    await assert.rejects(queued, { name: 'AbortError' })
+    reply.resolve()
+    await assert.rejects(first, isSqliteBusy)
+  } finally { reader.close() }
+  await t.waitFor(() => {
+    assert.equal(ledger.history(run)[0].state, 'unknown')
+    assert.equal(ledger.history(mail)[0].state, 'cancelled')
+  })
+  db.close()
+  const reopened = outbound(studio(t, path))
+  const [old] = reopened.history(run)
+  assert.equal(old.endedAt, null)
+  assert.equal(reopened.history(mail)[0].sentAt, null)
+  assert.equal(reopened.confirmEnd(old.attemptId, url, 'wrong'), false)
+  assert.equal(reopened.confirmEnd(old.attemptId, url, 'still-running'), true)
+  assert.deepEqual(received, ['/chat/completions'])
+})
+
 for (const status of [504, 200]) {
   test(`HTTP ${status} 已收完但远端仍忙，不放行${status === 504 ? '自动重试' : '未终止 SSE 后的新调用'}`, { timeout: 5000 }, async t => {
     const db = studio(t)
