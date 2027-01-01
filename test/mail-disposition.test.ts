@@ -125,12 +125,14 @@ test('意见落地时重验选中证据，原位置内容变动不能启动或�
   let app: App
   let rewrite = false
   const log = (text: string) => {
-    const db = new DatabaseSync(join(app.dir,'board.sqlite'))
-    try { db.prepare('UPDATE runs SET evidence=? WHERE taskId=1').run(text) } finally { db.close() }
+    using db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+    assert.equal(db.prepare('UPDATE runs SET evidence=? WHERE id=?').run(text, runId).changes, 1)
   }
   app = await launch(undefined, { beforeReply: async () => {
     if (rewrite && hasInspectionReceipt(app)) {
       rewrite = false
+      // The host can serve this read only after its synchronous send record has committed.
+      assert.equal((await app.request(`/runs/${runId}/report`)).evidence, '复算通过')
       log('另一条：复算')
     }
   } })
