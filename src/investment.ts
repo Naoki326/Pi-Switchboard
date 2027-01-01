@@ -33,6 +33,44 @@ export function installInvestments(db: DatabaseSync, burst?: number) {
   }
 }
 
+export function backfillInvestments(db: DatabaseSync) {
+  // Filing creates a new task. Resolve older sources before their descendants.
+  const plans = db.prepare(`SELECT p.taskId,p.sourceId,p.promotedRun FROM work_plans p
+    JOIN tasks s ON s.id=p.sourceId AND s.projectId IS p.projectId
+    JOIN tasks t ON t.id=p.taskId AND t.projectId IS p.projectId
+    WHERE NOT EXISTS (SELECT 1 FROM investments WHERE taskId=p.taskId)
+      AND (p.promotedRun IS NULL OR EXISTS (SELECT 1 FROM runs WHERE id=p.promotedRun AND taskId=p.sourceId))
+    ORDER BY p.taskId`)
+  for (const row of plans.all()) {
+    investTask(db, Number(row.taskId), { sourceId: Number(row.sourceId),
+      investment: row.promotedRun ? readInvestment(db, 'run', String(row.promotedRun)) : undefined })
+  }
+
+  const ready = db.prepare(`SELECT r.id,r.taskId,r.parentRunId,coalesce(r.retryOf,r.resumedFrom,b.runId) AS resume
+    FROM continuations c JOIN runs r ON r.id=c.runId AND r.taskId=c.scope
+    LEFT JOIN board b ON b.id=r.replyTo AND b.taskId=r.taskId AND b.kind='question'
+    WHERE c.state='ready' AND r.status='running' AND NOT EXISTS (SELECT 1 FROM investments WHERE runId=r.id)`)
+  for (const row of ready.all()) {
+    investRun(db, String(row.id), Number(row.taskId), {
+      resume: row.resume ? String(row.resume) : undefined,
+      branch: row.parentRunId ? String(row.parentRunId) : undefined,
+    })
+  }
+
+  const letters = db.prepare(`SELECT m.id,m.replyTo,m.runId,m.taskId,m.fromId FROM mail m
+    WHERE NOT EXISTS (SELECT 1 FROM investments WHERE mailId=m.id)
+      AND ((m.runId IS NULL AND m.taskId IS NULL AND m.fromId IS NULL)
+        OR EXISTS (SELECT 1 FROM runs r WHERE r.id=m.runId AND r.taskId=m.taskId))
+      AND (m.replyTo IS NULL OR EXISTS (SELECT 1 FROM mail p WHERE p.id=m.replyTo AND p.id<m.id
+        AND p.agentId=m.agentId AND p.runId IS m.runId AND p.taskId IS m.taskId AND p.fromId IS m.fromId))
+    ORDER BY m.id`)
+  for (const row of letters.all()) {
+    investMail(db, Number(row.id), row.replyTo as number | null, row.runId ? {
+      runId: String(row.runId), taskId: Number(row.taskId), from: row.fromId,
+    } : undefined)
+  }
+}
+
 // This is an admission hint only. The actual HTTP target, capacity and any
 // later retries remain under the outbound ledger, including after admission.
 export function sourceGate(db: DatabaseSync, target: { provider: string; model: string }, signal: AbortSignal) {
@@ -125,9 +163,9 @@ export function investRun(db: DatabaseSync, id: string, taskId: number,
     .run(id, JSON.stringify(scheduled(base, plan.timing)), JSON.stringify(exclusive) ?? null)
 }
 
-export function investMail(db: DatabaseSync, id: number, replyTo: number | null, source?: { runId: string; from?: unknown }) {
+export function investMail(db: DatabaseSync, id: number, replyTo: number | null, source?: { runId: string; taskId: number; from?: unknown }) {
   const prior = replyTo && readInvestment(db, 'mail', replyTo)
-  const work = source && readInvestment(db, 'run', source.runId)
+  const work = source && (readInvestment(db, 'run', source.runId) ?? taskInvestment(db, source.taskId))
   const investment: Investment = prior || (source?.from ? work : undefined) || {
     account: work?.account ?? `topic:${replyTo ?? id}`, reason: '等待答复', urgency: 'interactive',
   }

@@ -244,6 +244,16 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
   if (brief.startsWith('工作目标：核查输入')) return result ? stop('缺少原始材料') : invoke('ask_human', { question: '原始材料在哪里？' })
   if (brief.startsWith('工作目标：可独立检查')) return submit('已核实可用', '独立检查')
+  if (basis && history.includes('工作目标：剪辑前确认样片')) {
+    if (!result) return invoke('write', { path: 'cut.txt', content: basis })
+    return submit('已记录剪辑选择', '检查 cut.txt')
+  }
+  if (brief.startsWith('工作目标：安排调色')) {
+    if (!result) return invoke('plan_work', { key: 'color', goal: '调色前确认样片', criteria: '按选定样片调色',
+      ownerAgentId: 2, requirementKeys: [], exclusive: ['调色台'] })
+    if (calls.length === 1) return invoke('manage_work', { action: 'file', planId: 1 })
+    return stop(text(result.content))
+  }
   if (brief.startsWith('工作目标：无人值守合成')) {
     const blocked = brief.includes('受阻分支')
     if (blocked && history.includes('按计划继续：')) return stop('已核对其余成果，原材料待补')

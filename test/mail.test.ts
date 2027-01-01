@@ -136,7 +136,8 @@ test('同一执行重复咨询只调用一次，回复归原咨询，在隔离�
   t.after(() => db.close())
   db.exec(`CREATE TABLE agents(id INTEGER PRIMARY KEY); INSERT INTO agents VALUES (1),(2);
     CREATE VIEW active_agents AS SELECT * FROM agents;
-    CREATE TABLE tasks(id INTEGER PRIMARY KEY); INSERT INTO tasks VALUES (1);
+    CREATE TABLE tasks(id INTEGER PRIMARY KEY, projectId INTEGER, priority TEXT, parentTaskId INTEGER);
+    INSERT INTO tasks VALUES (1,NULL,'普通',NULL);
     CREATE TABLE runs(id TEXT PRIMARY KEY); INSERT INTO runs VALUES ('run-1'),('run-2');`)
   const mail = mountMail(express(), db, dir)
   const input = {

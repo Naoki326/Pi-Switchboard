@@ -6,12 +6,12 @@ import type { launch } from './fixture.ts'
 
 export const baseline = 'ed96c1b6cf232917ddf0fb00f82de919fde3eace'
 
-export async function oldHost() {
+export async function oldHost(revision = baseline) {
   mkdirSync('.scratch', { recursive: true })
   const cwd = mkdtempSync('.scratch/continuation-old-')
   const cleanup = () => rmSync(cwd, { recursive: true, force: true })
   try {
-    const input = execFileSync('git', ['archive', baseline, 'package.json', 'src', 'test', 'web/*.ts'],
+    const input = execFileSync('git', ['archive', revision, 'package.json', 'src', 'test', 'web/*.ts'],
       { timeout: 10000, maxBuffer: 32 * 1024 * 1024 })
     execFileSync('tar', ['-xf', '-'], { cwd, input, timeout: 10000 })
     const old: typeof import('./fixture.ts') = await import(pathToFileURL(join(cwd, 'test/fixture.ts')).href)
