@@ -10,7 +10,7 @@ async function film(t: TestContext, withSubtitles = false) {
   const { request } = app
   await prepare(app)
   await request('/tasks', { goal: '制作动画' })
-  for (const goal of ['样片', '正片', '字幕']) await request('/tasks/1/children', { goal })
+  for (const goal of ['样片', '履约演练：制作正片', '字幕']) await request('/tasks/1/children', { goal })
   await request('/tasks/3/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
   const inputs = [{ source: 2, kind: 'selection' }]
   if (withSubtitles) inputs.push({ source: 4, kind: 'delivery' })
@@ -26,6 +26,21 @@ async function film(t: TestContext, withSubtitles = false) {
   const read = async () => (await request('/tasks')).find((task: { id: number }) => task.id === 3)
   return { app, request, read, sample, choose, deliver }
 }
+
+test('正片单独验收不能用样稿吞掉选样，按选择制作后仍须单独验收', async t => {
+  const { app, request, read, choose, deliver } = await film(t)
+  await request('/tasks/3/separate-acceptance', { workRevision: 0, required: true })
+  const draft = await deliver(3)
+  assert.equal(draft.submission?.kind, 'formal')
+  await assert.rejects(request('/tasks/3/accept', { runId: draft.id }), /选样|接续/)
+  assert.equal((await read()).acceptedAt, null)
+  await choose()
+  const plan = (await read()).dependencies[0]
+  const result = await waitRun(app, plan.runId, r => r.status === 'succeeded')
+  assert.equal(result.completion, undefined)
+  await request('/tasks/3/accept', { runId: result.id })
+  assert.equal((await read()).acceptedRunId, result.id)
+})
 
 test('不能选择或验收已损坏的纯文本报告', async t => {
   const { app, request, sample, choose } = await film(t)
