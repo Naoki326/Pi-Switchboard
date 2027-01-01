@@ -6,7 +6,8 @@ import { createInterface } from 'node:readline'
 import type { Duplex } from 'node:stream'
 import { commandIdentity } from './macos-sandbox-members.ts'
 import { piArgs } from './pi-launch.ts'
-import type { PiExecutionBox } from './pi-isolate.ts'
+import type { PiPreparation, PiReady } from './pi-isolate.ts'
+import type { MethodSnapshot } from './pi-method-box.ts'
 
 // The reaper must remain in the sandbox through the final two identity scans.
 // Only Pi keeps the bridge. Only the reaper and its waiter keep the control pipe.
@@ -52,7 +53,26 @@ function localSession(session: string, cwd: string) {
   } catch { throw Error('本次 Pi 会话不是有效的单枝 JSONL') }
 }
 
-function prepareExecution(root: string, options: PiExecutionBox) {
+function installMethod(root: string, snapshot: MethodSnapshot) {
+  function local(path: string) {
+    if (path.split('/').some(part => !part || part === '.' || part === '..')) throw Error('Pi 方法包路径无效')
+    return join(root, path)
+  }
+  mkdirSync(root)
+  for (const path of snapshot.directories) mkdirSync(local(path), { recursive: true })
+  const entry = local(snapshot.entry)
+  const worker = join(dirname(entry), 'worker.md')
+  let foundWorker = false
+  for (const { path, bytes, mode } of snapshot.files) {
+    const file = local(path)
+    writeFileSync(file, bytes, { flag: 'wx', mode: 0o444 | (mode & 0o111) })
+    if (file === worker) foundWorker = true
+  }
+  if (!statSync(entry).isFile()) throw Error('Pi 方法包入口无效')
+  return { root, entry, worker: foundWorker ? worker : undefined }
+}
+
+function prepareExecution(root: string, options: PiPreparation) {
   // The host supplies size-checked images. Pi's resize worker cannot load Photon in this sandbox.
   const agentDir = join(root, 'home/agent')
   mkdirSync(agentDir)
@@ -61,7 +81,8 @@ function prepareExecution(root: string, options: PiExecutionBox) {
   if (options.session !== undefined) {
     writeFileSync(sessionFile, localSession(options.session, join(root, 'work')), { flag: 'wx', mode: 0o600 })
   }
-  let skillFile: string | undefined
+  const method = options.methodPackage && installMethod(join(root, 'method'), options.methodPackage)
+  let skillFile = method?.entry
   if (options.skill !== undefined) {
     const { name, content } = options.skill
     if (typeof name !== 'string' || name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
@@ -72,10 +93,10 @@ function prepareExecution(root: string, options: PiExecutionBox) {
     skillFile = join(dir, 'SKILL.md')
     writeFileSync(skillFile, content, { flag: 'wx', mode: 0o400 })
   }
-  return { kind: options.kind, sessionFile, skillFile }
+  return { kind: options.kind, sessionFile, skillFile, method }
 }
 
-function runtime(root: string, options: 'trial' | PiExecutionBox) {
+function runtime(root: string, options: 'trial' | PiPreparation) {
   function fixed(path: string) {
     if (realpathSync(path) !== path) throw Error('Pi 运行时路径不能是链接')
     return path
@@ -105,7 +126,8 @@ function runtime(root: string, options: 'trial' | PiExecutionBox) {
   mkdirSync(cwd)
   mkdirSync(home)
   const execution = options === 'trial' ? undefined : prepareExecution(root, options)
-  if (execution?.skillFile) files.push(execution.skillFile)
+  const method = execution?.method
+  if (execution?.skillFile && !method) files.push(execution.skillFile)
   const ancestors = new Set<string>()
   for (const file of [node, ...files, cwd]) {
     for (let dir = dirname(file); dir !== '/'; dir = dirname(dir)) ancestors.add(dir)
@@ -131,19 +153,20 @@ function runtime(root: string, options: 'trial' | PiExecutionBox) {
     (allow file-read* file-map-executable (subpath "/usr/lib") (subpath "/System/Library"))
     (allow file-read-metadata ${[...ancestors].map(path => `(literal ${param(path)})`).join(' ')})
     (allow file-read* ${files.map(path => `(literal ${param(path)})`).join(' ')})
+    ${method ? `(allow file-read* (subpath ${param(method.root)}))` : ''}
     (allow file-read* file-write* (literal "/dev/null") (subpath ${param(home)}) (subpath ${param(cwd)}))`
   const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
     PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
-  return { cwd, env, args: [...params, '-p', profile, '/bin/bash', '--noprofile', '--norc', '-c', supervise,
+  return { cwd, env, method, args: [...params, '-p', profile, '/bin/bash', '--noprofile', '--norc', '-c', supervise,
     'supervisor', node, cli, ...piArgs(bridge, execution)] }
 }
 
-function notify(message: string | number) {
+function notify(message: string | number | PiReady) {
   if (process.connected) process.send!(message, () => {})
 }
 
-function run(box: { root: string; canRemove: boolean }, options: 'trial' | PiExecutionBox) {
-  const { cwd, env, args } = runtime(box.root, options)
+function run(box: { root: string; canRemove: boolean }, options: 'trial' | PiPreparation) {
+  const { cwd, env, args, method } = runtime(box.root, options)
   const identity = commandIdentity()
   const child = spawn('/usr/bin/sandbox-exec', [...identity.params, ...args], {
     cwd, env, stdio: [0, 1, 2, 'pipe', 'ignore', 5],
@@ -194,7 +217,7 @@ function run(box: { root: string; canRemove: boolean }, options: 'trial' | PiExe
       } else if (phase === 'launching' && line === 'launched') {
         clearTimeout(timer)
         phase = 'running'
-        if (process.connected) notify('ready')
+        if (process.connected) notify({ type: 'ready', method })
         else stop()
       } else if (phase === 'running' && /^\d+$/.test(line)) {
         notify(Number(line))
@@ -216,7 +239,7 @@ function run(box: { root: string; canRemove: boolean }, options: 'trial' | PiExe
   })
 }
 
-process.once('message', async (options: 'trial' | PiExecutionBox) => {
+process.once('message', async (options: 'trial' | PiPreparation) => {
   if (!process.connected) return
   try {
     if (options !== 'trial' && options.kind !== 'execution') throw Error('未知 Pi 启动模式')
