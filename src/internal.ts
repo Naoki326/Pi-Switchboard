@@ -27,6 +27,7 @@ export function installInternal(db: DatabaseSync) {
     originalParent INTEGER, runId TEXT NOT NULL UNIQUE REFERENCES runs
   ) STRICT;
   CREATE INDEX IF NOT EXISTS internal_target ON internal_history(target);
+  CREATE INDEX IF NOT EXISTS tasks_by_parent ON tasks(parentTaskId);
   CREATE TABLE IF NOT EXISTS internal_flows(
     workflowId INTEGER NOT NULL, revision INTEGER NOT NULL, projectId INTEGER NOT NULL REFERENCES projects,
     taskId INTEGER NOT NULL REFERENCES tasks, PRIMARY KEY(workflowId,projectId)
