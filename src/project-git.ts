@@ -1,15 +1,17 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
+import { Refusal, reject, type Git, type GitSnapshot } from './git-workbench.ts'
+import { changes, historyChanges, patch, stage } from './git-changes.ts'
+import { addWorktree, directRef, listWorktrees, removeWorktree, selectWorktree } from './git-worktrees.ts'
+import { historyPage, references, visibleCommit } from './git-history.ts'
 
 // No raw Git errors, command lines, config values or transport transcripts in HTTP responses.
-class Refusal extends Error {}
-function reject(message: string): never { throw new Refusal(message) }
 const boundary = '项目必须是已登记的普通 Git 工作树根目录，不支持外置或共享 Git 目录'
 const changed = '项目、实际目标、分支或提交已变化，请重新预览'
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -36,26 +38,6 @@ function repository(root: string) {
   } catch { reject(boundary) }
 }
 
-// Git can follow even a dangling symbolic ref when creating a branch. Such a
-// ref is absent from ls-remote, so check local file-backed refs on disk too.
-function directRef(dir: string, ref: string) {
-  for (const name of [ref, 'logs/' + ref]) {
-    const file = join(dir, name)
-    let path = dir
-    for (const part of name.split('/')) {
-      path = join(path, part)
-      const stat = lstatSync(path, { throwIfNoEntry: false })
-      if (!stat) break
-      if (stat.isSymbolicLink()) reject('引用路径不能包含符号链接')
-      if (path !== file) continue
-      if (!stat.isFile()) reject('引用路径不是普通文件')
-      if (name === ref && (stat.size > 128 || !oid.test(stripLF(readFileSync(path, 'utf8'))))) {
-        reject('不支持符号引用或不明确的目标分支')
-      }
-    }
-  }
-}
-
 function environment(): NodeJS.ProcessEnv {
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|GCM_|SSH_ASKPASS)/i.test(k)))
   const ssh = process.platform === 'win32' ? `"${(process.env.SystemRoot ?? 'C:/Windows').replaceAll('\\', '/')}/System32/OpenSSH/ssh.exe"` : 'ssh'
@@ -63,7 +45,6 @@ function environment(): NodeJS.ProcessEnv {
     GIT_NO_LAZY_FETCH: '1', GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }
 }
 
-type Git = (args: string[], failure?: string, input?: string) => Promise<string>
 function command(cwd: string, env: NodeJS.ProcessEnv): Git {
   return (args, failure, input) => new Promise((ok, fail) => {
     const child = execFile('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0',
@@ -76,8 +57,8 @@ function command(cwd: string, env: NodeJS.ProcessEnv): Git {
   })
 }
 
-async function inspect(root: string) {
-  const git = command(root, { ...environment(), GIT_DIR: join(root, '.git'), GIT_ALLOW_PROTOCOL: '' })
+async function inspect(root: string, path = root, dir = join(root, '.git')) {
+  const git = command(path, { ...environment(), GIT_DIR: dir, GIT_ALLOW_PROTOCOL: '' })
   const parts = (await git(['config', '--null', '--show-scope', '--list'], boundary)).split('\0')
   const config = new Map<string, string[]>()
   const credentials: [string, string][] = []
@@ -91,9 +72,9 @@ async function inspect(root: string) {
     }
     config.set(key, [...config.get(key) ?? [], value])
   }
-  if (realpathSync.native(stripLF(await git(['rev-parse', '--show-toplevel'], boundary))) !== root ||
+  if (realpathSync.native(stripLF(await git(['rev-parse', '--show-toplevel'], boundary))) !== path ||
       stripLF(await git(['rev-parse', '--is-inside-work-tree'], boundary)) !== 'true') reject(boundary)
-  return { root, git, config, credentials }
+  return { root, path, dir, git, config, credentials }
 }
 type Repo = Awaited<ReturnType<typeof inspect>>
 
@@ -198,7 +179,7 @@ type Plan = { source: string; commit: string; target: string; ref: string; url: 
 async function push(repo: Repo, remote: Transport, previous: Plan, check: () => void) {
   const current = await plan(repo, remote, previous.target, previous)
   if (JSON.stringify(current) !== JSON.stringify(previous) || await head(repo.git) !== previous.commit ||
-      await branch(repo.git) !== previous.source || JSON.stringify(await destination(await inspect(repo.root), true)) !== JSON.stringify(remote.target)) reject(changed)
+      await branch(repo.git) !== previous.source || JSON.stringify(await destination(await inspect(repo.root, repo.path, repo.dir), true)) !== JSON.stringify(remote.target)) reject(changed)
   check()
   const { url, commit, ref, base } = current
   if (current.identity) directRef(url, ref)
@@ -239,7 +220,7 @@ async function fetchBranch(repo: Repo, update: boolean, check: () => void) {
   })
 }
 
-async function local({ git, root }: Repo, operation: string, message?: string) {
+async function local({ git, root, dir }: Repo, operation: string, message?: string) {
   if (operation === 'status') {
     const changes = records(await status(git)).map(line => ({ index: line[0], worktree: line[1], path: line.slice(3) }))
     return { changes, branch: stripLF(await git(['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '尚无提交')) }
@@ -263,17 +244,39 @@ async function local({ git, root }: Repo, operation: string, message?: string) {
     }) }
   }
   if (operation !== 'commit' || !message?.trim() || message.length > 2000 || message.includes('\0')) reject('请提供提交说明')
-  if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'].some(f => existsSync(join(root, '.git', f)))) reject('请先在本机处理未完成的 Git 操作')
+  if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'].some(f => existsSync(join(dir, f)))) reject('请先在本机处理未完成的 Git 操作')
   directRef(join(root, '.git'), 'refs/heads/' + await branch(git))
   await git(['commit', '--no-gpg-sign', '--file=-'], '提交失败，请核对已暂存内容和本机 Git 身份', message)
   return { commit: await head(git), message: '已提交暂存区' }
 }
 
 const parameters: Record<string, string[]> = {
-  status: [], diff: [], log: [], commit: ['message'], fetch: [], pull: [],
-  'push-preview': ['target'], push: ['target', 'token'], 'cancel-preview': ['token'],
+  status: [], diff: ['tree'], log: [], commit: ['message', 'tree', 'expected'], fetch: ['tree', 'expected'], pull: ['tree', 'expected'],
+  'push-preview': ['target', 'tree', 'expected'], push: ['target', 'token', 'tree', 'expected'], 'cancel-preview': ['token'],
+  snapshot: ['tree'], history: ['tree', 'offset', 'focus'], revision: ['tree', 'id'],
+  patch: ['tree', 'id', 'path', 'group'], stage: ['tree', 'paths', 'expected'], unstage: ['tree', 'paths', 'expected'],
+  'add-tree': ['branch', 'path', 'start'], 'remove-tree': ['path', 'head', 'identity'],
 }
 type PushPreview = { key: string; token: string; expires: number; plan: Plan }
+
+async function snapshot(main: Repo, repo: Repo): Promise<GitSnapshot> {
+  const files = await changes(repo.git)
+  const trees = await listWorktrees(main.root, main.git, async (path, dir) => {
+    if (path === repo.path) return files.length
+    if (path === main.root) return (await changes(main.git)).length
+    return (await changes((await inspect(main.root, path, dir)).git)).length
+  })
+  const active = trees.find(t => t.path === repo.path)
+  if (!active || active.unavailable) reject('工作树已变化，请刷新')
+  return { trees, active, changes: files, refs: await references(repo.git), ...await historyPage(repo.git, active.head, 0) }
+}
+
+async function matchHead(git: Git, expected: { branch: string | null; head: string | null }) {
+  const ref = await git(['symbolic-ref', '-q', '--no-recurse', 'HEAD']).catch(() => '')
+  const id = await git(['rev-parse', '-q', '--verify', 'HEAD']).catch(() => '')
+  if (!expected || expected.branch !== (stripLF(ref).replace(/^refs\/heads\//, '') || null) ||
+      expected.head !== (stripLF(id) || null)) reject('分支或提交已变化，请刷新工作区')
+}
 
 export function mountProjectGit(app: Express, db: DatabaseSync) {
   const previews = new Map<number, PushPreview>()
@@ -307,12 +310,50 @@ export function mountProjectGit(app: Express, db: DatabaseSync) {
         previews.delete(id)
       }
       if (op === 'push-preview') previews.delete(id)
-      const key = repository(path)
+      const rootKey = repository(path)
+      const main = await inspect(path)
+      if ('tree' in input && typeof input.tree !== 'string') reject('请选择本机工作树')
+      const linked = input.tree !== undefined && input.tree !== path ? await selectWorktree(path, main.git, input.tree) : undefined
+      const repo = linked ? await inspect(path, linked.path, linked.dir) : main
+      const key = JSON.stringify([rootKey, linked?.key])
       if (ticket && ticket.key !== key) reject(changed)
       const check = () => {
-        if (project(String(req.params.id)) !== path || repository(path) !== key) reject('项目仓库已变化，请重新核对')
+        if (project(String(req.params.id)) !== path || repository(path) !== rootKey) reject('项目仓库已变化，请重新核对')
+        if (linked && (identity(linked.path) !== treeId || identity(linked.dir) !== dirId)) reject(changed)
       }
-      const repo = await inspect(path)
+      const treeId = linked && identity(linked.path), dirId = linked && identity(linked.dir)
+      const { git } = repo
+      if (op === 'snapshot') return res.json(await snapshot(main, repo))
+      if (op === 'history') {
+        const current = await git(['rev-parse', '--verify', 'HEAD']).catch(() => '')
+        return res.json(await historyPage(git, stripLF(current) || null, input.offset, input.focus))
+      }
+      if (op === 'revision') return res.json(await historyChanges(git, await visibleCommit(git, input.id)))
+      if (op === 'patch') {
+        if (!['unstaged', 'staged', 'untracked', 'history'].includes(input.group) || typeof input.path !== 'string') reject('请选择变更文件')
+        const commit = input.group === 'history' ? await visibleCommit(git, input.id) : undefined
+        return res.json(await patch(git, repo.path, input.path, input.group, commit))
+      }
+      if (op === 'add-tree') {
+        if (typeof input.branch !== 'string' || !input.branch || typeof input.path !== 'string') reject('请填写分支和本地目录')
+        const name = await branch(git, input.branch)
+        const start = await visibleCommit(git, input.start)
+        check()
+        return res.json(await addWorktree(path, git, name, input.path, start))
+      }
+      if (op === 'remove-tree') {
+        if (typeof input.path !== 'string' || typeof input.identity !== 'string' || typeof input.head !== 'string' || !oid.test(input.head)) reject('请选择要移除的工作树')
+        check()
+        await removeWorktree(path, git, input.path, input.head, input.identity)
+        return res.json({ message: '已移除工作树，保留分支' })
+      }
+      if (input.expected !== undefined || op === 'stage' || op === 'unstage') await matchHead(git, input.expected)
+      if (op === 'stage' || op === 'unstage') {
+        if (!Array.isArray(input.paths) || !input.paths.length || input.paths.some((p: unknown) => typeof p !== 'string')) reject('请选择文件')
+        check()
+        await stage(git, input.paths, op === 'unstage')
+        return res.json({ message: op === 'stage' ? '已暂存' : '已撤销暂存' })
+      }
       if (op === 'push-preview') {
         if (typeof input.target !== 'string') reject('请核对目标分支')
         const preview = await transport(repo, true, remote => plan(repo, remote, input.target))

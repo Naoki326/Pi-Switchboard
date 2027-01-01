@@ -1,0 +1,172 @@
+.git-files, .git-patch {
+  --files-mono: Consolas, 'Cascadia Mono', monospace;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+}
+.git-files { border-right: 1px solid var(--line); }
+.git-files .files-bar, .git-patch .patch-bar, .git-patch .patch-info {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 7px;
+  min-height: 43px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+.git-files .files-scroll, .git-patch .patch-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding-bottom: 16px;
+}
+.git-files .files-empty, .git-patch .patch-empty {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  padding: 32px 10px;
+}
+.git-files .files-empty svg { color: var(--green); }
+.git-files button, .git-patch button { white-space: nowrap; outline-offset: -2px; }
+.git-files .files-bar > svg { color: var(--muted); }
+.git-files .files-bar strong { flex: 1; }
+.git-files :is(.file-row, .file-group, .file-folder) {
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+}
+.git-files button.file-action {
+  flex: none;
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+}
+.git-files .file-action:hover:not(:disabled) { background: var(--accent); color: var(--surface); }
+.git-files button.file-pick {
+  justify-content: start;
+  text-align: left;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  min-height: 29px;
+  padding: 5px 4px;
+  border-radius: 0;
+  font: 12.5px/1.5 var(--files-mono);
+}
+.git-files .file-pick span, .git-patch .patch-bar strong {
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.git-files .file-group {
+  min-height: 35px;
+  padding-right: 7px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--canvas) 65%, transparent);
+}
+.git-files .file-group .file-pick { font: inherit; font-weight: 600; }
+.git-files .file-pick small { font-size: 11px; font-weight: 400; }
+.git-files .file-group small { background: var(--soft); border-radius: 4px; padding: 0 4px; }
+.git-files button.group-action { flex: none; font-size: 11.5px; padding: 2px 3px; color: var(--accent); }
+.git-files .file-folder { color: var(--body); }
+.git-files .file-folder .file-pick svg { color: var(--amber); }
+.git-files .file-pick[aria-expanded] svg:first-child { width: 13px; color: var(--muted); }
+.git-files .file-pick[aria-expanded=true] svg:first-child { transform: rotate(90deg); }
+.git-files .file-row .file-pick span { flex: 1; }
+.git-files .file-row svg { width: 14px; }
+.git-files .file-row .file-pick svg { color: var(--muted); }
+.git-files .file-row[data-selected=true] { background: var(--tint); box-shadow: inset 3px 0 var(--accent); }
+.git-files .file-row[data-selected=true] .file-pick { background: transparent; }
+.git-files .files-bar small { display: flex; align-items: center; gap: 5px; color: var(--amber); }
+.git-files i { flex: none; width: 6px; height: 6px; background: var(--amber); border-radius: 50%; }
+.git-files .file-row .file-stat { font-family: var(--files-mono); color: var(--body); }
+.git-files .files-bar [aria-pressed=true] { color: var(--accent); background: var(--tint); }
+.git-files .file-row b { color: var(--amber); }
+.git-files .file-row [data-status=A] { color: var(--green); }
+.git-files .file-row :is([data-status=D], [data-status=U]) { color: var(--red); }
+.git-files .file-row [data-status='?'] { color: var(--muted); }
+
+.git-patch .patch-bar strong { font: 600 12.5px var(--files-mono); }
+.git-patch .patch-bar span { flex: none; font: 12px var(--files-mono); color: var(--green); }
+.git-patch .patch-bar span + span { color: var(--red); }
+.git-patch button.patch-back { display: none; padding: 0; flex: none; }
+.git-patch button:is(.patch-mode, .patch-action) {
+  flex: none;
+  margin-left: auto;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+}
+.git-patch button:is(.patch-mode, .patch-action):hover:not(:disabled) { background: var(--soft); }
+.git-patch .patch-info {
+  min-height: 38px;
+  padding: 5px 10px;
+  flex-wrap: wrap;
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12px;
+}
+.git-patch .patch-info span { overflow-wrap: anywhere; }
+.git-patch .patch-info small { color: var(--red); }
+.git-patch .patch-action { color: var(--accent); }
+.git-patch .patch-scroll { padding-top: 8px; }
+.git-patch .patch-hunk, .git-patch .patch-meta {
+  padding: 4px 10px;
+  font: 12px/1.5 var(--files-mono);
+  color: var(--muted);
+  background: var(--canvas);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.git-patch .patch-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.git-patch .patch-pair > div + div { border-left: 1px solid var(--line); }
+.git-patch .patch-line {
+  display: flex;
+  align-items: baseline;
+  min-height: 24px;
+  padding: 2px 7px 2px 0;
+  color: var(--body);
+  font: 13px/1.5 var(--files-mono);
+}
+.git-patch .patch-line[data-op='+'] { background: var(--green-bg); color: var(--green); }
+.git-patch .patch-line[data-op='-'] { background: var(--red-bg); color: var(--red); }
+.git-patch .patch-line span {
+  flex: none;
+  width: calc(var(--digits) * 1ch + 14px);
+  padding-right: 7px;
+  font-size: 11px;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+}
+.git-patch .patch-line b { flex: none; width: 18px; text-align: center; user-select: none; }
+.git-patch .patch-line code {
+  min-width: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.git-patch .patch-line small { display: block; font-size: 11px; font-style: italic; }
+
+@media (max-width: 760px) {
+  .git-files { border-right: none; }
+  .git-files button:is(.file-pick, .file-action, .group-action) { min-height: 44px; }
+  .git-files button.file-action { width: 44px; }
+  .git-files button.file-pick { font-size: 14px; }
+  .git-files .file-action svg { width: 18px; height: 18px; }
+  .git-patch .patch-bar { padding: 0 9px; min-height: 46px; }
+  .git-patch button.patch-back { display: flex; min-height: 44px; }
+  .git-patch button:is(.patch-mode, .patch-action) { min-height: 36px; }
+  .git-patch .patch-line { font-size: 12px; }
+  .git-patch .patch-line span { width: calc(var(--digits) * 1ch + 9px); padding-right: 4px; }
+}
