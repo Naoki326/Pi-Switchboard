@@ -5,6 +5,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { pixel, white } from './version-fixture.ts'
+import { reply as mailReply } from './quote-journey.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
@@ -173,6 +174,43 @@ test('验收后的原图丢失，继续不能改写原判断；恢复后从甲�
   assert.equal(result.inputTree, a.submission!.versions.tree)
   renameSync(file, file + '.original')
   assert.deepEqual(await resume(), receipt)
+  assert.equal((await read(2)).runs.length, 2)
+})
+
+for (const accepted of [true, false]) test(`原话题要求复算${accepted ? '已验收' : '未结'}样片，缺图或等长替换不产生意见，原图恢复后只接续一次`, async t => {
+  const { app, file, a, read } = await picture(t)
+  await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+  if (accepted) await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+  const original = await read(2)
+  const context = { references: [{ kind: 'evidence', part: 'output', taskId: 2, runId: a.id, start: 0, excerpt: a.output.slice(0, 14) }] }
+  const send = (requestId: string) => app.request('/mail', { agentId: 1, requestId, question: '复算差额并交回', context })
+  renameSync(file, file + '.original')
+  for (const fault of ['missing', 'replaced']) {
+    if (fault === 'replaced') writeFileSync(file, white)
+    const before = calls(app.dir).length
+    const mail = await mailReply(app, (await send(fault)).id)
+    assert.match(mail.answer!, /缺失|损坏/)
+    assert.ok(!mail.dispositions?.length)
+    const current = await read(2)
+    assert.equal(current.closedAt, original.closedAt)
+    assert.equal(current.acceptedRunId, original.acceptedRunId)
+    assert.equal(current.workRevision, original.workRevision)
+    assert.deepEqual(current.board, original.board)
+    assert.deepEqual(current.runs, original.runs)
+    assert.equal(calls(app.dir).length, before + 1, '仅回复原信')
+  }
+  renameSync(file + '.original', file)
+  const mail = await mailReply(app, (await send('restored')).id)
+  const receipt = mail.dispositions?.[0]
+  assert.ok(receipt?.runId, mail.answer!)
+  assert.equal(receipt.sourceRunId, a.id)
+  const run = await waitRun(app, receipt.runId, r => r.status === 'succeeded')
+  assert.equal(run.sourceRunId, a.id)
+  assert.ok(run.feedback)
+  assert.equal(run.inputTree, a.submission!.versions.tree)
+  if (accepted) assert.equal((await read(2)).startingRunId, a.id)
+  renameSync(file, file + '.original')
+  assert.deepEqual((await send('restored')).dispositions, mail.dispositions)
   assert.equal((await read(2)).runs.length, 2)
 })
 
