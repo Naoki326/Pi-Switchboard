@@ -148,6 +148,39 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
   await fit()
 })
 
+for (const fromReport of [false, true]) test(`指定验收旧版：从${fromReport ? '旧版' : '新版'}互换主读窗，验收动作只属于指定交付`, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const { id: target } = await app.request('/tasks/1/children', { goal: '整理导出规格', ownerAgentId: 1 })
+  await app.request('/tasks/1/dependencies', { requestId: 'review-report', target, step: '整理规格',
+    action: '按验收版本整理规格', inputs: [{ source: 1, kind: 'acceptance', runId: 'report' }] })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  const [initial, other] = fromReport ? ['report', codeId] : [codeId, 'report']
+  await page.goto(`${app.url}/#desk/1/${initial}`)
+  await page.getByRole('button', { name: '打开阅览器' }).click()
+  const reader = page.getByRole('dialog', { name: '成果阅览器' })
+  await reader.getByLabel('对照版本').selectOption(other)
+  for (const id of [initial, other]) await reader.locator(`[data-run="${id}"] .art-body`).waitFor()
+  const offered = () => reader.locator('.art-accept').evaluateAll(buttons => buttons.map(b => b.closest('[data-run]')?.getAttribute('data-run')))
+  assert.deepEqual(await offered(), fromReport ? ['report'] : [])
+  await reader.getByLabel('互换主副窗').click()
+  assert.deepEqual(await offered(), fromReport ? [] : ['report'])
+  assert.deepEqual(calls(app.dir), [])
+  if (!fromReport) {
+    await reader.getByRole('button', { name: '验收主读整份交付' }).click()
+    const accepted = page.waitForResponse(r => r.url().endsWith('/accept'))
+    await page.getByRole('button', { name: '确认验收' }).click()
+    const response = await accepted
+    assert.equal(response.request().postDataJSON().runId, 'report')
+    assert.ok(response.ok(), await response.text())
+    assert.equal((await app.request('/tasks')).find((t: Task) => t.id === 1).acceptedRunId, 'report')
+  }
+})
+
 test('主读作品缺损时不能用执行说明验收，恢复后仍要按现行要求核对', async t => {
   const app = await launch()
   t.after(app.close)
