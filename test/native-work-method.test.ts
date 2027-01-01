@@ -68,6 +68,77 @@ test('待执行时换包，明确调用只展开原修订，原生回执仍指�
   assert.equal(receipt(id), sha(block.userMessage!))
 })
 
+test('已选方法的执行中，纠偏和排队的同名命令都是原文，不改首条回执', { timeout: 20000 }, async t => {
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  t.after(() => release.resolve())
+  const { app, dir, receipt, method } = await setup(t, async () => { held.resolve(); await release.promise })
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '调查等待时间' })
+  const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'manual', method })
+  await held.promise
+  const original = parseSkillBlock(calls(dir)[0].input)!.userMessage!
+  assert.equal(receipt(id), sha(original))
+  const steer = '/skill:check 只看首屏'
+  const later = '/skill:check 再列证据'
+  await app.request(`/live/run/${id}`, { mode: 'followUp', requestId: 'later', text: later })
+  await app.request(`/live/run/${id}`, { mode: 'steer', requestId: 'now', text: steer })
+  release.resolve()
+  await waitRun(app, id, r => r.status === 'succeeded')
+  const updates = calls(dir).slice(1).map(c => c.input as string)
+  assert.deepEqual(updates.map(text => text.split('\n').at(-1)), [steer, later])
+  assert.doesNotMatch(updates.join('\n'), /<skill name=|核对手册/)
+  assert.equal(receipt(id), sha(original))
+})
+
+test('明确调用送达后模型拒绝，按回执重建时不再展开原方法', { timeout: 20000 }, async t => {
+  let reject = true
+  const { app, dir, receipt, method } = await setup(t, async () => { if (reject) throw Error('本地回环拒绝') })
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单。不要上线' })
+  const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'manual', method })
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  assert.equal(failed.promptDeliveryState, 'received')
+  const first = parseSkillBlock(calls(dir)[0].input)!
+  assert.equal(receipt(id), sha(first.userMessage!))
+  reject = false
+  register(dir, 'beta')
+  const retry = await app.request(`/runs/${id}/retry`, { requestId: 'retry' })
+  const next = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  assert.deepEqual(next.method, { ...method, invoke: false })
+  const wire = calls(dir)
+  assert.equal(wire.length, 2)
+  assert.match(wire[1].input, /不要上线/)
+  assert.doesNotMatch(wire[1].input, /<skill name=|核对手册/)
+  assert.equal(receipt(next.id), sha(wire[1].input))
+})
+
+test('关闭 read 在投递前挡住方法，重试保留修订但不展开字面命令', { timeout: 20000 }, async t => {
+  const { app, dir, receipt, method } = await setup(t)
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单。引用 /skill:check' })
+  async function read(enabled: boolean) {
+    const { revision } = await app.request('/capabilities')
+    await app.request('/capabilities', { revision, section: 'tools', name: 'read', enabled })
+  }
+  await read(false)
+  const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'manual', method })
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  assert.match(failed.error!, /check.*read/)
+  assert.equal(failed.promptDeliveryState, 'unsent')
+  assert.equal(calls(dir).length, 0)
+  await read(true)
+  register(dir, 'beta')
+  const retry = await app.request(`/runs/${id}/retry`, { requestId: 'retry' })
+  const next = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  assert.deepEqual(next.method, { ...method, invoke: false })
+  const wire = calls(dir)
+  assert.equal(wire.length, 1)
+  assert.match(wire[0].input, /引用 \/skill:check/)
+  assert.doesNotMatch(wire[0].input, /<skill name=|核对手册/)
+  assert.equal(receipt(next.id), sha(wire[0].input))
+})
+
 test('独立接手只加本箱工作者约定和入口，保留原限制，回报续原分支不再展开', { timeout: 30000 }, async t => {
   const { app, dir, receipt, method } = await setup(t)
   const { agentId, projectId } = await prepare(app, app.second, 'lead')
