@@ -1224,12 +1224,12 @@ async function verifyMaterials(id: number, runId: string) {
 }
 
 async function verifyStartingMaterials(id: string, selected: string | null | undefined) {
-  const inputs = db.prepare(`SELECT t.id AS taskId,t.startingRunId AS source FROM runs r JOIN tasks t ON t.id=r.taskId
-    WHERE r.id=? AND t.startingRunId=?
-    UNION SELECT json_extract(i.value,'$.source'),json_extract(i.value,'$.selection.runId')
-    FROM dependency_runs c JOIN task_dependencies p ON p.id=c.planId, json_each(p.plan,'$.inputs') i
-    WHERE c.runId=? AND json_extract(i.value,'$.selection.runId') IS NOT NULL`).all(id, selected ?? null, id)
-  for (const input of inputs) await verifyMaterials(Number(input.taskId), String(input.source))
+  const sample = dependencies.selectionFor(id)
+  if (sample) await verifyMaterials(sample.taskId, sample.runId)
+  if (!selected) return
+  const task = db.prepare(`SELECT t.id FROM runs r JOIN tasks t ON t.id=r.taskId
+    WHERE r.id=? AND t.startingRunId=?`).get(id, selected)
+  if (task) await verifyMaterials(Number(task.id), selected)
 }
 
 async function prepareAcceptance(id: number, body: AcceptanceRequest) {
@@ -2005,7 +2005,9 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     if (intent.candidateId) next.prior = candidateRevision(db, taskId, intent.candidateId, Number(task.projectId)).revision
     else if (intent.relocateFrom) {
       const source = db.prepare('SELECT taskId FROM runs WHERE id=?').get(intent.relocateFrom)!
-      next.prior = codeDelivery(db, Number(task.projectId), { taskId: Number(source.taskId), runId: intent.relocateFrom, tree: intent.tree }, true)
+      const selected = dependencies.selectionFor(id)?.start()
+      next.prior = selected && selected.runId === intent.relocateFrom ? selected.prior :
+        codeDelivery(db, Number(task.projectId), { taskId: Number(source.taskId), runId: intent.relocateFrom, tree: intent.tree }, true)
     } else next.prior = initialRevision(db, task)
   }
   if (beforeOpen && (next.prior?.tree !== intent.tree || next.prior?.root !== intent.root)) {
