@@ -60,7 +60,7 @@ test('原生 RPC 交替切换 20 次，回到旧分支不带兄弟或另一话�
     const work = i % 2 === 1
     const parent = i <= 2 ? null : i === 5 || i === 6 ? i - 4 : i - 2
     const owner = work ? { kind: 'run' as const, id: `r${i}` } : { kind: 'mail' as const, id: i }
-    const text = (work ? '订单' : '报价') + i + '号'
+    const text = (work ? '订单' : '报价') + i + '号' + (i === 18 ? 'a'.repeat(90000) : '')
     const opened = await (async () => {
       if (owner.kind === 'run') {
         db.prepare('INSERT INTO runs(id,sessionFrom) VALUES(?,?)').run(owner.id, parent && `r${parent}`)
@@ -80,6 +80,7 @@ test('原生 RPC 交替切换 20 次，回到旧分支不带兄弟或另一话�
       if (work) await pi.append('switchboard.attempt', { id: owner.id, hash: createHash('sha256').update(text).digest('hex'), changes: {} })
       else await pi.append('switchboard.mail.begin', i)
       await pi.prompt({ text })
+      if (i === 18) await pi.compact()
       const leaf = await pi.append(work ? 'switchboard.run' : 'switchboard.mail', owner.id)
       const restored = await lease.reclaim(pi)
       assert.equal(restored.getLeafId(), leaf)
@@ -87,13 +88,15 @@ test('原生 RPC 交替切换 20 次，回到旧分支不带兄弟或另一话�
       assert.match(readFileSync(String(record.file), 'utf8'), new RegExp(text))
       db.prepare(`UPDATE ${work ? 'runs' : 'mail'} SET sessionLeaf=?,status='succeeded' WHERE id=?`).run(leaf, owner.id)
     } finally { await pi.close() }
-    const request = requests.at(-1)!
+    const request = requests.at(i === 18 ? -2 : -1)!
     assert.ok(request.includes(text))
     assert.ok(!request.includes(work ? '报价' : '订单'))
-    if (parent) assert.ok(request.includes(`回执${parent}号`))
+    if (i === 20) assert.match(request, /回执19号/) // The summary was its own model request.
+    else if (parent) assert.ok(request.includes(`回执${parent}号`))
     if (i >= 5) assert.doesNotMatch(request, /回执[34]号/)
     assert.equal(db.prepare('SELECT count(*) AS n FROM session_handoffs WHERE receipt IS NULL').get()!.n, 0)
   }
-  assert.equal(requests.length, 20)
-  assert.equal(db.prepare("SELECT count(*) AS n FROM outbound_attempts WHERE state='finished'").get()!.n, 20)
+  assert.equal(requests.length, 21)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM outbound_attempts WHERE state='finished'").get()!.n, 21)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM outbound_attempts WHERE kind='mail' AND owner='18'").get()!.n, 2)
 })
