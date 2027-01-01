@@ -133,6 +133,11 @@ test('Pi 全量压缩以自身为保留位置，核实回写后仍可接续', as
 
 const staleDispatch: Record<string, string> = {
   '普通委派已撤回': "UPDATE runs SET revokedAt='stopped'",
+  '无直接派发凭据': "UPDATE runs SET intent=json_remove(intent,'$.direct')",
+  '自动安排': 'UPDATE runs SET autonomous=1',
+  '继承答复': 'UPDATE runs SET replyTo=1',
+  '轮次汇合': "UPDATE runs SET resumedFrom='prior'",
+  '分工子执行': "UPDATE runs SET parentRunId='prior'",
   '旧负责人推进': 'UPDATE runs SET transferId=1',
   '旧安排接续': "INSERT INTO continuations VALUES('old')",
   '旧执行重试': "UPDATE runs SET retryOf='first'",
@@ -148,7 +153,7 @@ for (const change of ['转交再转回', '资源修订改变', '原负责人处�
   const feedback = stale || ['转交再转回', '资源修订改变'].includes(change) ? null : JSON.stringify({ id: 'old', ownerAgentId: owner })
   db.prepare("INSERT INTO runs(id,feedback,transferId) VALUES('old',?,?)").run(feedback, change === '任期内分工转交' ? 1 : null)
   db.exec("INSERT INTO run_resources VALUES('old',12,2)")
-  if (stale) db.exec(`UPDATE runs SET intent='{"decisions":"3:0@0"}', promptDeliveryState='received'`)
+  if (stale) db.exec(`UPDATE runs SET intent='{"decisions":"3:0@0","direct":"task"}', promptDeliveryState='received'`)
   const opened = await openRunSession(db, dir, dir, 'old', t.signal, pin)
   const lease = opened.handoff(() => {})
   const file = join(dir, 'work.jsonl')

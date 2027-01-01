@@ -142,10 +142,12 @@ function binding(db: DatabaseSync, owner: Owner, pin: SessionPin, phase: 'issue'
     // Only reclaim an existing independent dispatch. Keep its original term in scope.
     // As in submitDelivery, a direct assignment is distinct from a scheduled continuation.
     const independent = phase === 'reclaim' && db.prepare(`SELECT 1 FROM runs r
-      JOIN team_changes c ON c.id=r.ownerChangeId AND c.taskId=r.taskId AND c.kind='transfer'
+      LEFT JOIN team_changes c ON c.id=r.ownerChangeId AND c.taskId=r.taskId AND c.kind='transfer'
       WHERE r.id=? AND r.revokedAt IS NULL AND r.transferId IS NULL AND r.parentRunId IS NULL
+        AND (r.ownerChangeId IS NULL OR c.id IS NOT NULL)
         AND ((c.agentId=json_extract(r.feedback,'$.ownerAgentId') AND r.agentId<>c.agentId)
-          OR (r.feedback IS NULL AND r.autonomous=0 AND r.assignment IS NULL AND r.retryOf IS NULL
+          OR (json_extract(r.intent,'$.direct')='task' AND r.feedback IS NULL
+            AND r.autonomous=0 AND r.assignment IS NULL AND r.retryOf IS NULL
             AND r.replyTo IS NULL AND r.resumedFrom IS NULL AND r.promptDeliveryState='received'
             AND json_type(r.intent,'$.decisions')='text'
             AND NOT EXISTS (SELECT 1 FROM continuations WHERE runId=r.id)
