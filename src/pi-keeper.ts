@@ -44,6 +44,10 @@ function localSession(session: string, cwd: string) {
 }
 
 function prepareExecution(root: string, options: PiExecutionBox) {
+  // The host supplies size-checked images. Pi's resize worker cannot load Photon in this sandbox.
+  const agentDir = join(root, 'home/agent')
+  mkdirSync(agentDir)
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ images: { autoResize: false } }), { flag: 'wx', mode: 0o600 })
   const sessionFile = join(root, 'home/session.jsonl')
   if (options.session !== undefined) {
     writeFileSync(sessionFile, localSession(options.session, join(root, 'work')), { flag: 'wx', mode: 0o600 })

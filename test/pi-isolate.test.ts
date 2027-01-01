@@ -71,14 +71,17 @@ async function executionFixture(t: TestContext) {
     import { Socket } from 'node:net'
     import { chmodSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
     export default function (pi) {
+      const bridge = new Socket({ fd: 5, readable: true, writable: true })
       pi.registerProvider('switchboard', {
         apiKey: 'local-placeholder', api: 'test', baseUrl: 'http://unused.invalid',
-        models: ['execution', 'trial'].map(id => ({ id, name: id, reasoning: false, input: ['text'],
+        models: ['execution', 'trial'].map(id => ({ id, name: id, reasoning: false, input: ['text', 'image'],
           contextWindow: 128000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
-        streamSimple() { throw Error('禁止模型请求') },
+        streamSimple(model, context) {
+          bridge.write(JSON.stringify(context.messages.findLast(m => m.role === 'user')) + '\\n')
+          throw Error('禁止模型请求')
+        },
       })
       pi.on('session_start', () => {
-        const bridge = new Socket({ fd: 5, readable: true, writable: true })
         let method
         const index = process.argv.indexOf('--skill')
         if (index !== -1) {
@@ -177,6 +180,16 @@ test('原生 Pi 只发现本次指定的手动方法，箱内不能改权限或�
   assert.equal(readFileSync(proof.method.file, 'utf8'), content)
   await box.close()
   assert.ok(!existsSync(proof.method.file))
+})
+
+test('隔离执行的原生输入把已校验的 PNG 原样交给桥，不替换成缺图提示', { skip, timeout: 10000 }, async t => {
+  const open = await executionFixture(t)
+  const { box, rpc } = await open()
+  const image = { type: 'image', mimeType: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }
+  await rpc('prompt', { message: '核对截图', images: [image] })
+  const user = await line(box.bridge)
+  assert.deepEqual(user.content, [{ type: 'text', text: '核对截图' }, image])
 })
 
 test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运行时、连接回环或浏览器', { skip, timeout: 10000 }, async t => {
