@@ -36,8 +36,11 @@ for (const crash of [false, true]) test(`私聊${crash ? '中途重启' : '停�
     const [a, b] = await Promise.all([1,2].map(() => next.request(`/mail/${id}/continue`, {})))
     assert.equal(a.id, b.id)
     const result = await finished(t, next, a.id)
-    assert.equal(result.sessionId, first.sessionId)
-    const transcript = messages(app.dir, first.sessionId!)
+    if (crash) {
+      assert.equal(result.sessionMode, 'fork')
+      assert.notEqual(result.sessionId, first.sessionId)
+    } else assert.equal(result.sessionId, first.sessionId)
+    const transcript = messages(app.dir, result.sessionId!)
     assert.equal(transcript.filter(m => m.role === 'toolResult').length, 1)
     assert.equal(transcript.filter(m => m.role === 'user' && JSON.stringify(m).includes('展开说明')).length, 1)
     const follow = await finished(t, next, await send(next, '最后一问', a.id))
