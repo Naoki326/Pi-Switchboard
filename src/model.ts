@@ -187,7 +187,7 @@ export interface Task {
   questionRefs?: Pick<BoardEntry, 'id' | 'taskId' | 'text' | 'answer' | 'runId'>[]
   parentTaskId?: number | null
   internalOf?: number | null
-  internal?: { runId: string; agent: string; label: string; status: string; startedAt: string; sourceTaskId?: number; artifact?: boolean }[]
+  internal?: (RunQueue & { runId: string; agent: string; label: string; startedAt: string; sourceTaskId?: number; artifact?: boolean })[]
   codexFast?: boolean
   extensionStatus?: string[]
   extensionFlags?: Record<string, boolean>
@@ -328,6 +328,8 @@ export interface FeedbackAttempt {
     { kind: 'revision' | 'report'; evidence: string } |
     { kind: 'unchanged'; evidence: string; impact: string; recommendation: string })
 }
+
+export type RunQueue = Pick<RunSummary, 'slot' | 'modelQueued' | 'exclusive'> & { status: string }
 
 export interface RunSummary {
   investment?: import('./investment.ts').Investment

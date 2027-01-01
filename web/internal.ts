@@ -44,7 +44,7 @@ export function internalProgress(tasks: Task[]) {
   }
   for (const task of tasks) {
     for (const r of task.reviews) add(executionState(r))
-    for (const r of task.internal ?? []) add(r.status)
+    for (const r of task.internal ?? []) add(queued(r) ? 'queued' : r.status)
   }
   if (!total) return ''
   return `内部执行 · ${total} 次 · ` + [...counts].map(([status, n]) => `${n} ${executionLabels.get(status) ?? status}`).join(' · ')

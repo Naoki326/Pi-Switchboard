@@ -1,4 +1,4 @@
-import type { RunSummary, Task } from '../src/model.ts'
+import type { RunQueue, RunSummary, Task } from '../src/model.ts'
 import type { Mail } from '../src/mail.ts'
 import type { Investment } from '../src/investment.ts'
 import { executionRoot, hasActiveStation } from './internal.ts'
@@ -35,7 +35,7 @@ export function advanceFrom(task: Task) {
   return task.runs.find(r => r.id === task.advanceRunId)
 }
 
-export function queueReason(run: RunSummary) {
+export function queueReason(run: RunQueue) {
   if (!queued(run)) return
   if (run.modelQueued) return '等待模型来源'
   return run.exclusive?.length ? '等待工位与独占资源' : '等待空闲工位'
