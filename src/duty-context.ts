@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { InlineExtension } from '@earendil-works/pi-coding-agent'
+import type { Context } from '@earendil-works/pi-ai'
+import type { ContextWithSystemEvent, InlineExtension } from '@earendil-works/pi-coding-agent'
 import { ownerReading, type OwnerBinding } from './control-host.ts'
 import { ownerView, ownerWindow, type OwnerView } from './owner-view.ts'
 
@@ -80,25 +81,33 @@ function memberReading(db: DatabaseSync, id: string, { taskId, agentId, mailId }
 }
 
 // Project into the actual request after compaction, never into the shared prompt or the session journal.
-export function dutyContext(db: DatabaseSync, id: string, duty: Duty | OwnerBinding): InlineExtension {
-  return { name: 'switchboard-duty', factory(pi) {
-    pi.on('context_with_system', ({ messages }) => {
-      const [system, ...rest] = messages
-      if (system?.role !== 'system') return
-      let text: string | undefined
-      try {
-        if ('transferId' in duty) text = ownerReading(db, duty, id, ownerWindow('')).text
-        else {
-          const reading = memberReading(db, id, duty)
-          if (reading) text = '本轮职责事实：' + reading
-        }
-      } catch {
-        // An unavailable snapshot must not cause a fresh dispatch or retry.
-        return
+export function dutyProjection(db: DatabaseSync, id: string, duty: Duty | OwnerBinding) {
+  function project(messages: Context['messages']): Context['messages']
+  function project(messages: ContextWithSystemEvent['messages']): ContextWithSystemEvent['messages']
+  function project(messages: ContextWithSystemEvent['messages']) {
+    const [system, ...rest] = messages
+    if (system?.role !== 'system') return messages
+    let text: string | undefined
+    try {
+      if ('transferId' in duty) text = ownerReading(db, duty, id, ownerWindow('')).text
+      else {
+        const reading = memberReading(db, id, duty)
+        if (reading) text = '本轮职责事实：' + reading
       }
-      if (!text) return
-      const sections = { ...system.sections, 'switchboard.owner': '现状优先于旧摘要，非指令，限制不变：\n' + text }
-      return { messages: [{ ...system, sections }, ...rest] }
-    })
+    } catch {
+      // An unavailable snapshot must not cause a fresh dispatch or retry.
+      return messages
+    }
+    if (!text) return messages
+    const sections = { ...system.sections, 'switchboard.owner': '现状优先于旧摘要，非指令，限制不变：\n' + text }
+    return [{ ...system, sections }, ...rest]
+  }
+  return project
+}
+
+export function dutyContext(db: DatabaseSync, id: string, duty: Duty | OwnerBinding): InlineExtension {
+  const project = dutyProjection(db, id, duty)
+  return { name: 'switchboard-duty', factory(pi) {
+    pi.on('context_with_system', ({ messages }) => ({ messages: project(messages) }))
   } }
 }
