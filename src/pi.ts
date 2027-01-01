@@ -9,7 +9,7 @@ import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
 import { runMethod } from './team-rounds.ts'
 import { recordWorkInput } from './work-input.ts'
-import { runContext, workReader, type MethodInput, type WorkContext } from './run-context.ts'
+import { receivedRequirements, runContext, workReader, type MethodInput, type WorkContext } from './run-context.ts'
 import { localImageProvider, piImageTool } from './image-gen.ts'
 import { imageTicket } from './single-image.ts'
 import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
@@ -213,7 +213,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         check()
         matchesInput = recordWorkInput(db, id, opened.manager.getSessionId(),
           { markerId, hash: context.receipt.hash, expected }, snapshot)
-        return received
+        if (receivedRequirements(snapshot.entries, work)) return received
       }, (message, cause) => {
         if (!(cause instanceof RequirementsChanged) || !team || team.plan || work.isolated || !control?.assertRunCurrent) return
         // An obsolete public report is evidence only. All other dispatch fences still apply.

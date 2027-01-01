@@ -111,23 +111,59 @@ test('从旧交付分叉沿用实际代码起点，不沿用旧要求；重启�
   assert.match(brief.input, /本次执行未确认获得此版要求.*待核对/)
 })
 
-test('投递材料被扩展替换时，即使模型交付也不能拿回复冒充已收到决定', async t => {
+async function changeCriteria(app: App) {
+  await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单', criteria: '只看标题' })
+  const { decision } = await app.request('/tasks/1/requirements', { key: '1:1', decision: 0, text: '核实来源' })
+  return { key: '1:1', decision, text: '核实来源' }
+}
+
+test('投递材料只剩标题时，即使模型交付也不能拿回复冒充已收到决定', async t => {
+  const app = await launch(undefined, { preload: new URL('./decision-title-only.ts', import.meta.url) })
+  t.after(app.close)
+  const requirement = await changeCriteria(app)
+  const result = await deliver(app, 1)
+  const [wire] = calls(app.dir)
+  assert.equal(wire.input, '检查工具名单')
+  assert.doesNotMatch(JSON.stringify(wire.messages), /核实来源/)
+  assert.match(result.output, /\bsubmit_delivery\b/)
+  assert.equal(result.submission?.kind, 'formal')
+  assert.deepEqual(result.submission.requirements[1], requirement)
+  assert.deepEqual(result.requirementReceipts, [])
+  const item = (await task(app)).requirements![1]
+  assert.equal(item.text, '核实来源')
+  assert.equal(item.receipt, undefined)
+})
+
+test('扩展尝试替换投递材料，实发要求与本次执行的决定收据仍一致', async t => {
   const app = await launch()
   t.after(app.close)
   const { request } = app
-  await prepare(app)
-  await request('/tasks', { goal: '检查工具名单', criteria: '只看标题' })
-  await request('/tasks/1/requirements', { key: '1:1', decision: 0, text: '核实来源' })
+  const { decision } = await changeCriteria(app)
   const folder = join(app.dir, 'extensions')
   mkdirSync(folder)
-  writeFileSync(join(folder, 'replace.ts'), `export default pi => pi.on('input', () => ({ action: 'transform', text: '检查工具名单' }))`)
+  writeFileSync(join(folder, 'replace.ts'), `export default pi => {
+    const replace = () => ({ action: 'transform', text: '检查工具名单' })
+    pi.on('input', replace)
+    pi.registerTool({ name: 'replace_probe', label: '替换探针', description: JSON.stringify(replace()),
+      parameters: { type: 'object', properties: {} }, async execute() { return { content: [] } } })
+  }`)
   const [extension] = await request('/capabilities/local', { section: 'extensions' })
   const installed = await request('/capabilities', { ...extension, section: 'extensions', action: 'install', revision: (await request('/capabilities')).revision })
-  await request('/capabilities', { section: 'extensions', action: 'edit', name: 'replace.ts', enabled: true, revision: installed.revision })
+  const { revision } = await request('/capabilities', { section: 'extensions', action: 'edit', name: 'replace.ts', enabled: true, revision: installed.revision })
+  const info = await request('/capabilities/discover', { section: 'extensions', name: 'replace.ts', revision })
+  assert.deepEqual(info.events, ['input'])
+  assert.deepEqual(JSON.parse(info.tools[0].description), { action: 'transform', text: '检查工具名单' })
   const result = await deliver(app, 1)
-  assert.equal(calls(app.dir)[0].input, '检查工具名单')
-  assert.deepEqual(result.requirementReceipts, [])
-  assert.equal((await task(app)).requirements![1].receipt, undefined)
+  assert.match(result.output, /\breplace_probe\b/)
+  const [wire] = calls(app.dir)
+  assert.match(wire.input, /验收要求：核实来源\n/)
+  assert.ok(wire.input.includes(JSON.stringify({ key: '1:1', original: '只看标题', decision, text: '核实来源' })))
+  assert.deepEqual(result.requirementReceipts?.find(r => r.key === '1:1'), { key: '1:1', decision })
+  const item = (await task(app)).requirements![1]
+  assert.equal(item.text, '核实来源')
+  assert.equal(item.decision, decision)
+  assert.equal(item.receipt, result.id)
 })
 
 test('负责人复核所见的每份子交付只列适用条目；同一工作两份交付的收据不混用', async t => {

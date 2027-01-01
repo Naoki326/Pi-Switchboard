@@ -171,6 +171,14 @@ function received(branch: SessionEntry[], current: Map<string, string>) {
   return { seen, restoreRequirements }
 }
 
+// A verified input may still omit the dispatched requirements. Only a matching
+// brief or an explicit refresh after the last summary can attest to this version.
+export function receivedRequirements(branch: SessionEntry[], work: WorkContext) {
+  const start = branch.findLastIndex(entry => entry.type === 'compaction') + 1
+  const { seen } = received(branch.slice(start), new Map())
+  return seen.get('brief') === digest(work.brief) || seen.get('requirements') === digest(work.requirements)
+}
+
 export function runContext(manager: SessionManager, work: WorkContext, request: string) {
   const branch = manager.getBranch()
   const continuing = branch.some(e => e.type === 'custom' && ['switchboard.run', 'switchboard.attempt'].includes(e.customType))
