@@ -36,6 +36,17 @@ async function selectedModel(provider: string, id: string) {
   } finally { await runtime.dispose() }
 }
 
+function pluginScope({ db, owner, scope, structured }: BusinessOptions) {
+  if (structured) return false
+  if (owner.kind === 'run') return scope.kind === 'task' &&
+    db.prepare('SELECT 1 FROM runs WHERE id=? AND taskId=?').get(owner.id, scope.id)
+  return scope.kind === 'mail' && db.prepare(`WITH RECURSIVE topic(id,replyTo,agentId) AS (
+    SELECT id,replyTo,agentId FROM mail WHERE id=? AND taskId IS NULL AND runId IS NULL AND fromId IS NULL
+    UNION ALL SELECT m.id,m.replyTo,m.agentId FROM mail m JOIN topic t ON m.id=t.replyTo AND m.id<t.id
+      AND m.agentId=t.agentId WHERE m.taskId IS NULL AND m.runId IS NULL AND m.fromId IS NULL
+  ) SELECT 1 FROM topic WHERE id=? AND replyTo IS NULL`).get(owner.id, scope.id)
+}
+
 export async function preparePiBusiness(input: BusinessOptions) {
   const { db, dir, owner, signal, provider, model, options, scope, plugins = false, interactive, structured } = input
   function check() {
@@ -43,8 +54,14 @@ export async function preparePiBusiness(input: BusinessOptions) {
     input.check()
   }
   check()
+  const dispatch = db.prepare(owner.kind === 'run'
+    ? `SELECT provider,model FROM runs WHERE id=? AND status='running'`
+    : `SELECT provider,model FROM mail WHERE id=? AND status='running'`).get(owner.id)
+  if (dispatch?.provider !== provider || dispatch.model !== model) throw Error('本次派发模型与选定来源不符')
+  if (plugins && !pluginScope(input)) throw Error('未核实本次派发的插件范围')
   const target = await selectedModel(provider, model)
   const prefs = sessionPreferences(dir, options)
+  if (plugins && prefs.hasExtensions && owner.kind === 'run' && !input.journal) throw Error('缺少工作插件动作日志')
   const settings = prefs.settingsManager
   if (prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
   if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
@@ -63,6 +80,9 @@ export async function preparePiBusiness(input: BusinessOptions) {
     if (closed) throw Error('本次执行已结束')
     closed = true
     check()
+    const claim = db.prepare(`SELECT 1 FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND receipt IS NULL`)
+      .get(owner.kind, String(owner.id), opened.manager.getSessionId())
+    if (!claim || opened.manager.getCwd() !== input.cwd) throw Error('本次派发与会话不符')
     const selected = tools.filter(t => !disabled.has(t.name) && !(t.name === 'check_artifact_view' && disabled.has('read')))
     const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
       .openTools(signal, selected.map(t => t.name)) : undefined
@@ -83,7 +103,17 @@ export async function preparePiBusiness(input: BusinessOptions) {
           value = await perform(execution, live.compact)
         } finally { await live.close() }
         check()
-        const restored = await lease.reclaim(execution)
+        const peer = execution
+        const restored = await lease.reclaim({
+          async entries() {
+            const snapshot = await peer.entries()
+            const last = snapshot.entries.at(-1)
+            if (last?.type !== 'custom' || last.customType !== `switchboard.${owner.kind}` || last.data !== owner.id)
+              throw Error('未核实本次派发结束')
+            return snapshot
+          },
+          close: peer.close,
+        })
         return { value, restored }
       } catch (error) {
         await execution?.close()
