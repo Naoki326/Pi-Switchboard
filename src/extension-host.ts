@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { stripVTControlCharacters as plain } from 'node:util'
 import type { Express } from 'express'
-import type { AgentSession, InlineExtension, ModelRuntime, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { extensionCatalog, sessionPreferences } from './capabilities.ts'
 import { extensionDialogs, mountDialogs } from './extension-dialogs.ts'
 import { commandHistory, mailBranch } from './extension-history.ts'
@@ -162,39 +162,12 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
       throw error
     }
   }
-  let live: Awaited<ReturnType<typeof openTools>> | undefined
-  let names: string[] = []
-  async function options(_models: ModelRuntime, cwd: string, prompt: string, tools: ToolDefinition[], ...observers: InlineExtension[]) {
-    if (prefs.hasExtensions) observers.push({ name: 'switchboard-plugins', factory: pi => {
-      pi.on('session_start', () => {
-        for (const tool of live?.tools ?? []) pi.registerTool(tool)
-      })
-    } })
-    const options = await prefs.options(cwd, prompt, tools, observers)
-    names = options.customTools.map(t => t.name)
-    return options
-  }
-  async function bind(session: AgentSession, signal?: AbortSignal) {
-    if (!prefs.hasExtensions && !fast) return
-    live = await openTools(signal ?? new AbortController().signal, names)
-    const manager = session.sessionManager
-    const entries = stored(db, key)
-    const last = manager.getBranch().findLast(e => e.type === 'custom' && e.customType === 'switchboard.extensions')
-    const offset = last?.type === 'custom' ? Number(last.data) : 0
-    for (const entry of entries.slice(offset)) manager.appendCustomEntry(entry.customType, entry.data)
-    if (offset < entries.length) manager.appendCustomEntry('switchboard.extensions', entries.length)
-    await session.bindExtensions({ mode: 'rpc' })
-  }
-  async function close(session: AgentSession) {
-    try { await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }) }
-    finally { session.dispose(); await live?.close() }
-  }
   function toggle() {
     const value = !readFast()
     if (scope.kind !== 'draft') db.prepare(`UPDATE ${table} SET codexFast=? WHERE id=?`).run(Number(value), scope.id)
     return value
   }
-  return { options, bind, close, open, openTools, verify: prefs.verify, fast, readFast, toggle }
+  return { open, openTools, verify: prefs.verify, fast, readFast, toggle }
 }
 
 type CommandSession = {

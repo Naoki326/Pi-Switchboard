@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import type { ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
 
 export type ExternalAction = { server: string; tool: string; operationId?: string; connection: string; private?: boolean; effect?: string; field?: string }
@@ -181,22 +180,6 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
       else if (transactional.includes(name)) finish('failed')
     }
   }
-  function observe(checkpoint?: () => Promise<void>): ExtensionFactory {
-    const pending = new Map<string, ReturnType<typeof startTool>>()
-    return pi => {
-      pi.on('tool_call', event => {
-        try {
-          const finish = startTool(event.toolName, event.input, checkpoint)
-          if (finish) pending.set(event.toolCallId, finish)
-        } catch (error) { return { block: true, reason: String(error) } }
-      })
-      pi.on('tool_result', async event => {
-        const finish = pending.get(event.toolCallId)
-        pending.delete(event.toolCallId)
-        await finish?.(event.isError)
-      })
-    }
-  }
-  return { check, begin, reserveExternal, dispatch, reconcile, startTool, observe }
+  return { check, begin, reserveExternal, dispatch, reconcile, startTool }
 }
 export type ActionJournal = ReturnType<typeof actionJournal>
