@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { json } from 'node:stream/consumers'
+import test, { type TestContext } from 'node:test'
+import { SessionManager } from '@earendil-works/pi-coding-agent'
+import { workReader, type WorkContext } from '../src/run-context.ts'
+import { submissionTool } from '../src/submission-tool.ts'
+import { piTools } from '../src/pi-tools.ts'
+
+const darwin = { skip: process.platform !== 'darwin', timeout: 25000 }
+
+async function lab(t: TestContext, calls: { name: string; args: object }[]) {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-tools-'))
+  const db = new DatabaseSync(':memory:')
+  const env = process.env
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
+  t.after(() => {
+    process.env = env
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const requests: { messages: { role: string; content: string }[] }[] = []
+  const server = createServer(async (req, res) => {
+    const call = calls[requests.length]
+    requests.push(await json(req) as typeof requests[number])
+    const delta = call ? { tool_calls: [{ index: 0, id: `call${requests.length}`, type: 'function',
+      function: { name: call.name, arguments: JSON.stringify(call.args) } }] } : { content: '核对结束' }
+    res.setHeader('Content-Type', 'text/event-stream')
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n')
+    res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: call ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const provider = { baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'local-only', models: [{ id: 'selected' }] }
+  writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
+  const { openPiExecution } = await import('../src/pi-execution.ts')
+  async function run(tools: ReturnType<typeof piTools>) {
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(18000)])
+    const pi = await openPiExecution({ db, signal, tools, owner: { kind: 'run', id: 'run' },
+      provider: 'lab', model: 'selected', systemPrompt: '核对报价', check() {} })
+    try {
+      await pi.prompt({ text: '本次报价' })
+      return (await pi.entries()).entries
+    } finally { await pi.close() }
+  }
+  return { db, dir, run, requests }
+}
+
+function brief(): WorkContext {
+  return { brief: '核对报价', requirements: '', team: '', handovers: '', materials: '', priorRequest: '', board: () => [] }
+}
+
+test('具名交付工具只记录通过校验的原始提交，拒绝未知工具和已停派发', { timeout: 5000 }, async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(`CREATE TABLE artifact_drafts(runId, attempt); INSERT INTO artifact_drafts VALUES ('run', 'v2')`)
+  const work = brief()
+  const submit = submissionTool(db, 'run', work, async () => 'tree-1')
+  assert.throws(() => piTools([{ ...submit, name: 'other' }]), /other/)
+  const [tool] = piTools([submit])
+  assert.equal(tool.executionMode, 'sequential')
+  const args = { report: '价格不变', evidence: '报价原件' }
+  await assert.rejects(tool.execute('bad', { ...args, evidence: ' ' }, t.signal, () => {}), /evidence/)
+  await assert.rejects(tool.execute('stop', args, AbortSignal.abort(), () => {}), { name: 'AbortError' })
+  assert.equal(work.submission, undefined)
+  const result = await tool.execute('send', args, t.signal, () => {})
+  assert.deepEqual(work.submission, { ...args, gaps: [], tree: 'tree-1', draftAttempt: 'v2' })
+  assert.deepEqual(result.content, [{ type: 'text', text: '已记录本次提交，结束时核对原件。' }])
+})
+
+test('原生 Pi 只查已核定的工作分支，宿主接收交件而不是最终说明', darwin, async t => {
+  const { db, run, requests } = await lab(t, [
+    { name: 'read_board', args: { section: 'history', runId: 'sibling' } },
+    { name: 'read_board', args: { section: 'history', runId: 'parent' } },
+    { name: 'submit_delivery', args: { report: '报价 42', evidence: '上轮报价' } },
+  ])
+  db.exec(`CREATE TABLE runs(id,taskId,sourceRunId,revision,replyTo,status,question,assignment,output,error);
+    INSERT INTO runs(id,taskId,output) VALUES ('parent',1,'报价 42'), ('sibling',1,'别枝秘密'), ('run',1,NULL);
+    CREATE TABLE artifact_drafts(runId,attempt)`)
+  const manager = SessionManager.inMemory()
+  manager.appendCustomEntry('switchboard.run', 'parent')
+  const work = brief()
+  const reader = workReader(db, 'run', work, manager.getBranch())
+  const submit = submissionTool(db, 'run', work, async () => 'tree-2')
+  await run(piTools([reader, submit]))
+  assert.equal(requests[1].messages.at(-1)?.content, '本分支没有该执行')
+  assert.match(requests[2].messages.at(-1)!.content, /报价 42/)
+  assert.doesNotMatch(JSON.stringify(requests), /别枝秘密/)
+  assert.equal(requests[3].messages.at(-1)?.content, '已记录本次提交，结束时核对原件。')
+  assert.equal(work.submission?.report, '报价 42')
+  assert.equal(work.submission?.tree, 'tree-2')
+})
