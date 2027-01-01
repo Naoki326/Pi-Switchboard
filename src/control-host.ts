@@ -15,11 +15,11 @@ export type OwnerBinding = { taskId: number; agentId: number; transferId: number
 export function stillResponsible(db: ControlHost['db'], binding: OwnerBinding, asOf?: number) {
   const { taskId, agentId, transferId, cycle, focus } = binding
   return !!db.prepare(`SELECT 1 FROM tasks t JOIN team_changes c ON c.taskId=t.id
-    WHERE t.id=:taskId AND t.cycle=:cycle AND t.archivedAt IS NULL AND t.canceledAt IS NULL AND c.agentId=:agentId AND c.id=:transferId
+    WHERE t.id=:taskId AND t.workRevision=:cycle AND t.archivedAt IS NULL AND t.canceledAt IS NULL AND c.agentId=:agentId AND c.id=:transferId
       AND (:at IS NULL OR c.createdAt<=:at)
       AND c.id=(SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
       AND (:child IS NULL OR EXISTS (SELECT 1 FROM tasks child
-        WHERE child.parentTaskId=t.id AND child.projectId IS t.projectId AND child.id=:child AND child.cycle=:childCycle
+        WHERE child.parentTaskId=t.id AND child.projectId IS t.projectId AND child.id=:child AND child.workRevision=:childCycle
           AND child.archivedAt IS NULL AND child.canceledAt IS NULL
           AND (SELECT max(id) FROM team_changes WHERE taskId=child.id AND kind='transfer') IS :childTransfer))`)
     .get({ taskId, cycle, agentId, transferId, at: asOf === undefined ? null : new Date(asOf).toISOString(),
@@ -39,12 +39,12 @@ function readingSummary(view: ReturnType<typeof ownerView>, agentId: number) {
 
 export function ownerReading(db: ControlHost['db'], binding: OwnerBinding, branch: string, window: OwnerWindow) {
   const check = () => {
-    if (!stillResponsible(db, binding, window.asOf)) throw Error('工作责任或周期已变更，旧读取已失效')
+    if (!stillResponsible(db, binding, window.asOf)) throw Error('工作责任或修订已变更，旧读取已失效')
   }
   check()
   const target = binding.focus ?? binding
   const view = ownerView(db, target.taskId, window)
-  if (view.facts.transferId !== target.transferId || view.facts.cycle !== target.cycle) throw Error('读取时点不属于本次交接')
+  if (view.facts.transferId !== target.transferId || view.facts.workRevision !== target.cycle) throw Error('读取时点不属于本次交接')
   const source = binding.focus ? JSON.stringify([branch, binding.taskId, binding.transferId, binding.cycle]) : branch
   const checked: { query: RecordQuery; value: string }[] = []
   function verify() {

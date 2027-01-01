@@ -37,14 +37,14 @@ export function workRecords(db: DatabaseSync, facts: OwnerFacts, deliveries: Own
   }
   if (query?.kind !== 'board') {
     const delivered = new Map(deliveries.filter(d => d.currentCycle && d.status !== 'rejected').map(d => [d.runId, d]))
-    const runs = facts.runs.filter(r => r.status === 'succeeded' && r.endedAt && tasks.get(r.taskId)?.cycle === r.cycle &&
+    const runs = facts.runs.filter(r => r.status === 'succeeded' && r.endedAt && tasks.get(r.taskId)?.workRevision === r.workRevision &&
       (query?.agentId === undefined || r.agentId === query.agentId) &&
       (r.mode === 'internal' || (query && delivered.has(r.runId)) || (r.parentRunId && r.mode === 'direct' && r.handback)))
       .sort((a,b) => b.endedAt!.localeCompare(a.endedAt!))
     const latest = query?.kind === 'reports' ? runs : [...Map.groupBy(runs, r => r.agentId).values()].map(group => group[0])
-    const report = db.prepare('SELECT substr(output,1,1200) AS text FROM runs WHERE id=? AND taskId=? AND cycle=?')
+    const report = db.prepare('SELECT substr(output,1,1200) AS text FROM runs WHERE id=? AND taskId=? AND workRevision=?')
     for (const r of latest.slice(offset, offset + 8)) {
-      const value = report.get(r.runId, r.taskId, r.cycle)?.text
+      const value = report.get(r.runId, r.taskId, r.workRevision)?.text
       let text = typeof value === 'string' ? value : ''
       if (query) {
         const artifact = snapshot(db, r.runId)

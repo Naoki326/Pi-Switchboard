@@ -5,6 +5,7 @@ type Status = RunSummary['status']
 type TaskFact = {
   id: number
   cycle: number
+  workRevision: number
   goal: string
   ownerAgentId: number | null
   transferId: number | null
@@ -12,6 +13,7 @@ type TaskFact = {
 }
 type RunFact = Pick<RunSummary, 'taskId' | 'cycle' | 'agentId' | 'executor' | 'status' | 'parentRunId' | 'resumedFrom' | 'endedAt'> & {
   runId: string
+  workRevision: number
   sourceTaskId: number
   mode: 'direct' | 'history' | 'internal'
   internalSeq: number | null
@@ -31,6 +33,8 @@ export interface OwnerFacts extends Omit<TaskFact, 'id'> {
 }
 
 const scope = `SELECT t.id, t.cycle, t.createdAt, c.agentId, c.id AS transferId,
+    coalesce((SELECT b.previousRevision FROM board b WHERE b.taskId=t.id AND b.createdAt>:at
+      AND b.previousRevision IS NOT NULL ORDER BY b.id LIMIT 1), t.workRevision) AS workRevision,
     coalesce((SELECT x.replacement FROM requirement_changes x JOIN board b ON b.id=x.decision
       WHERE x.item=t.id||':0' AND b.taskId=t.id AND b.createdAt<=:at ORDER BY x.decision DESC LIMIT 1), t.goal) AS goal
   FROM tasks t LEFT JOIN team_changes c ON c.id=(SELECT id FROM team_changes
@@ -42,7 +46,7 @@ const scope = `SELECT t.id, t.cycle, t.createdAt, c.agentId, c.id AS transferId,
 // The two indexed paths select the same runs row at most once, even if its old
 // task is still in scope. History has no move timestamp: use today's grouping.
 const attempts = `WITH scope(id) AS (SELECT value FROM json_each(:ids))
-  SELECT r.id, r.taskId, r.cycle, r.agentId, r.executor, r.startedAt, r.endedAt, r.status,
+  SELECT r.id, r.taskId, r.cycle, r.workRevision, r.agentId, r.executor, r.startedAt, r.endedAt, r.status,
     r.parentRunId, r.resumedFrom, r.retryOf, h.target, i.seq, substr(i.origin,1,64) AS origin, p.agentId AS delegatedByAgentId,
     CASE WHEN r.parentRunId IS NOT NULL OR i.seq IS NOT NULL OR h.target IS NOT NULL THEN
       (SELECT digest FROM artifacts a WHERE a.runId=r.id AND a.taskId=r.taskId AND a.cycle=r.cycle) END AS handback
@@ -60,7 +64,7 @@ function nullableId(value: SQLOutputValue) {
 }
 
 function runFact(row: SQLOutputValue[], at: string): RunFact {
-  const [id, taskId, cycle, agentId, executor, start, finish, recordedStatus, parentRunId, resumedFrom,
+  const [id, taskId, cycle, workRevision, agentId, executor, start, finish, recordedStatus, parentRunId, resumedFrom,
     retryOf, target, seq, origin, delegatedByAgentId, handback] = row
   const startedAt = start ? String(start) : null
   const end = finish ? String(finish) : null
@@ -71,7 +75,7 @@ function runFact(row: SQLOutputValue[], at: string): RunFact {
   }
   return {
     runId: String(id), sourceTaskId: Number(taskId), taskId: Number(target ?? taskId),
-    cycle: Number(cycle), agentId: nullableId(agentId), executor: String(executor), status,
+    cycle: Number(cycle), workRevision: Number(workRevision), agentId: nullableId(agentId), executor: String(executor), status,
     mode: target !== null ? 'history' : seq !== null ? 'internal' : 'direct', internalSeq: nullableId(seq),
     ...(origin ? { origin: String(origin) } : {}),
     ...(status === 'succeeded' && handback ? { handback: String(handback) } : {}),
@@ -91,11 +95,11 @@ export function ownerFacts(db: DatabaseSync, taskId: number, asOf = Date.now()):
   if (standalone) db.exec('BEGIN')
   try {
     const tasks = db.prepare(scope).all({ id: taskId, at }).map(row => ({
-      id: Number(row.id), cycle: Number(row.cycle), goal: String(row.goal), createdAt: String(row.createdAt),
+      id: Number(row.id), cycle: Number(row.cycle), workRevision: Number(row.workRevision), goal: String(row.goal), createdAt: String(row.createdAt),
       ownerAgentId: nullableId(row.agentId), transferId: nullableId(row.transferId),
     }))
     if (tasks[0]?.id !== taskId) throw Error('找不到工作 #' + taskId)
-    const { ownerAgentId, transferId, cycle, createdAt, goal } = tasks[0]
+    const { ownerAgentId, transferId, cycle, workRevision, createdAt, goal } = tasks[0]
     const byStatus = { running: 0, succeeded: 0, failed: 0, stopped: 0, interrupted: 0 }
     let selfSuccess = 0
     const ids = JSON.stringify(tasks.map(task => task.id))
@@ -108,7 +112,7 @@ export function ownerFacts(db: DatabaseSync, taskId: number, asOf = Date.now()):
       byStatus[run.status]++
       if (ownerAgentId !== null && run.agentId === ownerAgentId && run.status === 'succeeded') selfSuccess++
     }
-    return { taskId, ownerAgentId, transferId, cycle, createdAt, goal, tasks, runs,
+    return { taskId, ownerAgentId, transferId, cycle, workRevision, createdAt, goal, tasks, runs,
       counts: { total: runs.length, selfSuccess, byStatus } }
   } finally {
     if (standalone) db.exec('ROLLBACK')

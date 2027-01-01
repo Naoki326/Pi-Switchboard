@@ -13,6 +13,8 @@ export interface Completion {
 export function installCompletion(db: DatabaseSync) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('board') WHERE name='continuation'").get())
     db.exec('ALTER TABLE board ADD COLUMN continuation TEXT')
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('board') WHERE name='previousRevision'").get())
+    db.exec('ALTER TABLE board ADD COLUMN previousRevision INTEGER')
   if (db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name='workRevision'").get()) return
   db.exec(`ALTER TABLE tasks ADD COLUMN workRevision INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE tasks ADD COLUMN startingRunId TEXT REFERENCES runs;
@@ -22,7 +24,8 @@ export function installCompletion(db: DatabaseSync) {
     ALTER TABLE runs ADD COLUMN completion TEXT CHECK(json_valid(completion) OR completion IS NULL);
     UPDATE tasks SET closedAt=acceptedAt WHERE acceptedAt IS NOT NULL;
     UPDATE tasks SET startingRunId=(SELECT runId FROM acceptances WHERE taskId=tasks.id AND cycle=tasks.cycle-1) WHERE cycle>0;
-    UPDATE runs SET workRevision=cycle-(SELECT cycle FROM tasks WHERE id=runs.taskId) WHERE cycle<>(SELECT cycle FROM tasks WHERE id=runs.taskId);`)
+    UPDATE tasks SET workRevision=cycle WHERE cycle>0;
+    UPDATE runs SET workRevision=cycle WHERE cycle>0;`)
 }
 
 export function completionTool(db: DatabaseSync, work: WorkContext) {
@@ -51,7 +54,7 @@ export function finishCommitment(db: DatabaseSync, runId: string, work: WorkCont
     AND NOT EXISTS (SELECT 1 FROM pending_questions WHERE taskId=t.id)
     AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=t.id)
     AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=t.id AND status='running')
-    AND NOT EXISTS (SELECT 1 FROM separate_acceptance WHERE taskId=t.id AND cycle=t.cycle)
+    AND NOT EXISTS (SELECT 1 FROM separate_acceptance WHERE taskId=t.id AND workRevision=t.workRevision)
     AND NOT EXISTS (SELECT 1 FROM task_dependencies WHERE (organizer=t.id OR json_extract(plan,'$.target')=t.id)
       AND runId IS NULL AND json_extract(plan,'$.withdrawn') IS NULL)
     AND NOT EXISTS (SELECT 1 FROM runs f WHERE f.taskId=t.id AND f.feedback IS NOT NULL AND f.workRevision=t.workRevision

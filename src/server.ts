@@ -750,7 +750,7 @@ function listTasks(summary: boolean, only?: number) {
       startDetached: startRoot && (!startProject || startProject !== task.projectId) ? true : undefined, ...current, advanceProject,
       plans: plans.summaries(Number(task.id)), planOrigin: plans.origin(Number(task.id)),
       questionRefs: refs.length ? refs : undefined, dependencies: waits.get(Number(task.id)),
-      ...adoptions.summary(Number(task.id), Number(task.cycle), !!task.parentTaskId),
+      ...adoptions.summary(Number(task.id), Number(task.workRevision), !!task.parentTaskId),
       candidates: task.projectId && !task.parentTaskId ? candidates.list(Number(task.id)) : undefined,
       acceptances: acceptances(Number(task.id)), board: entries, consultations: envelopes.all(task.id),
       runs: runs.filter(r => !r.parentRunId), reviews: runs.filter(r => r.parentRunId) }
@@ -1392,7 +1392,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     answerOnly,
     // Round members carry the owner's transferId for cancellation, not for reading the owner's facts.
     owner: transferId !== null && !assignment && !review
-      ? { taskId, agentId: agent.id, transferId, cycle: Number(task.cycle) } : undefined,
+      ? { taskId, agentId: agent.id, transferId, cycle: Number(task.workRevision) } : undefined,
     brief, requirements: '现行要求（优先于摘要，空表示已取消）：' + JSON.stringify(items.map(({ key, decision, text }) => ({ key, decision, text }))),
     materials: review || assignment ? '' : dependencies.context(taskId),
     team: `负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。` + (crew
@@ -1484,11 +1484,11 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     }
   }
   const id = crypto.randomUUID()
-  db.prepare(`INSERT INTO runs(id, taskId, cycle, requestId, executor, startedAt, status, question,
+  db.prepare(`INSERT INTO runs(id, taskId, requestId, executor, startedAt, status, question,
       agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo, transferId, parentRunId,
       autonomous, assignment, resumedFrom, access, choice, ownerChangeId, sessionFrom, workRevision)
-    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(id, taskId, task.cycle, requestId, agent.name, new Date().toISOString(), question,
+    VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, taskId, requestId, agent.name, new Date().toISOString(), question,
       agent.id, agent.role, agent.provider, agent.model, cwd, source, Number(collaborate),
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
       Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null),

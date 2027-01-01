@@ -58,7 +58,7 @@ export function evidencePage(view: OwnerView, branch: string, query: EvidenceQue
   const { taskId, ownerAgentId, transferId, cycle } = view.facts
   const { category, kind, status, cursor } = query
   const { version, window: { from } } = view
-  const scope = JSON.stringify([ownerAgentId, taskId, transferId, cycle, branch, version, from, category, kind, status])
+  const scope = JSON.stringify([ownerAgentId, taskId, transferId, cycle, view.facts.workRevision, branch, version, from, category, kind, status])
   const token = (index: number) => `${index}.${createHash('sha256').update(scope).update(String(index)).digest('base64url')}`
   const offset = cursor === undefined ? 0 : typeof cursor === 'string' ? Number(cursor.split('.', 1)[0]) : NaN
   if (!Number.isSafeInteger(offset) || offset < 0 || (cursor !== undefined && cursor !== token(offset))) {

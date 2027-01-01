@@ -9,19 +9,19 @@ import { isAdopted, sameRequirements } from './adoption-state.ts'
 
 function resolveRequirement(items: RequirementVersion[], input: { requirement: string; requirementId?: string }) {
   const matches = items.filter(i => i.text === input.requirement && (input.requirementId === undefined || input.requirementId === i.id))
-  if (matches.length !== 1) throw Error('请核对现行要求及其编号，重新选择对应要求')
+  if (matches.length !== 1 || (!input.requirementId && /@[1-9]/.test(matches[0].id))) throw Error('请核对现行要求及其编号，重新选择对应要求')
   return matches[0].id
 }
 
 function reviewQuery(metadata = false) {
   const fields = metadata ? `r.id,r.parentTaskId,r.childTaskId,r.cycle,r.childCycle,r.runId,r.revision,
     r.decision,r.requirementId,r.reviewer,r.reviewerRunId,r.createdAt` : 'r.*'
-  const cycle = (alias: 'p' | 'c') => metadata ? `json_extract(:cycles,'$."'||${alias}.id||'"')` : `${alias}.cycle`
+  const revision = (alias: 'p' | 'c') => metadata ? `json_extract(:revisions,'$."'||${alias}.id||'"')` : `${alias}.workRevision`
   return `SELECT ${fields}, c.parentTaskId IS p.id AS attached, CASE
   WHEN c.parentTaskId IS NOT p.id THEN '已脱离父任务'
   WHEN d.rejectedAt IS NOT NULL ${metadata ? 'AND d.rejectedAt<=:at' : ''} THEN '原交付已退回'
-  WHEN ${cycle('c')}<>r.childCycle THEN '子任务已重开'
-  WHEN ${cycle('p')}<>r.cycle THEN '父任务已重开'
+  WHEN ${revision('c')}<>r.childRevision THEN '子任务已重开'
+  WHEN ${revision('p')}<>r.workRevision THEN '父任务已重开'
   ELSE (SELECT ${metadata ? "'待补充'" : "'待补充：' || later.evidence"} FROM child_reviews later WHERE later.parentTaskId=r.parentTaskId
     ${metadata ? 'AND later.createdAt<=:at' : ''}
     AND later.runId=r.runId AND later.requirementId=r.requirementId AND later.id>r.id AND later.decision='supplement'
@@ -29,7 +29,7 @@ function reviewQuery(metadata = false) {
   END AS needsReview FROM child_reviews r JOIN tasks c ON c.id=r.childTaskId JOIN tasks p ON p.id=r.parentTaskId
   JOIN runs d ON d.id=r.runId LEFT JOIN run_sources project ON project.id=p.projectId AND project.runId=d.id
   WHERE p.id=${metadata ? ':id' : '?'} AND c.projectId IS p.projectId AND d.cwd IS project.path
-    ${metadata ? `AND c.parentTaskId=p.id AND c.id IN (SELECT CAST(key AS INTEGER) FROM json_each(:cycles))
+    ${metadata ? `AND c.parentTaskId=p.id AND c.id IN (SELECT CAST(key AS INTEGER) FROM json_each(:revisions))
       AND r.createdAt<=:at AND d.taskId=c.id` : ''} ORDER BY r.id`
 }
 
@@ -46,9 +46,9 @@ function selectReviews(rows: Record<string, unknown>[], requirements: Set<string
 
 // A recorded requirement was valid when selected. Only an explicit later edit
 // supersedes that version, even if it restores the original wording.
-export function adoptionMetadata(db: DatabaseSync, id: number, tasks: Iterable<{ id: number; cycle: number }>, at: string) {
-  const cycles = JSON.stringify(Object.fromEntries(Array.from(tasks, t => [t.id, t.cycle])))
-  const rows = db.prepare(reviewQuery(true)).all({ id, cycles, at })
+export function adoptionMetadata(db: DatabaseSync, id: number, tasks: Iterable<{ id: number; workRevision?: number }>, at: string) {
+  const revisions = JSON.stringify(Object.fromEntries(Array.from(tasks, t => [t.id, t.workRevision])))
+  const rows = db.prepare(reviewQuery(true)).all({ id, revisions, at })
   if (!rows.length) return []
   const keys = rows.map(r => String(r.requirementId).split('@')[0])
   const changed = db.prepare(`SELECT x.item,max(x.decision) AS decision FROM requirement_changes x
@@ -83,13 +83,21 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
   if (!db.prepare("SELECT 1 FROM pragma_table_info('child_reviews') WHERE name='requirementId'").get()) {
     db.exec('ALTER TABLE child_reviews ADD COLUMN requirementId TEXT')
   }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('child_reviews') WHERE name='workRevision'").get()) {
+    db.exec(`BEGIN IMMEDIATE;
+      ALTER TABLE child_reviews ADD COLUMN workRevision INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE child_reviews ADD COLUMN childRevision INTEGER NOT NULL DEFAULT 0;
+      UPDATE child_reviews SET workRevision=cycle,childRevision=childCycle;
+      ALTER TABLE separate_acceptance RENAME COLUMN cycle TO workRevision;
+      COMMIT;`)
+  }
   const parent = db.prepare(`SELECT t.*, (SELECT agentId FROM team_changes WHERE taskId=t.id AND kind='transfer'
     ORDER BY id DESC LIMIT 1) AS ownerId FROM tasks t WHERE id=?`)
   const children = db.prepare(`SELECT c.* FROM tasks c JOIN tasks p ON p.id=c.parentTaskId
     WHERE p.id=? AND c.projectId IS p.projectId ORDER BY c.id`)
   const history = db.prepare(reviewQuery())
   const saved = db.prepare('SELECT basis FROM overall_deliveries WHERE runId=?')
-  const separate = db.prepare('SELECT 1 FROM separate_acceptance WHERE taskId=? AND cycle=?')
+  const separate = db.prepare('SELECT 1 FROM separate_acceptance WHERE taskId=? AND workRevision=?')
   function requirements(id: number) {
     const task = current(id)
     // Explicit user decisions are evidence to check, not edits inferred from the latest discussion.
@@ -106,9 +114,9 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
   function record(id: number, input: ReviewInput, reviewerRunId: string | null = null) {
     const task = parent.get(id)
     const reviewer = reviewerRunId && db.prepare('SELECT executor,agentId FROM runs WHERE id=? AND taskId=?').get(reviewerRunId, id)
-    if (!task || task.ownerId !== (reviewer ? reviewer.agentId : null) || task.acceptedAt || task.canceledAt) throw Error('请由当前父任务负责人复核')
+    if (!task || task.ownerId !== (reviewer ? reviewer.agentId : null) || task.closedAt || task.canceledAt) throw Error('请由当前父任务负责人复核')
     const { runId, requirement, decision, content = '', purpose = '', evidence } = input
-    const source = db.prepare(`SELECT d.id,d.revision,c.id AS childTaskId,c.cycle,d.rejectedAt FROM deliveries d
+    const source = db.prepare(`SELECT d.id,d.revision,c.id AS childTaskId,c.workRevision,d.rejectedAt FROM deliveries d
       JOIN tasks c ON c.id=d.taskId JOIN tasks p ON p.id=c.parentTaskId LEFT JOIN run_sources project ON project.id=p.projectId AND project.runId=d.id
       WHERE p.id=? AND c.projectId IS p.projectId AND d.cwd IS project.path AND d.id=? AND d.agentId IS NOT NULL`).get(id, runId)
     if (!source) throw Error('请选择本项目下的子任务交付')
@@ -121,8 +129,9 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
     const paths = decision === 'full' ? files : input.paths ?? []
     if (!Array.isArray(paths) || paths.some(path => !files.includes(path))) throw Error('请选择该交付实际变更的文件')
     const result = db.prepare(`INSERT INTO child_reviews(parentTaskId,cycle,childTaskId,childCycle,runId,revision,
-      requirementId,requirement,decision,content,purpose,evidence,paths,reviewer,reviewerRunId,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(id, task.cycle, source.childTaskId, source.cycle, runId, source.revision, requirementId, requirement, decision,
+      workRevision,childRevision,requirementId,requirement,decision,content,purpose,evidence,paths,reviewer,reviewerRunId,createdAt)
+      VALUES (?,0,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, source.childTaskId, runId, source.revision, task.workRevision, source.workRevision, requirementId, requirement, decision,
         content.trim(), purpose.trim(), evidence.trim(), JSON.stringify(paths), reviewer ? reviewer.executor : '我', reviewerRunId, new Date().toISOString())
     return Number(result.lastInsertRowid)
   }
@@ -131,17 +140,17 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
   })
   app.post('/api/tasks/:id/separate-acceptance', (req, res) => {
     const id = Number(req.params.id)
-    const { cycle, required } = req.body
+    const { workRevision, required } = req.body
     const child = parent.get(id)
-    if (!child?.parentTaskId || child.cycle !== cycle || child.acceptedAt || typeof required !== 'boolean') {
-      throw Error('请核对子任务及验收周期')
+    if (!child?.parentTaskId || child.workRevision !== workRevision || child.closedAt || child.canceledAt || typeof required !== 'boolean') {
+      throw Error('请核对子任务及工作修订')
     }
     db.prepare(required ? 'INSERT OR IGNORE INTO separate_acceptance VALUES (?,?)' :
-      'DELETE FROM separate_acceptance WHERE taskId=? AND cycle=?').run(id, cycle)
+      'DELETE FROM separate_acceptance WHERE taskId=? AND workRevision=?').run(id, workRevision)
     res.json({ required })
   })
-  function summary(id: number, cycle: number, child: boolean) {
-    if (child) return { separateAcceptance: !!separate.get(id, cycle) }
+  function summary(id: number, workRevision: number, child: boolean) {
+    if (child) return { separateAcceptance: !!separate.get(id, workRevision) }
     return children.get(id) || history.get(id) ? { overall: read(id) } : {}
   }
   function basis(runId: string) {
@@ -162,20 +171,21 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
     let checks: OverallCheck[] = []
     function ensureOwner() {
       const change = db.prepare(`SELECT id FROM team_changes WHERE taskId=? AND kind='transfer' ORDER BY id DESC LIMIT 1`).get(id)
-      if (change?.id !== transferId || parent.get(id)?.projectId !== projectId) throw Error('负责人或项目已变化，请重新安排')
+      if (change?.id !== transferId || parent.get(id)?.projectId !== projectId || !db.prepare(`SELECT 1 FROM runs r JOIN tasks t ON t.id=r.taskId
+        WHERE r.id=? AND r.workRevision=t.workRevision AND r.revokedAt IS NULL AND t.closedAt IS NULL AND t.canceledAt IS NULL`).get(runId)) throw Error('负责人或项目已变化，请重新安排')
     }
     function reports() {
       ensureOwner()
       const selection = read(id)
-      const list = db.prepare(`SELECT d.id,d.executor,d.cycle,d.output,d.evidence,d.revision,d.rejectedAt,
+      const list = db.prepare(`SELECT d.id,d.executor,d.workRevision,d.output,d.evidence,d.revision,d.rejectedAt,
         (SELECT json_extract(data,'$.files') FROM revisions WHERE runId=d.id) AS files FROM deliveries d
         JOIN runs r ON r.id=d.id WHERE d.taskId=? AND d.agentId IS NOT NULL AND d.cwd IS (SELECT path FROM run_sources WHERE id=? AND runId=d.id)
         ORDER BY r.rowid DESC`)
       return { ...selection, candidates: projectId ? integration.list(id) : undefined,
         original: original && { ...original, reviews: selection.reviews.filter(r => original.reviewIds.includes(r.id)) },
-        children: children.all(id).map(({ id, cycle, acceptedRunId }) => {
+        children: children.all(id).map(({ id, workRevision, acceptedRunId }) => {
           const { goal, criteria } = current(Number(id))
-          return { id, goal, criteria, cycle, acceptedRunId, separateAcceptance: !!separate.get(id, cycle),
+          return { id, goal, criteria, workRevision, acceptedRunId, separateAcceptance: !!separate.get(id, workRevision),
             deliveries: list.all(id, projectId).map(d => ({ ...d, files: d.files && JSON.parse(String(d.files)) })) }
         }) }
     }
@@ -248,8 +258,8 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
         if (final && (!deliveredTree || deliveredTree !== candidate.tree)) gaps.push('实际交回版本与联调候选不符')
         if (code.some(r => !candidate!.inputs.some(input => input.reviewIds.includes(r.id)))) gaps.push('候选未包含选定的代码交付')
         if (candidate.verification?.code !== 0 || candidate.problem) gaps.push('候选联调尚未通过，请修正并复验')
-        if (candidate.cycle !== parent.get(id)?.cycle || !sameRequirements(items, candidate.items)) {
-          gaps.push('要求或验收周期已变化，请重新联调')
+        if ((candidate.workRevision ?? candidate.cycle) !== parent.get(id)?.workRevision || !sameRequirements(items, candidate.items)) {
+          gaps.push('要求或工作修订已变化，请重新联调')
         }
         if (candidate.reviewIds.some(key => !pinned.has(key)) || pinned.size !== candidate.reviewIds.length) {
           gaps.push('复核选择已变化，需重新集成')

@@ -100,7 +100,7 @@ export function Overall({ task, children, desk, refresh }: { task: Task; childre
     return child && <ReviewEntry key={r.id} child={child} review={r} />
   }
   const previous = reviews.filter(r => !reviewIds.includes(r.id))
-  const latest = task.runs.find(r => r.id === (task.acceptedRunId ?? task.runs[0]?.id) && r.cycle === task.cycle)?.overall
+  const latest = task.runs.find(r => r.id === (task.completion?.runId ?? task.acceptedRunId ?? task.runs[0]?.id) && r.workRevision === task.workRevision)?.overall
   return <section className="overall" aria-label="整体依据">
     <h2>整体依据</h2>
     <small>采用只说明选用了哪些内容，不代表集成、验收或上线。</small>
@@ -119,9 +119,9 @@ export function Overall({ task, children, desk, refresh }: { task: Task; childre
     })}
     {!!previous.length && <details><summary>历次复核</summary>{previous.map(entry)}</details>}
     {children.map(child => <div key={child.id}>
-      {!child.acceptedAt && !child.canceledAt && <label><input type="checkbox" disabled={busy} checked={!!child.separateAcceptance}
-        onChange={e => void send(`${child.id}/separate-acceptance`, { required: e.target.checked, cycle: child.cycle })} />单独验收 {child.goal}</label>}
-      {!task.ownerAgentId && !task.acceptedAt && !task.canceledAt && !!deliveries(child).length &&
+      {!child.closedAt && !child.canceledAt && <label><input type="checkbox" disabled={busy} checked={!!child.separateAcceptance}
+        onChange={e => void send(`${child.id}/separate-acceptance`, { required: e.target.checked, workRevision: child.workRevision })} />单独验收 {child.goal}</label>}
+      {!task.ownerAgentId && !task.closedAt && !task.canceledAt && !!deliveries(child).length &&
         <button onClick={() => { fail(''); set('full'); choose(child) }}>复核 {child.goal}</button>}
     </div>)}
     {!target && error && <div role="alert">{error}</div>}

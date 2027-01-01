@@ -5,6 +5,9 @@ import test, { type TestContext } from 'node:test'
 import { McpClient } from '@earendil-works/pi-mcp'
 import { controlTransport } from '../src/control-mcp.ts'
 import { taskTeam } from '../src/team.ts'
+import { ownerFacts } from '../src/owner-facts.ts'
+import { ownerOutcomes } from '../src/owner-outcomes.ts'
+import { workRecords } from '../src/owner-records.ts'
 import { serve, waitRun } from './fixture.ts'
 import { submissionLab } from './submission-lab.ts'
 
@@ -18,7 +21,7 @@ async function control(t: TestContext, app: Awaited<ReturnType<typeof serve>>) {
     signal: new AbortController().signal, post: (path, data) => app.request(path, data), transaction: unused,
     create: unused, trial: unused, repair: unused, abilities: unused,
     workInfo: { read: unused, brief: unused, search: unused, detail: unused } }, async () => {}))
-  return async (name: string, data: object) => {
+  return async (name: string, data: Record<string, unknown>) => {
     const { content: [block], isError } = await client.callTool(name, data)
     assert.equal(block.type, 'text')
     if (isError) throw Error(block.text)
@@ -34,6 +37,14 @@ test('旧视图中的阶段回应保留所读版，不能代替正式交付或�
       { item: 1, status: 'verified', evidence: '甲' }, { item: 2, status: 'modified', evidence: '乙未核对' },
     ] }])
   assert.equal(stage.submission?.kind, 'stage')
+  const live = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
+  try {
+    const now = Date.now(), facts = ownerFacts(live, 1, now)
+    const { deliveries } = ownerOutcomes(live, facts, now)
+    assert.deepEqual(deliveries.map(d => [d.runId, d.status]), [[stage.id, 'stage'], [a.id, 'delivered']])
+    const reports = workRecords(live, facts, deliveries, new Date(now).toISOString(), { kind: 'reports' })
+    assert.ok(reports.some(r => r.ref === `run:${stage.id}` && r.kind === 'stage'))
+  } finally { live.close() }
   await app.close()
   const db = new DatabaseSync(join(dir, 'board.sqlite'))
   db.exec(`DROP VIEW deliveries; DROP TABLE delivery_submissions;
