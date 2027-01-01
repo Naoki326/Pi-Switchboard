@@ -83,16 +83,14 @@ export function sourceGate(db: DatabaseSync, target: { provider: string; model: 
   }
   function check() {
     if (source === null) return
-    if (source === undefined) {
-      if (ledger.congested() || db.prepare('SELECT 1 FROM outbound_attempts WHERE retryAt>? LIMIT 1').get(Date.now())) return resolve()
-      return
-    }
+    if (source === undefined) return resolve()
     const row = db.prepare('SELECT max(retryAt) AS until FROM outbound_attempts WHERE source=? AND retryAt IS NOT NULL').get(source)!
     const wait = Number(row.until) - Date.now()
     if (wait > 0) return delay(Math.min(wait, 2_147_483_647), undefined, { signal })
     return ledger.admit(source, owner, signal)
   }
   return Object.assign(check, {
+    reserve: () => { if (source) ledger.reserve(source, owner) },
     yield: () => ledger.yieldAdmission(owner),
     close: () => ledger.cancelAdmission(owner),
   })

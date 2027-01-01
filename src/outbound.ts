@@ -68,6 +68,8 @@ class Outbound {
   readonly explicitLimit = process.env.SWITCHBOARD_MODEL_LIMIT !== undefined
   readonly #queues = new Map<string, Pending[]>()
   readonly #admissions = new Map<string, Admission>()
+  readonly #starting = new Map<string, string>()
+  readonly #changes = new Map<string, Set<() => void>>()
   readonly #timers = new Map<string, NodeJS.Timeout>()
   choose = (_source: string, waiting: readonly Waiting[]) => waiting[0].attemptId
 
@@ -135,17 +137,44 @@ class Outbound {
     return item
   }
 
-  congested() {
-    return this.#admissions.size > 0 || !!this.#db.prepare(`SELECT 1 FROM outbound_attempts
-      WHERE state IN ('sending','sent','unknown') GROUP BY source HAVING count(*)>=? LIMIT 1`).get(this.#limit)
+  // Only the winner of the work-slot rotation can reserve the gap before the
+  // first HTTP dispatch. Preparation alone is not an outbound attempt.
+  reserve(source: string, owner: RequestOwner) {
+    const key = ownerKey(owner)
+    if (!this.#admissions.has(key)) this.#starting.set(key, source)
   }
 
-  #full(source: string) {
+  #releaseStart(key: string) {
+    const source = this.#starting.get(key)
+    if (!source) return
+    this.#starting.delete(key)
+    queueMicrotask(() => this.#pump(source))
+  }
+
+  #changed(source: string, signal: AbortSignal) {
+    const listeners = this.#changes.get(source) ?? new Set<() => void>()
+    this.#changes.set(source, listeners)
+    return new Promise<void>(resolve => {
+      const wake = () => {
+        listeners.delete(wake)
+        if (!listeners.size) this.#changes.delete(source)
+        signal.removeEventListener('abort', wake)
+        resolve()
+      }
+      listeners.add(wake)
+      signal.addEventListener('abort', wake, { once: true })
+      if (listeners.size === 1) this.#pump(source)
+    })
+  }
+
+  #capacity(source: string) {
     const used = this.#db.prepare(`SELECT count(*) AS n FROM outbound_attempts
       WHERE source=? AND state IN ('sending','sent','unknown')`).get(source)!
     let count = Number(used.n)
     for (const entry of this.#admissions.values()) if (entry.source === source && entry.granted) count++
-    return count >= this.#limit
+    if (count >= this.#limit) return 'full'
+    for (const pending of this.#starting.values()) if (pending === source && ++count >= this.#limit) return 'preparing'
+    return 'free'
   }
 
   // Contend with real outgoing requests before opening a workspace. Only the selected
@@ -153,8 +182,11 @@ class Outbound {
   admit(source: string, owner: RequestOwner, signal: AbortSignal) {
     const key = ownerKey(owner)
     let entry = this.#admissions.get(key)
-    if (entry?.granted || (!entry && !this.#full(source))) return
+    if (entry?.granted) return
     if (!entry) {
+      const capacity = this.#capacity(source)
+      if (capacity === 'free') return
+      if (capacity === 'preparing') return this.#changed(source, signal)
       const requestId = crypto.randomUUID()
       const item = this.#enqueue(source, owner, requestId)
       const stop = () => this.cancelAdmission(owner)
@@ -180,6 +212,7 @@ class Outbound {
 
   cancelAdmission(owner: RequestOwner) {
     const key = ownerKey(owner)
+    this.#releaseStart(key)
     const entry = this.#admissions.get(key)
     if (!entry) return
     this.#admissions.delete(key)
@@ -191,12 +224,15 @@ class Outbound {
   }
 
   #pump(source: string) {
-    const queue = this.#queues.get(source)
-    if (!queue) return
-    const recheck = this.#receipts.check(source)
+    const queue = this.#queues.get(source) ?? []
     clearTimeout(this.#timers.get(source))
     this.#timers.delete(source)
-    while (queue.length) {
+    if (!queue.length && !this.#changes.has(source)) {
+      this.#queues.delete(source)
+      return
+    }
+    const recheck = this.#receipts.check(source)
+    while (queue.length || this.#changes.has(source)) {
       const backoff = this.#db.prepare(`SELECT max(retryAt) AS until FROM outbound_attempts
         WHERE source=? AND retryAt IS NOT NULL`).get(source)!
       const wait = Number(backoff.until) - Date.now()
@@ -204,7 +240,12 @@ class Outbound {
         this.#timers.set(source, setTimeout(() => this.#pump(source), Math.min(wait, 2_147_483_647)))
         return
       }
-      if (this.#full(source)) {
+      const capacity = this.#capacity(source)
+      if (capacity !== 'preparing') {
+        for (const wake of this.#changes.get(source) ?? []) wake()
+        if (!queue.length) break
+      }
+      if (capacity !== 'free') {
         if (recheck) this.#timers.set(source, setTimeout(() => this.#pump(source), 1000).unref())
         return
       }
@@ -264,6 +305,7 @@ class Outbound {
       if (redirected) throw Error('受管请求不跟随提供方重定向')
       const source = outboundSource(String(options.origin))
       const key = ownerKey(owner)
+      this.#releaseStart(key)
       const entry = this.#admissions.get(key)
       const selected = entry?.granted && entry.source === source
       if (selected) {
