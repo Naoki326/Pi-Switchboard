@@ -58,7 +58,11 @@ async function board(t: TestContext, respond: (res: Response, n: number) => void
     assert.equal(res.status, 200)
     return res.json()
   }
-  return { live, pi, stop, inputs, view: () => get<LiveView>('live/mail/7'), usage: () => get<UsageReport>('usage/mail/7') }
+  function send(mode: 'steer' | 'followUp', requestId: string, text: string) {
+    return fetch(url + '/api/live/mail/7', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, requestId, text }), signal: AbortSignal.timeout(2000) })
+  }
+  return { live, pi, stop, inputs, send, url, view: () => get<LiveView>('live/mail/7'), usage: () => get<UsageReport>('usage/mail/7') }
 }
 
 test('绑定前的原生历史不计为本次回复，关闭展示不交还会话写权', darwin, async t => {
@@ -84,4 +88,54 @@ test('绑定前的原生历史不计为本次回复，关闭展示不交还会�
   assert.equal(entries.filter(e => e.type === 'message' && e.message.role === 'assistant').length, 2)
   await pi.close()
   await live.close()
+})
+
+test('流式回复中停止，保留已报告消耗，未送达的补充和远端请求均为未知', darwin, async t => {
+  const { live, pi, stop, view, usage, send, inputs } = await board(t, res => reply(res, '还在核对', false))
+  await live.bind(pi)
+  const result = assert.rejects(pi.prompt({ text: '核对报价' }))
+  await t.waitFor(async () => assert.equal((await view()).text, '还在核对'), { timeout: 3000 })
+  assert.equal((await send('followUp', 'f', '不重放')).status, 200)
+  assert.equal((await view()).notes[0].state, 'waiting')
+  stop.abort()
+  await result
+  await live.close()
+  assert.equal((await view()).notes[0].state, 'unknown')
+  assert.deepEqual(inputs, ['核对报价'])
+  const { single, requests } = await usage()
+  assert.equal(requests[0].state, 'unknown')
+  assert.equal(single.running, 0)
+  assert.equal(single.replies, 0)
+  assert.equal(single.total, 107)
+  assert.equal(single.cost, 0.001)
+})
+
+test('原生首段后先排队再纠偏，同号补充只发一次，重连看到实际顺序和用量', darwin, async t => {
+  let first: Response
+  const { live, pi, view, usage, send, url, inputs } = await board(t, (res, n) => {
+    if (n > 1) return reply(res, `答复${n}`)
+    first = res
+    reply(res, '核对中', false)
+  })
+  await live.bind(pi)
+  assert.equal((await send('steer', 's', '迟到')).status, 409)
+  const result = pi.prompt({ text: '核对报价' })
+  await t.waitFor(async () => assert.equal((await view()).text, '核对中'), { timeout: 3000 })
+  const stream = await fetch(url + '/api/live/mail/7/stream', { signal: AbortSignal.timeout(5000) })
+  const events = stream.text()
+  assert.equal((await send('followUp', 'f', '/skill:quote 后续')).status, 200)
+  assert.equal((await send('steer', 's', '/skill:quote 纠偏')).status, 200)
+  assert.equal((await send('steer', 's', '/skill:quote 纠偏')).status, 200)
+  assert.deepEqual((await view()).notes.map(n => n.state), ['waiting', 'waiting'])
+  reply(first!, '完成')
+  await result
+  await live.close()
+  assert.match(await events, /核对中/)
+  assert.deepEqual(inputs.map(input => input.split('\n').at(-1)), ['核对报价', '/skill:quote 纠偏', '/skill:quote 后续'])
+  assert.deepEqual((await view()).notes.filter(n => n.requestId).map(n => n.state), ['sent', 'sent'])
+  assert.equal((await send('steer', 's', '迟到')).status, 409)
+  const { single, requests } = await usage()
+  assert.equal(requests.length, 3)
+  assert.equal(single.replies, 3)
+  assert.equal(single.total, 321)
 })

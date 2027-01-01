@@ -92,9 +92,15 @@ export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kin
   const save = usageWriter(db, kind, id, initial.sessionId)
   const totals = counters()
   save(totals, initial.contextUsage)
+  let partial: Usage | undefined
   return {
     onEvent(event: JsonAgentSessionEvent) {
+      if (event.type === 'message_update') {
+        partial = event.usage
+        return
+      }
       if (event.type === 'message_end' && (event.message.role === 'assistant' || event.message.role === 'toolResult')) {
+        if (event.message.role === 'assistant') partial = undefined
         count(totals, { type: 'message', message: event.message })
       } else if (event.type === 'compaction_end' && event.result) {
         count(totals, { type: 'compaction', usage: event.result.usage })
@@ -111,6 +117,8 @@ export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kin
         for (let i = offset; i < entries.length; i++) count(final, entries[i])
         save(final, contextUsage, true)
       } catch {
+        // Abort shuts down RPC before message_end. Each delta reports cumulative usage.
+        if (partial || !totals.reported) countUsage(totals, partial)
         save(totals, undefined, true)
       }
     },
