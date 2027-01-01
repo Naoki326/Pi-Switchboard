@@ -62,7 +62,9 @@ export function submitDelivery(db: DatabaseSync, runId: string, handback: Handba
     (SELECT sourceRunId FROM runs WHERE id=json_extract(r.feedback,'$.id')) AS originalRunId
     FROM runs r JOIN tasks t ON t.id=r.taskId WHERE r.id=? AND r.parentRunId IS NULL AND r.nextStep IS NULL
       AND r.status='succeeded' AND r.workRevision=t.workRevision AND t.closedAt IS NULL AND t.canceledAt IS NULL
-      AND r.ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
+      AND (r.ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
+        OR (r.transferId IS NULL AND r.feedback IS NULL AND r.assignment IS NULL AND r.retryOf IS NULL
+          AND NOT EXISTS (SELECT 1 FROM continuations c WHERE c.runId=r.id)))
       AND NOT EXISTS (SELECT 1 FROM internal_runs WHERE runId=r.id)
       AND NOT EXISTS (SELECT 1 FROM board WHERE runId=r.id AND kind='question')`).get(runId)
   if (!run) throw Error('交付对象或负责人已变化')
