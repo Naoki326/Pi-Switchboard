@@ -96,9 +96,11 @@ type Instance = Awaited<ReturnType<typeof instance>>
 
 // The recipient requests MCP tools and echoes their results. Owner runs stay on the workspace lab.
 async function repairChat(t: TestContext, app: Instance) {
+  const received = new Set<string>()
   const lab = createServer(async (req, res) => {
     if (req.method === 'HEAD') return res.writeHead(204).end()
-    const { messages } = await json(req) as { messages: { role: string; content: unknown }[] }
+    const { model, messages } = await json(req) as { model: string; messages: { role: string; content: unknown }[] }
+    received.add(model)
     const system = messages.find(m => m.role === 'system')?.content
     if (typeof system !== 'string') return res.writeHead(400).end('缺少系统提示')
     const plan = system.match(/task_repair_environment，核实过的参数：(\{[^}]+\})/)
@@ -132,6 +134,7 @@ async function repairChat(t: TestContext, app: Instance) {
   config.providers.repair = { ...config.providers.lab, baseUrl: `http://127.0.0.1:${address.port}/v1` }
   writeFileSync(path, JSON.stringify(config))
   await app.request('/agents/1', { name: '青禾', role: '青禾', provider: 'repair', model: 'scout' })
+  return received
 }
 
 async function blocked(app: Instance, context = '', note = '保留交接说明', title = goal) {
@@ -176,10 +179,11 @@ test('任一成员协助旧阻塞：逐次审批可拒绝，并发修复与重�
   t.after(app.close)
   const { task, entry, transferId } = await blocked(app)
   const project = await app.register()
-  await repairChat(t, app)
+  const repairModels = await repairChat(t, app)
   const before = (await app.request('/tasks'))[0]
   const q = `工作 #${task.id} 的项目挂错成独立了，补好让原负责人继续`
   const wrong = await (await app.send(`帮工作 #${task.id} 补关联库存查询项目并继续`))()
+  assert.equal(wrong.status, 'succeeded', wrong.error ?? '')
   assert.deepEqual(wrong.work?.ids, [task.id])
   assert.deepEqual((await app.request('/tasks'))[0], before)
   const pending = await app.send(q, undefined, true)
@@ -211,6 +215,8 @@ test('任一成员协助旧阻塞：逐次审批可拒绝，并发修复与重�
   assert.doesNotMatch(status.answer!, /待答复|独立工作/)
   assert.match(status.answer!, /订单看板/)
   await waitRun(app, next.runs[0].id, r => r.status !== 'running')
+  assert.deepEqual([...repairModels], ['repair'])
+  assert.deepEqual([...new Set(calls(app.dir).map(call => call.model))], ['scout'])
   await app.close()
   const again = await instance(app.dir)
   t.after(again.close)
