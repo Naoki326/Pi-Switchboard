@@ -3,60 +3,45 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { bindRunMethod, runMethod } from '../src/team-rounds.ts'
+import { bindRunMethod, installRunMethods, runMethod } from '../src/team-rounds.ts'
 import type { Task } from '../src/model.ts'
 import { calls, launch, prepare, temporaryRoot, waitRun } from './fixture.ts'
 
 const crash = new URL('./continuation-crash.mjs', import.meta.url)
 
-test('只给原委托标记显式调用，独立接手和父分支重启仍用同一修订，新委派不继承', { timeout: 35000 }, async t => {
-  const held = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  let app = await launch(undefined, {
-    preload: new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'),
-    async beforeReply() { held.resolve(); await release.promise },
-  })
-  const dir = app.dir
+test('只给原委托标记显式调用，独立接手和父分支重启仍用同一修订，新委派不继承', t => {
+  const dir = temporaryRoot('team-method-')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const file = join(dir, 'board.sqlite')
-  t.after(async () => {
-    release.resolve()
-    await app.close()
-    for (const path of [dir, dir + '-samples']) rmSync(path, { recursive: true, force: true })
-  })
-  const { agentId, projectId } = await prepare(app, app.second, 'lead')
-  await app.request('/agents', { name: '开发者', role: '协作', provider: 'lab', model: 'scout' })
-  await app.request('/tasks', { goal: '开发分工起点', projectId })
-  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
-  await app.request('/tasks', { goal: '私信回执核对' })
-  await app.request('/tasks/2/runs', { agentId: 2, requestId: 'occupy' })
-  await held.promise
-  const { id } = await app.request('/tasks/1/runs', { agentId, transferId: team.teamChanges[0].id, requestId: 'owner' })
+  const db = new DatabaseSync(file)
   const choice = { name: 'sample', revision: 'a'.repeat(64) }
-  const db = new DatabaseSync(file, { timeout: 1500 })
+  const original = { choice, originRunId: 'owner', invoke: true, worker: false }
   try {
-    bindRunMethod(db, id, choice)
-    bindRunMethod(db, id, choice)
-    assert.deepEqual(runMethod(db, id), { choice, originRunId: id, invoke: true, worker: false })
-    assert.throws(() => bindRunMethod(db, id, { ...choice, revision: 'b'.repeat(64) }), /方法/)
-  } finally { db.close(); release.resolve() }
-  const resumed = await t.waitFor(async () => {
-    const tasks: Task[] = await app.request('/tasks')
-    const run = tasks.find(task => task.id === 1)!.runs.find(run => run.resumedFrom === id)
-    assert.ok(run)
-    return run
-  }, { timeout: 15000 })
-  await waitRun(app, resumed.id, r => r.status === 'succeeded')
-  await app.close()
-  app = await launch(dir)
-  const tasks: Task[] = await app.request('/tasks')
-  const [child] = tasks.find(task => task.id === 1)!.reviews
-  const fresh = await app.request('/tasks/1/runs', { agentId, requestId: 'fresh' })
-  await waitRun(app, fresh.id, r => r.status === 'succeeded')
-  const reopened = new DatabaseSync(file, { readOnly: true, timeout: 1500 })
+    db.exec(`CREATE TABLE runs(id TEXT PRIMARY KEY, taskId DEFAULT 1, agentId DEFAULT 1, workRevision DEFAULT 1,
+      ownerChangeId DEFAULT 1, status DEFAULT 'running', promptDeliveryState DEFAULT 'unsent', sessionId,
+      parentRunId, assignment, resumedFrom, retryOf, replyTo, sessionFrom, sourceRunId);
+      CREATE TABLE board(id PRIMARY KEY, taskId, kind, runId);
+      INSERT INTO runs(id) VALUES ('owner')`)
+    installRunMethods(db)
+    bindRunMethod(db, 'owner', choice)
+    bindRunMethod(db, 'owner', choice)
+    assert.deepEqual(runMethod(db, 'owner'), original)
+    assert.throws(() => bindRunMethod(db, 'owner', { ...choice, revision: 'b'.repeat(64) }), /方法/)
+    db.exec(`INSERT INTO runs(id,agentId,parentRunId,assignment,resumedFrom) VALUES
+      ('child',2,'owner','检查输入',NULL), ('nested',3,'child','核对反例',NULL),
+      ('child-return',2,'owner','检查输入','child'), ('return',1,NULL,NULL,'owner');
+      INSERT INTO board VALUES (7,1,'question','return');
+      INSERT INTO runs(id,replyTo) VALUES ('answer',7);
+      INSERT INTO runs(id,retryOf,ownerChangeId) VALUES ('retry','answer',1), ('transfer-back','answer',3);
+      INSERT INTO runs(id,sessionFrom,sourceRunId) VALUES ('fresh','owner','owner')`)
+    assert.throws(() => bindRunMethod(db, 'child', choice), /方法/)
+  } finally { db.close() }
+  const reopened = new DatabaseSync(file)
   try {
-    assert.deepEqual(runMethod(reopened, child.id), { choice, originRunId: id, invoke: false, worker: true })
-    assert.deepEqual(runMethod(reopened, resumed.id), { choice, originRunId: id, invoke: false, worker: false })
-    assert.equal(runMethod(reopened, fresh.id), undefined)
+    installRunMethods(reopened)
+    for (const id of ['child', 'nested']) assert.deepEqual(runMethod(reopened, id), { ...original, invoke: false, worker: true })
+    for (const id of ['child-return', 'return', 'answer', 'retry']) assert.deepEqual(runMethod(reopened, id), { ...original, invoke: false })
+    for (const id of ['fresh', 'transfer-back']) assert.equal(runMethod(reopened, id), undefined)
   } finally { reopened.close() }
 })
 
@@ -78,6 +63,7 @@ test('单工位：父安排和子回报分别落库后退出，原分支只收�
     closed = true
     await assert.rejects(app.close(), /SIGKILL/)
     assert.deepEqual(calls(dir).map(c => c.model), condition ? ['lead'] : ['lead', 'scout', 'scout'])
+    if (condition) writeFileSync(join(app.second, 'later.txt'), '安排后宿主才有的文件')
     app = await boot(condition)
     closed = false
   }
@@ -101,6 +87,7 @@ test('单工位：父安排和子回报分别落库后退出，原分支只收�
   assert.equal(task.ownerAgentId, agentId)
   assert.deepEqual(task.runs.map(r => r.id), [next.id, id])
   const origin = task.runs[1]
+  assert.ok(origin.sessionId && origin.inputTree)
   assert.equal(next.sessionId, origin.sessionId)
   assert.equal(next.sessionFrom, id)
   assert.equal(task.reviews.length, 2)
@@ -121,7 +108,10 @@ test('单工位：父安排和子回报分别落库后退出，原分支只收�
   assert.ok(!guidance.includes('先用 post_board 公布计划'))
   assert.ok(!guidance.includes('普通检查用 dispatch_team'))
   assert.ok(guidance.includes('局部并行') && guidance.includes('独立接手'))
-  const received = ledger.at(-1)!.input
+  const resumed = ledger.at(-1)!
+  const messages: { tool_calls?: { function: { name: string } }[] }[] = resumed.messages
+  assert.equal(messages.flatMap(m => m.tool_calls ?? []).filter(c => c.function.name === 'dispatch_team').length, 1)
+  const received = resumed.input
   assert.match(received, /开发者.*developer/s)
   assert.match(received, /核对者.*experiment/s)
   assert.ok(received.includes('接续版本：' + developer.revision))
@@ -130,6 +120,7 @@ test('单工位：父安排和子回报分别落库后退出，原分支只收�
   for (const report of reports) {
     const child = task.reviews.find(r => r.id === report.id)!
     assert.equal(child.parentRunId, id)
+    assert.equal(child.inputTree, origin.inputTree)
     assert.equal(report.executor, child.executor)
     assert.equal(report.inputTree, origin.inputTree)
     assert.equal(report.revision, child.revision)
