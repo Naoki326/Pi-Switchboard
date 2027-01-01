@@ -126,3 +126,38 @@ test('验收后的原图丢失，继续不能改写原判断；恢复后从甲�
   assert.deepEqual(await resume(), receipt)
   assert.equal((await read(2)).runs.length, 2)
 })
+
+for (const mode of ['选样', '继续']) test(`${mode}后排队期间原件丢失，取得工位时不能把缺件交给成员`, async t => {
+  let occupied = false
+  const slot = Promise.withResolvers<void>()
+  const { app, a, file, arrange, read } = await picture(t, async () => {
+    if (occupied) await slot.promise
+  })
+  const { id } = await app.request('/tasks', { goal: '可独立检查字幕' })
+  occupied = true
+  const busy = await app.request(`/tasks/${id}/runs`, { requestId: 'busy', agentId: 1 })
+  let runId: string
+  try {
+    await waitRun(app, busy.id, () => calls(app.dir).length === 2)
+    if (mode === '选样') {
+      const choose = await arrange()
+      await choose()
+      runId = (await read(3)).dependencies[0].runId
+    } else {
+      await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+      await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+      const state = await read(2)
+      const receipt = await app.request('/tasks/2/continue', { requestId: 'continue', text: '继续核对首帧',
+        projectId: state.projectId, transferId: state.teamChanges[0].id, runId: a.id,
+        workRevision: state.workRevision, versions: a.submission!.taskRevision })
+      runId = receipt.id
+    }
+    await waitRun(app, runId, r => !!r.slot?.queued)
+    renameSync(file, file + '.original')
+  } finally { slot.resolve() }
+  await waitRun(app, busy.id, r => r.status === 'succeeded')
+  const result = await waitRun(app, runId, r => r.status !== 'running')
+  assert.equal(result.status, 'failed')
+  assert.match(result.error!, /缺失|损坏/)
+  assert.equal(calls(app.dir).length, 2)
+})
