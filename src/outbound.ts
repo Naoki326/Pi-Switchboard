@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { subscribe } from 'node:diagnostics_channel'
 import type { DatabaseSync } from 'node:sqlite'
 import type { IncomingHttpHeaders } from 'node:http'
 import type { Dispatcher } from 'undici'
@@ -11,7 +12,26 @@ type Attempt = {
   status: number | null; remaining: number | null; reset: string | null; retryAt: number | null
 }
 type Pending = { item: Waiting; start: () => void }
+export type StreamReceipt = { onEnd?: (confirmed: boolean) => void }
 const ledgers = new WeakMap<DatabaseSync, Outbound>()
+
+// Observe Undici's actual absolute-form HTTP hop, after NO_PROXY selection.
+// Its forward proxy wrapper converts 407 into a generic dispatch error.
+const hop = new AsyncLocalStorage<{ forward: boolean; refused: boolean }>()
+const forwarded = new WeakMap<object, { refused: boolean }>()
+subscribe('undici:request:create', event => {
+  const current = hop.getStore()
+  if (!current) return
+  const { request } = event as { request: { path: string } }
+  if (!request.path.startsWith('http://')) return
+  current.forward = true
+  forwarded.set(request, current)
+})
+subscribe('undici:request:headers', event => {
+  const { request, response } = event as { request: object; response: { statusCode: number } }
+  const current = forwarded.get(request)
+  if (current && response.statusCode === 407) current.refused = true
+})
 
 export function outbound(db: DatabaseSync) {
   let ledger = ledgers.get(db)
@@ -109,7 +129,7 @@ class Outbound {
   }
 
   // One Pi stream may dispatch multiple HTTP attempts, including SDK retries.
-  route(dispatcher: Dispatcher, owner: RequestOwner, signal?: AbortSignal, expires?: number) {
+  route(dispatcher: Dispatcher, owner: RequestOwner, signal?: AbortSignal, expires?: number, stream?: StreamReceipt) {
     const requestId = crypto.randomUUID()
     if (expires !== undefined) {
       const deadline = AbortSignal.timeout(Math.max(0, expires - Date.now()))
@@ -127,8 +147,11 @@ class Outbound {
         VALUES(?,?,?,?,?,'waiting',?)`).run(attemptId, requestId, owner.kind, String(owner.id), source, item.queuedAt)
       const queue = this.#queues.get(source) ?? []
       this.#queues.set(source, queue)
+      const wire = { forward: false, refused: false }
+      let settled = false
       let sent = false
-      let acceptedOnly = false
+      let response: 'http' | 'unknown' | 'stream' | 'redirect' = 'http'
+      let expectingResult = !!stream
       let connected: Dispatcher.DispatchController | undefined
       let waiting: Dispatcher.DispatchController | undefined
       let cancelled: Error | undefined
@@ -139,10 +162,25 @@ class Outbound {
         db.prepare("UPDATE outbound_attempts SET state='sent',sentAt=? WHERE attemptId=?").run(Date.now(), attemptId)
       }
       const finish = (state: Attempt['state']) => {
+        if (settled) return
+        settled = true
         signal?.removeEventListener('abort', stop)
-        db.prepare('UPDATE outbound_attempts SET state=?,endedAt=? WHERE attemptId=?')
-          .run(state, state === 'unknown' ? null : Date.now(), attemptId)
+        if (wire.refused) {
+          db.prepare("UPDATE outbound_attempts SET state='failed',status=407,sentAt=NULL,endedAt=? WHERE attemptId=?")
+            .run(Date.now(), attemptId)
+        } else {
+          db.prepare('UPDATE outbound_attempts SET state=?,endedAt=? WHERE attemptId=?')
+            .run(state, state === 'unknown' ? null : Date.now(), attemptId)
+        }
         queueMicrotask(() => this.#pump(source))
+      }
+      // The native result belongs only to the last attempt, never a previous retry.
+      if (stream) {
+        stream.onEnd?.(false)
+        stream.onEnd = confirmed => {
+          expectingResult = false
+          if (response === 'stream') finish(confirmed ? 'finished' : 'unknown')
+        }
       }
       const start = AsyncLocalStorage.bind(() => {
         if (signal?.aborted || (expires !== undefined && Date.now() >= expires)) {
@@ -151,7 +189,7 @@ class Outbound {
           return
         }
         db.prepare("UPDATE outbound_attempts SET state='sending' WHERE attemptId=?").run(attemptId)
-        next(options, {
+        hop.run(wire, () => next(options, {
           onRequestStart(controller, context) {
             connected = controller
             if (cancelled) controller.abort(cancelled)
@@ -161,30 +199,40 @@ class Outbound {
           onRequestSent() { markSent(); handler.onRequestSent?.() },
           onResponseStarted() { handler.onResponseStarted?.() },
           onResponseStart(controller, status, headers, message) {
-            markSent()
-            acceptedOnly = status === 202
-            if ([301, 302, 303, 307, 308].includes(status) && headers.location) redirected = true
-            const ref = headers['x-request-id'] ?? headers['request-id']
+            if (status === 202 || status === 504) response = 'unknown'
+            else if (status >= 200 && status < 300) {
+              // Pi may finish before the transport closes, or reject a clean EOF.
+              if (stream) response = expectingResult ? 'stream' : 'unknown'
+              else if (/^text\/event-stream(?:\s*;|$)/i.test(String(headers['content-type']))) response = 'unknown'
+            }
+            if ([301, 302, 303, 307, 308].includes(status) && headers.location) {
+              redirected = true
+              response = 'redirect'
+            }
+            const signals: IncomingHttpHeaders = wire.forward ? {} : headers
+            const ref = signals['x-request-id'] ?? signals['request-id']
             const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) ? ref : null
-            const count = headers['x-ratelimit-remaining-requests']
+            const count = signals['x-ratelimit-remaining-requests']
             const remaining = typeof count === 'string' && /^\d{1,15}$/.test(count) ? Number(count) : null
-            const reset = headers['x-ratelimit-reset-requests']
+            const reset = signals['x-ratelimit-reset-requests']
             const refresh = typeof reset === 'string' && reset.length <= 48 &&
               /^(?=\d)(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?(?:\d+ms)?$/.test(reset) ? reset : null
             db.prepare('UPDATE outbound_attempts SET status=?,providerRef=?,remaining=?,reset=?,retryAt=? WHERE attemptId=?')
-              .run(status, providerRef, remaining, refresh, status === 429 ? retryTime(headers) : null, attemptId)
+              .run(status, providerRef, remaining, refresh, status === 429 ? retryTime(signals) : null, attemptId)
             handler.onResponseStart?.(controller, status, headers, message)
           },
           onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
           onResponseEnd(controller, trailers) {
-            finish(acceptedOnly ? 'unknown' : 'finished')
+            if (response !== 'stream') finish(response === 'unknown' ? 'unknown' : 'finished')
             handler.onResponseEnd?.(controller, trailers)
           },
           onResponseError(controller, error) {
-            finish(sent ? 'unknown' : cancelled ? 'cancelled' : 'failed')
+            if (settled) return
+            if (response === 'redirect') finish('finished')
+            else if (response !== 'stream') finish(sent ? 'unknown' : cancelled ? 'cancelled' : 'failed')
             handler.onResponseError?.(controller, error)
           },
-        })
+        }))
       })
       function cancel(reason: Error) {
         if (cancelled) return
