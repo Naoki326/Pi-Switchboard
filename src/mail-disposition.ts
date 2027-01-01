@@ -6,6 +6,8 @@ import { digest } from './mail-control.ts'
 import { canReview, recordPost } from './board.ts'
 import type { Mail } from './mail.ts'
 import { mailTargets } from './mail-targets.ts'
+import { matchesReference } from './mail-references.ts'
+import type { FeedbackAttempt } from './model.ts'
 import { readVersion } from './artifacts/versions.ts'
 import type { Anchor } from './artifacts/contract.ts'
 import { requirementVersions } from './requirement-checks.ts'
@@ -68,6 +70,7 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
   function target(input: Inspection) {
     let { task: taskId, runId } = input
     let anchor: Anchor | undefined
+    let passage: FeedbackAttempt['passage']
     if (input.reference) {
       const ref = targets.reference(input.reference, input.referenceMailId)
       if (ref?.kind === 'document') {
@@ -82,7 +85,13 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
           startLine: line(ref.start), endLine: line(ref.start + ref.excerpt.length - 1) } }
       } else if (ref?.kind === 'evidence' || ref?.kind === 'work') {
         taskId = ref.taskId
-        runId = ref.kind === 'evidence' ? ref.runId : undefined
+        if (ref.kind === 'evidence') {
+          runId = ref.runId
+          if (ref.excerpt) {
+            if (!matchesReference(db, ref)) throw Error('所选证据已变化，需重新核对交付和选段')
+            passage = { runId, part: ref.part ?? 'output', start: ref.start, excerpt: ref.excerpt }
+          }
+        }
       } else throw Error('引用没有对应工作')
     }
     if (!taskId) throw Error('请指明工作或选段')
@@ -92,7 +101,7 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
     const stamp = digest([source.id, taskId, runId, input.reference, input.referenceMailId, task.projectId, resources, task.teamChanges, task.workRevision,
       task.closedAt, task.canceledAt, task.archivedAt, task.board.at(-1)?.id, requirementVersions(task.requirements!),
       task.runs.map(r => [r.id,r.status,r.rejectedAt])])
-    return { stamp, task, runId, progress, anchor }
+    return { stamp, task, runId, progress, anchor, passage }
   }
   function inspect(input: Inspection, allowed: Set<number>) {
     if (!Object.keys(input).length) return targets.candidates()
@@ -147,7 +156,7 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
       if ('stamp' in action) {
         const input = inspected.get(action.stamp)
         if (!input) throw Error('请先用 mail_inspect 核对')
-        const { task, runId, stamp, anchor } = target(input)
+        const { task, runId, stamp, anchor, passage } = target(input)
         if (action.stamp !== stamp) throw Error('工作已变化，请重读')
         if (task.canceledAt || task.archivedAt) throw Error('目标已取消或归档')
         receipt.taskId = task.id
@@ -158,9 +167,10 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
         switch (action.kind) {
           case 'feedback': {
             if (!runId || handoff.selection.recordOnly) throw Error('无法继续，请核对所读版本和当前状态')
+            if (!input.reference && targets.explicit.get(task.id)?.size) throw Error('请按 reference 核对所读版本与原选段')
             const instruction = [scope, ...action.limits ?? []].join('；')
-            identity = digest(['feedback', task.id, runId, anchor, instruction])
-            const job = host.respond(task, runId, instruction, requestId, anchor)
+            identity = digest(['feedback', task.id, runId, anchor, passage, instruction])
+            const job = host.respond(task, runId, instruction, requestId, { anchor, passage })
             launch = job.launch
             receipt.runId = job.id
             receipt.message = `已要求${task.owner}回应所选交付`

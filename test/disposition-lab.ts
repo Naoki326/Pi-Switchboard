@@ -42,9 +42,9 @@ export function dispositionReply(prompt: string, history: string, results: strin
     else call('仍沿用原工作', { kind: 'reuse', stamp })
     return true
   }
-  if (question === '复算差额并交回') {
+  if (question === '复算差额并交回' || question === '好的' && history.includes('"kind":"evidence"')) {
     if (!results.length) mcp('mail_inspect', { reference: 1 })
-    else if (results.length === 1) call(question, { kind: 'feedback', subject: '差额', stamp: results[0].match(/[a-f0-9]{64}/)?.[0] })
+    else if (results.length === 1) call(question, { kind: 'feedback', subject: question === '好的' ? question : '差额', stamp: results[0].match(/[a-f0-9]{64}/)?.[0] })
     else stop(results.join('\n'))
     return true
   }

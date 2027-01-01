@@ -311,6 +311,7 @@ export type FeedbackItem = { issue: string } & (
 
 export interface FeedbackAttempt {
   id: string
+  passage?: { runId: string; part: 'output' | 'evidence'; start: number; excerpt: string }
   anchor?: import('./artifacts/contract.ts').Anchor
   anchorTitle?: string
   ownerChangeId?: number | null
