@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, wri
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { listMethods, registerMethods, restoreMethod, selectMethod, type MethodChoice } from '../src/method-catalog.ts'
-import { readMethodResource } from '../src/method-package.ts'
+import { methodBlockers, readMethodResource } from '../src/method-package.ts'
 import { sessionPreferences } from '../src/capabilities.ts'
 import { serve, temporaryRoot } from './fixture.ts'
 
@@ -118,6 +118,30 @@ test('预置来源、版本和要求中的宿主绝对路径不能进入公开�
     assert.throws(() => registerMethods(dir, [{ ...source, ...change }]), /路径/)
   }
   assert.deepEqual(listMethods(dir), [])
+})
+
+test('只有可执行脚本的手册静态核对通过，工作台仍标出产品箱的直接运行限制', async t => {
+  const { dir, source } = fixture(t)
+  writeFileSync(join(source.root, 'verify.md'), '直接运行脚本')
+  writeFileSync(join(source.root, 'read.md'), '只读脚本')
+  writeFileSync(join(source.root, 'verify.sh'), '#!/bin/sh\nexit 42\n', { mode: 0o755 })
+  const [entry] = registerMethods(dir, [{ ...source, requirements: {
+    'verify.md': { executables: ['verify.sh'] },
+    'read.md': { files: ['verify.sh'], executables: [] },
+  } }])
+  const pkg = selectMethod(dir, choice(entry))
+  assert.deepEqual(methodBlockers(pkg, 'verify.md', {}), [])
+  assert.deepEqual(methodBlockers(pkg, 'read.md', {}), [])
+  const app = await serve(dir, join(dir, 'pi-config'), true)
+  try {
+    const [row] = await app.request('/methods')
+    assert.deepEqual(row, entry)
+    const limitation = process.platform === 'darwin' ? '当前 Pi 沙盒不能直接运行' : '当前平台的 Pi 沙盒尚未核实直接运行能力'
+    const reason = `脚本 verify.sh 已封存，${limitation}`
+    assert.deepEqual(row.handbookGaps, [{ book: 'verify.md', reasons: [reason] }])
+    assert.deepEqual(row.blockers, [`verify.md ${reason}`])
+    assert.equal(readMethodResource(selectMethod(dir, choice(entry)), 'read.md').toString(), '只读脚本')
+  } finally { await app.close() }
 })
 
 test('工作台只公布预置入口和各手册的缺口，不接收客户指定的目录', async t => {
