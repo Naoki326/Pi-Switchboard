@@ -51,7 +51,7 @@ import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { contentDigest, hasArtifact, installArtifacts, type Snapshot } from './artifacts/store.ts'
-import { installSubmissions, submitDelivery, verifyReport } from './submissions.ts'
+import { deliveryOutput, installSubmissions, submitDelivery, verifyReport } from './submissions.ts'
 import { finishCommitment, installCompletion, owesFeedback } from './completion.ts'
 import { finalizeArtifact, retryArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
@@ -1241,6 +1241,7 @@ function checkAssetReferences(art: Snapshot) {
 type AcceptanceRequest = { runId: string; revision?: string | null; latestRunId?: string; versions?: string }
 
 async function verifyMaterials(id: number, runId: string) {
+  deliveryOutput(db, id, runId)
   const art = sealedDelivery(id, runId)
   if (art) {
     checkAssetReferences(art)
