@@ -107,7 +107,7 @@ export function sessionPreferences(dir: string, overrides: Options = {}, trial =
     const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !trial && !disabled.includes('codemode'), systemPrompt, instructions, observers, managedPath)
     return { cwd, agentDir: join(dir, 'agent'), resourceLoader, settingsManager, ...toolSelection([...custom, ...tools], disabled) }
   }
-  return { settingsManager, tools, options, verify: () => extensionPaths(dir, extensions), hasExtensions: extensions.some(item => item.enabled) }
+  return { settingsManager, instructions, tools, options, verify: () => extensionPaths(dir, extensions), hasExtensions: extensions.some(item => item.enabled) }
 }
 
 export function extensionCatalog(dir: string) {
