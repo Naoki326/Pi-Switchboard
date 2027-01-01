@@ -126,7 +126,7 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 const jsonl = (entries: unknown[]) => entries.map(entry => JSON.stringify(entry) + '\n').join('')
 
 // Only the business database can attest to the dispatch and its current term.
-function binding(db: DatabaseSync, owner: Owner, pin: SessionPin, phase: 'issue' | 'reclaim' = 'issue') {
+function binding(db: DatabaseSync, owner: Owner, pin: SessionPin, phase: 'issue' | 'resume' | 'reclaim' = 'issue') {
   if (!pin.environment?.trim() || !pin.method?.trim()) throw Error('未核实方法和环境修订')
   const row = owner.kind === 'run' ? db.prepare(`SELECT agentId,taskId,ownerChangeId,role,provider,model,choice,
     cwd,access,parentRunId,sessionFrom AS anchor,sessionId,file,
@@ -140,11 +140,13 @@ function binding(db: DatabaseSync, owner: Owner, pin: SessionPin, phase: 'issue'
   if (!row) throw Error('本次会话已停止或负责人任期已变更')
   const { sessionId, file, anchor, choice, transferred, ...scope } = row
   if (transferred) {
-    const independent = phase === 'reclaim' && db.prepare(`SELECT 1 FROM runs r WHERE r.id=? AND (
-      (${directDelegation} AND r.promptDeliveryState='received') OR
-      (r.revokedAt IS NULL AND r.transferId IS NULL AND r.parentRunId IS NULL AND EXISTS (
+    // A queued direct dispatch can start empty. Only an already issued opinion may return.
+    const independent = phase !== 'resume' && db.prepare(`SELECT 1 FROM runs r WHERE r.id=? AND (
+      (${directDelegation} AND r.promptDeliveryState=?) OR
+      (?='reclaim' AND r.revokedAt IS NULL AND r.transferId IS NULL AND r.parentRunId IS NULL AND EXISTS (
         SELECT 1 FROM team_changes c WHERE c.id=r.ownerChangeId AND c.taskId=r.taskId AND c.kind='transfer'
-          AND c.agentId=json_extract(r.feedback,'$.ownerAgentId') AND r.agentId<>c.agentId)))`).get(owner.id)
+          AND c.agentId=json_extract(r.feedback,'$.ownerAgentId') AND r.agentId<>c.agentId)))`)
+      .get(owner.id, phase === 'issue' ? 'unsent' : 'received', phase)
     if (!independent) throw Error('负责人任期已变更')
   }
   // Check the full choice during handoff. Only the preset label and Pi's per-turn controls may change between turns.
@@ -207,7 +209,7 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const prefix = structuredClone(manager.getBranch())
     const original = jsonl([header, ...prefix])
-    function verify(phase: 'issue' | 'reclaim') {
+    function verify(phase: 'issue' | 'resume' | 'reclaim') {
       check()
       const claim = db.prepare(`SELECT scope FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND file=? AND receipt IS NULL`)
         .get(owner.kind, String(owner.id), header.id, file)
@@ -221,7 +223,7 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
         throw Error('原会话已被其他写入者修改')
       }
     }
-    verify('issue')
+    verify(prefix.length ? 'resume' : 'issue')
     const session = jsonl([{ type: 'session', id: header.id, version: header.version, timestamp: header.timestamp, cwd: '.' }, ...prefix])
     let taken = false
     async function reclaim(peer: Peer) {

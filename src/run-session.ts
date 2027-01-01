@@ -82,7 +82,9 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string, 
     return reserve(SessionManager.create(cwd, folder), mode)
   }
   const source = db.prepare(`SELECT r.sessionFrom, r.retryOf, s.status, s.contextLost, s.id, s.file, s.sessionId, s.sessionLeaf,
-      s.ownerChangeId IS r.ownerChangeId AS samePeriod, s.ownerChangeId, s.promptDeliveryState, s.id=r.sourceRunId AS selected
+      s.ownerChangeId IS r.ownerChangeId AND r.ownerChangeId IS
+        (SELECT max(id) FROM team_changes WHERE taskId=r.taskId AND kind='transfer') AS samePeriod,
+      s.ownerChangeId, s.promptDeliveryState, s.id=r.sourceRunId AS selected
     FROM runs r LEFT JOIN runs s ON s.id=r.sessionFrom AND s.taskId=r.taskId
       AND s.agentId=r.agentId
       AND s.access IS r.access AND s.cwd IS r.cwd AND s.parentRunId IS r.parentRunId
