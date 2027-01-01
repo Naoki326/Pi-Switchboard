@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { historicalDeliveries } from './historical-deliveries.ts'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
 import type { Mail } from '../src/mail.ts'
 import type { Task } from '../src/model.ts'
 import { workReference } from '../src/mail-work.ts'
@@ -12,8 +13,8 @@ import { workReference } from '../src/mail-work.ts'
 const key = () => crypto.randomUUID()
 const pendingQuestions = (reply: Mail) => JSON.parse(JSON.parse(reply.answer!).content[0].text).questions
 
-async function setup(t: TestContext, model = 'scout') {
-  const app = await launch()
+async function setup(t: TestContext, model = 'scout', beforeReply?: () => Promise<void>) {
+  const app = await launch(undefined, { beforeReply })
   t.after(app.close)
   const { request } = app
   const { agentId } = await prepare(app, app.project, model)
@@ -155,6 +156,40 @@ test('非负责人话题：跨卡并发与同卡重放、答复与继续只启�
   const again = await card(await ask('验收 #1'))
   await assert.rejects(again({ action: 'accept', runId: done.id, revision: null }), /本轮/)
   assert.deepEqual(await task(), reopened)
+})
+
+test('私信明确委派在转交后仍按原指令署名交付，不移交私信或执行过程', async t => {
+  let handoff: (() => Promise<void>) | undefined
+  const app = await setup(t, 'scout', async () => { await handoff?.() })
+  const { agentId, contact, request } = app
+  const send = await app.card(await app.ask('委派 #1，私信内文不要转发'))
+  const initial = (await app.task()).teamChanges
+  const item = { agentId, presetId: null, text: '压缩后继续，只核对订单样本' }
+  const ledger = () => readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  const before = ledger().length
+  assert.match(ledger().join('\n'), /私信内文/)
+  handoff = async () => {
+    handoff = undefined
+    await request('/tasks/1/team', { revision: initial.at(-1)!.id, ownerAgentId: contact, participantIds: [] })
+  }
+  const { runs: [id] } = await send({ action: 'delegate', assignments: [item] })
+  const late = await waitRun(app, id, r => r.status !== 'running')
+  assert.equal(late.assignment, item.text)
+  assert.equal(late.transferId, null)
+  assert.equal((await app.task()).ownerAgentId, contact)
+  const sent = ledger().slice(before).join('\n')
+  assert.ok(sent.includes('本次具体委派：' + item.text))
+  assert.doesNotMatch(sent, /私信内文|本人署名成功|工作台记录与登记来源/)
+  assert.equal(late.status, 'succeeded', late.error ?? undefined)
+  assert.equal(late.submission?.kind, 'formal')
+  assert.equal(late.submission.agentId, agentId)
+  assert.equal(late.submission.ownerChangeId, initial.find(c => c.kind === 'transfer')!.id)
+  assert.doesNotMatch(readFileSync(sessionFile(app.dir, late.sessionId!), 'utf8'), /私信内文/)
+  const fresh = await request('/tasks/1/runs', { agentId, requestId: key(), sourceRunId: id, question: '压缩后继续' })
+  const follow = await waitRun(app, fresh.id, r => r.status === 'succeeded')
+  assert.equal(follow.sessionMode, 'separate')
+  assert.notEqual(follow.sessionId, late.sessionId)
+  assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)), /私信内文|只核对订单样本/)
 })
 
 test('分工范围在按答复继续时保留；并行委派整笔失败无执行；转交后不能凭旧卡启动', async t => {
