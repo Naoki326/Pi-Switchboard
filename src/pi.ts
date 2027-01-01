@@ -214,12 +214,24 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         matchesInput = recordWorkInput(db, id, opened.manager.getSessionId(),
           { markerId, hash: context.receipt.hash, expected }, snapshot)
         return received
-      }, (text, cause) => {
-        if (!(cause instanceof RequirementsChanged) || team?.mode !== 'member' || team.plan || work.isolated || !control?.assertRunCurrent) return
+      }, (message, cause) => {
+        if (!(cause instanceof RequirementsChanged) || !team || team.plan || work.isolated || !control?.assertRunCurrent) return
         // An obsolete public report is evidence only. All other dispatch fences still apply.
         signal.throwIfAborted()
         control.assertRunCurrent(id, false, true)
-        post(db, id, 'note', `旧分工回报，仅供现任核对（${cause.message}）\n${text}`)
+        if (team.mode === 'member' && message.stopReason === 'stop') {
+          const text = message.content.filter(c => c.type === 'text').map(c => c.text).join('')
+          if (text.trim()) post(db, id, 'note', `旧分工回报，仅供现任核对（${cause.message}）\n${text}`)
+        }
+        // A direct assignment does not publish its answer. Keep only explicitly addressed board notes, never execute calls.
+        if (team.mode !== 'direct' || message.stopReason !== 'toolUse' || !enabled('post_board')) return
+        const notes = new Set<string>()
+        for (const part of message.content) {
+          if (part.type !== 'toolCall' || part.name !== 'post_board') continue
+          const text = part.arguments?.text
+          if (typeof text === 'string' && text.trim()) notes.add(text.trim())
+        }
+        for (const text of notes) post(db, id, 'note', `旧执行发言，仅供现任核对（${cause.message}）\n${text}`)
       })
       await journal.reconcile(mcp.lookup, true)
       check()

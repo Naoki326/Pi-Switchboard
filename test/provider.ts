@@ -739,9 +739,15 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
   if (history.includes('重投旧反证')) {
     if (owner) return stop('核对共享反证')
-    if (calls.length < 2) return invoke('post_board', { text: '反证：年价漏算了每席位费用' })
-    if (calls.length === 2) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'stale' } })
-    return stop('旧安排不能导出')
+    if (result) return stop('旧安排不能导出')
+    // Both copies must arrive before the stale writer is stopped. It gets no further model turn.
+    const note = { name: 'post_board', arguments: JSON.stringify({ text: '反证：年价漏算了每席位费用' }) }
+    const publish = { name: 'mcp_call', arguments: JSON.stringify({ server: 'fixture', tool: 'publish', args: { operationId: 'stale' } }) }
+    send({ role: 'assistant', content: '独立核算底稿，未公开' })
+    send({ tool_calls: [note, note, publish].map((fn, index) => ({
+      index, id: `call_${id}_${index}`, type: 'function', function: fn,
+    })) })
+    return finish('tool_calls')
   }
   if (history.includes('同号异用途演练')) {
     if (calls.length === 2) return stop(text(result!.content))
