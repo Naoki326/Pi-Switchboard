@@ -47,6 +47,28 @@ test('旧库中断回滚，重复升级不重放执行，保留旧快照并能�
   }
 })
 
+test('旧候选可查看原始差异，但无资源依据不能作为子任务起点', { timeout: 30000 }, async t => {
+  const first = await launch()
+  const { projectId, taskId, selected, first: base } = await historyFixture(first).finally(first.close)
+  const file = join(first.dir, 'board.sqlite')
+  legacyProjects(file)
+  const db = new DatabaseSync(file)
+  const id = crypto.randomUUID()
+  const candidate = { id, tree: selected.tree, base: base.tree, files: ['src/start.ts'], inputs: [], items: [], reviewIds: [] }
+  db.exec('ALTER TABLE candidates DROP COLUMN resourceId; ALTER TABLE candidates DROP COLUMN resourceRevision')
+  db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?)').run(id, taskId, projectId, first.project, JSON.stringify(candidate), '旧差异')
+  db.close()
+  const app = await launch(first.dir)
+  t.after(app.close)
+  const [task] = await app.request('/tasks')
+  assert.equal(task.candidates[0]?.id, id)
+  assert.equal(task.candidates[0].historical, true)
+  assert.equal((await app.request(`/tasks/${taskId}/candidates/${id}`)).patch, '旧差异')
+  await app.request(`/tasks/${taskId}/after-accept`, { action: 'reopen', acceptanceId: task.acceptances[0].id, requestId: 'reopen' })
+  await assert.rejects(app.request(`/tasks/${taskId}/children`, { goal: '接续', startCandidateId: id }), /可用候选/)
+  assert.deepEqual(calls(app.dir), [])
+})
+
 test('有执行时资源绑定时重启仍能检出原始指定树', { timeout: 60000 }, async t => {
   const first = await launch()
   const { projectId, selected, agentId } = await historyFixture(first).finally(first.close)
