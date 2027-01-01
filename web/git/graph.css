@@ -1,0 +1,126 @@
+.git-graph {
+  --gg-slate: light-dark(#49627a, #9ab6d0);
+  --gg-gold: light-dark(#c48523, #e59e42);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--surface);
+  color: var(--ink);
+  border-right: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.git-graph .gg-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 43px;
+  padding: 0 13px;
+  border-bottom: 1px solid var(--line);
+}
+.git-graph .gg-header svg { color: var(--muted); }
+.git-graph .gg-header small { margin-left: auto; font-weight: 400; }
+.git-graph code, .git-graph .gg-labels { font-family: Consolas, 'Cascadia Mono', monospace; }
+.git-graph button:focus-visible { outline-offset: -2px; }
+.git-graph button.gg-work, .git-graph button.gg-commit {
+  --gg-paper: var(--surface);
+  width: 100%;
+  border-radius: 0;
+  background: var(--gg-paper);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-weight: 400;
+}
+.git-graph button:hover:not(:disabled) { --gg-paper: var(--soft); background: var(--gg-paper); }
+.git-graph button[aria-pressed=true], .git-graph button[aria-pressed=true]:hover:not(:disabled) {
+  --gg-paper: var(--tint);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.git-graph button.gg-work {
+  flex: none;
+  justify-content: flex-start;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-bottom: 1px dashed var(--line);
+}
+.git-graph .gg-work b, .git-graph .gg-work svg, .git-graph [aria-pressed=true] code,
+.git-graph [aria-pressed=true] .gg-message { color: var(--accent); }
+.git-graph .gg-work code:last-child { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.git-graph .gg-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--control) transparent;
+}
+.git-graph button.gg-commit {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-start;
+  min-height: 60px;
+  padding: 0;
+  gap: 0;
+  text-align: left;
+  line-height: 1.45;
+}
+/* Keep the text visible while panning across unusually wide histories. */
+.git-graph .gg-summary {
+  position: sticky;
+  right: 0;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 8px 11px 8px 0;
+  background: var(--gg-paper);
+}
+.git-graph .gg-commit::before, .git-graph .gg-summary::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 1px;
+  background: var(--line);
+}
+.git-graph .gg-gutter { position: relative; flex: none; pointer-events: none; }
+.git-graph svg.gg-rails { position: absolute; inset: 0; width: 100%; height: 100%; }
+.git-graph .gg-rails[data-last=true] { mask-image: linear-gradient(black 68%, transparent); }
+.git-graph .gg-labels { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.git-graph .gg-labels > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 17px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.git-graph .gg-labels svg { width: 12px; height: 12px; }
+.git-graph .gg-head { background: var(--accent); color: var(--surface); }
+.git-graph .gg-local { background: var(--green-bg); color: var(--green); }
+.git-graph .gg-tag { background: var(--amber-bg); color: var(--amber); }
+.git-graph .gg-remote { color: var(--gg-slate); border: 1px solid currentColor; }
+.git-graph .gg-message, .git-graph .gg-meta > span { overflow: hidden; text-overflow: ellipsis; }
+.git-graph .gg-message { font-size: 13.5px; font-weight: 550; color: var(--ink); }
+.git-graph .gg-message svg { margin-right: 5px; color: var(--amber); vertical-align: -3px; }
+.git-graph .gg-meta { display: flex; gap: 9px; align-items: baseline; }
+.git-graph .gg-meta > span { flex: 1; }
+.git-graph .gg-meta code { color: var(--gg-slate); }
+.git-graph button.gg-more, .git-graph .gg-empty {
+  width: 100%;
+  padding: 13px;
+  color: var(--muted);
+  text-align: center;
+}
+.git-graph button.gg-more { position: sticky; left: 0; color: var(--accent); }
+@media (pointer: coarse) {
+  .git-graph button.gg-commit { min-height: 66px; }
+}

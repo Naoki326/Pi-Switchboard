@@ -1,0 +1,133 @@
+dialog.git-bench {
+  --gb-rule: 1px solid var(--line);
+  --gb-mono: Consolas, 'Cascadia Mono', monospace;
+  width: min(1700px, 98vw);
+  height: 94dvh;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.git-bench[open] { display: grid; grid-template-rows: 54px minmax(0,1fr) auto; }
+.git-bench :where(*) { min-width: 0; }
+:where(.git-bench) button:not(.primary) { background: transparent; border: 0; }
+:where(.git-bench) button { padding: 6px 10px; min-height: 0; gap: 6px; border-radius: 6px; font-size: 13px; }
+:where(.git-bench) button:hover:not(:disabled,:where(.primary)) { background: var(--soft); }
+:where(.git-bench) code { font: 12.5px/1.5 var(--gb-mono); }
+:where(.git-bench) svg.lucide { width: 16px; height: 16px; }
+.git-bench :is(.gb-icon,.gb-bar button) { width: 28px; height: 28px; padding: 0; flex: none; color: var(--muted); }
+.gb-top,.gb-current,.gb-sync,.gb-bar,.gb-scope,.gb-footer,.gb-details>div,.gb-tree span,.gb-sidebar summary,.git-publish footer {
+  display: flex; gap: 8px; align-items: center;
+}
+.gb-top { border-bottom: var(--gb-rule); padding: 0 14px; position: relative; z-index: 5; }
+.gb-top>b { font-size: 16px; max-width: 18vw; }
+.gb-title,.gb-search>svg,.gb-bar>svg,.gb-scope>svg,.gb-scope>code,.gb-tree code,.gb-details p { color: var(--muted); }
+.gb-top>b,.gb-current code,.gb-scope strong,.gb-scope code,.gb-tree b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.gb-top :is(.gb-current,.gb-search input) { background: var(--canvas); border: var(--gb-rule); border-radius: 7px; font-size: 13px; }
+.gb-current { max-width: 24vw; white-space: nowrap; }
+.gb-current svg:first-child,.gb-tree[data-current=true] :is(b,svg),.gb-details button,.gb-details svg { color: var(--accent); }
+.gb-current code { font-weight: 600; }
+.gb-search { position: relative; width: clamp(162px,20vw,330px); margin-left: auto; }
+.gb-search input { padding: 6px 8px 6px 33px; width: 100%; }
+.gb-search>svg { position: absolute; left: 10px; top: 9px; }
+.gb-search>div,.gb-sync[data-open=true] { position: absolute; top: calc(100% + 5px); right: 0; width: min(420px,90vw); overflow: auto; max-height: 62dvh; padding: 7px; border: var(--gb-rule); background: var(--surface); box-shadow: var(--shadow); border-radius: 10px; }
+.gb-search>div button { width: 100%; text-align: left; justify-content: start; }
+.gb-search code,.gb-sync,.gb-title,.gb-scope button,.gb-scope small { flex: none; }
+.gb-sync { gap: 3px; }
+.gb-sync .primary { margin-left: 5px; padding-inline: 14px; }
+.git-bench .gb-cloud,.git-bench .gb-shade,.gb-nav { display: none; }
+.gb-main { min-height: 0; display: grid; grid-template-columns: clamp(205px,16vw,265px) clamp(314px,28vw,480px) minmax(0,1fr); }
+.gb-main>*,.gb-inspector>* { min-height: 0; }
+.gb-sidebar,.gb-main .git-graph,.gb-inspector .git-files { border-right: var(--gb-rule); }
+.gb-sidebar { background: var(--canvas); overflow: auto; scrollbar-width: thin; }
+.gb-bar,.gb-scope { min-height: 43px; border-bottom: var(--gb-rule); padding: 0 12px; background: var(--canvas); }
+.gb-bar { position: sticky; top: 0; z-index: 1; }
+.gb-bar>span { flex: 1; }
+.gb-trees { display: grid; gap: 7px; padding: 10px; }
+.gb-tree { position: relative; background: var(--surface); border: var(--gb-rule); border-radius: 9px; }
+.gb-tree[data-current=true] { border-color: var(--accent); background: color-mix(in srgb,var(--tint) 52%,var(--surface)); }
+.gb-tree>button:first-child { display: block; padding: 9px; width: 100%; text-align: left; border-radius: 8px; }
+.gb-tree span { gap: 5px; }
+.gb-tree b { font: 600 13px var(--gb-mono); max-width: calc(100% - 40px); }
+.gb-tree span>svg:last-child,.gb-tree span code,.gb-sidebar summary small,.gb-scope small { margin-left: auto; }
+.gb-tree button>code { display: block; margin: 5px 0; direction: ltr; font-size: 11.5px; }
+.gb-tree span code,.gb-tree small { font-size: 11.5px; }
+.gb-tree small { color: var(--amber); }
+.gb-tree small[data-clean=true] { color: var(--green); }
+.gb-tree small::before { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; content: ''; background: currentColor; }
+.gb-tree .gb-trash { position: absolute; right: 3px; top: 3px; }
+.gb-tree .gb-trash:hover { color: var(--red); }
+.gb-tree .gb-trash svg { width: 14px; }
+.gb-sidebar details { border-top: var(--gb-rule); padding: 4px 0; }
+.gb-sidebar summary { list-style: none; padding: 7px 12px; font-weight: 600; }
+.gb-sidebar summary::-webkit-details-marker { display: none; }
+.gb-sidebar summary svg:first-child { width: 13px; color: var(--muted); }
+.gb-sidebar details[open]>summary svg:first-child { transform: rotate(90deg); }
+.gb-sidebar details p { font-size: 11.5px; color: var(--muted); padding: 0 12px 4px; }
+.gb-sidebar details button { width: 100%; justify-content: space-between; padding: 5px 12px 5px 30px; text-align: left; font-size: 12px; color: var(--body); border-radius: 0; }
+.gb-sidebar details button[aria-pressed=true],.gb-sidebar em,.gb-scope em,.gb-nav button[aria-pressed=true] { background: var(--tint); color: var(--accent); }
+.gb-sidebar em,.gb-scope em { flex: none; font-size: 11px; font-style: normal; border-radius: 4px; padding: 1px 5px; }
+.gb-inspector { display: grid; grid-template-columns: clamp(210px,17vw,298px) minmax(0,1fr); grid-template-rows: 43px minmax(0,1fr) auto; }
+.gb-scope { grid-column: 1/-1; }
+.gb-scope strong { flex: none; max-width: 45%; }
+.gb-inspector .git-files { grid-row: 2/4; }
+.gb-inspector .git-patch { grid-row: 2; }
+.gb-compose,.gb-details { grid-row: 3; background: var(--canvas); border-top: var(--gb-rule); padding: 14px; max-height: 36dvh; overflow: auto; }
+.gb-compose { gap: 10px; }
+.gb-compose textarea { height: clamp(65px,12vh,125px); resize: none; font-size: 14px; }
+.gb-compose .primary { min-height: 38px; }
+.gb-details h3 { font-size: 14px; }
+.gb-details>div { flex-wrap: wrap; margin-top: 5px; }
+.gb-details>button { margin-top: 9px; }
+.gb-details p { margin-top: 6px; }
+.gb-inspector :is(.gb-details,.gb-scope) button { background: var(--surface); border: var(--gb-rule); padding: 4px 7px; font-size: 12px; }
+.gb-footer { min-height: 32px; max-height: 18dvh; overflow: auto; background: var(--canvas); color: var(--body); border-top: var(--gb-rule); font-size: 12px; padding: 3px 12px; }
+.gb-footer div { flex: 1; margin: 0; }
+.gb-empty { display: grid; place-items: center; }
+.git-bench[aria-busy=true] .gb-top { box-shadow: inset 0 -2px var(--accent); }
+.git-action label,.git-publish { display: grid; gap: 8px; }
+.git-action p { font-size: 13px; }
+.git-publish footer { justify-content: end; flex-wrap: wrap; }
+.git-publish pre { margin: 0; padding: 10px; background: var(--canvas); max-height: 30dvh; white-space: pre-wrap; word-break: break-all; overflow: auto; font-size: 13px; }
+@media (min-width: 1151px) {
+  .git-bench[data-sidebar=true] .gb-main { grid-template-columns: 0 clamp(360px,31vw,510px) minmax(0,1fr); }
+  .git-bench[data-sidebar=true] .gb-sidebar { visibility: hidden; }
+}
+@media (max-width: 1150px) {
+  .gb-main { grid-template-columns: clamp(276px,33vw,375px) minmax(0,1fr); }
+  .gb-title,.gb-sidebar { display: none; }
+  .git-bench[data-sidebar=true] .gb-sidebar { display: block; position: absolute; top: 54px; bottom: 0; left: 0; width: min(280px,92vw); z-index: 4; box-shadow: var(--shadow); }
+  .git-bench button.gb-shade,.git-bench button.gb-shade:hover { display: block; position: absolute; inset: 54px 0 0; background: #17120c50; z-index: 3; border-radius: 0; }
+}
+@media (max-width: 950px) {
+  .gb-search,.gb-scope small { display: none; }
+  .gb-sync,.gb-top .gb-cloud { margin-left: auto; }
+  .gb-inspector { grid-template-columns: 190px minmax(0,1fr); }
+  .gb-top { gap: 5px; padding: 0 8px; }
+}
+@media (max-width: 760px) {
+  dialog.git-bench { width: 100vw; height: 100dvh; max-width: none; border-radius: 0; grid-template-rows: 54px minmax(0,1fr) auto auto; }
+  .gb-title,.gb-sync,.gb-current span,.git-bench[data-page=graph] .gb-inspector,.git-bench:not([data-page=graph]) .git-graph,
+  .git-bench[data-page=work] .git-patch,.git-bench[data-page=diff] :is(.git-files,.gb-compose) { display: none; }
+  .gb-sync[data-open=true],.git-bench .gb-cloud,.gb-nav { display: flex; }
+  .gb-sync[data-open=true] { min-width: min(310px,100%); width: max-content; right: 4px; }
+  .gb-sync button { padding-inline: 6px; min-height: 40px; }
+  .gb-main { display: block; overflow: hidden; }
+  .gb-main .git-graph,.gb-main .gb-inspector { height: 100%; }
+  .gb-current { max-width: 40vw; padding-inline: 6px; }
+  .gb-top>b { max-width: 29vw; font-size: 14px; }
+  .gb-inspector { grid-template-columns: minmax(0,1fr); }
+  .gb-inspector .git-files { grid-row: 2; border: 0; }
+  .gb-compose { padding: 8px 12px; gap: 6px; }
+  .gb-compose textarea { height: 48px; font-size: 16px; }
+  .gb-compose textarea:focus { height: 78px; }
+  .gb-details { max-height: 26dvh; padding: 10px 12px; }
+  .gb-details h3 { font-size: 13px; }
+  .gb-nav { gap: 4px; padding: 4px 10px calc(4px + env(safe-area-inset-bottom)); border-top: var(--gb-rule); }
+  .gb-nav button { flex: 1; }
+  .gb-nav button,.gb-compose .primary,.gb-sidebar summary,.gb-sidebar details button { min-height: 44px; }
+  .gb-footer { font-size: 11.5px; max-height: 14dvh; }
+}
