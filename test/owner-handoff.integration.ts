@@ -38,14 +38,14 @@ async function run(app: App, input: object, sourceRunId?: string, question?: str
   return done
 }
 
-function current(app: App, member: number, success: number, cycle = 1) {
+function current(app: App, member: number, success: number, workRevision = 0) {
   const [system, ...history] = calls(app.dir).at(-1)!.messages
   assert.equal(system.role, 'system')
   assert.ok(system.content.includes(role))
   assert.doesNotMatch(JSON.stringify(history), facts)
   const text: string = system.content
   assert.equal(text.split('本人署名成功').length, 2)
-  assert.ok(text.includes(`负责人 成员 #${member} · 周期 ${cycle}`))
+  assert.ok(text.includes(`负责人 成员 #${member} · 工作修订 ${workRevision} ·`))
   assert.ok(text.includes(`本人署名成功 ${success} 次`))
   const section = text.slice(text.lastIndexOf('\n\n'))
   assert.ok(Buffer.byteLength(section) <= 4096)
@@ -98,9 +98,21 @@ test('转交后按原署名接手，压缩、重启、转回和验收后重开�
   await next.request(path + '/accept', { runId: returned.id })
   await next.request(path + '/archive', { archived: true })
   const [task]: Task[] = await next.request('/tasks')
-  await next.request(path + '/after-accept', { action: 'reopen', acceptanceId: task.acceptances[0].id, requestId: 'open' })
-  await run(next, back)
-  assert.match(current(next, 1, 2, 2), /本级本周期未见验收记录/)
+  assert.equal(task.acceptedRunId, returned.id)
+  assert.equal(task.closedAt, task.acceptedAt)
+  const { entryId } = await next.request(path + '/after-accept', { action: 'reopen', acceptanceId: task.acceptances[0].id, requestId: 'open' })
+  const continued = await run(next, back)
+  const [opened]: Task[] = await next.request('/tasks')
+  assert.equal(opened.cycle, task.cycle)
+  assert.notEqual(opened.workRevision, task.workRevision)
+  assert.equal(opened.workRevision, entryId)
+  assert.equal(opened.startingRunId, returned.id)
+  assert.equal(opened.closedAt, null)
+  assert.deepEqual(opened.acceptances, task.acceptances)
+  assert.equal(continued.workRevision, entryId)
+  const summary = current(next, 1, 2, entryId)
+  assert.match(summary, /未记录人工验收，不据此推断完成/)
+  assert.doesNotMatch(summary, /本级已验收/)
   assert.equal(calls(next.dir).length, 7)
 })
 
