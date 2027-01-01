@@ -6,14 +6,19 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { calls, launch, prepare, temporaryRoot, waitRun } from './fixture.ts'
+import { sameProviderAt } from './work-provider.ts'
 import type { Task } from '../src/model.ts'
 import { cancellationTarget } from '../src/task-state.ts'
 
-async function crashAt(t: TestContext, condition: string, when = 'after', boot = launch, beforeReply?: (dir: string) => void) {
+async function crashAt(t: TestContext, condition: string, when = 'after',
+  boot: typeof launch | 'sameProvider' = launch, beforeReply?: (dir: string) => void) {
   const dir = temporaryRoot('continuation-')
   writeFileSync(join(dir, 'crash-at'), JSON.stringify({ when, condition }))
-  let app = await boot(dir, { preload: new URL('./continuation-crash.mjs', import.meta.url),
-    beforeReply: async () => beforeReply?.(dir) })
+  const start = boot === 'sameProvider' ? await sameProviderAt(t, dir) : (preload?: URL) => {
+    if (!preload) return launch(dir)
+    return boot(dir, { preload, beforeReply: async () => beforeReply?.(dir) })
+  }
+  let app = await start(new URL('./continuation-crash.mjs', import.meta.url))
   let closed = false
   t.after(async () => {
     if (!closed) await app.close()
@@ -28,7 +33,7 @@ async function crashAt(t: TestContext, condition: string, when = 'after', boot =
     },
     async restart() {
       if (!closed) await app.close()
-      app = await launch(dir)
+      app = await start()
       closed = false
     },
   }
@@ -97,7 +102,7 @@ test('首步程序已交回，第二步派发前退出，恢复只在原树执�
 })
 
 test('答复只记录不启动，明确继续后提交即退出，重启只送原话题一次', { timeout: 30000 }, async t => {
-  const f = await crashAt(t, 'SELECT 1 FROM runs WHERE replyTo IS NOT NULL')
+  const f = await crashAt(t, 'SELECT 1 FROM runs WHERE replyTo IS NOT NULL', 'after', 'sameProvider')
   const { id: agentId } = await f.app.request('/agents', { name: '负责人', role: '核查', provider: 'lab', model: 'lead' })
   await f.app.request('/tasks', { goal: '核对研究范围' })
   const { id } = await f.app.request('/tasks/1/runs', { agentId, collaborate: true, requestId: 'ask' })

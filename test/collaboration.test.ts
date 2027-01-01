@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
 import { calls, launch, messages, prepare, waitRun } from './fixture.ts'
+import { sameProvider } from './work-provider.ts'
 import type { Task } from '../src/model.ts'
 
 async function work(app: Awaited<ReturnType<typeof launch>>, model = 'scout') {
@@ -14,8 +15,8 @@ async function work(app: Awaited<ReturnType<typeof launch>>, model = 'scout') {
 }
 
 test('主动咨询只返回给发件人；待决问题重启可答，只记录不启动，重复继续同一份工作一次', async t => {
-  const app = await launch()
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t)
+  const app = await launchWorkbench()
   const { run, input } = await work(app)
   const first = await waitRun(app, run.id, r => r.status === 'succeeded')
   const [mail] = await app.request('/mail')
@@ -35,8 +36,7 @@ test('主动咨询只返回给发件人；待决问题重启可答，只记录�
   await assert.rejects(app.request('/tasks/1/accept', { runId: first.id }), /成果|答复/)
   await assert.rejects(app.request('/tasks/1/runs', { ...input, requestId: 'more', question: '补充', sourceRunId: first.id }))
   await app.close()
-  const next = await launch(app.dir)
-  t.after(next.close)
+  const next = await launchWorkbench()
   assert.equal(calls(next.dir).length, 2)
   const answer = '/board/' + question.id + '/answer'
   const text = '只看静态证据 ' + crypto.randomUUID()
