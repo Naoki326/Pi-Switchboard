@@ -11,10 +11,13 @@ export async function continuousFixture() {
   const config = join(dir, 'pi-config')
   mkdirSync(config)
   const gate = Promise.withResolvers<void>()
+  const requests: string[] = []
   const provider = createServer(async (req, res) => {
     if (req.method === 'HEAD') return void res.writeHead(204).end()
     const { messages, model } = await json(req) as { messages: { role: string }[]; model: string }
-    const query = messages.at(-1)?.role === 'user' ? JSON.stringify(messages.at(-1)) : ''
+    requests.push(JSON.stringify(messages))
+    // 重建时原问题和本次问题在同一条消息中，只响应本次问题。
+    const query = messages.at(-1)?.role === 'user' ? JSON.stringify(messages.at(-1)).split('本次问题：').at(-1)! : ''
     const id = crypto.randomUUID()
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const send = (delta: object, finish_reason: string | null = null) => {
@@ -28,7 +31,7 @@ export async function continuousFixture() {
       const live = query.includes('展开说明')
       const text = live ? '**先核对原始记录**，再判断哪些结论需要更新。' : query.includes('纠正方向') ? '收到，先核对首屏的请求次数。' :
         query.includes('后续要求') ? '依据已列出。' : query.includes('下一步') ? '建议先核对 **首屏请求**。记录首次加载时的请求数，再比较刷新后的结果。' :
-        '可以先用 `task_search` 查找工作，再用 `task_get` 核对当前要求。'
+        query.includes('接着上次') ? '已经核对上次列出的工具。' : '可以先用 `task_search` 查找工作，再用 `task_get` 核对当前要求。'
       send({ role: 'assistant', content: text })
       if (live) await gate.promise
       send({ content: live ? '\n\n接下来会比较两次采样。' : '' })
@@ -44,7 +47,7 @@ export async function continuousFixture() {
   writeFileSync(join(config, 'models.json'), JSON.stringify({ providers: { lab } }))
   const app = await serve(dir, config, true)
   const { id } = await app.request('/agents', { name: '北辰', role: '核对项目事实与验证依据', provider: 'lab', model: 'scout' })
-  return { ...app, shutdown: app.close, start: app.url + '/#mail/new/' + id, release: gate.resolve, async close() {
+  return { ...app, requests, shutdown: app.close, start: app.url + '/#mail/new/' + id, release: gate.resolve, async close() {
     gate.resolve()
     await app.close()
     provider.closeAllConnections()
