@@ -107,11 +107,13 @@ test('Fast 隔离私聊话题与整项工作，执行中切换从下次请求生
   const inquiry = await request(`/tasks/${child.id}/inquiry`, { runId: run.id, requestId: 'why', question: '说明依据' })
   await finished(inquiry.id)
   await ask('私聊仍关闭', { replyTo: first.id })
-  assert.deepEqual(tiers().slice(4), ['priority', 'priority', undefined])
+  assert.deepEqual(tiers().slice(4), ['priority', 'priority', 'priority', undefined])
+  assert.equal(log()[5].messages.at(-2).tool_calls[0].function.name, 'submit_delivery')
+  assert.equal(calls(dir).length, 7)
   const command = await request(`/tasks/${child.id}/extensions`, { command: '/codex-fast' })
   assert.equal(command.codexFast, false)
   assert.equal((await request('/desk')).tasks.find((t: Task) => t.id === root.id).codexFast, false)
-  assert.equal(log().length, 7)
+  assert.equal(log().length, 8)
   await request(`/tasks/${root.id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
   const transferId = (await request('/desk')).tasks.find((task: Task) => task.id === root.id).teamChanges.at(-1).id
   during = () => {
@@ -120,12 +122,12 @@ test('Fast 隔离私聊话题与整项工作，执行中切换从下次请求生
   }
   const work = await request(`/tasks/${root.id}/runs`, { agentId, requestId: 'owner', transferId, consultantIds: [] })
   await waitRun(app, work.id, r => r.status === 'succeeded')
-  assert.deepEqual(tiers().slice(7), [undefined, 'priority', undefined])
+  assert.deepEqual(tiers().slice(8), [undefined, 'priority', undefined])
 
   await toggle(root.id, true)
   const lead = await request('/agents', { ...agent, name: '青禾', provider: 'lab', model: 'lead' })
   const consult = await request(`/tasks/${child.id}/runs`, { agentId: lead.id, requestId: 'consult', consultantIds: [agentId] })
   await waitRun(app, consult.id, r => r.status === 'succeeded')
   assert.ok((await letters()).some(m => m.runId === consult.id && m.agentId === agentId && m.answer))
-  assert.deepEqual(tiers().slice(10), [undefined, 'priority', undefined, undefined, undefined])
+  assert.deepEqual(tiers().slice(11), [undefined, 'priority', undefined, undefined, undefined])
 })
