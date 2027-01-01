@@ -13,20 +13,56 @@ function resolveRequirement(items: RequirementVersion[], input: { requirement: s
   return matches[0].id
 }
 
-const reviewQuery = `SELECT r.*, c.parentTaskId IS p.id AS attached, CASE
+function reviewQuery(metadata = false) {
+  const fields = metadata ? `r.id,r.parentTaskId,r.childTaskId,r.cycle,r.childCycle,r.runId,r.revision,
+    r.decision,r.requirementId,r.reviewer,r.reviewerRunId,r.createdAt` : 'r.*'
+  const cycle = (alias: 'p' | 'c') => metadata ? `json_extract(:cycles,'$."'||${alias}.id||'"')` : `${alias}.cycle`
+  return `SELECT ${fields}, c.parentTaskId IS p.id AS attached, CASE
   WHEN c.parentTaskId IS NOT p.id THEN '已脱离父任务'
-  WHEN d.rejectedAt IS NOT NULL THEN '原交付已退回'
-  WHEN c.cycle<>r.childCycle THEN '子任务已重开'
-  WHEN p.cycle<>r.cycle THEN '父任务已重开'
-  ELSE (SELECT '待补充：' || later.evidence FROM child_reviews later WHERE later.parentTaskId=r.parentTaskId
+  WHEN d.rejectedAt IS NOT NULL ${metadata ? 'AND d.rejectedAt<=:at' : ''} THEN '原交付已退回'
+  WHEN ${cycle('c')}<>r.childCycle THEN '子任务已重开'
+  WHEN ${cycle('p')}<>r.cycle THEN '父任务已重开'
+  ELSE (SELECT ${metadata ? "'待补充'" : "'待补充：' || later.evidence"} FROM child_reviews later WHERE later.parentTaskId=r.parentTaskId
+    ${metadata ? 'AND later.createdAt<=:at' : ''}
     AND later.runId=r.runId AND later.requirementId=r.requirementId AND later.id>r.id AND later.decision='supplement'
     ORDER BY later.id LIMIT 1)
   END AS needsReview FROM child_reviews r JOIN tasks c ON c.id=r.childTaskId JOIN tasks p ON p.id=r.parentTaskId
   JOIN runs d ON d.id=r.runId LEFT JOIN projects project ON project.id=p.projectId
-  WHERE p.id=? AND c.projectId IS p.projectId AND d.cwd IS project.path ORDER BY r.id`
+  WHERE p.id=${metadata ? ':id' : '?'} AND c.projectId IS p.projectId AND d.cwd IS project.path
+    ${metadata ? `AND c.parentTaskId=p.id AND c.id IN (SELECT CAST(key AS INTEGER) FROM json_each(:cycles))
+      AND r.createdAt<=:at AND d.taskId=c.id` : ''} ORDER BY r.id`
+}
+
+function selectReviews(rows: Record<string, unknown>[], requirements: Set<string>) {
+  const latest = new Map<string, number>()
+  const reviews = rows.map(({ attached, ...row }) => {
+    const r = decodeReview(row)
+    if (!r.requirementId || !requirements.has(r.requirementId)) r.needsReview ??= '原要求已变化或版本待核实'
+    else if (attached) latest.set(`${r.childTaskId}:${r.requirementId}`, r.id)
+    return r
+  })
+  return { reviews, reviewIds: [...latest.values()] }
+}
+
+// A recorded requirement was valid when selected. Only an explicit later edit
+// supersedes that version, even if it restores the original wording.
+export function adoptionMetadata(db: DatabaseSync, id: number, tasks: Iterable<{ id: number; cycle: number }>, at: string) {
+  const cycles = JSON.stringify(Object.fromEntries(Array.from(tasks, t => [t.id, t.cycle])))
+  const rows = db.prepare(reviewQuery(true)).all({ id, cycles, at })
+  if (!rows.length) return []
+  const keys = rows.map(r => String(r.requirementId).split('@')[0])
+  const changed = db.prepare(`SELECT x.item,max(x.decision) AS decision FROM requirement_changes x
+    JOIN board b ON b.id=x.decision WHERE x.item IN (SELECT value FROM json_each(?)) AND b.createdAt<=?
+    GROUP BY x.item`).all(JSON.stringify(keys), at)
+  const versions = new Map(changed.map(r => [String(r.item), r.decision]))
+  const current = new Set(keys.map(key => key.startsWith('board:') ? key : `${key}@${versions.get(key) ?? 0}`))
+  const { reviews, reviewIds } = selectReviews(rows, current)
+  const selected = new Set(reviewIds)
+  return reviews.filter(r => selected.has(r.id) && isAdopted(r))
+}
 
 function decodeReview(row: Record<string, unknown>): ChildReview {
-  return { ...row, paths: JSON.parse(String(row.paths)) } as ChildReview
+  return { ...row, paths: row.paths === undefined ? [] : JSON.parse(String(row.paths)) } as ChildReview
 }
 
 export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnType<typeof taskRequirements>['current']) {
@@ -51,7 +87,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
     ORDER BY id DESC LIMIT 1) AS ownerId FROM tasks t WHERE id=?`)
   const children = db.prepare(`SELECT c.* FROM tasks c JOIN tasks p ON p.id=c.parentTaskId
     WHERE p.id=? AND c.projectId IS p.projectId ORDER BY c.id`)
-  const history = db.prepare(reviewQuery)
+  const history = db.prepare(reviewQuery())
   const saved = db.prepare('SELECT basis FROM overall_deliveries WHERE runId=?')
   const separate = db.prepare('SELECT 1 FROM separate_acceptance WHERE taskId=? AND cycle=?')
   function requirements(id: number) {
@@ -64,14 +100,8 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
   }
   function read(id: number) {
     const items = requirements(id)
-    const latest = new Map<string, number>()
-    const reviews = history.all(id).map(({ attached, ...row }) => {
-      const r = decodeReview(row)
-      if (!items.some(i => i.id === r.requirementId)) r.needsReview ??= '原要求已变化或版本待核实'
-      else if (attached) latest.set(`${r.childTaskId}:${r.requirementId}`, r.id)
-      return r
-    })
-    return { items, requirements: items.map(i => i.text), reviews, reviewIds: [...latest.values()] }
+    const selection = selectReviews(history.all(id), new Set(items.map(i => i.id)))
+    return { items, requirements: items.map(i => i.text), ...selection }
   }
   function record(id: number, input: ReviewInput, reviewerRunId: string | null = null) {
     const task = parent.get(id)

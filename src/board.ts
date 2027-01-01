@@ -38,7 +38,8 @@ export function mountBoard(app: Express, db: DatabaseSync) {
       ALTER TABLE board ADD COLUMN requirementDecision INTEGER REFERENCES board;
       COMMIT;`)
   }
-  db.exec(`CREATE VIEW IF NOT EXISTS pending_questions AS SELECT * FROM board
+  db.exec(`CREATE INDEX IF NOT EXISTS board_question_run ON board(runId) WHERE kind='question';
+    CREATE VIEW IF NOT EXISTS pending_questions AS SELECT * FROM board
     WHERE kind='question' AND answer IS NULL AND environmentResolvedAt IS NULL;
     CREATE TABLE IF NOT EXISTS independent_choices(taskId INTEGER PRIMARY KEY REFERENCES tasks) STRICT;`)
   const list = db.prepare(`SELECT b.id, b.taskId, b.kind, b.author, b.agentId, b.runId, b.text, b.createdAt,

@@ -1,0 +1,238 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { OwnerFacts } from './owner-facts.ts'
+import type { Release, RunSummary, Task } from './model.ts'
+import type { Dependency } from './dependencies.ts'
+import { pendingSteps, progressOf, waiting } from './progress.ts'
+import { awaitingTeam } from './task-state.ts'
+import { isStage } from './delivery-facts.ts'
+import { adoptionMetadata } from './adoptions.ts'
+
+export interface OwnerStep {
+  taskId: number
+  text: string
+  ref: string
+}
+
+interface Version {
+  taskId: number
+  cycle: number
+  runId: string
+  revision: string | null
+  actor: string | null
+  at: string | null
+  ref: string
+}
+
+export interface OwnerDelivery extends Version {
+  agentId: number
+  executor: string
+  status: 'delivered' | 'stage' | 'rejected'
+  currentCycle: boolean
+  hasEvidence: boolean
+  reviewIds: number[]
+  candidateId: string | null
+}
+
+export interface OwnerAdoption extends Version {
+  reviewId: number
+  childTaskId: number
+  childCycle: number
+  requirementId: string
+  reviewerRunId: string | null
+  status: 'full' | 'part'
+}
+
+export interface OwnerAcceptance extends Omit<Version, 'runId'> {
+  id: number
+  runId: string | null
+  status: 'accepted' | 'historical'
+}
+
+export interface OwnerRelease extends Version {
+  id: string
+  status: Release['status']
+  rollbackId: string | null
+  serviceVersion: string | null
+}
+
+export interface OwnerOutcomes {
+  phase: ReturnType<typeof progressOf>['phase']
+  deliveries: OwnerDelivery[]
+  adoptions: OwnerAdoption[]
+  acceptances: OwnerAcceptance[]
+  releases: OwnerRelease[]
+  waiting: OwnerStep[]
+  next: OwnerStep[]
+}
+
+// Scope the driving table by task first. Joining the view on its run key avoids
+// walking the global parentRunId=NULL index for each work group.
+const attempts = `SELECT r.id,d.id IS NOT NULL AS delivered,r.revision,
+    CASE WHEN r.rejectedAt<=:at THEN r.rejectedAt END AS rejectedAt,
+    r.nextStep IS NOT NULL AS round,r.transferId,r.ownerChangeId,
+    r.feedback IS NOT NULL AS feedback,json_type(r.feedback,'$.response') AS response,
+    (SELECT json_group_array(json_extract(value,'$.status')) FROM json_each(r.feedback,'$.response.items')) AS items,
+    s.state,a.deletedAt IS NOT NULL AS deleted,g.gaps AS documentGaps,
+    json_array_length(o.basis,'$.gaps') AS gaps,json_extract(o.basis,'$.reviewIds') AS reviewIds,
+    json_extract(o.basis,'$.candidateId') AS candidateId,
+    octet_length(r.output)>0 OR EXISTS (SELECT 1 FROM artifacts f
+      WHERE f.runId=r.id AND f.taskId=r.taskId AND f.cycle=r.cycle) AS hasMaterial
+  FROM runs r LEFT JOIN deliveries d ON d.id=r.id
+  LEFT JOIN supervised_runs s ON s.runId=r.id AND s.state NOT IN ('active','done','resumed')
+  LEFT JOIN agents a ON a.id=r.agentId LEFT JOIN overall_deliveries o ON o.runId=r.id
+  LEFT JOIN delivery_documentation g ON g.runId=r.id
+  WHERE r.taskId IN (SELECT value FROM json_each(:ids)) AND r.startedAt<=:at ORDER BY r.rowid DESC`
+
+function readTasks(db: DatabaseSync, facts: OwnerFacts, ids: string, at: string) {
+  const scope = new Map(facts.tasks.map(t => [t.id, t]))
+  const tasks = new Map<number, Task>()
+  for (const row of db.prepare(`SELECT t.id,t.projectId,CASE WHEN t.canceledAt<=:at THEN t.canceledAt END AS canceledAt,
+      json_extract(w.state,'$.status') AS workflowStatus,
+      (SELECT min(a.cycle) FROM board b JOIN acceptances a ON a.id=b.acceptanceId
+        WHERE b.taskId=t.id AND b.kind='decision' AND b.createdAt>:at) AS beforeReopen
+    FROM tasks t LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE t.id IN (SELECT value FROM json_each(:ids))`).iterate({ ids, at })) {
+    const id = Number(row.id)
+    const task = scope.get(id)!
+    // Only progressOf's inputs, never a full Task or a page payload.
+    tasks.set(id, { id, projectId: row.projectId, ownerAgentId: task.ownerAgentId,
+      cycle: row.beforeReopen ?? task.cycle, canceledAt: row.canceledAt, workflowStatus: row.workflowStatus,
+      teamChanges: task.transferId ? [{ id: task.transferId, kind: 'transfer' }] : [],
+      runs: [], reviews: [], board: [], consultations: [], dependencies: [] } as unknown as Task)
+  }
+  return tasks
+}
+
+function readRuns(db: DatabaseSync, facts: OwnerFacts, tasks: Map<number, Task>, ids: string, at: string) {
+  const runs = new Map(facts.runs.filter(r => r.mode === 'direct').map(r => [r.runId, r]))
+  const deliveries: OwnerDelivery[] = []
+  for (const row of db.prepare(attempts).iterate({ ids, at })) {
+    const fact = runs.get(String(row.id))
+    if (!fact) continue
+    const { taskId, cycle, runId, executor, agentId, status, endedAt, parentRunId, resumedFrom } = fact
+    const task = tasks.get(taskId)!
+    const currentCycle = cycle === task.cycle
+    const run = { id: runId, taskId, cycle, executor, agentId, status, endedAt, parentRunId, resumedFrom,
+      transferId: row.transferId, agentDeleted: !!row.deleted, rejectedAt: row.rejectedAt,
+      nextStep: row.round ? '接续' : null, documentGaps: row.documentGaps,
+      overall: row.gaps ? { gaps: ['待补'] } : undefined,
+      supervision: row.state && status !== 'running' ? { state: row.state, detail: '' } : undefined,
+      feedback: row.feedback ? { ownerChangeId: row.ownerChangeId, response: row.response ? {
+        items: JSON.parse(String(row.items)).map((status: string) => ({ status })) } : undefined } : undefined,
+    } as RunSummary
+    if (currentCycle) (parentRunId ? task.reviews : task.runs).push(run)
+    if (!row.delivered || !agentId || status !== 'succeeded') continue
+    deliveries.push({ taskId, cycle, runId, executor, agentId, actor: executor, at: endedAt, currentCycle,
+      ref: `run:${runId}`, revision: row.revision as string | null,
+      hasEvidence: !!(row.revision || row.candidateId || row.hasMaterial),
+      reviewIds: row.reviewIds ? JSON.parse(String(row.reviewIds)) : [], candidateId: row.candidateId as string | null,
+      status: row.rejectedAt ? 'rejected' : isStage(run) ? 'stage' : 'delivered' })
+  }
+  return deliveries.sort((a,b) => (b.at ?? '').localeCompare(a.at ?? ''))
+}
+
+function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: string) {
+  for (const row of db.prepare(`SELECT b.id,b.taskId,b.runId,
+      CASE WHEN b.answeredAt<=:at THEN 1 END AS answer,
+      CASE WHEN b.environmentResolvedAt<=:at THEN b.environmentResolvedAt END AS environmentResolvedAt,
+      c.id AS continuationId FROM board b
+      LEFT JOIN runs c ON c.replyTo=b.id AND c.startedAt<=:at
+      WHERE b.taskId IN (SELECT value FROM json_each(:ids)) AND b.kind='question' AND b.createdAt<=:at
+      ORDER BY b.id`).iterate({ ids, at })) {
+    const task = tasks.get(Number(row.taskId))!
+    if (task.runs.some(r => r.id === row.runId)) task.board.push({ ...row, kind: 'question' } as Task['board'][number])
+  }
+  // Keep only condition kinds and match flags, not actions, evidence, or errors.
+  const plans = db.prepare(`SELECT id,json_extract(plan,'$.target') AS target,json_extract(plan,'$.retryOf') AS retryOf,
+      json_type(plan,'$.error') AS error,json_extract(plan,'$.agentId') AS agentId,runId,
+      (SELECT json_group_array(json_object('source',json_extract(value,'$.source'),'kind',json_extract(value,'$.kind'),
+        'matched',json_type(value,'$.matched'),'releaseId',json_extract(value,'$.releaseId')))
+        FROM json_each(plan,'$.inputs')) AS inputs
+    FROM task_dependencies WHERE organizer IN (SELECT value FROM json_each(:ids))
+      AND json_extract(plan,'$.target') IN (SELECT value FROM json_each(:ids))
+      AND json_extract(plan,'$.createdAt')<=:at AND json_type(plan,'$.withdrawn') IS NULL ORDER BY id`).all({ ids, at })
+  const replaced = new Set(plans.map(p => p.retryOf))
+  for (const plan of plans) {
+    if (replaced.has(plan.id) || plan.runId) continue
+    tasks.get(Number(plan.target))!.dependencies!.push({ ...plan, inputs: JSON.parse(String(plan.inputs)) } as unknown as Dependency)
+  }
+  const waits: OwnerStep[] = [], next: OwnerStep[] = []
+  for (const task of tasks.values()) {
+    if (task.canceledAt || task.acceptedAt) continue
+    const taskId = task.id
+    for (const q of waiting(task)) {
+      if (!q.answer) waits.push({ taskId, ref: `board:${q.id}`, text: `问题 #${q.id} 待答复` })
+    }
+    for (const plan of pendingSteps(task)) {
+      const ref = `dependency:${plan.id}`
+      if (plan.error) {
+        waits.push({ taskId, ref, text: '接续未派发，需重新安排' })
+        continue
+      }
+      const missing = plan.inputs.filter(i => !i.matched).map(i => {
+        const kind = { version: '代码版本', delivery: '交付', acceptance: '用户验收',
+          verification: i.releaseId ? '现场核查通过' : '修复上线并通过核查' }[i.kind]
+        return tasks.has(i.source) ? `#${i.source} ${kind}` : kind
+      })
+      if (missing.length) waits.push({ taskId, ref, text: `等${missing.join('、')}` })
+      next.push({ taskId, ref, text: `条件满足后由成员 #${plan.agentId} ${plan.retryOf ? '重试' : '接续'}` })
+    }
+    for (const run of [...task.runs, ...task.reviews]) {
+      const ref = `run:${run.id}`
+      if (awaitingTeam(task, run)) {
+        waits.push({ taskId, ref, text: '等待本轮回报' })
+        next.push({ taskId, ref, text: `收齐后由${run.executor}接续` })
+      } else if (run.supervision?.state === 'retry') {
+        waits.push({ taskId, ref, text: '等待自动重试' })
+        next.push({ taskId, ref, text: '已安排自动重试' })
+      } else if (run.supervision?.state === 'waiting') {
+        waits.push({ taskId, ref, text: '等待接续' })
+      } else if (run === task.runs[0] && run.supervision?.state === 'blocked') {
+        waits.push({ taskId, ref, text: '自动恢复受阻' })
+      } else if (run === task.runs[0] && (run.status === 'failed' || run.status === 'interrupted' || run.rejectedAt)) {
+        waits.push({ taskId, ref, text: run.rejectedAt ? '交付已退回' : run.status === 'failed' ? '执行失败，待跟进' : '执行中断，待跟进' })
+      }
+    }
+    const workflow = task.workflowStatus
+    if (workflow === 'approval' || workflow === 'paused' || workflow === 'failed') {
+      waits.push({ taskId, ref: `workflow:${taskId}`, text: { approval: '工作流等待人工确认', paused: '工作流已暂停', failed: '工作流执行失败' }[workflow] })
+    }
+  }
+  return { waiting: waits, next }
+}
+
+function read(db: DatabaseSync, facts: OwnerFacts, at: string): OwnerOutcomes {
+  const ids = JSON.stringify(facts.tasks.map(t => t.id))
+  const tasks = readTasks(db, facts, ids, at)
+  const deliveries = readRuns(db, facts, tasks, ids, at)
+  const acceptances: OwnerAcceptance[] = []
+  for (const row of db.prepare(`SELECT id,taskId,cycle,runId,revision,actor,acceptedAt AS at FROM acceptances
+    WHERE taskId IN (SELECT value FROM json_each(?)) AND acceptedAt<=? ORDER BY acceptedAt,id`).iterate(ids, at)) {
+    const task = tasks.get(Number(row.taskId))!
+    const current = row.cycle === task.cycle
+    if (current) task.acceptedAt = String(row.at)
+    acceptances.push({ ...row, status: current ? 'accepted' : 'historical', ref: `acceptance:${row.id}` } as OwnerAcceptance)
+  }
+  const releases = db.prepare(`SELECT a.id,r.taskId,r.cycle,a.runId,a.revision,a.status,a.rollbackId,a.updatedAt AS at,
+      s.version AS serviceVersion,'release:'||a.id AS ref,NULL AS actor
+    FROM runs r CROSS JOIN releases a ON a.runId=r.id
+    LEFT JOIN service_switches s ON s.releaseId=a.id AND s.switchedAt<=:at AND a.status='succeeded'
+    WHERE r.taskId IN (SELECT value FROM json_each(:ids)) AND a.updatedAt<=:at ORDER BY a.updatedAt,a.id`)
+    .all({ ids, at }) as unknown as OwnerRelease[]
+  const adoptions: OwnerAdoption[] = adoptionMetadata(db, facts.taskId, tasks.values(), at).map(r => ({
+    reviewId: r.id, ref: `review:${r.id}`, taskId: r.parentTaskId, cycle: r.cycle, runId: r.runId,
+    childTaskId: r.childTaskId, childCycle: r.childCycle, revision: r.revision, actor: r.reviewer,
+    reviewerRunId: r.reviewerRunId, requirementId: r.requirementId!, at: r.createdAt, status: r.decision as 'full' | 'part',
+  }))
+  const steps = readSteps(db, tasks, ids, at)
+  return { phase: progressOf(tasks.get(facts.taskId)!).phase, deliveries, adoptions, acceptances, releases, ...steps }
+}
+
+export function ownerOutcomes(db: DatabaseSync, facts: OwnerFacts, asOf: number): OwnerOutcomes {
+  const standalone = !db.isTransaction
+  if (standalone) db.exec('BEGIN')
+  try {
+    return read(db, facts, new Date(asOf).toISOString())
+  } finally {
+    if (standalone) db.exec('ROLLBACK')
+  }
+}
