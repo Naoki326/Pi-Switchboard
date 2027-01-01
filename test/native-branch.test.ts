@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -58,6 +58,32 @@ test('中断私信只有 begin 而无可信结束位置时不沿用尾部', t =>
   assert.deepEqual(manager.getBranch(), [])
   assert.equal(inherited, undefined)
   assert.match(String(db.prepare('SELECT recovery FROM mail WHERE id=2').get()!.recovery), /重建/)
+})
+
+for (const kind of ['mail', 'run']) test(`${kind} 写者中断后，早先同文件的成功锚也不能移交私有材料`, t => {
+  const { db, dir, manager, reply } = setup(t)
+  const file = manager.getSessionFile()!
+  const original = readFileSync(file)
+  if (kind === 'mail') {
+    db.prepare("INSERT INTO mail(id,status,sessionId,sessionFile) VALUES(3,'interrupted',?,?)").run(manager.getSessionId(), file)
+  } else {
+    db.prepare("INSERT INTO runs(id,status,sessionId,file) VALUES('other','interrupted','different',?)").run(file)
+  }
+  const opened = reply()
+  assert.equal(opened.inherited, undefined)
+  assert.deepEqual(opened.manager.getBranch(), [])
+  assert.match(String(db.prepare('SELECT recovery FROM mail WHERE id=2').get()!.recovery), /写入者/)
+  assert.equal(commandHistory(db, dir, undefined, 7, mailBranch(db, 1)).length, 0)
+  assert.deepEqual(readFileSync(file), original)
+})
+
+test('成功标记归属之外的同级标签不进入分支', t => {
+  const { manager, reply } = setup(t)
+  const user = manager.getEntries().find(e => e.type === 'message')!
+  manager.appendLabelChange(user.id, '旁支私有标签')
+  const opened = reply()
+  assert.equal(opened.inherited?.id, 1)
+  assert.doesNotMatch(JSON.stringify(opened.manager.getEntries()), /旁支/)
 })
 
 test('核实送达只认本次输入，不能把文件尾当作可接续位置', t => {

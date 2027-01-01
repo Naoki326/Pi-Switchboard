@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import type { Mail } from './mail.ts'
-import { copySession, readSession } from './run-session.ts'
+import { selectSession, sessionWriter } from './native-session.ts'
 
 export function installMailSessions(db: DatabaseSync) {
   for (const column of ['sessionFile', 'sessionLeaf', 'sessionMode', 'recovery']) {
@@ -36,32 +36,30 @@ export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail
   if (source.status === 'interrupted') return rebuild('上次中断，原会话写入者状态未知')
   if (!source.sessionFile || !source.sessionLeaf) return rebuild('旧回信没有会话位置')
   const file = String(source.sessionFile)
-  const checked = readSession(file, parent.sessionId, cwd)
-  if (typeof checked === 'string') return rebuild(checked)
-  const separate = db.prepare("SELECT 1 FROM mail WHERE sessionId=? AND status IN ('running','interrupted')").get(parent.sessionId!)
-  const manager = separate ? copySession(cwd, folder, file, checked) : SessionManager.open(file, folder)
-  const leaf = String(source.sessionLeaf)
+  const writer = sessionWriter(db, parent.sessionId!, file)
+  if (writer === 'unknown') return rebuild('原会话写入者状态未知')
+  const selected = selectSession(dir, cwd, file, parent.sessionId!, String(source.sessionLeaf), writer === 'busy')
+  if (typeof selected === 'string') return rebuild(selected)
+  const path = selected.path
   if (interrupted) {
     // Recovery is explicit and single-shot. Never infer the receipt from an earlier user turn.
-    const entries = manager.getBranch(leaf)
-    const start = entries.findLastIndex(e => e.type === 'custom' && e.customType === 'switchboard.mail.begin')
-    const marker = entries[start]
+    const start = path.findLastIndex(e => e.type === 'custom' && e.customType === 'switchboard.mail.begin')
+    const marker = path[start]
     if (marker?.type !== 'custom' || marker.data !== parent.id ||
-        !entries.slice(start + 1).some(e => e.type === 'message' && e.message.role === 'user')) {
+        !path.slice(start + 1).some(e => e.type === 'message' && e.message.role === 'user')) {
       return rebuild('未核实上次请求的送达位置')
     }
   } else {
-    const end = manager.getEntry(leaf)
+    const end = path.at(-1)
     if (end?.type !== 'custom' || end.customType !== 'switchboard.mail' || end.data !== parent.id) {
       return rebuild('无法核实原回信位置')
     }
   }
   const expected = new Set(branch.map(m => m.id))
-  const path = manager.getBranch(leaf)
   if (!path.some(e => e.type === 'message' && e.message.role === 'user') ||
     path.some(e => e.type === 'custom' && ['switchboard.mail', 'switchboard.mail.begin'].includes(e.customType) && !expected.has(Number(e.data)))) {
     return rebuild('会话记录与回信分支不符')
   }
-  if (manager.getLeafId() !== leaf) manager.createBranchedSession(leaf)
+  const manager = selected.open()
   return reserve(manager, manager.getSessionId() === parent.sessionId ? 'resume' : 'fork', parent)
 }

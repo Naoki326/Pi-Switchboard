@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent'
-import { readSession } from './run-session.ts'
+import { readSession, sessionWriter } from './native-session.ts'
 
 export function mailBranch(db: DatabaseSync, id: number) {
   const branch = db.prepare(`WITH RECURSIVE branch AS (
@@ -42,12 +42,14 @@ export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, a
       if (!mail.sessionId || !mail.sessionFile || !mail.sessionLeaf || mail.status !== 'succeeded') continue
       const key = String(mail.sessionId)
       const file = String(mail.sessionFile)
-      let entries = loaded.get(file)
+      const origin = JSON.stringify([file, key])
+      let entries = loaded.get(origin)
       if (!entries) {
-        const log = readSession(file, key, dir)
+        if (sessionWriter(db, key, file) === 'unknown') continue
+        const log = readSession(dir, file, key, dir)
         if (typeof log === 'string') throw Error(log)
         entries = new Map(log.map(e => [e.id, e]))
-        loaded.set(file, entries)
+        loaded.set(origin, entries)
       }
       const marker = entries.get(String(mail.sessionLeaf))
       if (marker?.type !== 'custom' || marker.customType !== 'switchboard.mail' || marker.data !== mail.id) throw Error('原回信位置不可用')
