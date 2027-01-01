@@ -26,8 +26,12 @@ export function pendingMethodRetry(db: DatabaseSync, id: string, originRunId: st
         AND r.provider=p.provider AND r.model=p.model AND r.choice IS p.choice
         AND r.sourceRunId IS p.sourceRunId AND r.sessionFrom IS p.sessionFrom
         AND p.status IN ('failed','interrupted') AND p.revokedAt IS NULL
-        AND p.promptDeliveryState='unsent' AND p.sessionId IS NULL AND p.file IS NULL AND p.sessionLeaf IS NULL
-        AND NOT EXISTS (SELECT 1 FROM session_handoffs WHERE kind='run' AND owner=p.id)
+        AND p.promptDeliveryState='unsent' AND p.sessionLeaf IS NULL
+        AND ((p.sessionId IS NULL AND p.file IS NULL
+              AND NOT EXISTS (SELECT 1 FROM session_handoffs WHERE kind='run' AND owner=p.id))
+          OR (p.status='failed' AND EXISTS (SELECT 1 FROM session_handoffs h
+              WHERE h.kind='run' AND h.owner=p.id AND h.sessionId=p.sessionId AND h.file=p.file
+                AND h.receipt IS NULL AND h.methodConfigRefused=1)))
         AND NOT EXISTS (SELECT 1 FROM runs other WHERE other.retryOf=p.id AND other.id<>r.id)
         AND NOT EXISTS (SELECT 1 FROM continuations WHERE runId=p.id AND state='withdrawn')
         AND NOT EXISTS (SELECT 1 FROM run_input_receipts WHERE runId=p.id)

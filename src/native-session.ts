@@ -73,6 +73,25 @@ export function installSessionHandoffs(db: DatabaseSync) {
     scope TEXT NOT NULL, receipt TEXT, PRIMARY KEY(kind,owner)
   ) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS session_pending ON session_handoffs(file) WHERE receipt IS NULL`)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('session_handoffs') WHERE name='methodConfigRefused'").get()) {
+    db.exec('ALTER TABLE session_handoffs ADD COLUMN methodConfigRefused INTEGER')
+  }
+}
+
+// Only the normal failure transaction can persist this observation. It never releases the writer.
+export class MethodConfigRefusal extends Error {
+  readonly claim: { runId: string; sessionId: string; file: string; scope: string }
+  constructor(claim: MethodConfigRefusal['claim']) {
+    super('回环模型不可用')
+    this.claim = claim
+  }
+  record(db: DatabaseSync, id: string) {
+    if (this.claim.runId !== id) return
+    db.prepare(`UPDATE session_handoffs SET methodConfigRefused=1
+      WHERE kind='run' AND owner=:runId AND sessionId=:sessionId AND file=:file AND scope=:scope AND receipt IS NULL
+        AND EXISTS (SELECT 1 FROM runs WHERE id=:runId AND sessionId=:sessionId AND file=:file AND status='failed'
+          AND revokedAt IS NULL AND promptDeliveryState='unsent' AND sessionLeaf IS NULL)`).run(this.claim)
+  }
 }
 
 export function sessionWriter(db: DatabaseSync, kind: Owner['kind'], id: string, file: string) {
@@ -246,7 +265,11 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
       if (!saved.changes) throw Error('会话写入者已变更')
       return snapshot(restored)
     }
-    return { session, reclaim }
+    const missingMethodConfig = owner.kind === 'run' ? () => {
+      verify(prefix.length ? 'resume' : 'issue')
+      return new MethodConfigRefusal({ runId: owner.id, sessionId: header.id, file, scope: current.scope })
+    } : undefined
+    return { session, reclaim, missingMethodConfig }
   }
   return { manager: pin ? snapshot(manager) : manager, handoff }
 }

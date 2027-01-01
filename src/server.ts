@@ -48,6 +48,7 @@ import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard } from './board.ts'
 import { fingerprint, installActionReferences, type ActionJournal } from './run-actions.ts'
 import { reconcileMessages } from './run-session.ts'
+import { MethodConfigRefusal } from './native-session.ts'
 import { decisionStamp, runValidity } from './run-validity.ts'
 import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
@@ -403,8 +404,11 @@ async function execute(job: Job, parent?: AbortSignal) {
         const boardId = post(db, id, 'note', `${access === 'develop' ? '开发' : assignment ? '调查' : '复核'}「${assignment ?? review?.question}」\n${output}`)
         if (review) review.boardId = Number(boardId)
       }
+      const refusal = status === 'failed' && error instanceof MethodConfigRefusal ? error : undefined
+      if (refusal) assertRunCurrent(id)
       db.prepare('UPDATE runs SET status = ?, endedAt = ?, error = ?, deliveryCommit = ? WHERE id = ?')
         .run(status, new Date().toISOString(), message, status === 'succeeded' ? deliveryCommit ?? null : null, id)
+      refusal?.record(db, id)
       const joining = status === 'succeeded' && team?.work && !team.questions.size && supervisor.join(id)
       if (status === 'succeeded' && team?.plan) return arrange(id, team.taskId, agent, team.plan)
       if (joining) return

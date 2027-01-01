@@ -19,7 +19,7 @@ import { fingerprint, type ActionJournal } from './run-actions.ts'
 
 export type PiExecution = Awaited<ReturnType<typeof openPiExecution>>
 type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'thinkingLevel' |
-  'autoCompaction' | 'maxRetries' | 'verifyModel' | 'codemode' | 'methodPackage' | 'network'> & {
+  'autoCompaction' | 'maxRetries' | 'verifyModel' | 'missingMethodConfig' | 'codemode' | 'methodPackage' | 'network'> & {
   owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
   dir: string
   cwd: string
@@ -189,6 +189,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
           session: lease.session, skill, methodPackage, codemode, tools: [...selected, ...pluginTools], context: input.context,
           thinkingLevel: settings.getDefaultThinkingLevel(), autoCompaction: settings.getCompactionEnabled(),
           maxRetries: settings.getRetryEnabled() ? undefined : 0,
+          missingMethodConfig: methodPackage ? lease.missingMethodConfig : undefined,
           verifyModel(actual) {
             if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
           },
