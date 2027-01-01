@@ -14,7 +14,7 @@ type Attempt = {
   state: 'waiting' | 'sending' | 'sent' | 'finished' | 'unknown' | 'cancelled' | 'failed'
   status: number | null; remaining: number | null; reset: string | null; retryAt: number | null
 }
-type Pending = { item: Waiting; start: () => void; selected?: boolean }
+type Pending = { item: Waiting; start: () => void; kind: 'admission' | 'http' | 'selected' }
 type Admission = {
   source: string; item: Waiting; requestId: string; granted: boolean; dispose: () => void
 }
@@ -198,7 +198,7 @@ class Outbound {
     return new Promise<void>(resolve => {
       const queue = this.#queues.get(source) ?? []
       this.#queues.set(source, queue)
-      queue.push({ item: ticket.item, start: () => { ticket.granted = true; resolve() } })
+      queue.push({ kind: 'admission', item: ticket.item, start: () => { ticket.granted = true; resolve() } })
       this.#pump(source)
     })
   }
@@ -245,11 +245,13 @@ class Outbound {
         for (const wake of this.#changes.get(source) ?? []) wake()
         if (!queue.length) break
       }
-      if (capacity !== 'free') {
+      // Preparation limits competing work slots, not HTTP requests ready to send.
+      const ready = capacity === 'preparing' ? queue.filter(p => p.kind !== 'admission') : queue
+      if (capacity === 'full' || !ready.length) {
         if (recheck) this.#timers.set(source, setTimeout(() => this.#pump(source), 1000).unref())
         return
       }
-      const selected = queue.find(p => p.selected)?.item.attemptId ?? this.choose(source, queue.map(p => p.item))
+      const selected = ready.find(p => p.kind === 'selected')?.item.attemptId ?? this.choose(source, ready.map(p => p.item))
       const index = queue.findIndex(p => p.item.attemptId === selected)
       if (index < 0) {
         if (!queue.length) break
@@ -426,7 +428,7 @@ class Outbound {
         // Undici passes null for dispatch errors before a connection exists.
         handler.onResponseError?.(waiting ?? null!, cancelled)
       }
-      queue.push({ item, start, selected })
+      queue.push({ item, start, kind: selected ? 'selected' : 'http' })
       if (signal?.aborted) stop()
       else {
         signal?.addEventListener('abort', stop, { once: true })
