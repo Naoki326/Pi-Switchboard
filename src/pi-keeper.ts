@@ -62,20 +62,17 @@ function installMethod(root: string, snapshot: MethodSnapshot, locked: string[])
   const directories = snapshot.directories.map(local)
   for (const dir of directories) mkdirSync(dir, { recursive: true })
   const entry = local(snapshot.entry)
-  const worker = join(dirname(entry), 'worker.md')
-  let foundWorker = false
   for (const { path, bytes, mode } of snapshot.files) {
     const file = local(path)
     writeFileSync(file, bytes, { flag: 'wx', mode: 0o400 })
     chmodSync(file, 0o444 | (mode & 0o111))
-    if (file === worker) foundWorker = true
   }
   if (!statSync(entry).isFile()) throw Error('Pi 方法包入口无效')
   for (const dir of [root, ...directories]) {
     chmodSync(dir, 0o555)
     locked.push(dir)
   }
-  return { root, entry, worker: foundWorker ? worker : undefined }
+  return { root, entry, worker: snapshot.worker && local(snapshot.worker) }
 }
 
 type Box = { root: string; canRemove: boolean; locked: string[] }

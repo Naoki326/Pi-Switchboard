@@ -4,13 +4,14 @@ import { openMethodPackage, readMethodResource, type MethodPackage } from './met
 
 export type MethodSnapshot = {
   entry: string
+  worker?: string
   files: { path: string; bytes: Buffer; mode: number }[]
   directories: string[]
 }
 
 // Only verified bytes cross the keeper pipe. Never ask the keeper to walk a host directory.
 export function methodSnapshot(pkg: MethodPackage): MethodSnapshot {
-  const { root, entry } = openMethodPackage(dirname(dirname(pkg.root)), pkg.revision)
+  const { root, entry, requirements } = openMethodPackage(dirname(dirname(pkg.root)), pkg.revision)
   if (pkg.root !== root || pkg.entry !== entry) throw Error('Pi 方法包入口与修订不符')
   const files: MethodSnapshot['files'] = []
   const directories: string[] = []
@@ -20,5 +21,8 @@ export function methodSnapshot(pkg: MethodPackage): MethodSnapshot {
     if (item.isDirectory()) directories.push(path)
     else files.push({ path, mode: lstatSync(full).mode & 0o111, bytes: readMethodResource(pkg, path) })
   }
-  return { entry, files, directories }
+  const declared = new Set(Object.values(requirements ?? {}).flatMap(needs => needs.worker ?? []))
+  const candidate = declared.size ? [...declared][0] : join(dirname(entry), 'worker.md')
+  const worker = declared.size <= 1 && files.some(file => file.path === candidate) ? candidate : undefined
+  return { entry, files, directories, worker }
 }
