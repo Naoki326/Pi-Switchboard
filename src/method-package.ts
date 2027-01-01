@@ -112,6 +112,17 @@ function fingerprint(mode: number, bytes: Buffer) {
 
 const privateNames = new Set(['.pi', '.git', '.env', '.env.local', '.npmrc', 'settings.json', 'auth.json', 'models.json'])
 
+const sourcesSchema = Type.Array(Type.Omit(originSchema, ['kind'], { additionalProperties: false }), { minItems: 1 })
+
+export function readMethodSources(root: string, manifestPath: string): MethodSource[] {
+  for (const path of [root, manifestPath]) {
+    if (path.split(sep).some(part => privateNames.has(part.toLowerCase()))) throw Error('不能从本机配置导入方法')
+  }
+  const entries: unknown = JSON.parse(file(manifestPath).toString())
+  if (!Value.Check(sourcesSchema, entries)) throw Error('来源清单必须是非空数组，条目只含 source、version、entry 和可选的 requirements')
+  return entries.map(entry => ({ ...entry, kind: 'directory', root }))
+}
+
 function snapshot(root: string, origin: string, copy?: string): Snapshot {
   const files = new Map<string, string>()
   const hash = createHash('sha256').update(origin)
