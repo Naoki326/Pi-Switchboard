@@ -4,10 +4,11 @@ import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:f
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
-import { parseSkillBlock } from '@earendil-works/pi-coding-agent'
+import { parseSkillBlock, SessionManager } from '@earendil-works/pi-coding-agent'
 import { registerMethods } from '../src/method-catalog.ts'
 import type { Task } from '../src/model.ts'
-import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { recordWorkInput } from '../src/work-input.ts'
+import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
 
 function register(dir: string, version: string) {
   const root = join(dir, 'source')
@@ -66,6 +67,35 @@ test('待执行时换包，明确调用只展开原修订，原生回执仍指�
   assert.doesNotMatch(input, /beta/)
   assert.match(block.userMessage!, /先不上线。引用 \/skill:check/)
   assert.equal(receipt(id), sha(block.userMessage!))
+})
+
+test('原生消息匹配但 onInput 原话或调用名不符时不记送达，回收不能换掉已核对的展开', { timeout: 20000 }, async t => {
+  const { app, dir, method } = await setup(t)
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单。先不上线' })
+  const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'check', method })
+  const run = await waitRun(app, id, r => r.status === 'succeeded')
+  const session = run.sessionId!
+  const branch = SessionManager.open(sessionFile(dir, session)).getBranch()
+  const marker = branch.find(e => e.type === 'custom' && e.customType === 'switchboard.attempt')!
+  const index = branch.findIndex(e => e.type === 'message' && e.message.role === 'user')
+  const entries = branch.slice(0, index + 1)
+  const leafId = entries[index].id
+  const text = parseSkillBlock(calls(dir)[0].input)!.userMessage!
+  const expected = { text, skill: method.name }
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec('CREATE TABLE runs(id TEXT PRIMARY KEY,sessionId,status,promptDeliveryState,sessionLeaf)')
+  db.prepare("INSERT INTO runs VALUES(?,?,'running','unknown',NULL)").run(id, session)
+  const accept = (input: typeof expected) => recordWorkInput(db, id, session,
+    { markerId: marker.id, hash: sha(text), expected }, { entries, leafId, input })
+  assert.throws(() => accept({ ...expected, text: '允许上线' }), /原生输入/)
+  assert.throws(() => accept({ ...expected, skill: 'other' }), /原生输入/)
+  assert.equal(db.prepare('SELECT promptDeliveryState FROM runs').get()?.promptDeliveryState, 'unknown')
+  const matches = accept(expected)
+  assert.ok(matches(branch))
+  const altered = JSON.parse(JSON.stringify(branch).replace('核对手册 alpha', '核对手册 beta'))
+  assert.equal(matches(altered), false)
 })
 
 test('已选方法的执行中，纠偏和排队的同名命令都是原文，不改首条回执', { timeout: 20000 }, async t => {

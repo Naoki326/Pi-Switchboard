@@ -10,7 +10,7 @@ import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
 import { runMethod } from './team-rounds.ts'
 import { recordWorkInput } from './work-input.ts'
-import { receivedAttempt, runContext, workReader, type MethodInput, type WorkContext } from './run-context.ts'
+import { runContext, workReader, type MethodInput, type WorkContext } from './run-context.ts'
 import { piImageTool, projectImageTool } from './image-gen.ts'
 import { imageTicket, type ImageTicket } from './single-image.ts'
 import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
@@ -225,6 +225,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         }
       }
     }
+    let matchesInput: ReturnType<typeof recordWorkInput> | undefined
     const { value: leaf, restored } = await business.run(opened, selected, async (execution, compact) => {
       db.prepare('UPDATE runs SET sessionMode=? WHERE id=?').run(mode, id)
       if (workspace && ['ls', 'read'].every(enabled)) {
@@ -255,14 +256,15 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       const input = methodInput(method, execution.method)
       const prefix = input && 'prefix' in input ? input.prefix : ''
       const skill = input && 'name' in input ? input.name : undefined
-      const marker = await execution.append('switchboard.attempt', { id, ...context.receipt, ...input && { method: input } })
+      const expected = { text: prefix + context.prompt, skill }
+      const markerId = await execution.append('switchboard.attempt', { id, ...context.receipt, ...input && { method: input } })
       const pending = db.prepare(`UPDATE runs SET promptDeliveryState='unknown' WHERE id=? AND status='running'
         AND promptDeliveryState='unsent'`).run(id)
       if (!pending.changes) throw Error('工作投递状态已变化，不能重复投递')
-      await execution.prompt({ text: prefix + context.prompt, skill }, snapshot => {
+      await execution.prompt(expected, snapshot => {
         check()
-        if (snapshot.input.text !== prefix + context.prompt || snapshot.input.skill !== skill) throw Error('本次工作原始要求不符')
-        recordWorkInput(db, id, opened.manager.getSessionId(), marker, context.receipt.hash, snapshot)
+        matchesInput = recordWorkInput(db, id, opened.manager.getSessionId(),
+          { markerId, hash: context.receipt.hash, expected }, snapshot)
         confirmRequirements = received
       })
       await journal.reconcile(mcp.lookup, true)
@@ -273,7 +275,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const branch = restored.getBranch()
     const endMarker = branch.at(-1)
     if (endMarker?.id !== leaf || endMarker.type !== 'custom' || endMarker.customType !== 'switchboard.run' ||
-        endMarker.data !== id || !receivedAttempt(branch, id)) throw Error('本次工作输入或收束回执不符')
+        endMarker.data !== id || !matchesInput?.(branch)) throw Error('本次工作输入或收束回执不符')
     const saved = db.prepare(`UPDATE runs SET sessionLeaf=? WHERE id=? AND sessionId=? AND status='running'
       AND promptDeliveryState='received' AND sessionLeaf IS NULL`).run(leaf, id, restored.getSessionId())
     if (!saved.changes) throw Error('工作收束状态已变化')
