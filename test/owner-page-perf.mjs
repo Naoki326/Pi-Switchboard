@@ -50,7 +50,8 @@ function report(file) {
     }
     const complete = !failures.length && rows.at(-1).type === 'closed' && Object.keys(medians).length === Object.keys(builds).length
     const delta = complete ? medians.C - medians.T0 : null
-    console.log(JSON.stringify({ size, samples: samples.filter(s => s.size === size).length, medians, delta,
+    const baselineLive404 = rows.filter(r => r.type === 'baselineLive404' && r.size === size).length
+    console.log(JSON.stringify({ size, samples: samples.filter(s => s.size === size).length, baselineLive404, medians, delta,
       deltaFromPrevious: complete && builds.T ? medians.C - medians.T : null,
       thresholdMs: size === 'S' ? 150 : 400, complete, failures }))
   }
@@ -215,7 +216,15 @@ async function block(size, side, phase, round) {
   page.setDefaultTimeout(18000)
   const errors = [], values = []
   page.on('pageerror', e => errors.push(String(e)))
-  page.on('response', r => { if (r.status() >= 400) errors.push([r.status(), r.url()]) })
+  page.on('response', r => {
+    if (r.status() < 400) return
+    const url = new URL(r.url())
+    if (side !== 'C' && r.status() === 404 && r.request().method() === 'GET' &&
+        url.origin === host.app.url && /^\/api\/live\/mail\/[1-9]\d*$/.test(url.pathname)) {
+      // Preserve the pre-existing readiness race separately. Still require a successful letter, full wire and painted answer.
+      emit({ type: 'baselineLive404', ...active, path: url.pathname })
+    } else errors.push([r.status(), r.url()])
+  })
   try {
     const memberUrl = `${host.app.url}/#mail/new/1`
     await page.goto(memberUrl)
