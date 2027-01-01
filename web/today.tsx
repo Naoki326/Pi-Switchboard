@@ -18,7 +18,7 @@ import { hasActiveStation, historyProjects, internalProgress } from './internal.
 import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
-import { activeRuns, attempt, deliveries, familyProgress, reopened, statuses, taskLink, time, waiting } from './work.ts'
+import { activeRuns, attempt, deliveries, familyProgress, pendingSelections, reopened, statuses, taskLink, time, waiting } from './work.ts'
 import './today.css'
 
 type Props = {
@@ -36,7 +36,7 @@ export function brief(tasks: Task[]) {
   const questions: { task: Task; entry: BoardEntry; live: boolean }[] = []
   const review: Execution[] = []
   const choices = tasks.filter(t => !t.archivedAt && !t.closedAt && !t.canceledAt).flatMap(task =>
-    pendingSteps(task).filter(p => !p.error && p.inputs.some(i => i.kind === 'selection' && !i.selection)).map(plan => ({ task, plan })))
+    pendingSelections(task).map(plan => ({ task, plan })))
   const running: Task[] = []
   const advancing = new Set<Task>()
   const followUp: Execution[] = []

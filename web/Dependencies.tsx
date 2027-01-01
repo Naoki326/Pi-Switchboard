@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Desk, Task } from '../src/model.ts'
 import type { Dependency, Input } from '../src/dependencies.ts'
 import { api, Modal } from './forms.tsx'
-import { activeRuns, attempt, deliveries, runLabel, taskLink, time } from './work.ts'
+import { activeRuns, attempt, deliveries, pendingSelections, runLabel, taskLink, time } from './work.ts'
 import { isStage } from '../src/delivery-facts.ts'
 import { queued, supervisionProgress } from '../src/progress.ts'
 
@@ -72,7 +72,8 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
   const [error, fail] = useState('')
   const family = desk.tasks.filter(t => t.projectId === task.projectId && (t.parentTaskId ?? t.id) === (task.parentTaskId ?? task.id))
   const find = (id: number) => family.find(t => t.id === id)
-  const plans = task.dependencies ?? []
+  const choices = pendingSelections(task)
+  const plans = (task.dependencies ?? []).toSorted((a, b) => Number(choices.includes(b)) - Number(choices.includes(a)))
   if (family.length < 2 && !plans.length) return null
   const questions = family.filter(t => t.id !== task.id).flatMap(t => t.board.filter(b => b.kind === 'question' && !b.environmentResolvedAt &&
     !task.questionRefs?.some(q => q.id === b.id)))
@@ -108,13 +109,13 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
           const report = source?.runs.find(r => r.id === fact?.id)
           return <div key={i}>
             {input.matched ? '已取得' : plan.withdrawn ? '原等' : '等'} {source ? <a href={taskLink(source)}>{label(source)}</a> : `#${input.source}`} {input.sourceStep} · {kinds[input.kind]}
-            {input.selection && <div>已为「{input.selection.purpose}」选定版本 {input.selection.submissionId.slice(0, 8)}</div>}
+            {input.selection && <div>已为「{input.selection.purpose}」选定{source && attempt(source, input.selection.runId)}交付 · {input.selection.submissionId.slice(0, 8)}</div>}
             {canChange && source && input.kind === 'selection' && !input.selection && !plan.error && <div>
               <strong>请为「{plan.step}」选择起点</strong>
               {deliveries(source).filter(r => r.workRevision === source.workRevision && r.submission?.kind === 'formal' && !r.rejectedAt && (!input.runId || r.id === input.runId)).map(r =>
-                <div key={r.id} className="line">
-                  <a href={taskLink(source, r.id)}>{attempt(source, r.id)} · {r.executor} · {r.submission!.id.slice(0, 8)}</a>
-                  <button disabled={busy} onClick={() => submit({ op: 'choose', planId: plan.id, inputIndex: i, runId: r.id, submissionId: r.submission!.id })}>选{attempt(source, r.id)}用于{plan.step}</button>
+                <div key={r.id} className="line selection-option">
+                  <a href={taskLink(source, r.id)}>{attempt(source, r.id)} · {r.submission!.submitter} · {r.submission!.id.slice(0, 8)}<br />查看内容 ↗</a>
+                  <button className="primary" disabled={busy} onClick={() => submit({ op: 'choose', planId: plan.id, inputIndex: i, runId: r.id, submissionId: r.submission!.id })}>选{attempt(source, r.id)}用于{plan.step}</button>
                 </div>)}
             </div>}
             {input.condition && <div>原阻塞：{input.condition} · {input.matched ? '核查通过' : input.releaseId ? '已上线，待现场核查通过' : '等待指定修复上线'}</div>}
