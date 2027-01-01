@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import type { Mail } from '../src/mail.ts'
@@ -33,15 +34,60 @@ test('Fast 入口损坏时，关闭状态仍可正常回复并看到诊断', asy
   const models = join(lab.agentDir, 'models.json')
   const { providers } = JSON.parse(readFileSync(models, 'utf8'))
   providers.openai = { ...providers.lab, models: [{ id: agent.model }] }
+  providers.lab.models.push(...providers.openai.models)
   writeFileSync(models, JSON.stringify({ providers }))
-  const app = await serve(dir, lab.agentDir, true)
+
+  const launched = join(dir, 'fast-launched')
+  const observe = `import { subscribe } from 'node:diagnostics_channel'
+    import { writeFileSync } from 'node:fs'
+    subscribe('tracing:child_process.spawn:start', ({ process }) => {
+      if (process.spawnargs.some(arg => arg.includes(${JSON.stringify(target)}))) writeFileSync(${JSON.stringify(launched)}, 'started')
+    })`
+  const app = await serve(dir, lab.agentDir, true, false, undefined, new URL('data:text/javascript,' + encodeURIComponent(observe)))
   t.after(app.close)
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  const attempts = db.prepare('SELECT kind,owner,source,state,status FROM outbound_attempts')
+  const wire = () => readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+
   const { id: agentId } = await app.request('/agents', agent)
   const { id } = await app.request('/tasks', { goal: '普通回复', agentId })
+  const desk = await app.request('/desk')
+  assert.ok(desk.codexFastProviders.includes(agent.provider))
+  assert.equal(desk.tasks[0].codexFast, false)
   const run = await app.request(`/tasks/${id}/runs`, { agentId, requestId: 'no-fast' })
-  await waitRun(app, run.id, r => r.status === 'succeeded')
-  assert.match((await app.request('/desk')).tasks[0].extensionStatus.join(' '), /Codex Fast/)
+  const blocked = await waitRun(app, run.id, r => r.status === 'failed')
+  assert.deepEqual([blocked.provider, blocked.model], ['openai', 'gpt-5.4'])
+  assert.match(blocked.error!, /仅开放本地回环验证/)
+  assert.equal(blocked.promptDeliveryState, 'unsent')
+  assert.equal(blocked.sessionId, null)
+  assert.equal(blocked.output, '')
+  assert.deepEqual(attempts.all(), [])
+  assert.deepEqual(wire(), [])
+
+  const profile = `/agents/${agentId}/profile`
+  const local = { id: 'local', name: '回环', description: '', model: { provider: 'lab', model: agent.model }, options: {} }
+  await app.request(profile, { ...await app.request(profile), presets: [local] })
+  const selected = await app.request(`/tasks/${id}/runs`, { agentId, requestId: 'local', presetId: local.id })
+  const reply = await waitRun(app, selected.id, r => r.status === 'succeeded')
+  assert.deepEqual([reply.provider, reply.model], ['lab', 'gpt-5.4'])
+  assert.equal(reply.promptDeliveryState, 'received')
+  assert.match(reply.output, /普通回复/)
+
+  assert.equal((await app.request('/desk')).extensionHost, true)
+  assert.equal(existsSync(launched), false)
+  await assert.rejects(app.request(`/tasks/${id}/extensions`, { interactive: true, editorText: '' }), /Codex Fast 加载失败：扩展初始化出错/)
+  assert.ok(existsSync(launched))
+  assert.equal((await app.request('/desk')).tasks[0].codexFast, false)
+
   assert.equal(calls(dir).length, 1)
+  const requests = wire()
+  assert.deepEqual(requests.map(r => [r.model, r.service_tier]), [['gpt-5.4', undefined], ['gpt-5.4', undefined]])
+  const submission = requests[1].messages.at(-2).tool_calls[0].function
+  assert.equal(submission.name, 'submit_delivery')
+  assert.equal(JSON.parse(submission.arguments).report, reply.output)
+  const attempt = ['run', reply.id, new URL(providers.openai.baseUrl).origin, 'finished', 200]
+  assert.deepEqual(attempts.all().map(a => [a.kind, a.owner, a.source, a.state, a.status]), [attempt, attempt])
 })
 
 test('Fast 隔离私聊话题与整项工作，执行中切换从下次请求生效', { skip: !existsSync(plugin) }, async t => {
