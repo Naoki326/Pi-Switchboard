@@ -68,7 +68,7 @@ class Outbound {
   readonly explicitLimit = process.env.SWITCHBOARD_MODEL_LIMIT !== undefined
   readonly #queues = new Map<string, Pending[]>()
   readonly #admissions = new Map<string, Admission>()
-  readonly #starting = new Map<string, string>()
+  readonly #starting = new Map<string, string | null>() // null while an external lookup holds preparation open
   readonly #changes = new Map<string, Set<() => void>>()
   readonly #timers = new Map<string, NodeJS.Timeout>()
   choose = (_source: string, waiting: readonly Waiting[]) => waiting[0].attemptId
@@ -144,20 +144,25 @@ class Outbound {
     if (!this.#admissions.has(key)) this.#starting.set(key, source)
   }
 
-  // A selected turn still owns its ticket, but needs no wire capacity during recovery.
-  lendAdmission(owner: RequestOwner) {
+  async lendAdmission<T>(owner: RequestOwner, lookup: () => Promise<T>) {
     const key = ownerKey(owner)
     const entry = this.#admissions.get(key)
-    if (!entry?.granted || this.#starting.has(key)) return
-    this.#starting.set(key, entry.source)
-    this.#pump(entry.source)
+    const source = entry?.granted ? entry.source : this.#starting.get(key)
+    if (!source) return lookup()
+    this.#starting.set(key, null)
+    try {
+      this.#pump(source)
+      return await lookup()
+    } finally {
+      // Resume preparation, not a hard grant. Cancellation may have removed it.
+      if (this.#starting.get(key) === null) this.#starting.set(key, source)
+    }
   }
 
   #releaseStart(key: string) {
     const source = this.#starting.get(key)
-    if (!source) return
     this.#starting.delete(key)
-    queueMicrotask(() => this.#pump(source))
+    if (source) queueMicrotask(() => this.#pump(source))
   }
 
   #changed(source: string, signal: AbortSignal) {
