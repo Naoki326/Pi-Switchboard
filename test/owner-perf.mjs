@@ -106,7 +106,7 @@ async function main() {
     fixture: hash(readFileSync(fixture)), probe: hash(readFileSync(import.meta.filename)),
     replay: process.env.OWNER_REPLAY === undefined ? 'synthetic' : 'verified fixture.json',
     provider: hash(readFileSync(new URL('./provider.ts', import.meta.url))),
-    newFactsBytes: 0, sqlScope: 'Server StatementSync executions per round including background activity; task_get also counted separately',
+    sqlScope: 'Server StatementSync executions per round including background activity; task_get also counted separately',
     timing: { mail: 'batch start to provider beforeReply', chat: 'batch start to provider beforeReply',
       task_get: 'command.run only', list: 'HTTP to last byte', write: 'HTTP to last byte' },
     rss: 'server process high-water mark since launch, fresh per size/case/concurrency/side' })
@@ -235,7 +235,14 @@ async function main() {
           assert.equal(messages.at(-1).role, 'user')
           assert(JSON.stringify(messages.at(-1)).includes(question))
           assert.equal(JSON.stringify(messages).includes(goal), !!context)
-          return { ms: times[i] - start, bytes: Buffer.byteLength(line) }
+          const segment = messages[0].content.split('本轮工作事实：')[1]
+          const factsBytes = segment ? Buffer.byteLength(segment) : 0
+          if (existsSync(new URL('../src/owner-mail.ts', import.meta.url))) {
+            assert.equal(!!segment, !!context)
+            if (context) assert(segment.includes('关联执行 ' + ({ empty: 0, S: 993, L: 10000 })[size] + ' 次'))
+          }
+          assert(factsBytes <= 4096)
+          return { ms: times[i] - start, bytes: Buffer.byteLength(line), factsBytes }
         })
       }
       const p95s = []

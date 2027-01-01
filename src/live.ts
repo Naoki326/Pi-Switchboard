@@ -88,7 +88,7 @@ function finish(view: LiveView, phase: string) {
 }
 
 export function observeExecution(db: DatabaseSync, session: AgentSession, kind: Kind, id: string | number,
-  signal: AbortSignal, interactive = true) {
+  signal: AbortSignal, interactive = true, structured = false) {
   const active = instances.get(db)
   if (!active) return { close() {}, async compact() {} }
   const stopCounting = trackUsage(db, session, kind, id)
@@ -131,7 +131,7 @@ export function observeExecution(db: DatabaseSync, session: AgentSession, kind: 
   const unsubscribe = session.subscribe(event => {
     if (event.type === 'message_update') {
       if (event.assistantMessageEvent.type === 'text_delta') {
-        view.text += event.assistantMessageEvent.delta
+        if (!structured) view.text += event.assistantMessageEvent.delta
         view.phase = '正在回复'
       } else if (event.assistantMessageEvent.type === 'thinking_delta') view.phase = '正在思考'
       timer ??= setTimeout(publish, 70)

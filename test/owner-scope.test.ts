@@ -152,7 +152,8 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     db.exec('ROLLBACK TO former; RELEASE former')
   })
   await t.test('200 封分支只批量读取关联，核对最近一次选择的交接世代和验收周期', () => {
-    db.exec(`CREATE TABLE owner_answers(mailId INTEGER PRIMARY KEY, taskId INTEGER, transferId INTEGER, cycle INTEGER);
+    db.exec(`DROP TABLE IF EXISTS owner_answers;
+      CREATE TABLE owner_answers(mailId INTEGER PRIMARY KEY, taskId INTEGER, transferId INTEGER, cycle INTEGER);
       INSERT INTO owner_answers VALUES(1,100,3,0),(999,16,2,0)`)
     const branch = Array.from({ length: 200 }, (_, i) => letter('嗯', { id: 200 - i, replyTo: 199 - i || null }))
     let selects = 0

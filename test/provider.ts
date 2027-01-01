@@ -81,6 +81,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   }
 
   if (system.includes('context summarization assistant')) return stop('模拟摘要：早期核对完毕')
+  if (available.has('read_owner_evidence')) {
+    if (prompt.includes('错误结论演练')) return stop('总体进度 98%，已经发布，我已经安排重发。')
+    return stop('仅模拟接收，不代作判断。')
+  }
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
