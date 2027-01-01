@@ -47,10 +47,19 @@ class ExportEvidence(unittest.TestCase):
         receipt = self.receipt()
         source = self.source.rename(self.run_dir / 'copy')
         evidence = self.evidence.rename(self.run_dir / 'downloads')
-        self.assertIn('CSV comparisons 44 mismatches 8', self.check(1, source, evidence, receipt))
+        report = self.check(1, source, evidence, receipt)
+        self.assertIn('CSV comparisons 44 mismatches 8', report)
+        self.assertIn(hashlib.sha256((source / 'orders.js').read_bytes()).hexdigest(), report)
+        self.assertIn(hashlib.sha256(receipt.read_bytes()).hexdigest(), report)
         old = (evidence / '1360-north.csv').read_bytes()
         (evidence / '390-north.csv').write_bytes(old.replace(b'\r\n', b'\n'))
         self.assertIn('390-north.csv', self.check(2, source, evidence, receipt))
+
+    def test_capture_manifest_cannot_come_from_the_material_being_checked(self):
+        receipt = self.receipt()
+        for directory in (self.source, self.evidence):
+            receipt = receipt.rename(directory / receipt.name)
+            self.assertIn('采集清单', self.check(2, self.source, self.evidence, receipt))
 
     def test_fixed_inputs_cannot_be_replaced_even_with_matching_record(self):
         for name in ('index.html', 'data.js'):
