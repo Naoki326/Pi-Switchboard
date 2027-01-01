@@ -8,6 +8,7 @@ import { actionJournal, type ActionJournal } from './run-actions.ts'
 import { preparePiBusiness } from './pi-business.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
+import { runMethod } from './team-rounds.ts'
 import { recordWorkInput } from './work-input.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
 import { piImageTool, projectImageTool } from './image-gen.ts'
@@ -127,7 +128,8 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${authoring ? artifactInstructions + '\n' : ''}${feedbackInstructions}${work.owner && authoring ? '整体结果已核对且无未结事项时，提交后调用 complete_task 结束承诺，无需例行人工验收。' : ''}${collaboration?.instructions ?? ''}${team?.innerRound ? '结束本分支时可用 artifact_help 与 prepare_handback 封存个人作品，不代表整项交付。' : ''}${work.isolated ? '' : mcp.instructions}`
     const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
     const duty = work.owner ?? (team?.mode === 'member' ? { taskId, agentId: agent.id } : undefined)
-    business = await preparePiBusiness({ db, dir, cwd, owner: { kind: 'run', id }, signal, check,
+    const method = runMethod(db, id)
+    business = await preparePiBusiness({ db, dir, cwd, owner: { kind: 'run', id }, signal, check, methodChoice: method?.choice,
       provider: agent.provider, model: agent.model, options: agent.choice?.options, scope: { kind: 'task', id: taskId },
       systemPrompt, plugins: !work.isolated, journal, onEvent,
       context: duty && !work.isolated ? dutyProjection(db, id, duty) : undefined })
@@ -240,10 +242,14 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       const { entries } = await execution.entries()
       const branch = SessionManager.inMemory(cwd, undefined, [opened.manager.getHeader()!, ...entries])
       const context = runContext(branch, work, prompt)
-      const marker = await execution.append('switchboard.attempt', { id, ...context.receipt })
-      db.prepare("UPDATE runs SET promptDeliveryState='unknown' WHERE id=?").run(id)
-      await execution.prompt({ text: context.prompt }, snapshot => {
+      const invocation = method?.invoke ? { name: method.choice.name, entry: execution.method!.entry } : undefined
+      const marker = await execution.append('switchboard.attempt', { id, ...context.receipt, ...invocation && { invocation } })
+      const pending = db.prepare(`UPDATE runs SET promptDeliveryState='unknown' WHERE id=? AND status='running'
+        AND promptDeliveryState='unsent'`).run(id)
+      if (!pending.changes) throw Error('工作投递状态已变化，不能重复投递')
+      await execution.prompt({ text: context.prompt, skill: invocation?.name }, snapshot => {
         check()
+        if (snapshot.input.text !== context.prompt || snapshot.input.skill !== invocation?.name) throw Error('本次工作原始要求不符')
         recordWorkInput(db, id, opened.manager.getSessionId(), marker, context.receipt.hash, snapshot)
         confirmRequirements = received
       })

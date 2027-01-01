@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { json } from 'node:stream/consumers'
+import { test } from 'node:test'
+import type { Mail } from '../src/mail.ts'
+import { calls, launch, serve, sessionFile, temporaryRoot } from './fixture.ts'
+import { simulator } from './provider.ts'
+import { poll } from './workbench-fixture.ts'
+
+type App = Awaited<ReturnType<typeof serve>>
+const recipient = { name: '小周', role: '咨询', provider: 'lab', model: 'scout' }
+
+async function finished(app: App, id: number) {
+  return poll(async () => (await app.request('/mail') as Mail[]).find(m => m.id === id && !['queued', 'running'].includes(m.status)))
+}
+
+async function ask(app: App, agentId: number, question: string, replyTo?: number) {
+  const { id } = await app.request('/mail', { agentId, requestId: crypto.randomUUID(), question, replyTo })
+  await app.request(`/mail/${id}/wake`, {})
+  return finished(app, id)
+}
+
+test('私信同号重取不重投，原生会话交回的叶与受管出口都属于这封信', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { id: agentId } = await app.request('/agents', recipient)
+  const input = { agentId, requestId: crypto.randomUUID(), question: '/skill:review 这只是报价原文' }
+  const { id } = await app.request('/mail', input)
+  await app.request(`/mail/${id}/wake`, {})
+  const mail = await finished(app, id)
+  assert.equal(mail.status, 'succeeded', mail.error ?? undefined)
+  assert.deepEqual(await app.request('/mail', input), mail)
+  await app.request(`/mail/${id}/wake`, {})
+  await assert.rejects(app.request('/mail', { ...input, question: '另一份报价' }), /另一封邮件/)
+  assert.deepEqual(calls(app.dir).map(c => c.input), ['本次问题：/skill:review 这只是报价原文'])
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  const receipt = db.prepare(`SELECT m.sessionLeaf FROM mail m JOIN session_handoffs h
+    ON h.kind='mail' AND h.owner=CAST(m.id AS TEXT) AND h.sessionId=m.sessionId
+    WHERE m.id=? AND h.receipt IS NOT NULL`).get(id)
+  assert.ok(receipt, '成功回信没有原生写者回收凭据')
+  const leaf = JSON.parse(readFileSync(sessionFile(app.dir, mail.sessionId!), 'utf8').trim().split('\n').at(-1)!)
+  assert.deepEqual([leaf.id, leaf.customType, leaf.data], [receipt.sessionLeaf, 'switchboard.mail', id])
+  const attempts = db.prepare('SELECT kind,owner,state FROM outbound_attempts').all()
+  assert.deepEqual(attempts.map(row => [row.kind, row.owner, row.state]), [['mail', String(id), 'finished']])
+})
+
+test('重启工作台但保留同一模型来源，续写和从旧位置分叉都只含选定父链', { timeout: 30000 }, async t => {
+  const dir = temporaryRoot('mail-reopen-')
+  const lab = await simulator(dir)
+  t.after(lab.close)
+  const first = await serve(dir, lab.agentDir, true)
+  t.after(first.close)
+  const { id } = await first.request('/agents', recipient)
+  const root = await ask(first, id, '原报价为 721')
+  assert.equal(root.status, 'succeeded', root.error ?? undefined)
+  await first.close()
+  const next = await serve(dir, lab.agentDir, true)
+  t.after(next.close)
+  const a = await ask(next, id, '甲分支报价', root.id)
+  assert.equal(a.status, 'succeeded', a.error ?? undefined)
+  assert.equal(a.sessionMode, 'resume', a.recovery ?? undefined)
+  assert.equal(a.sessionId, root.sessionId)
+  const b = await ask(next, id, '乙分支报价', root.id)
+  assert.equal(b.status, 'succeeded', b.error ?? undefined)
+  assert.equal(b.sessionMode, 'fork', b.recovery ?? undefined)
+  assert.notEqual(b.sessionId, root.sessionId)
+  const wire = calls(dir)
+  assert.deepEqual(wire.map(c => c.input), ['本次问题：原报价为 721', '本次问题：甲分支报价', '本次问题：乙分支报价'])
+  assert.match(JSON.stringify(wire[2].messages), /原报价为 721/)
+  assert.doesNotMatch(JSON.stringify(wire[2].messages), /甲分支报价/)
+})
+
+test('私信外部写入先按原号查回执，换号不重发，同号不能换用途', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { id } = await app.request('/agents', recipient)
+  type Operation = { name: string; arguments: { operationId: string; purpose?: string } }
+  const ledger: Operation[] = []
+  let state = 'running'
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST') return res.writeHead(405).end()
+    const { method, id, params } = await json(req) as { id?: number } & (
+      { method: 'initialize'; params: { protocolVersion: string } } | { method: 'tools/list'; params?: never } |
+      { method: 'tools/call'; params: Operation })
+    if (id === undefined) return res.writeHead(202).end()
+    let result
+    if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'local', version: '1' } }
+    if (method === 'tools/list') result = { tools: ['publish', 'operation_status'].map(name => ({
+      name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: name === 'operation_status' },
+    })) }
+    if (method === 'tools/call') {
+      ledger.push(params)
+      result = params.name === 'publish' && state === 'running' ? { content: [{ type: 'text', text: '已受理' }] }
+        : { content: [], structuredContent: { operationId: params.arguments.operationId, state } }
+    }
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
+    url: `http://127.0.0.1:${address.port}/service`, readOnly: ['operation_status'],
+  } } }))
+  const held = await ask(app, id, '换号导出报价')
+  assert.equal(held.status, 'failed')
+  assert.match(held.error!, /仍在运行.*待核对/)
+  const original = ledger[0]
+  assert.equal(original.name, 'publish')
+  assert.ok(original.arguments.operationId)
+  const before = ledger.length
+  state = 'completed'
+  const continued = await app.request(`/mail/${held.id}/continue`, {})
+  const recovered = await finished(app, continued.id)
+  assert.equal(recovered.status, 'succeeded', recovered.error ?? undefined)
+  assert.match(recovered.answer!, /已核实完成/)
+  assert.ok(ledger.length > before)
+  for (const call of ledger.slice(1)) {
+    assert.equal(call.name, 'operation_status')
+    assert.equal(call.arguments.operationId, original.arguments.operationId)
+  }
+  const offset = ledger.length
+  const conflict = await ask(app, id, '同号异用途演练')
+  assert.equal(conflict.status, 'failed')
+  assert.match(conflict.error!, /输入.*待核对/)
+  assert.deepEqual(ledger.slice(offset), [{ name: 'publish', arguments: { operationId: 'shared', purpose: '审阅' } }])
+})

@@ -214,6 +214,7 @@ function Topics({ desk, topics, select, index, drafts, active, query = '', filte
 
 type Draft = {
   text: string
+  pluginWritten?: boolean
   turn?: TurnOptions
   // Undefined follows the page. Null means the user explicitly cleared this draft's sources.
   context?: MailContext | null
@@ -401,6 +402,9 @@ function Composer({
           </small>
         )}
         {!!files.length && <DraftFiles files={files} disabled={!!draft.sending} change={files => update({ files })}/>}
+        {draft.pluginWritten && !draft.sending && !draft.error && (
+          <small className="mail-plugin-draft" role="status">插件已写入草稿，尚未发送。可继续编辑。</small>
+        )}
         <textarea
           aria-label="对话内容"
           title={command ? '请点击「确认上线」' : 'Enter 发送，Shift + Enter 换行'}
@@ -415,7 +419,7 @@ function Composer({
             e.preventDefault()
             if (!disabled && !e.repeat) e.currentTarget.form?.requestSubmit()
           }}
-          onChange={(e) => update({ text: e.target.value })}
+          onChange={(e) => update({ text: e.target.value, pluginWritten: false })}
         />
       </div>
       <div className="mail-hint">
@@ -829,6 +833,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
         if (!topic && result?.codexFast !== undefined && latest.codexFast === draft.codexFast) next.codexFast = result.codexFast
         if (result?.editorText !== undefined && latest.text === draft.text) {
           next.text = result.editorText
+          next.pluginWritten = !!next.text.trim()
           next.requestId = undefined
           next.error = undefined
         }

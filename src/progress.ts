@@ -1,4 +1,4 @@
-import type { RunSummary, Task } from './model.ts'
+import type { RunQueue, RunSummary, Task } from './model.ts'
 import type { Dependency } from './dependencies.ts'
 import { awaitingTeam } from './task-state.ts'
 import { deliveries, isStage } from './delivery-facts.ts'
@@ -7,7 +7,7 @@ import { remainingItems } from './feedback-items.ts'
 export const activeRuns = (task: Task) =>
   task.runs.filter(r => r.status === 'running' || awaitingTeam(task, r))
 
-export const queued = (run: RunSummary) => run.status === 'running' && !!(run.slot?.queued || run.modelQueued)
+export const queued = (run: RunQueue) => run.status === 'running' && !!(run.slot?.queued || run.modelQueued)
 export const recovering = (run: RunSummary) => run.supervision?.state === 'retry' || run.supervision?.state === 'waiting'
 
 export function awaitingChildren(task: Task, run: RunSummary) {
