@@ -115,7 +115,7 @@ test('Pi 全量压缩以自身为保留位置，核实回写后仍可接续', as
   assert.match(next.handoff(() => {}).session, /订单报价已核实/)
 })
 
-for (const change of ['转交再转回', '资源修订改变', '原负责人处理意见时转交', '成员意见撤回后转交', '任期内分工转交']) test(`${change}，原工作写者在关闭时失效`, async t => {
+for (const change of ['转交再转回', '资源修订改变', '原负责人处理意见时转交', '成员意见撤回后转交', '转交时更换署名成员', '任期内分工转交']) test(`${change}，原工作写者在关闭时失效`, async t => {
   const { db, dir } = setup(t)
   const owner = change === '原负责人处理意见时转交' ? 7 : 8
   db.prepare("INSERT INTO team_changes VALUES(1,3,'transfer',?)").run(owner)
@@ -135,6 +135,7 @@ for (const change of ['转交再转回', '资源修订改变', '原负责人处�
     async close() {
       if (change === '资源修订改变') return db.exec('UPDATE run_resources SET revision=3')
       if (change === '成员意见撤回后转交') db.exec("UPDATE runs SET revokedAt='stopped'")
+      if (change === '转交时更换署名成员') db.exec('UPDATE runs SET agentId=10')
       db.exec("INSERT INTO team_changes VALUES(2,3,'transfer',9)")
       if (change === '转交再转回') db.exec("INSERT INTO team_changes VALUES(3,3,'transfer',8)")
     },

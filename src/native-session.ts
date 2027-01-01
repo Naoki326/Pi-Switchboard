@@ -124,19 +124,28 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 const jsonl = (entries: unknown[]) => entries.map(entry => JSON.stringify(entry) + '\n').join('')
 
 // Only the business database can attest to the dispatch and its current term.
-function binding(db: DatabaseSync, owner: Owner, pin: SessionPin) {
+function binding(db: DatabaseSync, owner: Owner, pin: SessionPin, phase: 'issue' | 'reclaim' = 'issue') {
   if (!pin.environment?.trim() || !pin.method?.trim()) throw Error('未核实方法和环境修订')
   const row = owner.kind === 'run' ? db.prepare(`SELECT agentId,taskId,ownerChangeId,role,provider,model,choice,
     cwd,access,parentRunId,sessionFrom AS anchor,sessionId,file,
     (SELECT resourceId FROM run_resources WHERE runId=r.id) AS resourceId,
-    (SELECT revision FROM run_resources WHERE runId=r.id) AS resourceRevision
-    FROM runs r WHERE id=? AND status='running'
-    AND ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=r.taskId AND kind='transfer')`).get(owner.id) :
+    (SELECT revision FROM run_resources WHERE runId=r.id) AS resourceRevision,
+    ownerChangeId IS NOT (SELECT max(id) FROM team_changes WHERE taskId=r.taskId AND kind='transfer') AS transferred
+    FROM runs r WHERE id=? AND status='running'`).get(owner.id) :
     db.prepare(`SELECT agentId,taskId,runId,fromId,role,provider,model,choice,codexFast,replyTo AS anchor,sessionId,sessionFile AS file,
       (SELECT max(id) FROM team_changes WHERE taskId=m.taskId AND kind='transfer') AS ownerChangeId
       FROM mail m WHERE id=? AND status='running'`).get(owner.id)
   if (!row) throw Error('本次会话已停止或负责人任期已变更')
-  const { sessionId, file, anchor, ...scope } = row
+  const { sessionId, file, anchor, transferred, ...scope } = row
+  if (transferred) {
+    // A transfer ends the owner's check, not a named member's independent report.
+    // Only reclaim the existing lease, with its original ownerChangeId still in scope.
+    const independent = phase === 'reclaim' && db.prepare(`SELECT 1 FROM runs r
+      JOIN team_changes c ON c.id=r.ownerChangeId AND c.taskId=r.taskId AND c.kind='transfer'
+      WHERE r.id=? AND r.revokedAt IS NULL AND r.transferId IS NULL AND r.parentRunId IS NULL
+        AND c.agentId=json_extract(r.feedback,'$.ownerAgentId') AND r.agentId<>c.agentId`).get(owner.id)
+    if (!independent) throw Error('负责人任期已变更')
+  }
   return { sessionId, file, anchor, scope: digest([pin.environment, pin.method, scope]) }
 }
 
@@ -194,11 +203,11 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const prefix = structuredClone(manager.getBranch())
     const original = jsonl([header, ...prefix])
-    function verify() {
+    function verify(phase: 'issue' | 'reclaim') {
       check()
       const claim = db.prepare(`SELECT scope FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND file=? AND receipt IS NULL`)
         .get(owner.kind, String(owner.id), header.id, file)
-      if (!pin || !current || claim?.scope !== current.scope || !isDeepStrictEqual(binding(db, owner, pin), current) ||
+      if (!pin || !current || claim?.scope !== current.scope || !isDeepStrictEqual(binding(db, owner, pin, phase), current) ||
           sessionWriter(db, owner.kind, header.id, file) !== 'busy') {
         throw Error('会话写入者或任期已变更')
       }
@@ -208,7 +217,7 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
         throw Error('原会话已被其他写入者修改')
       }
     }
-    verify()
+    verify('issue')
     const session = jsonl([{ type: 'session', id: header.id, version: header.version, timestamp: header.timestamp, cwd: '.' }, ...prefix])
     let taken = false
     async function reclaim(peer: Peer) {
@@ -222,7 +231,7 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
           entries.some((entry, i) => entry.parentId !== (entries[i - 1]?.id ?? null))) throw Error('原生会话回执与移交分支不符')
       const added = entries.slice(prefix.length)
       verifyDispatch(owner, added)
-      verify()
+      verify('reclaim')
       writeFileSync(file, jsonl(prefix.length ? added : [header, ...added]), { flag: prefix.length ? 'a' : 'wx', mode: 0o600 })
       const restored = SessionManager.open(file, dirname(file))
       if (!isDeepStrictEqual(restored.getBranch(), entries)) throw Error('原生会话写回核对失败')
