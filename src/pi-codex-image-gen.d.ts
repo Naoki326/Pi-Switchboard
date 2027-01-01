@@ -4,7 +4,7 @@ declare module '@buyong/pi-codex-image-gen' {
   type Args = { prompt: string; transparent_background: boolean; referenced_image_paths: string[] }
   type ToolContext = Parameters<Execute>[4]
   type ImageContext = {
-    sessionManager: ToolContext['sessionManager']
+    sessionManager: Pick<ToolContext['sessionManager'], 'getSessionId'>
     modelRegistry: Pick<ToolContext['modelRegistry'], 'getProviderAuth' | 'getProvider'>
   }
   export const imageGenTool: {
