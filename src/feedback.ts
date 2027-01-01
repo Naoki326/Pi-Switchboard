@@ -15,10 +15,8 @@ export interface FeedbackWork {
   originalReport: string
   originalArtifact?: Snapshot
   originalTree?: string
-  submittedTree?: string
-  checkpointEvidence?: string
   changedTree?: string
-  report?: { response: Response; output?: string; draft?: { attempt: string; digest: string } }
+  report?: { response: Response; tree?: string; output?: string; draft?: { attempt: string; digest: string } }
 }
 export interface FeedbackCheck {
   result?: { matches: boolean; evidence: string }
@@ -83,9 +81,9 @@ export function feedbackRecords(db: DatabaseSync) {
       originalReport: String(first.output) }
   }
   function candidate(work: FeedbackWork) {
-    if (work.changedTree && work.checkpointEvidence) return { kind: 'revision' as const,
-      evidence: `交回树 ${work.changedTree}；复核：${work.checkpointEvidence}` }
-    return work.report?.response
+    const response = work.report?.response
+    if (response?.kind !== 'revision') return response
+    if (work.changedTree) return { kind: 'revision' as const, evidence: `交回树 ${work.changedTree}；复核：${response.evidence}` }
   }
   function finish(id: string, work: FeedbackWork, overall?: OverallDelivery) {
     const { attempt, report, changedTree } = work

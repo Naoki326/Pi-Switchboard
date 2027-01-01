@@ -30,19 +30,20 @@ export function feedbackTool(db: DatabaseSync, work: FeedbackWork, selectedTree:
           results[item - 1] = { ...result, status, next }
         }
       }
+      let report: NonNullable<FeedbackWork['report']>
       if (kind === 'report') {
         const row = db.prepare('SELECT attempt,digest FROM artifact_drafts WHERE runId=?').get(work.runId)
         const draft = row?.digest ? { attempt: String(row.attempt), digest: String(row.digest) } : undefined
         if (work.originalArtifact) {
           if (!draft || draft.digest === work.originalArtifact.digest) throw Error('请先用 prepare_artifact 暂存不同于所读原稿的完整修订作品')
         } else if (!artifact?.trim() || artifact.trim() === work.original.trim()) throw Error('请交回实际修订后的完整成果')
-        work.report = { response: { kind, evidence }, output: artifact, draft }
+        report = { response: { kind, evidence }, output: artifact, draft }
       } else if (kind === 'unchanged') {
         if (!impact?.trim() || !recommendation?.trim()) throw Error('请补全影响和建议')
-        work.report = { response: { kind, evidence, impact, recommendation }, output: `## 维持原状报告（未改代码）\n\n核查依据：${evidence}\n\n影响：${impact}\n\n建议：${recommendation}` }
-      } else work.report = undefined
-      work.submittedTree = await selectedTree()
-      work.checkpointEvidence = kind === 'revision' ? evidence : undefined
+        report = { response: { kind, evidence, impact, recommendation }, output: `## 维持原状报告（未改代码）\n\n核查依据：${evidence}\n\n影响：${impact}\n\n建议：${recommendation}` }
+      } else report = { response: { kind, evidence } }
+      report.tree = await selectedTree()
+      work.report = report
       work.items = results
       return prepared()
     },
