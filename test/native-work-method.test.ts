@@ -1,14 +1,27 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { dirname, join } from 'node:path'
+import { json } from 'node:stream/consumers'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { parseSkillBlock, SessionManager } from '@earendil-works/pi-coding-agent'
 import { registerMethods } from '../src/method-catalog.ts'
 import type { Task } from '../src/model.ts'
 import { recordWorkInput } from '../src/work-input.ts'
-import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import { calls, launch, prepare, serve, sessionFile, temporaryRoot, waitRun } from './fixture.ts'
+
+async function resumedRun(app: Awaited<ReturnType<typeof serve>>, id: string, t: TestContext) {
+  const resumed = await t.waitFor(async () => {
+    const [task]: Task[] = await app.request('/tasks')
+    const run = task.runs.find(r => r.resumedFrom === id)
+    assert.ok(run)
+    return run
+  }, { timeout: 12000 })
+  return waitRun(app, resumed.id, r => r.status === 'succeeded')
+}
 
 function register(dir: string, version: string) {
   const root = join(dir, 'source')
@@ -22,6 +35,13 @@ function register(dir: string, version: string) {
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
+function cleanup(dir: string) {
+  for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
+  }
+  rmSync(dir, { recursive: true, force: true })
+}
+
 async function setup(t: TestContext, beforeReply?: () => Promise<void>) {
   const app = await launch(undefined, {
     preload: new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'),
@@ -32,10 +52,8 @@ async function setup(t: TestContext, beforeReply?: () => Promise<void>) {
   t.after(async () => {
     db.close()
     await app.close()
-    for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-      if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
-    }
-    for (const path of [dir, dir + '-samples']) rmSync(path, { recursive: true, force: true })
+    cleanup(dir)
+    rmSync(dir + '-samples', { recursive: true, force: true })
   })
   const receipt = (id: string) => db.prepare('SELECT hash FROM run_input_receipts WHERE runId=?').get(id)?.hash
   return { app, dir, receipt, method: register(dir, 'alpha') }
@@ -178,13 +196,7 @@ test('独立接手只加本箱工作者约定和入口，保留原限制，回�
   const { id } = await app.request('/tasks/1/runs', { agentId, transferId: team.teamChanges[0].id, requestId: 'owner', method })
   const origin = await waitRun(app, id, r => r.status === 'succeeded')
   register(dir, 'beta')
-  const resumed = await t.waitFor(async () => {
-    const [task]: Task[] = await app.request('/tasks')
-    const run = task.runs.find(r => r.resumedFrom === id)
-    assert.ok(run)
-    return run
-  }, { timeout: 12000 })
-  const next = await waitRun(app, resumed.id, r => r.status === 'succeeded')
+  const next = await resumedRun(app, id, t)
   assert.equal(next.sessionId, origin.sessionId)
   const [task]: Task[] = await app.request('/tasks')
   const [child] = task.reviews
@@ -207,4 +219,78 @@ test('独立接手只加本箱工作者约定和入口，保留原限制，回�
   assert.doesNotMatch(worker + report, /<skill name=|核对手册/)
   assert.match(report, /按计划继续/)
   assert.doesNotMatch(report, /工作目标：开发分工起点|before anything else/)
+})
+
+test('父分支接回后从本轮可见入口重读旧修订，不改历史展开或回报', { timeout: 30000 }, async t => {
+  const dir = temporaryRoot('method-return-')
+  const method = register(dir, 'alpha')
+  const reads: string[] = []
+  const results: string[] = []
+  const parentInputs: string[] = []
+  let current = ''
+  let original = ''
+  const server = createServer(async (req, res) => {
+    type Message = { role: string; content: string | { text: string }[] }
+    const { model, messages } = await json(req) as { model: string; messages: Message[] }
+    const { role, content: parts } = messages.at(-1)!
+    const content = typeof parts === 'string' ? parts : parts.map(p => p.text).join('')
+    const tool = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{
+      index: 0, id: crypto.randomUUID(), type: 'function', function: { name, arguments: JSON.stringify(args) },
+    }] })
+    function respond() {
+      if (role === 'tool') {
+        if (reads.length) results.push(content)
+        if (model === 'lead' && results.length === 2) return tool('read', { path: join(dirname(original), 'worker.md') })
+        return { role: 'assistant', content: reads.length ? '已回报读取结果' : '等待核对' }
+      }
+      if (model === 'lead') {
+        parentInputs.push(content)
+        const skill = parseSkillBlock(content)
+        if (skill) {
+          original = skill.location
+          register(dir, 'beta')
+          return tool('dispatch_team', { requests: [{ agentId: 2, question: '核对工作者约定' }], nextStep: '重读约定' })
+        }
+        current = String(messages.find(m => m.role === 'system')?.content)
+        const entry = current.match(/\/[^\n"]+\/skills\/check\/SKILL\.md/)?.[0] ?? original
+        reads.push(join(dirname(entry), 'worker.md'))
+      } else {
+        reads.push(/^Read (\/.+\/worker\.md) before anything else\./.exec(content)?.[1] ?? '')
+      }
+      return tool('read', { path: reads.at(-1) })
+    }
+    const delta = respond()
+    const finish_reason = 'tool_calls' in delta ? 'tool_calls' : 'stop'
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n')
+    res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason }] }) + '\n\ndata: [DONE]\n\n')
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const cfg = join(dir, 'lab')
+  mkdirSync(cfg)
+  const lab = { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'synthetic',
+    models: [{ id: 'lead' }, { id: 'scout' }] }
+  writeFileSync(join(cfg, 'models.json'), JSON.stringify({ providers: { lab } }))
+  const app = await serve(dir, cfg, true, false, undefined, new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'))
+  t.after(async () => { await app.close(); cleanup(dir) })
+  for (const model of ['lead', 'scout']) await app.request('/agents', { name: model, role: '核对', provider: 'lab', model })
+  await app.request('/tasks', { goal: '核对工作者约定' })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
+  const { id } = await app.request('/tasks/1/runs', { agentId: 1, transferId: team.teamChanges[0].id, requestId: 'first', method })
+  const origin = await waitRun(app, id, r => r.status === 'succeeded')
+  const next = await resumedRun(app, id, t)
+  assert.equal(next.sessionId, origin.sessionId)
+  assert.deepEqual(results.slice(0, 2), ['工作者约定 alpha', '工作者约定 alpha'])
+  assert.match(results[2], /本次方法包内的绝对路径/)
+  assert.equal(new Set([dirname(original), ...reads.map(path => dirname(path))]).size, 3)
+  assert.ok(current.includes(method.revision))
+  assert.ok(!current.includes(original))
+  assert.doesNotMatch(parentInputs[1], /<skill name=|SKILL\.md/)
+  const branch = SessionManager.open(sessionFile(dir, next.sessionId!)).getBranch()
+  const users = branch.filter(e => e.type === 'message' && e.message.role === 'user')
+  assert.equal(users.length, 2)
+  assert.ok(JSON.stringify(users[0]).includes(original))
 })
