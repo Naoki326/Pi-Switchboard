@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core'
 import type { Task } from '../src/model.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 
-async function family(t: TestContext, project = false) {
+async function coordinator(t: TestContext, project = false) {
   let app = await launch()
   t.after(() => app.close())
   const { projectId, agentId } = await prepare(app)
@@ -17,11 +17,6 @@ async function family(t: TestContext, project = false) {
   const request = (url: string, data?: object) => app.request(url, data)
   const task = async (id: number) => (await request('/tasks') as Task[]).find(item => item.id === id)!
   const child = async (goal: string, ownerAgentId = agentId) => (await request(path(parent) + '/children', { goal, ownerAgentId })).id as number
-  const source = await child('读取 src/start.ts')
-  const target = await child(project ? '隔离发布演练：启用B' : '对照调查')
-  const plan = (fields: object = {}) => request(path(parent) + '/dependencies', {
-    requestId: crypto.randomUUID(), target, step: '联调', action: '核对组合', inputs: [{ source, kind: 'version' }], ...fields,
-  })
   const start = (id: number, fields: object = {}) => request(path(id) + '/runs', {
     agentId, requestId: crypto.randomUUID(), collaborate: false, ...fields,
   })
@@ -40,8 +35,18 @@ async function family(t: TestContext, project = false) {
     const revision = (await task(id)).teamChanges.at(-1)?.id ?? 0
     return request(path(id) + '/team', { revision, ownerAgentId, participantIds: [] })
   }
-  return { get app() { return app }, transfer, request, source, parent, target, child, task, plan, start, run, continued, agentId,
+  return { get app() { return app }, transfer, request, parent, child, task, start, run, continued, agentId,
     async restart() { await app.close(); app = await launch(app.dir) } }
+}
+
+async function family(t: TestContext, project = false) {
+  const f = await coordinator(t, project)
+  const source = await f.child('读取 src/start.ts')
+  const target = await f.child(project ? '隔离发布演练：启用B' : '对照调查')
+  const plan = (fields: object = {}) => f.request(`/tasks/${f.parent}/dependencies`, {
+    requestId: crypto.randomUUID(), target, step: '联调', action: '核对组合', inputs: [{ source, kind: 'version' }], ...fields,
+  })
+  return Object.assign(f, { source, target, plan })
 }
 
 for (const width of [1360,320]) test(`工作台可安排接续，关页后核对交回、条件与执行 · ${width}`, async t => {
@@ -124,15 +129,39 @@ test('父项接回后，已派发步骤产生的原问题只能留答复，不�
   assert.equal((await f.task(target)).runs.length, 1)
 })
 
-test('验收结束协调项的本轮安排，后续交回不能跨周期启动', async t => {
-  const f = await family(t)
-  const { parent, target, source } = f
+test('验收结束协调项的本轮安排，重开后收到交付也不能跨修订启动', async t => {
+  const f = await coordinator(t)
+  const { parent } = f
+  // 先取得完整交付，再安排追加联调；已有分工却缺汇总依据的阶段稿不能验收。
   const final = await f.run(parent)
-  await f.plan({ inputs: [{ source, kind: 'delivery' }] })
-  await f.request(`/tasks/${parent}/accept`, { runId: final.id })
-  await f.run(source)
+  assert.equal(final.submission?.kind, 'formal')
+  const source = await f.child('读取 src/start.ts')
+  const target = await f.child('对照调查')
+  const path = `/tasks/${parent}`
+  const { id } = await f.request(path + '/dependencies', { requestId: 'follow-up', target, step: '联调',
+    action: '核对组合', inputs: [{ source, kind: 'delivery' }] })
+  const [waiting] = (await f.task(parent)).dependencies!
+  assert.equal(waiting.id, id)
+  assert.ok(!waiting.withdrawn && !waiting.error && !waiting.runId)
+  await f.request(path + '/accept', { runId: final.id })
+  const closed = await f.task(parent)
+  assert.equal(closed.acceptedRunId, final.id)
+  assert.equal(closed.closedAt, closed.acceptedAt)
+  assert.ok(closed.dependencies![0].withdrawn)
+  const first = await f.run(source)
+  assert.equal(first.submission?.kind, 'formal')
   assert.equal((await f.task(target)).runs.length, 0)
-  assert.ok((await f.task(parent)).dependencies![0].withdrawn)
+  assert.deepEqual((await f.task(parent)).dependencies![0].withdrawn, closed.dependencies![0].withdrawn)
+  const receipt = await f.request(path + '/after-accept', { action: 'reopen', acceptanceId: closed.acceptances[0].id, requestId: 'again' })
+  const delivered = await f.run(source)
+  assert.notEqual(delivered.id, first.id)
+  assert.equal(delivered.submission?.kind, 'formal')
+  assert.equal((await f.task(target)).runs.length, 0)
+  const reopened = await f.task(parent)
+  assert.equal(reopened.workRevision, receipt.entryId)
+  assert.equal(reopened.startingRunId, final.id)
+  assert.equal(reopened.closedAt, null)
+  assert.deepEqual(reopened.dependencies![0].withdrawn, closed.dependencies![0].withdrawn)
 })
 
 test('负责人按现行目标找到前置；移项目后只有原范围保留接续交接', async t => {
