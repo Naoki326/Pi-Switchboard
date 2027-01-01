@@ -306,8 +306,10 @@ async function execute(job: Job, parent?: AbortSignal) {
           save(result)
           if (work.submission?.tree && work.submission.tree !== result.tree) throw Error('提交后代码已改变，请重新核对')
           // Opening the previous attempt's copy isn't a handback. Require a new change or explicit verification.
-          if (work.feedback && result.tree !== (work.feedback.originalTree ?? startingTree) &&
-              (result.tree !== startingTree || work.feedback.checkpointEvidence)) work.feedback.changedTree = result.tree
+          if (work.feedback?.checkpointEvidence && result.tree !== (work.feedback.originalTree ?? startingTree)) {
+            if (work.feedback.submittedTree !== result.tree) throw Error('提交意见后代码已改变，请重新核对')
+            work.feedback.changedTree = result.tree
+          }
           const returning = !work.isolated && status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment &&
             !(team?.work && supervisor.unreviewed(id))
           if (returning) {
@@ -1386,7 +1388,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   }
   if (question) {
     const original = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND
-      agentId IS NOT NULL AND (id IN (SELECT id FROM deliveries) OR (revision IS NOT NULL AND status IN ('failed','stopped')))`).get(taskId, source)
+      agentId IS NOT NULL AND (id IN (SELECT runId FROM delivery_submissions) OR (revision IS NOT NULL AND status IN ('failed','stopped')))`).get(taskId, source)
     if (!original) throw Error('请选择本任务的原成果')
     work.delivery = '已有成果：' + original.output
     prompt += `\n所选成果：${source}\n补充要求：${question}`
@@ -1833,8 +1835,9 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   if (review !== undefined) {
     if (!review || !question || body.transferId != null || review.ownerChangeId !== (change?.id ?? null) ||
         review.projectId !== task.projectId) invalid('请重新核对负责人、项目和补充要求', 409)
-    const source = db.prepare(`SELECT revision,access,cwd FROM deliveries WHERE id=? AND taskId=? AND agentId IS NOT NULL`)
-      .get(body.sourceRunId ?? null, taskId)
+    const source = db.prepare(`SELECT r.revision,r.access,r.cwd FROM runs r JOIN delivery_submissions s ON s.runId=r.id
+      WHERE r.id=? AND r.taskId=? AND r.agentId IS NOT NULL AND (s.kind!='stage' OR ?=1)`)
+      .get(body.sourceRunId ?? null, taskId, Number(review.remaining === true))
     if (!source || source.revision !== review.revision) invalid('请重新核对所读成果版本', 409)
     if (source.revision || source.access === 'develop') {
       try {
