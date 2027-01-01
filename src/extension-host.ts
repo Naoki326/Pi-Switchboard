@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { stripVTControlCharacters as plain } from 'node:util'
 import type { Express } from 'express'
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { JsonAgentSessionEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { extensionCatalog, sessionPreferences } from './capabilities.ts'
 import { extensionDialogs, mountDialogs } from './extension-dialogs.ts'
 import { commandHistory, mailBranch } from './extension-history.ts'
@@ -150,7 +150,9 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
     }
     try {
       if (dispatch?.owner.kind === 'run') path.push(dispatch.owner.id)
-      if (dispatch?.owner.kind === 'mail') path.push(...mailBranch(db, dispatch.owner.id).map(m => String(m.id)))
+      const branch = dispatch?.owner.kind === 'mail' ? mailBranch(db, dispatch.owner.id) : undefined
+      if (branch) path.push(...branch.map(m => String(m.id)))
+      const question = branch && String(branch.at(-1)!.question)
       const tools = channel.entries.flatMap(({ owner, tools }) => tools.map(({ name, label, description, exposure, parameters }) => {
         if (existing.includes(name)) throw Error(`扩展 ${owner} 的工具 ${name} 与已有工具重名`)
         return {
@@ -178,11 +180,25 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
         const dialogs = dispatch.interactive ? extensionDialogs(db, title, signal) : undefined
         const panel = commandSessions.get(db)?.get(key)
         try {
-          await invoke({ kind: 'before_agent_start', text }, undefined, dialogs)
+          await invoke({ kind: 'before_agent_start', text: question ?? text }, undefined, dialogs)
           if (panel && taskId && dispatch.owner.kind === 'run' && dialogs?.answered()) panel.runId = dispatch.owner.id
         } finally { dialogs?.stop() }
       }
-      return { tools, close, beforeAgentStart }
+      // Keep the execution stream synchronous. Deliver only this turn's completed
+      // text messages after Pi has verified the answer, never provider or tool data.
+      const observe = channel.entries.some(e => e.events.includes('message_end'))
+      const messages: { role: string; timestamp: number; content: string | { type: 'text'; text: string }[] }[] = []
+      function onEvent(event: JsonAgentSessionEvent) {
+        if (!observe || event.type !== 'message_end') return
+        if (event.message.role !== 'user' && event.message.role !== 'assistant') return
+        const { role, content, timestamp } = event.message
+        const text = typeof content === 'string' ? content : content.flatMap(c => c.type === 'text' ? [{ type: c.type, text: c.text }] : [])
+        messages.push({ role, timestamp, content: role === 'user' && !messages.length && question !== undefined ? question : text })
+      }
+      async function afterPrompt() {
+        if (messages.length) await invoke({ kind: 'messages', messages: messages.splice(0) })
+      }
+      return { tools, close, beforeAgentStart, onEvent, afterPrompt }
     } catch (error) {
       await close()
       throw error

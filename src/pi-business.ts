@@ -162,14 +162,16 @@ export async function preparePiBusiness(input: BusinessOptions) {
           verifyModel(actual) {
             if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
           },
-          onEvent(event) { live.onEvent(event); input.onEvent?.(event) } })
+          onEvent(event) { live.onEvent(event); extensions?.onEvent?.(event); input.onEvent?.(event) } })
         await live.bind(execution)
         check()
         const peer = execution
         value = await perform({ ...peer, async prompt(input, onInput) {
           await extensions?.beforeAgentStart?.(input.text)
           check()
-          return peer.prompt(input, onInput)
+          const answer = await peer.prompt(input, onInput)
+          await extensions?.afterPrompt?.()
+          return answer
         } }, live.compact)
       } finally {
         try { await live.close() } finally { await extensions?.close() }
