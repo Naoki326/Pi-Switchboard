@@ -9,11 +9,13 @@ import { historyFixture, privateHistory } from './version-fixture.ts'
 import { calls } from './fixture.ts'
 import { legacyProjects } from './project-resource-fixture.ts'
 import { installResources } from '../src/project-resources.ts'
+import { openWorkspace } from '../src/development.ts'
+import { forkHistory, revisionFor } from '../src/versions.ts'
 import { releaseStore } from '../src/releases.ts'
 
-test('旧库中断回滚，重复升级不重放执行，保留旧快照并能从登记目录新开执行', { timeout: 60000 }, async t => {
+test('旧库中断回滚，重复升级不重放执行，不按同路径补认旧执行', { timeout: 60000 }, async t => {
   const first = await launch()
-  const { projectId, taskId, selected, latest, agentId } = await historyFixture(first).finally(first.close)
+  const { projectId, taskId, selected, latest } = await historyFixture(first).finally(first.close)
   const file = join(first.dir, 'board.sqlite')
   legacyProjects(file)
   const old = new DatabaseSync(file)
@@ -37,14 +39,32 @@ test('旧库中断回滚，重复升级不重放执行，保留旧快照并能�
       if (i === 1) {
         assert.equal((await app.request(`/runs/${selected.runId}/report`)).changes.tree, selected.tree)
         await assert.rejects(app.request('/tasks', { projectId, goal: '无历史根身份', startFrom: selected }))
-        const fresh = await app.request('/tasks', { projectId, goal: '从登记目录开始' })
-        writeFileSync(join(first.project, 'marker.txt'), '原树')
-        const run = await app.request(`/tasks/${fresh.id}/runs`, { agentId, requestId: 'start' })
-        const result = await waitRun(app, run.id, r => r.status === 'succeeded')
-        assert.equal(privateHistory(app.dir, run.id).blob(result.inputTree!, 'marker.txt').toString(), '原树')
+        assert.deepEqual(calls(app.dir), [])
       }
     } finally { await app.close() }
   }
+})
+
+test('移走旧根后按交付的私有 Git 引用检出隔离副本，不能借用同树的其他执行', { timeout: 30000 }, async t => {
+  const first = await launch()
+  const { taskId, selected, latest } = await historyFixture(first).finally(first.close)
+  const file = join(first.dir, 'board.sqlite')
+  legacyProjects(file)
+  renameSync(first.project, first.project + '-original')
+  const db = new DatabaseSync(file)
+  t.after(() => db.close())
+  installResources(db)
+  const snapshot = revisionFor(db, selected.runId, taskId)!
+  assert.equal(snapshot.tree, selected.tree)
+  await assert.rejects(forkHistory(first.dir, snapshot, latest.runId), /来源代码版本/)
+  const fork = await forkHistory(first.dir, snapshot, selected.runId)
+  t.after(fork.discard)
+  const prior = { root: fork.root, base: selected.tree, tree: selected.tree, files: [], patch: '' }
+  const copy = await openWorkspace(first.dir, crypto.randomUUID(), first.project, prior)
+  try {
+    assert.equal((await copy.readFile('src/start.ts')).toString(), 'chosen\n')
+    assert.equal((await copy.snapshot()).tree, selected.tree)
+  } finally { await copy.close() }
 })
 
 test('旧候选可查看原始差异，但无资源依据不能作为子任务起点', { timeout: 30000 }, async t => {
