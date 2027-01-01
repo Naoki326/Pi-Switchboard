@@ -3,7 +3,7 @@ import type { Task } from '../src/model.ts'
 import { Formatted, useReport } from './history.tsx'
 import { Body } from './reader/Body.tsx'
 import { useArtifact } from './reader/useArtifact.ts'
-import { time } from './work.ts'
+import { queueReason, time } from './work.ts'
 import { executionLabels } from './internal.ts'
 
 type Station = NonNullable<Task['internal']>[number]
@@ -32,10 +32,14 @@ function StationReport({ taskId, item }: { taskId: number; item: Station }) {
 
 export function StationExecution({ taskId, item }: { taskId: number; item: Station }) {
   const [open, toggle] = useState(false)
+  const wait = queueReason(item)
+  const status = wait ? 'queued' : item.status
   return <details className="review-note" onToggle={e => toggle(e.currentTarget.open)}>
-    <summary>{item.agent} · {item.label} · {executionLabels.get(item.status) ?? item.status}</summary>
+    <summary>{item.agent} · {item.label} · {executionLabels.get(status) ?? status}
+      {wait && ` · ${wait}`}{wait && !item.modelQueued && item.exclusive?.length ? `：${item.exclusive.join('、')}` : ''}
+    </summary>
     <small>{time(item.startedAt)} · {item.sourceTaskId != null ? '历史工单' : '隔离工位'}</small>
     {item.sourceTaskId != null ? <p><a href={`#desk/${item.sourceTaskId}/${item.runId}`}>查看原工单 #{item.sourceTaskId} 的执行回报</a></p>
-      : open && item.status !== 'queued' && <StationReport taskId={taskId} item={item}/>}
+      : open && status !== 'queued' && <StationReport taskId={taskId} item={item}/>}
   </details>
 }

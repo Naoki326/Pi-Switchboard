@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pinResource, selectResource } from './project-resources.ts'
 import type { Performer } from './choices.ts'
+import type { RunQueue } from './model.ts'
 import type { Program, Workflow } from './workflows.ts'
 
 type Packet = {
@@ -36,7 +37,9 @@ export function installInternal(db: DatabaseSync) {
   ) STRICT;`)
 }
 
-export function internalHistory(db: DatabaseSync, taskId: number) {
+type ReadQueue = (id: string) => Pick<RunQueue, 'slot' | 'modelQueued'>
+
+export function internalHistory(db: DatabaseSync, taskId: number, readQueue: ReadQueue) {
   const history = db.prepare(`SELECT h.sourceId AS sourceTaskId,t.goal AS label,r.id AS runId,r.executor AS agent,
       r.status,r.startedAt,a.digest FROM internal_history h JOIN tasks t ON t.id=h.sourceId
       JOIN runs r ON r.id=h.runId LEFT JOIN artifacts a ON a.runId=r.id WHERE h.target=?
@@ -45,6 +48,7 @@ export function internalHistory(db: DatabaseSync, taskId: number) {
     ORDER BY startedAt DESC`).all(taskId,taskId)
   return history.length ? history.map(({sourceTaskId,digest,...item})=>({
     ...item,sourceTaskId:sourceTaskId ?? undefined,artifact:!!digest,
+    ...item.status === 'running' && { ...readQueue(String(item.runId)), exclusive: readExclusive(db, 'run', String(item.runId)) },
   })) : undefined
 }
 
@@ -85,7 +89,7 @@ function materialize(packet: Packet, db: DatabaseSync) {
 
 
 export function mountInternal(app: Express, db: DatabaseSync, transaction: <T>(fn:()=>T)=>T,
-  performer: (agentId:number,presetId?:string)=>Performer, execute: Runner) {
+  readQueue: ReadQueue, performer: (agentId:number,presetId?:string)=>Performer, execute: Runner) {
   const lookup = db.prepare(`SELECT i.seq,i.label,i.workflowId,i.projectId,i.revision,i.origin,r.taskId,r.id AS runId,r.requestId,
     r.agentId, json_extract(r.choice,'$.id') AS presetId,r.status,r.startedAt,r.endedAt,r.error,
     s.request,s.expires,s.claimed,s.digest FROM internal_runs i JOIN runs r ON r.id=i.runId
@@ -94,7 +98,9 @@ export function mountInternal(app: Express, db: DatabaseSync, transaction: <T>(f
     const row = lookup.get(id)
     if (!row) throw Error('没有这次内部执行')
     const {request,expires,claimed,digest,...record} = row
-    return {...record,investment:readInvestment(db,'run',id),exclusive:readExclusive(db,'run',id),taskId:Number(row.taskId),runId:String(row.runId),seq:Number(row.seq),singleImage: request ? {request:JSON.parse(String(request)),expires,claimed,digest} : undefined}
+    return { ...record, ...record.status === 'running' && readQueue(id),
+      investment:readInvestment(db,'run',id),exclusive:readExclusive(db,'run',id),taskId:Number(row.taskId),runId:String(row.runId),seq:Number(row.seq),
+      singleImage: request ? {request:JSON.parse(String(request)),expires,claimed,digest} : undefined }
   }
   function start(taskId:number, p: Packet, local?: LocalStep) {
     const { requestId,label,agentId,presetId,instruction,singleImage } = p

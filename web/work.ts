@@ -1,7 +1,7 @@
-import type { RunSummary, Task } from '../src/model.ts'
+import type { RunQueue, RunSummary, Task } from '../src/model.ts'
 import type { Mail } from '../src/mail.ts'
 import type { Investment } from '../src/investment.ts'
-import { executionRoot, hasActiveStation } from './internal.ts'
+import { executionRoot, isActiveStation } from './internal.ts'
 import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
 import { deliveries, isStage, questionFor } from '../src/delivery-facts.ts'
@@ -35,7 +35,7 @@ export function advanceFrom(task: Task) {
   return task.runs.find(r => r.id === task.advanceRunId)
 }
 
-export function queueReason(run: RunSummary) {
+export function queueReason(run: RunQueue) {
   if (!queued(run)) return
   if (run.modelQueued) return '等待模型来源'
   return run.exclusive?.length ? '等待工位与独占资源' : '等待空闲工位'
@@ -91,8 +91,11 @@ export function mailLabel(mail: MailState, replying = mailStatus.running) {
 
 export function summarize(task: Task) {
   const { phase, description } = progressOf(task)
-  if (hasActiveStation(task) && ['已记录', '待推进', '待委派'].includes(phase)) {
-    return { title: task.goal, phase: '进行中' as const, description: `${task.owner} 正在协调内部执行`, rank: phases.indexOf('进行中') }
+  const stations = task.internal?.filter(isActiveStation)
+  if (stations?.length && ['已记录', '待推进', '待委派'].includes(phase)) {
+    const waiting = stations.every(r => r.status === 'queued' || queued(r))
+    return { title: task.goal, phase: '进行中' as const, rank: phases.indexOf('进行中'),
+      description: waiting ? '内部执行排队中' : `${task.owner} 正在协调内部执行` }
   }
   const accepted = task.runs.find(r => r.id === task.acceptedRunId)
   const open = task.board.find(e => e.kind === 'question' && !e.answer && !e.environmentResolvedAt)

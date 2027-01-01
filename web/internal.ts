@@ -25,8 +25,10 @@ export function historyProjects(tasks: Task[]) {
   return history
 }
 
-export const hasActiveStation = (task: Task) => task.internal?.some(r =>
-  r.sourceTaskId == null && ['running', 'queued', 'waiting'].includes(r.status))
+export const isActiveStation = (r: NonNullable<Task['internal']>[number]) =>
+  r.sourceTaskId == null && ['running', 'queued', 'waiting'].includes(r.status)
+
+export const hasActiveStation = (task: Task) => task.internal?.some(isActiveStation)
 
 export const executionLabels = new Map([['running', '执行中'], ['queued', '排队中'], ['waiting', '等待中'], ['succeeded', '已回报'],
   ['failed', '执行失败'], ['stopped', '已停止'], ['interrupted', '已中断']])
@@ -44,7 +46,7 @@ export function internalProgress(tasks: Task[]) {
   }
   for (const task of tasks) {
     for (const r of task.reviews) add(executionState(r))
-    for (const r of task.internal ?? []) add(r.status)
+    for (const r of task.internal ?? []) add(queued(r) ? 'queued' : r.status)
   }
   if (!total) return ''
   return `内部执行 · ${total} 次 · ` + [...counts].map(([status, n]) => `${n} ${executionLabels.get(status) ?? status}`).join(' · ')

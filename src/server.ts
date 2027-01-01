@@ -728,6 +728,11 @@ const advanceRun = `(SELECT r.id FROM runs r JOIN delivery_submissions s ON s.ru
       OR EXISTS (SELECT 1 FROM deliveries d WHERE d.id=r.id))
   ORDER BY r.workRevision DESC,r.endedAt DESC,r.rowid DESC LIMIT 1)`
 
+function runQueue(id: string) {
+  const slot = slots.inspect(id)
+  return { slot, modelQueued: slot?.modelQueued || modelQueued(db, 'run', id) || undefined }
+}
+
 function listTasks(summary: boolean, only?: number) {
   const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
   const tasks = db.prepare(`SELECT t.*, ${advanceRun} AS advanceRunId, root.codexFast AS taskFast, json_extract(w.state,'$.status') AS workflowStatus,
@@ -769,11 +774,10 @@ function listTasks(summary: boolean, only?: number) {
       }
       const isolatedAcceptance = run.cwd && run.revision && run.workRevision !== task.workRevision && !run.resourceId &&
         legacyAcceptance(db, String(run.id), task.projectId as number | null)
-      const slot = run.status === 'running' ? slots.inspect(String(run.id)) : undefined
       return { ...run, investment: run.investment ? JSON.parse(String(run.investment)) : undefined,
         exclusive: run.exclusive ? JSON.parse(String(run.exclusive)) : undefined,
-        modelQueued: slot?.modelQueued || run.status === 'running' && modelQueued(db, 'run', String(run.id)) || undefined,
-        completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
+        ...run.status === 'running' && runQueue(String(run.id)),
+        completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
         feedback: run.feedback ? { ...JSON.parse(String(run.feedback)), ownerChangeId, confirmedActions } : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
@@ -789,7 +793,7 @@ function listTasks(summary: boolean, only?: number) {
     }
     const current = workInfo.read(Number(task.id))
     const advanceProject = !task.projectId && current.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
-    return { ...task, completion: runs.find(r => r.completion?.runId === task.completionRunId)?.completion, internal: internalHistory(db,Number(task.id)),
+    return { ...task, completion: runs.find(r => r.completion?.runId === task.completionRunId)?.completion, internal: internalHistory(db, Number(task.id), runQueue),
       internalOf: db.prepare('SELECT target FROM internal_history WHERE sourceId=?').get(task.id)?.target,
       crew: crews.read(Number(task.id)), codexFast: !!taskFast, ...extensionState(db, 'task:' + (task.parentTaskId ?? task.id)), startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
       startDetached: startRoot && (!startProject || startProject !== task.projectId) ? true : undefined, ...current, advanceProject,
@@ -957,7 +961,7 @@ function scheduleProgram(taskId: number, scope: string | null, program: Program,
   return job
 }
 
-const internal = mountInternal(app,db,transaction,(id,preset)=>performer(db,teams.member(id),preset),
+const internal = mountInternal(app,db,transaction,runQueue,(id,preset)=>performer(db,teams.member(id),preset),
   (id,agent,cwd,prompt,program) => execute({ id, agent, cwd, prompt, program, access:'develop',
     items: program ? needs.read(Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)) : [],
     work:{ isolated:true, brief:'本次独立分工', requirements:'', team:'', handovers:'', materials:'', board:()=>[], priorRequest:'' } }))
