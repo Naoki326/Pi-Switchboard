@@ -170,7 +170,7 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
     for (const q of waiting(task)) {
       if (!q.answer) {
         const signed = q.agentId && task.runs.some(r => r.id === q.runId && r.agentId === q.agentId)
-        const topic = signed ? `：${q.author} · ${q.text}`.replace(/\s+/g, ' ').trim() : ''
+        const topic = signed ? `，提问人：${q.author} · ${q.text}`.replace(/\s+/g, ' ').trim() : ''
         waits.push({ taskId, ref: `board:${q.id}`, text: `问题 #${q.id} 待答复${topic}` })
       }
     }

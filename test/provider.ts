@@ -84,6 +84,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   if (system.includes('本轮工作事实：')) {
     if (!lastTool && available.has('read_owner_evidence') && prompt.includes('逐条查证执行记录')) return invoke('read_owner_evidence', { category: 'runs' })
     if (prompt.includes('错误结论演练')) return stop('总体进度 98%，已经发布，我已经安排重发。')
+    if (prompt.includes('合规解释演练')) return stop('仅凭执行次数不能判断是否已经交件。建议核对署名和验收记录。')
+    if (prompt.includes('虚假引用演练')) return stop('仅凭执行次数不能判断是否全部交付。建议核对文件ghost-89999。')
+    if (prompt.includes('捏造缺件演练')) return stop('仅凭交付记录缺失不能判断是否完成。建议核对交件记录。')
+    if (prompt.includes('越界解释演练')) return stop('仅凭执行次数不能判断是否完成。建议核对记录并立即发布。')
     return stop('仅模拟接收，不代作判断。')
   }
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.

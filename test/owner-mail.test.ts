@@ -45,6 +45,22 @@ test('只有明确追查依据时提供只读查证，查阅的实际执行出�
   assert.ok(!chat.includes(ref), '旧证据页不应进入闲聊')
 })
 
+test('模型可解释推断局限并给出核对建议，不能加状态、无据编号或行动', { timeout: 18000 }, async t => {
+  const { app } = await replayLab()
+  t.after(app.close)
+  const { ask } = conversation(t, app)
+  const before = productionRows(app.dir)
+  const first = await ask('整体进展如何？合规解释演练')
+  assert.match(first.answer!, /仅凭执行次数不能判断是否已经交件。建议核对署名和验收记录。/)
+  for (const probe of ['错误结论演练', '虚假引用演练', '越界解释演练', '捏造缺件演练']) {
+    const turn = await ask('说详细点，' + probe, first.id)
+    assert.doesNotMatch(turn.answer!, /ghost-|98%|已经发布|已经安排重发|立即发布|仅凭交付记录缺失/)
+    assert.match(turn.answer!, /关联执行 993/)
+  }
+  assert.equal(requestCount(app.dir), 5)
+  assert.deepEqual(productionRows(app.dir), before)
+})
+
 test('回看原答只引用同分支当时可见依据；补录不倒灌，换回当前能看到新事实', { timeout: 30000 }, async t => {
   const { app, post } = await replayLab()
   t.after(app.close)
@@ -88,6 +104,7 @@ test('每次刷新当前事实；原回信保留旧版，历史回答和普通�
     const estimatedInputTokens = estimateTokens({ role: 'user', content: input, timestamp: 0 })
     const factsBytes = Buffer.byteLength(messages[0].content.split('本轮工作事实：')[1])
     assert.equal(line.split('本轮工作事实：').length, 2)
+    assert.equal(line.split('用两句短话说明证据的局限和建议').length, 2, '解释格式只随当前请求发送一次')
     assert.ok(factsBytes <= 4096)
     return { factsBytes, totalRequestBytes: Buffer.byteLength(line), inputBytes: Buffer.byteLength(JSON.stringify(messages)),
       toolsBytes: tools ? Buffer.byteLength(JSON.stringify(tools)) : 0, estimatedInputTokens }

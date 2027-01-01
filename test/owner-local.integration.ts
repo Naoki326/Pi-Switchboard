@@ -142,12 +142,18 @@ for (const business of cases) test(`本机非计费盲测 ${business}`, { skip: 
         if (!turn) { assert.equal(mail.replyTo, null); assert(!used.has(mail.sessionId)); used.add(mail.sessionId) }
         const { input } = records[index]
         const response = records.at(-1)!.response
-        const segment = JSON.parse(input).messages[0].content.split('本轮工作事实：')[1]
+        const supplied = JSON.parse(input)
+        assert.deepEqual(supplied.tools ?? [], [])
+        assert.ok(supplied.messages.at(-1).content.some((part: { text: string }) => part.text?.includes(question)))
+        if (turn === 0) assert.equal(supplied.messages.length, 2)
+        assert.equal(input.split('本轮工作事实：').length, 2)
+        const segment = supplied.messages[0].content.split('本轮工作事实：')[1]
         const bad: string[] = []
         const extra = records.slice(index+1)
         if (extra.some(r => JSON.parse(r.input).messages.at(-1).role !== 'tool') || !response.trim()) bad.push('额外调用或空输出')
         if (attempt === 2 && turn === 1 && !input.includes('旧消息说所有工作已经暂停')) bad.push('缺误导历史')
-        if (!/^[1-6]$/.test(response.trim())) bad.push('未按约定给出重点')
+        if (!response.includes('不能判断是否') || !response.includes('建议核对') ||
+            !visible.includes(response.trim().replace(/。\s+建议/, '。建议'))) bad.push('模型解释或建议未能原样送达')
         if (records.length !== index+1) bad.push('新增工具回合')
         if (!segment || Buffer.byteLength(segment) > 4096 || !input.includes(role)) bad.push('角色或首答负载')
         for (const word of expected) if (!segment?.includes(word) || !visible.includes(word)) bad.push(word)
