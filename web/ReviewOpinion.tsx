@@ -3,7 +3,7 @@ import { CheckCircle2 } from 'lucide-react'
 import type { releaseOrigin } from '../src/release-origin.ts'
 import type { Desk, RunSummary, Task } from '../src/model.ts'
 import { selected } from '../src/choices.ts'
-import { remainingItems } from '../src/feedback-items.ts'
+import { outstandingFeedback } from '../src/feedback-items.ts'
 import { api, Assignment, initialAssignment, Modal } from './forms.tsx'
 import { activeRuns, attempt, deliveries, taskLink, transferFor, waiting } from './work.ts'
 import './review-opinion.css'
@@ -146,7 +146,7 @@ export function ReviewOpinion({ task, desk, run, remaining, anchor, refresh, clo
       </div>
     </div> : <form className="opinion" onSubmit={e => { e.preventDefault(); void submit() }}>
       <fieldset disabled={busy || !!blocked}>
-        {remaining ? <p>从此版补齐剩余项：{remainingItems(run).map(i => i.issue).join('、')}。沿用原意见和已核实的结果。</p>
+        {remaining ? <p>从此版补齐剩余项：{outstandingFeedback(run).join('、')}。沿用原意见和已核实的结果。</p>
           : <label>你的意见<textarea data-initial-focus={focusText || undefined} required rows={3} value={text} onChange={e => write(e.target.value)}
             placeholder="哪些地方需要调整？多个问题请一行写一项。"/></label>}
         <div role="radiogroup" aria-label="处理方式">

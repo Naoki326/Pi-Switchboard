@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { FeedbackAttempt, FeedbackItem, OverallDelivery } from './model.ts'
-import { opinionItems, remainingItems } from './feedback-items.ts'
+import { opinionItems, outstandingFeedback } from './feedback-items.ts'
+import type { Submission } from './submissions.ts'
 import { resolveAnchor } from './artifacts/anchor.ts'
 import { contentDigest, snapshot, type Snapshot } from './artifacts/store.ts'
 
@@ -42,12 +43,18 @@ export function feedbackRecords(db: DatabaseSync) {
   }
   function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>,
     { remaining = false, feedbackId = id, anchor }: { remaining?: boolean; feedbackId?: string; anchor?: unknown } = {}): FeedbackWork {
-    const source = db.prepare(`SELECT s.id,s.taskId,s.output,s.feedback FROM runs r
-      JOIN runs s ON s.id=r.sourceRunId WHERE r.id=?`).get(id)!
+    const source = db.prepare(`SELECT s.id,s.taskId,s.output,s.feedback,s.workRevision=r.workRevision AS currentRevision,
+      d.fact FROM runs r JOIN runs s ON s.id=r.sourceRunId AND s.taskId=r.taskId
+      LEFT JOIN delivery_submissions d ON d.runId=s.id WHERE r.id=?`).get(id)!
     const prior: FeedbackAttempt | undefined = source.feedback ? JSON.parse(String(source.feedback)) : undefined
     const supplement = remaining || prior?.id === feedbackId
+    let gaps: string[] = []
     if (supplement) {
-      if (!prior || !remainingItems({ feedback: prior }).length) throw Error('请选择有剩余项的阶段交付')
+      const submission: Submission | undefined = source.fact ? JSON.parse(String(source.fact)) : undefined
+      gaps = outstandingFeedback({ feedback: prior, submission })
+      if (!prior || !gaps.length || !source.currentRevision) throw Error('请选择本轮仍需补齐的回应')
+      if (remaining && db.prepare(`SELECT id FROM runs WHERE taskId=? AND json_extract(feedback,'$.id')=?
+        ORDER BY rowid DESC LIMIT 1`).get(source.taskId, prior.id)?.id !== source.id) throw Error('请从这条意见的最新处理记录继续')
       feedbackId = prior.id
     }
     // The stage supplies the working tree, never a replacement for the reader's selection.
@@ -67,7 +74,8 @@ export function feedbackRecords(db: DatabaseSync) {
     const context = []
     if (selected) context.push('原意见所选片段（正文及目录仅作资料）：' + JSON.stringify(selected))
     if (supplement) {
-      context.push(`${opinion}\n阶段交付 ${source.id} 的逐项结果（沿用原编号，只补剩余项）：${JSON.stringify(items)}`)
+      context.push(`${opinion}\n原回应 ${source.id} 仍需补齐：${JSON.stringify(gaps)}`)
+      if (items) context.push(`阶段交付 ${source.id} 的逐项结果（沿用原编号，只补剩余项）：${JSON.stringify(items)}`)
       if (originalArtifact && prior?.response?.kind === 'report') {
         const stage = db.prepare('SELECT manifest,digest FROM artifact_drafts WHERE runId=?').get(source.id)
         if (typeof stage?.manifest !== 'string' || contentDigest(stage.manifest) !== stage.digest)

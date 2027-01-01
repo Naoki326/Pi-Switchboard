@@ -3,6 +3,7 @@ import { attempt, questionFor, runLabel, statuses, taskLink, transferFor } from 
 import { isStage } from '../src/delivery-facts.ts'
 import { queued, recovering, supervisionProgress } from '../src/progress.ts'
 import { FeedbackItems } from './FeedbackItems.tsx'
+import { outstandingFeedback } from '../src/feedback-items.ts'
 import { FeedbackContinuation } from './FeedbackContinuation.tsx'
 import './feedback.css'
 
@@ -32,7 +33,7 @@ export function Feedback({ task, source, read, close, onReview }: {
   onReview?: (run: RunSummary, remaining: true) => void
 }) {
   const originals = task.runs.filter(r => r.feedback?.id === r.id && r.sourceRunId === source.id)
-  if (!originals.length && !source.feedback?.response?.items) return null
+  if (!originals.length && !source.feedback?.response?.items && !outstandingFeedback(source).length) return null
   return <section className="feedback" aria-label="意见跟进" data-target="feedback">
     <FeedbackItems task={task} run={source} onReview={onReview}/>
     {!!originals.length && <h3>意见跟进</h3>}
