@@ -43,7 +43,8 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
     }).listen(0, '127.0.0.1')
     await once(server, 'listening')
     t.after(() => { server.closeAllConnections(); server.close() })
-    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
+    const host = shared && name === 'A' ? '[::ffff:127.0.0.1]' : '127.0.0.1'
+    const baseUrl = `http://${host}:${(server.address() as AddressInfo).port}/v1`
     return { api: 'openai-completions', baseUrl, apiKey: 'synthetic', models: [{ id: 'scout' }] }
   }
   const providers = { lab: await provider('A'), aux: await provider('B') }
