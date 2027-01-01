@@ -145,6 +145,44 @@ test('旧目录只带 blockers 时照常列出全部缺口', { timeout: 20000 },
   assert.match(text, /opening-a-pr.md.*childTmp verified（不可用）/)
 })
 
+for (const width of [390, 1360]) test(`目录和委派区分脚本缺失、无执行位和沙盒限制 · ${width}`, { timeout: 20000 }, async t => {
+  const { app, page, button } = await open(t, width)
+  const root = join(app.dir, 'script-guide')
+  mkdirSync(root)
+  writeFileSync(join(root, 'SKILL.md'), '---\nname: script-guide\ndescription: 核对脚本\n---\n按需查阅手册。')
+  const requirements = {
+    'audit.md': { executables: ['audit.sh'] },
+    'draft.md': { executables: ['draft.sh'] },
+    'export.md': { executables: ['export.sh'] },
+    'read.md': { files: ['export.sh'] },
+  }
+  for (const book of Object.keys(requirements)) writeFileSync(join(root, book), '核对订单。')
+  writeFileSync(join(root, 'draft.sh'), '#!/bin/sh\nexit 42\n', { mode: 0o644 })
+  writeFileSync(join(root, 'export.sh'), '#!/bin/sh\nexit 42\n', { mode: 0o755 })
+  const [guide] = registerMethods(app.dir, [{ kind: 'directory', root, entry: 'SKILL.md', source: 'studio/check', version: 'v1', requirements }])
+  await page.goto(`${app.url}/#capabilities/skills`)
+  const catalog = page.getByRole('region', { name: '专业方法' })
+  await catalog.getByText(/script-guide.*完整包/).waitFor()
+  await capture(page, 'script-catalog')
+  const text = await catalog.innerText()
+  const { id: agentId } = await app.request('/agents', { name: '北辰', role: '核对数据', provider: 'lab', model: 'scout' })
+  const { id } = await app.request('/tasks', { goal: '只读核对导出条件', agentId })
+  await page.goto(`${app.url}/#desk/${id}`)
+  await button('安排工作').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('本次专业方法（可选）').selectOption(guide.revision)
+  await capture(page, 'script-picker')
+  for (const view of [text, await dialog.innerText()]) {
+    assert.match(view, /3 份手册受阻/)
+    assert.match(view, /audit.md.*缺少脚本 audit.sh/)
+    assert.match(view, /draft.md.*draft.sh.*无执行位/)
+    assert.match(view, /export.md.*export.sh.*已封存.*Pi 沙盒.*直接运行/)
+    assert.doesNotMatch(view, /read.md|其余.*可用/)
+  }
+  assert.ok(await button('委派工作').isEnabled())
+  await button('取消').click()
+})
+
 for (const width of [390, 1360]) test(`在技能页核对方法修订和各手册缺口 · ${width}`, { timeout: 30000 }, async t => {
   const { app, page, button } = await open(t, width)
   const [guide, proof] = catalog(app.dir, 'v1')
