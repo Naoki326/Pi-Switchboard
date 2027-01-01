@@ -51,7 +51,8 @@ test('选定零差异正式交付甲，从甲的源码另开副本，不续目�
   assert.equal(execFileSync('git', ['--git-dir=' + join(app.dir, 'development', film.id), 'show', `${film.revision}:scene.txt`],
     { encoding: 'utf8', timeout: 5000 }), '甲')
   assert.equal((await read(2)).acceptedAt, null)
-  assert.equal(a.deliveryCommit, null)
+  assert.equal(a.deliveryCommit, undefined)
+  assert.equal(film.inputTree, a.submission!.versions.tree)
   await assert.rejects(app.request('/tasks/2/accept', { runId: a.id, revision: a.submission!.versions.tree }))
 })
 
