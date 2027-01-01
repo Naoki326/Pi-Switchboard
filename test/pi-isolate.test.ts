@@ -166,6 +166,19 @@ test('同一原生会话的两个选枝只读到各自输入，追加只落本�
   assert.ok(!untouched.includes('订单'))
 })
 
+test('执行箱拒绝混入同级分支或损坏的 JSONL，不能按最近一条打开', { skip, timeout: 10000 }, async t => {
+  const open = await executionFixture(t)
+  const timestamp = '2026-12-31T00:00:00.000Z'
+  const header = { type: 'session', version: 3, id: '019fffff-2222-7000-abcd-000000000001', timestamp, cwd: '/work' }
+  const order = { type: 'custom', customType: 'example', data: '订单', id: '00000001', parentId: null, timestamp }
+  const price = { ...order, data: '报价', id: '00000002' }
+  const tree = [header, order, price].map(row => JSON.stringify(row)).join('\n') + '\n'
+  await assert.rejects(open(tree), /Pi 会话.*单枝/)
+  await assert.rejects(open(JSON.stringify(header) + '\n{private'), /Pi 会话.*单枝/)
+  await assert.rejects(open('/original/other.jsonl'), /Pi 会话/)
+  await assert.rejects(open(undefined, { name: '../work', content: '未选方法' }), /方法名称无效/)
+})
+
 test('原生 Pi 只发现本次指定的手动方法，箱内不能改权限或覆盖原件', { skip, timeout: 10000 }, async t => {
   const open = await executionFixture(t)
   const content = '---\nname: check-order\ndescription: 核对订单\ndisable-model-invocation: true\n---\n逐条核对。\n'
