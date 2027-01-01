@@ -15,7 +15,8 @@ import { imageTicket } from './single-image.ts'
 import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { SessionManager, type JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
-import { coordination, type Collaboration } from './coordination.ts'
+import { coordination, post, type Collaboration } from './coordination.ts'
+import { RequirementsChanged } from './run-validity.ts'
 import { sessionRuntime } from './network.ts'
 import { dutyProjection } from './duty-context.ts'
 import type { Workspace } from './development.ts'
@@ -129,7 +130,6 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const end = db.prepare('UPDATE activity SET result=?, failed=?, endedAt=?, exitCode=? WHERE id=?')
     const append = db.prepare('UPDATE runs SET output = output || ? WHERE id = ?')
     const last = db.prepare('UPDATE runs SET lastActivity=? WHERE id=?')
-    let confirmRequirements: (() => void) | undefined
     function onEvent(event: JsonAgentSessionEvent) {
       if (event.type === 'message_update' || event.type === 'tool_execution_start' ||
           event.type === 'tool_execution_end' || event.type === 'tool_execution_update') progress()
@@ -172,8 +172,6 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
           end.run(text, 0, now(), null, note.lastInsertRowid)
         }
         if (reason === 'toolUse' || reason === 'stop') {
-          confirmRequirements?.()
-          confirmRequirements = undefined
           db.prepare('UPDATE runs SET output=? WHERE id=?').run(reason === 'stop' ? text : '', id)
         }
       }
@@ -218,7 +216,13 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         check()
         matchesInput = recordWorkInput(db, id, opened.manager.getSessionId(),
           { markerId, hash: context.receipt.hash, expected }, snapshot)
-        confirmRequirements = received
+        return received
+      }, (text, cause) => {
+        if (!(cause instanceof RequirementsChanged) || team?.mode !== 'member' || team.plan || work.isolated || !control?.assertRunCurrent) return
+        // An obsolete public report is evidence only. All other dispatch fences still apply.
+        signal.throwIfAborted()
+        control.assertRunCurrent(id, false, true)
+        post(db, id, 'note', `旧分工回报，仅供现任核对（${cause.message}）\n${text}`)
       })
       await journal.reconcile(mcp.lookup, true)
       check()
