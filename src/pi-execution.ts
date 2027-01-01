@@ -15,7 +15,7 @@ export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'descripti
   execute(toolCallId: string, params: any, signal: AbortSignal, onUpdate: AgentToolUpdateCallback<unknown>): Promise<AgentToolResult<unknown>>
 }
 
-type ToolCall = { type: 'tool'; id: string; name: string; params: Record<string, unknown> }
+type ToolCall = { type: 'tool'; id: string; name: string; params: Record<string, unknown>; parentToolCallId?: string }
 type Frame = ToolCall | { type: 'cancel'; id: string } | { type: 'model'; context: Context; summary: boolean }
 
 export type PiExecutionOptions = {
@@ -29,6 +29,7 @@ export type PiExecutionOptions = {
   systemPrompt: string
   session?: string
   tools?: readonly PiExecutionTool[]
+  codemode?: boolean
   skill?: { name: string; content: string }
   maxRetries?: number
   context?(messages: Context['messages']): Context['messages']
@@ -78,6 +79,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
   if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
   if (owner.kind !== 'mail' && owner.kind !== 'run') throw Error('Pi 执行未绑定工作或私聊')
   const tools = new Map(options.tools?.map(tool => [tool.name, { ...tool }]))
+  const codemode = options.codemode === true
+  if (tools.has('codemode')) throw Error('Codemode 必须使用 Pi 原生工具')
   if (tools.size !== (options.tools?.length ?? 0)) throw Error('Pi 工具名称重复')
   const runtime = await sessionRuntime({ mode: 'direct' }, db, owner, signal)
   try {
@@ -89,7 +92,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
     const source = outboundSource(target.baseUrl)
-    const box = await openPiIsolation(signal, { kind: 'execution', session, skill })
+    const box = await openPiIsolation(signal, { kind: 'execution', session, skill, codemode })
     const fail = (error: unknown) => stop.abort(error)
     const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
     const calls = new Map<string, AbortController>()
@@ -200,10 +203,14 @@ export async function openPiExecution(options: PiExecutionOptions) {
       }
       throw Error('Pi 模型缺少终态')
     }
-    async function execute({ name, params, id }: ToolCall) {
+    async function execute({ name, params, id, parentToolCallId }: ToolCall) {
       current()
       const tool = tools.get(name)
-      const requested = turn?.answer?.content.some(p => p.type === 'toolCall' && p.name === name && p.id === id)
+      const content = turn?.answer?.content
+      const requested = parentToolCallId === undefined
+        ? content?.some(p => p.type === 'toolCall' && p.name === name && p.id === id)
+        : codemode && content?.some(p => p.type === 'toolCall' && p.name === 'codemode' && p.id === parentToolCallId)
+          && !content.some(p => p.type === 'toolCall' && p.id === id)
       if (!requested || !tool || invoked.has(id)) throw Error('Pi 工具调用不属于本次派发')
       invoked.add(id)
       const cancel = new AbortController()
@@ -303,7 +310,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const declarations = [...tools.values()].map(({ name, label, description, parameters, outputSchema, executionMode,
         promptSnippet, promptGuidelines }) => ({ name, label, description, parameters, outputSchema, executionMode,
         promptSnippet, promptGuidelines }))
-      await write(box.bridge, { type: 'configure', systemPrompt, tools: declarations,
+      await write(box.bridge, { type: 'configure', systemPrompt, tools: declarations, codemode,
         model: { input, contextWindow, maxTokens, reasoning, cost } })
       const state = await idle()
       if (session !== undefined) {

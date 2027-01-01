@@ -100,6 +100,17 @@ function runtime(root: string, options: 'trial' | PiExecutionBox) {
   const dep = JSON.parse(readFileSync(loader, 'utf8'))
   if (pkg.name !== '@earendil-works/pi-coding-agent' || pkg.version !== '1.11.0'
     || dep.name !== 'jiti' || dep.version !== pkg.dependencies.jiti) throw Error('Pi 运行时版本不符')
+  if (options !== 'trial' && options.codemode === true) {
+    const quickjs = join(modules, 'quickjs-wasi')
+    try {
+      const metadata = fixed(join(quickjs, 'package.json'))
+      const wasm = fixed(join(quickjs, 'quickjs.wasm'))
+      if (!statSync(metadata).isFile() || !statSync(wasm).isFile()) throw Error()
+      const vm = JSON.parse(readFileSync(metadata, 'utf8'))
+      if (vm.name !== 'quickjs-wasi' || vm.version !== pkg.dependencies['quickjs-wasi']) throw Error()
+      files.push(metadata, wasm)
+    } catch { throw Error('Codemode 缺少与 Pi 匹配的 QuickJS 运行时') }
+  }
   const cwd = join(root, 'work')
   const home = join(root, 'home')
   mkdirSync(cwd)
