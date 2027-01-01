@@ -159,13 +159,16 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     assert.equal(arrivals, 0)
   })
 
-  await t.test('供应商只交半段然后关闭，不返回半截回答', async t => {
+  for (const failure of ['EOF', 'network_error', '无用量 EOF']) await t.test(`${failure} 不返回半截回答，只留已报用量`, async t => {
     const before = requests.length
     // This source stays occupied. Other trials must not rely on a clean EOF releasing it.
     const partial = createServer(async (req, res) => {
       requests.push(await json(req) as typeof requests[number])
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      res.end('data: {"choices":[{"index":0,"delta":{"content":"半截"}}]}\n\n')
+      const finish_reason = failure === 'network_error' ? failure : null
+      const usage = failure === '无用量 EOF' ? undefined : { prompt_tokens: 50, completion_tokens: 8, total_tokens: 58 }
+      const chunk = { choices: [{ index: 0, delta: { content: '半截' }, finish_reason }], usage }
+      res.end(`data: ${JSON.stringify(chunk)}\n\n` + (finish_reason ? 'data: [DONE]\n\n' : ''))
     }).listen(0, '127.0.0.1')
     await once(partial, 'listening')
     t.after(() => { partial.closeAllConnections(); partial.close() })
@@ -176,8 +179,14 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     try { await assert.rejects(run(), /未完成|完整回答/) }
     finally { writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } })) }
     assert.equal(requests.length, before + 1)
-    assert.notEqual(ledger().at(-1)?.owner, attempt.owner)
-    assert.equal(ledger().at(-1)?.state, 'unknown')
+    const current = ledger().at(-1)!
+    assert.notEqual(current.owner, attempt.owner)
+    assert.equal(current.state, 'unknown')
+    const report = await usage(`/api/usage/trial/${current.owner}`)
+    assert.equal(report.single.total, failure === '无用量 EOF' ? null : 58)
+    assert.equal(report.single.cost, failure === '无用量 EOF' ? null : 0.0005)
+    assert.equal(report.single.replies, 0)
+    assert.equal(report.requests[0].state, 'unknown')
   })
 
   await t.test('试单期间重配成员，旧回执不能验证新配置', async () => {
