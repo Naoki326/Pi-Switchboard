@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
 import { calls, launch, waitRun } from './fixture.ts'
+import { sameProvider } from './work-provider.ts'
 import { cancellationTarget } from '../src/task-state.ts'
 import type { Task } from '../src/model.ts'
 
@@ -62,13 +63,21 @@ test('一次授权后并行分工，回报只唤醒原负责人，中间执行�
 })
 
 test('分歧触发定向回信，只给原负责人；需要人工取舍时跨重启按答复继续', async t => {
-  const app = await launch()
-  t.after(app.close)
-  const { id, a, body } = await start(app, '调研本地协作框架')
+  const gate = Promise.withResolvers<void>()
+  t.after(() => gate.resolve())
+  const launchWorkbench = await sameProvider(t, { async beforeReply() {
+    if (calls(app.dir).at(-1)?.model === 'scout') await gate.promise
+  } })
+  const app = await launchWorkbench()
+  const { id, a, b, body } = await start(app, '调研本地协作框架')
+  await t.waitFor(() => assert.equal(calls(app.dir).filter(c => c.model === 'scout').length, 2), { timeout: 10000 })
   await app.request('/agents/' + a.id, { name: '新名字', role: '新职责', provider: 'lab', model: 'review' })
   await app.request('/tasks/1/project', { projectId: (await app.request('/projects', { path: app.project })).id })
+  gate.resolve()
   const task = await until(app, task => task.board.some(e => e.kind === 'question'))
   assert.equal(task.runs.length, 3)
+  assert.deepEqual(task.reviews.map(r => [r.agentId, r.executor]).sort(), [[a.id, '林深'], [b.id, '青禾']])
+  assert.ok(task.reviews.every(r => r.status === 'failed' && r.promptDeliveryState === 'received'))
   const [asking, follow] = task.runs
   assert.equal(follow.resumedFrom, id)
   assert.notEqual(follow.sessionId, task.runs[2].sessionId)
@@ -79,11 +88,13 @@ test('分歧触发定向回信，只给原负责人；需要人工取舍时跨�
   assert.equal(task.consultations.length, 1)
   assert.equal(task.consultations[0].runId, follow.id)
   const [mail] = await app.request('/mail')
+  assert.equal(mail.toName, '林深')
   assert.equal(mail.model, 'scout')
   assert.equal(mail.agentId, a.id)
   assert.equal(mail.fromId, body.agentId)
   assert.equal(mail.status, 'succeeded')
   assert.ok(!JSON.stringify(task).includes(mail.question))
+  assert.ok(!JSON.stringify(task).includes(mail.answer))
   assert.ok(calls(app.dir).at(-1)!.input.includes(mail.answer))
   assert.ok(!calls(app.dir).at(-2)!.input.includes('工作目标'))
   const entry = task.board.find(e => e.kind === 'question')!
@@ -91,8 +102,7 @@ test('分歧触发定向回信，只给原负责人；需要人工取舍时跨�
   const text = '允许一次下载'
   await app.request(path, { text, resume: false })
   await app.close()
-  const next = await launch(app.dir)
-  t.after(next.close)
+  const next = await launchWorkbench()
   assert.equal(calls(next.dir).length, 6)
   const resume = () => next.request(path, { text, resume: true })
   const [one, two] = await Promise.all([resume(), resume()])
@@ -106,7 +116,9 @@ test('分歧触发定向回信，只给原负责人；需要人工取舍时跨�
   assert.notEqual(final.sessionId, task.runs[2].sessionId)
   assert.notEqual(final.sessionId, mail.sessionId)
   assert.match(JSON.stringify(calls(next.dir).at(-1)!.messages), /首次下载可能依赖外网/)
-  assert.equal(calls(next.dir).length, 7)
+  const requests = calls(next.dir)
+  assert.equal(requests.length, 7)
+  assert.deepEqual(requests.filter(c => JSON.stringify(c.messages).includes(mail.answer)).map(c => c.model), ['lead', 'lead'])
 })
 
 test('在定向咨询期间接回，旧回信不能唤醒，未参与本轮的同事不接收工作', async t => {

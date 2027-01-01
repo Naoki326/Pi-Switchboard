@@ -5,20 +5,20 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { ModelRuntime, parseFrontmatter, VERSION } from '@earendil-works/pi-coding-agent'
 import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
-import { capabilitySummary, extensionCatalog, sessionPreferences, type Skill } from './capabilities.ts'
+import { capabilitySummary, extensionCatalog, piLoopbackNetwork, sessionPreferences, type Skill } from './capabilities.ts'
 import type { Options } from './choices.ts'
 import { extensionHost } from './extension-host.ts'
 import { observePiExecution } from './live.ts'
 import { restoreMethod, type MethodChoice } from './method-catalog.ts'
 import type { sessionHandoff, SessionPin } from './native-session.ts'
-import { openPiExecution, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
+import { openPiExecution, piModelRestriction, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
 import { outboundSource } from './outbound-source.ts'
 import { piTools } from './pi-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 
 export type PiExecution = Awaited<ReturnType<typeof openPiExecution>>
 type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'thinkingLevel' |
-  'autoCompaction' | 'maxRetries' | 'verifyModel' | 'codemode' | 'methodPackage'> & {
+  'autoCompaction' | 'maxRetries' | 'verifyModel' | 'codemode' | 'methodPackage' | 'network'> & {
   owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
   dir: string
   cwd: string
@@ -57,7 +57,7 @@ function modelIdentity(target: Model<Api>) {
 }
 
 async function selectedModel(provider: string, id: string, signal: AbortSignal) {
-  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
+  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error(piModelRestriction)
   const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
   try {
     const target = runtime.getModel(provider, id)
@@ -82,9 +82,9 @@ function selectedMethod({ dir, options, method }: BusinessOptions) {
 }
 
 function consultationScope({ db, owner, scope, consultationRunId, cwd, dir }: BusinessOptions) {
-  if (owner.kind !== 'mail' || scope.kind !== 'task' || !consultationRunId) return false
+  if (owner.kind !== 'mail' || scope.kind !== 'task' || !consultationRunId) return
   // The task may have acquired a project since the sender asked the question.
-  return !!db.prepare(`SELECT 1 FROM mail m JOIN runs r ON r.id=m.runId AND r.taskId=m.taskId AND r.agentId=m.fromId
+  return db.prepare(`SELECT r.access FROM mail m JOIN runs r ON r.id=m.runId AND r.taskId=m.taskId AND r.agentId=m.fromId
     WHERE m.id=? AND m.taskId=? AND r.id=? AND r.parentRunId IS NULL
       AND ((r.access IS NULL AND r.cwd IS NULL AND ?=?) OR (r.access='develop' AND r.cwd=?))`)
     .get(owner.id, scope.id, consultationRunId, cwd, dir, cwd)
@@ -117,6 +117,8 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (plugins && !pluginScope(input)) throw Error('未核实本次派发的插件范围')
   const target = await selectedModel(provider, model, signal)
   check()
+  const network = piLoopbackNetwork(dir)
+  if (!network) throw Error('Pi 执行尚未验证非回环代理')
   const prefs = sessionPreferences(dir, options)
   if (plugins && prefs.hasExtensions && owner.kind === 'run' && !input.journal) throw Error('缺少工作插件动作日志')
   const settings = prefs.settingsManager
@@ -125,9 +127,11 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (!explicitMethod && prefs.tools.length && input.plugins === undefined) throw Error('未声明普通工具范围，未核实完整方法包，不能调用')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
-  const scriptScope = input.consultationRunId ? consultationScope(input) : plugins && interactive !== false
-  if (!scriptScope || structured || dispatch.access === 'inspect') disabled.add('codemode')
   const ordinary = plugins && !structured && interactive !== false && dispatch.access !== 'inspect'
+  const consultation = consultationScope(input)
+  const scriptScope = input.consultationRunId ? consultation : ordinary
+  if (!scriptScope || structured || dispatch.access === 'inspect') disabled.add('codemode')
+  if (owner.kind === 'mail' && (structured || consultation?.access !== 'develop')) disabled.add('image_gen')
   if (!ordinary || explicitMethod || !prefs.tools.length || options?.flags?.['tools:load_skill'] === false) disabled.add('load_skill')
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
   if (input.methodChoice && (skill || owner.kind !== 'run')) throw Error('本次工作只能选择一个方法入口')
@@ -177,7 +181,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
     try {
       try {
         const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
-        execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
+        execution = await openPiExecution({ db, owner, signal, check, provider, model, network, systemPrompt,
           session: lease.session, skill, methodPackage, codemode, tools: [...selected, ...pluginTools], context: input.context,
           thinkingLevel: settings.getDefaultThinkingLevel(), autoCompaction: settings.getCompactionEnabled(),
           maxRetries: settings.getRetryEnabled() ? undefined : 0,

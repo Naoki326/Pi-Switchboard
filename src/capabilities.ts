@@ -7,7 +7,7 @@ import { discard, extensionPaths, inspectExtension, install, loadResources, loca
 import type { Options } from './choices.ts'
 import { listMethods, registeredMethodNames } from './method-catalog.ts'
 import { networkView, parseNetwork, testNetwork, type NetworkView } from './network.ts'
-import { mcpTools } from './mcp.ts'
+import { piMcpTools } from './pi-tools.ts'
 import { controlName, readOnlyCommands } from './control-mcp.ts'
 import type { Express } from 'express'
 import { Type, type Static } from 'typebox'
@@ -28,7 +28,7 @@ export type Skill = {
 export type Service = { name: string; transport: 'http' | 'stdio' | 'builtin'; enabled: boolean; readOnly: string[] }
 type Profile = { settings: PiSettings; skills: Skill[]; disabled: string[]; extensions: InstalledExtension[] }
 export type Capabilities = Profile & { network: NetworkView; services: Service[]; revision: string; piVersion: string }
-export type DiscoveredService = Awaited<ReturnType<ReturnType<typeof mcpTools>['inspect']>>
+export type DiscoveredService = Awaited<ReturnType<ReturnType<typeof piMcpTools>['inspect']>>
 
 const defaults: PiSettings = { defaultModel: null, thinking: 'auto', instructions: '', retry: false, compaction: true }
 const profile = 'capabilities.json'
@@ -37,6 +37,22 @@ const networkFile = 'network.json'
 
 export function networkConfig(dir: string) {
   return existsSync(join(dir, networkFile)) ? parseNetwork(read(dir, networkFile)) : { mode: 'system' as const }
+}
+
+// Isolated Pi only targets HTTP loopback models. Pin the host's route before handing off the session.
+export function piLoopbackNetwork(dir: string) {
+  const config = networkConfig(dir)
+  if (config.mode === 'direct') return config
+  const { HTTP_PROXY, http_proxy, HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy } = process.env
+  const proxies = config.mode === 'system' ? [HTTP_PROXY, http_proxy, HTTPS_PROXY, https_proxy] : [config.url]
+  for (const address of proxies) {
+    if (!address) continue
+    const url = URL.parse(address)
+    if (url?.hostname !== '127.0.0.1' || !['http:', 'https:'].includes(url.protocol)) return
+  }
+  if (config.mode === 'custom') return config
+  const url = http_proxy ?? HTTP_PROXY
+  return url ? { mode: 'custom', url, noProxy: no_proxy ?? NO_PROXY ?? '' } as const : { mode: 'direct' } as const
 }
 
 function read(dir: string, file: string) {
@@ -183,7 +199,7 @@ export function mountCapabilities(app: Express, dir: string, resetExtensions: ()
       return res.json(await inspectExtension(dir, item, controller.signal))
     }
     if (section !== 'mcp' || !view.services.some(s => s.enabled && s.name === name)) throw Error('请先启用该 MCP 服务')
-    res.json(await mcpTools(dir, '能力检查', controller.signal, {}, undefined, 'inspect').inspect(name))
+    res.json(await piMcpTools(dir, '能力检查', controller.signal, {}, undefined, 'inspect').inspect(name))
   })
   app.get('/api/models', async (req, res) => {
     const { catalog } = await import('./catalog.ts')

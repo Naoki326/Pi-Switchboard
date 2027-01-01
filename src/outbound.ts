@@ -5,6 +5,7 @@ import type { IncomingHttpHeaders } from 'node:http'
 import type { Dispatcher } from 'undici'
 import { mergeMappedSources, outboundSource } from './outbound-source.ts'
 import { reconciliation } from './outbound-reconcile.ts'
+import { isSqliteBusy, sampleNow } from './sqlite-lock.ts'
 
 export type RequestOwner = { kind: 'run' | 'mail' | 'trial' | 'extension'; id: string | number }
 type Waiting = { attemptId: string; owner: RequestOwner; queuedAt: number }
@@ -146,6 +147,34 @@ class Outbound {
     this.#queues.delete(source)
   }
 
+  // Retry only the ledger write. Until it commits the original reservation still counts.
+  #finish(source: string, attemptId: string, state: Attempt['state'], refused: boolean) {
+    const db = this.#db
+    const endedAt = state === 'unknown' && !refused ? null : Date.now()
+    const write = () => {
+      if (refused) {
+        db.prepare("UPDATE outbound_attempts SET state='failed',status=407,sentAt=NULL,endedAt=? WHERE attemptId=?")
+          .run(endedAt, attemptId)
+      } else {
+        db.prepare('UPDATE outbound_attempts SET state=?,endedAt=? WHERE attemptId=?').run(state, endedAt, attemptId)
+      }
+    }
+    const persist = (wait: number): Error | undefined => {
+      try {
+        if (wait) sampleNow(db, write)
+        else write()
+        queueMicrotask(() => this.#pump(source))
+      } catch (error) {
+        if (isSqliteBusy(error)) {
+          const next = Math.min(1000, wait * 2 || 50)
+          setTimeout(() => { if (db.isOpen) persist(next) }, next).unref()
+        } else console.warn('模型出口收尾未能落账')
+        return error instanceof Error ? error : Error('模型出口收尾未能落账')
+      }
+    }
+    return persist(0)
+  }
+
   // One Pi stream may dispatch multiple HTTP attempts, including SDK retries.
   route(dispatcher: Dispatcher, owner: RequestOwner, signal?: AbortSignal, expires?: number, stream?: StreamReceipt) {
     const requestId = crypto.randomUUID()
@@ -183,21 +212,16 @@ class Outbound {
         if (settled) return
         settled = true
         signal?.removeEventListener('abort', stop)
-        if (wire.refused) {
-          db.prepare("UPDATE outbound_attempts SET state='failed',status=407,sentAt=NULL,endedAt=? WHERE attemptId=?")
-            .run(Date.now(), attemptId)
-        } else {
-          db.prepare('UPDATE outbound_attempts SET state=?,endedAt=? WHERE attemptId=?')
-            .run(state, state === 'unknown' ? null : Date.now(), attemptId)
-        }
-        queueMicrotask(() => this.#pump(source))
+        return this.#finish(source, attemptId, state, wire.refused)
       }
       // The native result belongs only to the last attempt, never a previous retry.
       if (stream) {
         stream.onEnd?.(false)
         stream.onEnd = confirmed => {
           expectingResult = false
-          if (response === 'stream') finish(confirmed ? 'finished' : 'unknown')
+          if (response !== 'stream') return
+          const failure = finish(confirmed ? 'finished' : 'unknown')
+          if (failure) throw failure
         }
       }
       const start = AsyncLocalStorage.bind(() => {
@@ -242,7 +266,10 @@ class Outbound {
           },
           onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
           onResponseEnd(controller, trailers) {
-            if (response !== 'stream') finish(response === 'unknown' ? 'unknown' : 'finished')
+            if (response !== 'stream') {
+              const failure = finish(response === 'unknown' ? 'unknown' : 'finished')
+              if (failure) return handler.onResponseError?.(controller, failure)
+            }
             handler.onResponseEnd?.(controller, trailers)
           },
           onResponseError(controller, error) {
