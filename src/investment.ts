@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { outbound } from './outbound.ts'
+import { outboundSource } from './outbound-source.ts'
 import { Turns } from './turns.ts'
 
 export type Investment = {
@@ -78,7 +79,7 @@ export function sourceGate(db: DatabaseSync, target: { provider: string; model: 
     const models = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
     try {
       const base = models.getModel(target.provider, target.model)?.baseUrl
-      source = base && URL.canParse(base) ? new URL(base).origin : null
+      source = base && URL.canParse(base) ? outboundSource(base) : null
     } finally { await models.dispose() }
   }
   return () => {
