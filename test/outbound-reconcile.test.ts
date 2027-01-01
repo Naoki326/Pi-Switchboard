@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { managedFetch } from '../src/network.ts'
+import { outbound } from '../src/outbound.ts'
 import { serve, temporaryRoot } from './fixture.ts'
 
 function issuer(directory: string) {
@@ -87,4 +90,58 @@ test('重启后同源私信等独立账本确认旧任务结束，已停止的�
   assert.notEqual(received[0], received[1])
   assert.equal(peak, 1)
   await until(async () => (await app.request('/mail')).some((m: { id: number; answer: string }) => m.id === next && m.answer === '答复到了'))
+})
+
+test('重启只凭对应尝试的签名终态归还容量，错源、同号、冲突和运行中均不归还', async t => {
+  const dir = temporaryRoot('receipt-scope-')
+  const signer = issuer(dir)
+  const calls: string[] = []
+  const tokens = new Map<string, string>()
+  const provider = createServer((req, res) => {
+    const id = req.url!.slice(1)
+    calls.push(id)
+    const token = req.headers['x-switchboard-attempt']
+    if (typeof token === 'string') tokens.set(id, token)
+    if (id !== 'missing') res.setHeader('x-request-id', id.startsWith('repeat') ? 'same' : id)
+    if (id === 'conflict') res.setHeader('request-id', 'different')
+    res.writeHead(202, { location: '/status' }).end('{"state":"finished"}')
+  }).listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  const source = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`
+  const settings = JSON.stringify([{ source, ...signer.binding }])
+  const original = process.env
+  process.env = { ...original, SWITCHBOARD_MODEL_LIMIT: '20', SWITCHBOARD_MODEL_RECEIPTS: settings }
+  const path = join(dir, 'board.sqlite')
+  let db = new DatabaseSync(path)
+  t.after(() => {
+    process.env = original
+    if (db.isOpen) db.close()
+    provider.closeAllConnections()
+    provider.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const owner = { kind: 'mail', id: 7 } as const
+  const ids = ['running', 'missing', 'conflict', 'repeatA', 'repeatB', 'wrongSource', 'wrongRef', 'replay', 'forged', 'absent', 'valid']
+  for (const id of ids) {
+    const response = await managedFetch(db, owner, { mode: 'direct' }, `${source}/${id}`, { method: 'POST' })
+    await response.text()
+  }
+  assert.equal(new Set(tokens.values()).size, ids.length)
+  db.close()
+  const token = (id: string) => tokens.get(id)!
+  signer.publish(source, token('running'), 'running', 'running')
+  signer.publish(source, token('missing'), 'missing')
+  signer.publish(source, token('conflict'), 'conflict')
+  signer.publish(source, token('repeatA'), 'same')
+  signer.publish('http://127.0.0.1:1', token('wrongSource'), 'wrongSource')
+  signer.publish(source, token('wrongRef'), 'other')
+  signer.publish(source, token('valid'), 'valid')
+  copyFileSync(join(dir, `${token('valid')}.sig`), join(dir, `${token('replay')}.sig`))
+  issuer(dir).publish(source, token('forged'), 'forged')
+  db = new DatabaseSync(path)
+  const report = () => outbound(db).report(owner)
+  await until(async () => report().at(-1)?.state === 'finished')
+  const rows = report()
+  assert.deepEqual(ids.filter((_, i) => rows[i].state === 'finished'), ['valid'])
+  assert.deepEqual(calls, ids)
 })
