@@ -22,11 +22,14 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   const dir = mkdtempSync(join(tmpdir(), 'pi-execution-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const db = new DatabaseSync(':memory:')
-  t.after(() => db.close())
+  const sessions: Awaited<ReturnType<typeof openPiExecution>>[] = []
+  t.after(async () => {
+    try { for (const pi of sessions) await pi.close() } finally { db.close() }
+  })
   const requests: any[] = []
   const server = createServer(async (req, res) => {
     requests.push(await json(req))
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.setHeader('Content-Type', 'text/event-stream')
     respond(res, requests.length)
   })
   server.listen(0, '127.0.0.1')
@@ -44,8 +47,40 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   const events: JsonAgentSessionEvent[] = []
   const options = { db, signal: AbortSignal.any([t.signal, AbortSignal.timeout(10000)]), owner: { kind: 'mail', id: 7 } as const,
     provider: 'lab', model: 'selected', systemPrompt: '只核对报价', check() {}, onEvent: (e: JsonAgentSessionEvent) => events.push(e) }
-  return { requests, db, options, events, open: openPiExecution }
+  const open: typeof openPiExecution = async config => {
+    const pi = await openPiExecution(config)
+    sessions.push(pi)
+    return pi
+  }
+  return { requests, db, options, events, open }
 }
+
+test('503 后受管模型重试只结算当前 requestId 的成功终态', darwin, async t => {
+  const { open, options, db, requests } = await lab(t, (res, n) => {
+    if (n === 1) return res.writeHead(503, { 'Content-Type': 'application/json', 'retry-after-ms': '10' }).end('{"error":{"message":"busy"}}')
+    reply(res, '可用')
+  })
+  const pi = await open({ ...options, maxRetries: 1 })
+  const answer = await pi.prompt({ text: '查价' })
+  assert.equal(answer.stopReason, 'stop')
+  assert.equal(requests.length, 2)
+  const ledger = db.prepare('SELECT requestId, status, state FROM outbound_attempts ORDER BY rowid').all()
+  assert.deepEqual(ledger.map(e => e.status), [503, 200])
+  assert.equal(ledger[0].requestId, ledger[1].requestId)
+  assert.equal(ledger[1].state, 'finished')
+})
+
+test('缺少终态的 SSE EOF 不产生交付或自动重发', darwin, async t => {
+  const { open, options, db, requests } = await lab(t, res => {
+    delta(res, '尚未结束')
+    res.end()
+  })
+  const pi = await open(options)
+  await assert.rejects(pi.prompt({ text: '查价' }))
+  await pi.close()
+  assert.equal(requests.length, 1)
+  assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
+})
 
 test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，收束后不可另起一轮', darwin, async t => {
   const started = Promise.withResolvers<void>()

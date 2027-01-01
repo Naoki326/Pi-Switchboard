@@ -15,6 +15,7 @@ export type PiExecutionOptions = {
   provider: string
   model: string
   systemPrompt: string
+  maxRetries?: number
   onEvent?(event: JsonAgentSessionEvent): void
 }
 type Delivery = 'steer' | 'followUp'
@@ -118,14 +119,16 @@ export async function openPiExecution(options: PiExecutionOptions) {
           throw Error('Pi 待发送内容或附件不符')
       }
       const attempts = outbound(db).history(owner).length
-      const stream = runtime.streamSimple(target, context, { signal, maxRetries: 0 })
+      const stream = runtime.streamSimple(target, context, { signal, maxRetries: options.maxRetries })
       for await (const event of stream) {
         signal.throwIfAborted()
         if (event.type === 'error') throw Error('Pi 回环模型流中断')
         if (event.type === 'done') {
+          const result = await stream.result()
           const history = outbound(db).history(owner).slice(attempts)
           const last = history.at(-1)
-          if (history.length !== 1 || last?.state !== 'finished' || last.status !== 200 || last.source !== new URL(target.baseUrl).origin)
+          if (result.stopReason !== event.reason || last?.status !== 200 || history.some(attempt =>
+            attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== new URL(target.baseUrl).origin))
             throw Error('Pi 模型请求缺少受管出口回执')
           current()
           turn.answer = event.message
