@@ -103,7 +103,8 @@ test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失�
   writeFileSync(join(project, 'price'), 'original')
   const workspace = await openWorkspace(board, crypto.randomUUID(), project)
   try {
-    const journal = journalFor(db)
+    let current = true
+    const journal = journalFor(db, () => { if (!current) throw Error('任期已变') })
     const trees: string[] = []
     const checkpoint = async () => {
       const revision = await workspace.snapshot()
@@ -128,6 +129,18 @@ test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失�
     await journal.reconcile(async () => undefined, true)
     const read = tools.find(tool => tool.name === 'read')!
     await assert.rejects(read.execute('outside', { path: '../models.json' }, t.signal, () => {}))
+    const bash = tools.find(tool => tool.name === 'bash')!
+    const stop = new AbortController()
+    const command = 'printf started; sleep 3; printf late >>price'
+    await assert.rejects(bash.execute('stopping', { command, timeout: 4 }, stop.signal, result => {
+      if (result.content.some(part => part.type === 'text' && part.text.includes('started'))) {
+        current = false
+        stop.abort()
+      }
+    }))
+    assert.ok(stop.signal.aborted)
+    assert.equal((await workspace.readFile('price')).toString(), '457')
+    assert.equal(trees.length, 3, '失效派发不得再保存快照')
   } finally { await workspace.close() }
 })
 
