@@ -126,7 +126,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
     if (authoring) fileTools.push(...artifactTools(db, dir, id, readOnly ? inspection : workspace))
     else if (team?.innerRound) fileTools.push(...artifactTools(db, dir, id, workspace, true))
-    if (authoring && !work.isolated && !work.feedback) fileTools.push(submissionTool(db, id, work, async () => {
+    if (authoring && (!work.isolated || readOnly) && !work.feedback) fileTools.push(submissionTool(db, id, work, async () => {
       if (!workspace || access !== 'develop') return
       if (team?.overall?.candidate) return team.overall.candidate.tree
       return (await workspace.snapshot()).tree

@@ -375,7 +375,7 @@ async function execute(job: Job, parent?: AbortSignal) {
           db.prepare('UPDATE runs SET output=? || output WHERE id=?').run(documentation.note + '\n\n', id)
           if (documentation.gaps.length) post(db, id, 'note', documentation.note)
         }
-        if (work.isolated || assignment) return finalizeArtifact(db, id, artifact)
+        if ((work.isolated && access !== 'inspect') || assignment) return finalizeArtifact(db, id, artifact)
         const response = work.feedback?.attempt.response
         const submission = response ? { evidence: response.evidence, gaps: [], draftAttempt: artifact?.attempt } : work.submission
         if (submission && !review) {

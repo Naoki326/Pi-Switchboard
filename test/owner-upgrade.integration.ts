@@ -75,7 +75,7 @@ test('升级后拒绝不兼容的旧软件，重启仍保留原信、指定交�
     assert.deepEqual(original.context, { taskId: 7 })
     const letters = [original]
     const before = database(dir)
-    const added = ['artifact_versions', 'continuations', 'outcome_batches', 'outcome_receipts', 'owner_answers', 'project_resources', 'run_resources']
+    const added = ['artifact_versions', 'continuations', 'delivery_submissions', 'outcome_batches', 'outcome_receipts', 'owner_answers', 'project_resources', 'run_resources']
     assert.deepEqual(before.tables.filter(name => added.includes(name)), [])
     const counts = productionRows(dir)
     const history = async () => {
