@@ -142,12 +142,17 @@ test('单独委派在转交期间迟到，前任不读概要，接手人看见�
   let handoff: (() => Promise<void>) | undefined
   const app = await launch(undefined, { beforeReply: async () => { await handoff?.() } })
   t.after(app.close)
-  await setup(app)
+  const initial = await setup(app)
   let next: Awaited<ReturnType<typeof transfer>> | undefined
-  handoff = async () => { next = await transfer(app, 2) }
+  handoff = async () => { if (!next) next = await transfer(app, 2) }
   const late = await run(app, { agentId: 1 })
   handoff = undefined
   assert.ok(next)
+  assert.equal(late.transferId, null)
+  assert.equal(late.submission?.kind, 'formal')
+  assert.equal(late.submission.agentId, 1)
+  assert.equal(late.submission.ownerChangeId, initial.transferId)
+  assert.equal(late.completion, undefined)
   assert.doesNotMatch(JSON.stringify(calls(app.dir)), facts)
   await run(app, next)
   assert.ok(current(app, 2, 0).includes('北辰 交回 ' + late.id.slice(0, 16)))
@@ -176,15 +181,22 @@ for (const change of ['归档', '转交后转回']) test(`执行中${change}，�
   } })
   t.after(app.close)
   const owner = await setup(app, '核对工作记录 未知执行')
-  const a = await run(app, owner)
+  const { id } = await app.request(path + '/runs', { ...owner, requestId: 'in-flight' })
+  const a = await waitRun(app, id, r => r.status !== 'running')
+  assert.equal(a.status, change === '归档' ? 'succeeded' : 'failed')
+  assert.equal(a.promptDeliveryState, 'received')
+  assert.equal(a.submission, undefined)
+  assert.doesNotMatch(readFileSync(sessionFile(app.dir, a.sessionId!), 'utf8'), facts)
+  if (change === '转交后转回') assert.match(a.error!, /负责人已变更，原安排失效/)
   const [first, ...later] = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
   assert.match(first, facts)
   assert.ok(later.length > 0)
   assert.doesNotMatch(later.join('\n'), facts)
   if (change === '归档') await app.request(path + '/archive', { archived: false })
   const active = change === '归档' ? owner : await transfer(app, 1)
-  await run(app, active, a.id, '压缩后继续')
-  current(app, 1, 1)
+  await assert.rejects(app.request(path + '/runs', { ...active, requestId: 'not-a-delivery', sourceRunId: a.id, question: '压缩后继续' }), /原成果/)
+  await run(app, active)
+  current(app, 1, change === '归档' ? 1 : 0)
 })
 
 test('协作成员虽带转交编号也不读概要，汇合后只接续一次', async t => {
