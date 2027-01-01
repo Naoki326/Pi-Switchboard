@@ -251,6 +251,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       const index = Math.floor(calls.length / 3)
       if (index >= 2) return stop('分派完毕')
       if (calls.length % 3 === 0) return invoke('plan_work', { key: 'unit-' + index, ownerAgentId: index + 2,
+        ...(brief.includes('独占调色台') && index === 1 ? { exclusive: ['调色台'], timing: {
+          urgency: 'unblock', reason: '修复漏帧，推迟试色', deferUntil: '2028-01-01T10:00:00Z' } } : {}),
         ...(brief.includes('程序分工') && index === 1 ? {
           program: { text: brief.includes('撤回') ? 'echo preparing; sleep 8; printf B > part1' : 'test "$SWITCHBOARD_ATTEMPT" = 2 && printf B > part1',
             submit: '素材 B', verify: 'test "$(cat part1)" = B', timeoutSeconds: 12, retries: 1 }
@@ -435,7 +437,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (!prompt.includes('本轮回报')) {
         if (!result) return invoke('plan_work', { key: 'first', requirementKeys, goal: '样本分区 0', ownerAgentId: members[0].id, criteria: '核对样本编号', materials: sample })
         if (calls.length <= 2) return invoke('manage_work', { action: calls.length === 1 ? 'file' : 'start', planId: 1 })
-        if (calls.length === 3) return invoke('dispatch_team', { requests: [{ agentId: members[0].id, question }], nextStep: '提升剩余工作' })
+        if (calls.length === 3) return invoke('dispatch_team', { requests: [{ agentId: members[0].id, question,
+          exclusive: brief.includes('独占校片机') ? ['校片机'] : undefined }], nextStep: '提升剩余工作' })
         return stop(text(result.content))
       }
       if (!result) return invoke('read_plan', {})

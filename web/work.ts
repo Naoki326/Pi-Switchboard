@@ -1,4 +1,6 @@
 import type { RunSummary, Task } from '../src/model.ts'
+import type { Mail } from '../src/mail.ts'
+import type { Investment } from '../src/investment.ts'
 import { executionRoot, hasActiveStation } from './internal.ts'
 import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
@@ -33,6 +35,12 @@ export function advanceFrom(task: Task) {
   return task.runs.find(r => r.id === task.advanceRunId)
 }
 
+export function queueReason(run: RunSummary) {
+  if (!queued(run)) return
+  if (run.modelQueued) return '等待模型来源'
+  return run.exclusive?.length ? '等待工位与独占资源' : '等待空闲工位'
+}
+
 export function runLabel(task: Task, run: RunSummary) {
   if (run.rejectedAt) return '已退回'
   if (task.acceptances?.some(a => a.runId === run.id)) return '已验收'
@@ -56,7 +64,19 @@ export const statuses = {
   stopped: '已停止',
   interrupted: '已中断',
 }
-export const mailStatus = {
+type MailState = Pick<Mail, 'status' | 'modelQueued'>
+
+export function waitingForModel(mail: MailState) {
+  return mail.status === 'running' && mail.modelQueued === true
+}
+
+export function investmentNote({ account, reason, urgency, deferUntil }: Investment) {
+  const priority = { interactive: '即时咨询', commitment: '承诺', unblock: '解阻', background: '后台' }[urgency]
+  const label = account.replace(/^topic:(\d+)$/, '话题 #$1').replace(/^task:(\d+)$/, '工作 #$1').replace(/^project:(\d+)$/, '项目 #$1')
+  return [`投入归属：${label}`, priority, reason, deferUntil && `可推迟至 ${time(deferUntil)}`].filter(Boolean).join(' · ')
+}
+
+const mailStatus = {
   queued: '待处理',
   running: '正在回复',
   succeeded: '已回信',
@@ -64,6 +84,11 @@ export const mailStatus = {
   stopped: '回复已停止',
   interrupted: '回复中断',
 }
+export function mailLabel(mail: MailState, replying = mailStatus.running) {
+  if (waitingForModel(mail)) return '排队中 · 等待模型来源'
+  return mail.status === 'running' ? replying : mailStatus[mail.status]
+}
+
 export function summarize(task: Task) {
   const { phase, description } = progressOf(task)
   if (hasActiveStation(task) && ['已记录', '待推进', '待委派'].includes(phase)) {
@@ -147,7 +172,7 @@ export function changes(task: Task) {
       at: run.startedAt,
       who,
       runId,
-      action: queued(run) ? '排队等待工位' : run.resumedFrom ? `收到${attempt(task, run.resumedFrom)}推进的反馈，自动继续` : run.replyTo
+      action: queued(run) ? `排队中 · ${queueReason(run)}` : run.resumedFrom ? `收到${attempt(task, run.resumedFrom)}推进的反馈，自动继续` : run.replyTo
         ? '按答复继续调查'
         : run.sourceRunId
           ? `接着${attempt(task, run.sourceRunId)}成果补充`
@@ -203,7 +228,7 @@ export function changes(task: Task) {
       kind: '咨询',
       at: m.createdAt,
       who: m.fromName,
-      action: `向 ${m.toName} 咨询 · ${mailStatus[m.status]}`,
+      action: `向 ${m.toName} 咨询 · ${mailLabel(m)}`,
       runId: executionRoot(task, m.runId),
       mailId: m.id,
     })

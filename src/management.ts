@@ -96,10 +96,18 @@ function storeProfile(db: DatabaseSync, agentId: number, config: { base: Options
   db.prepare(`INSERT INTO agent_profiles(agentId,data) VALUES (?,?) ON CONFLICT(agentId) DO UPDATE SET data=excluded.data`)
     .run(agentId, JSON.stringify(config))
 }
-async function trial(ctx: ControlSession, agentId: number, question: string) {
-  const agent = ctx.teams.member(agentId)
-  const answer = await ctx.trial(agent, question, ctx.signal)
-  return { agentId, name: agent.name, answer, simulation: true }
+// Only host-authored blockers may be included in a successful creation receipt.
+export class TrialBlocked extends Error {}
+
+async function trial(ctx: ControlSession, agentId: number, question: string, revision: string) {
+  function current() {
+    const member = profile(ctx.db, agentId)
+    if (member.revision !== revision) throw new TrialBlocked('成员配置已变更，请重新核对')
+    return member.agent
+  }
+  const answer = await ctx.trial(current(), question, ctx.signal)
+  ctx.signal.throwIfAborted()
+  return { agentId, name: current().name, answer, simulation: true }
 }
 function automation(db: DatabaseSync, table: 'workflows' | 'event_sources') {
   return db.prepare(`SELECT id,revision,json_extract(config,'$.name') AS name,json_extract(config,'$.enabled') AS enabled FROM ${table}`).all()
@@ -144,14 +152,14 @@ export const commands = [
       return describe(db, agentId, a.instructions)
     })
     if (!a.trial) return created
-    try { return { ...created, trial: await trial(ctx, created.id, a.trial) } }
-    catch { return { ...created, trialError: '成员已创建，模拟接单未通过。请核对配置后使用 agent_trial，不要重复创建。' } }
+    try { return { ...created, trial: await trial(ctx, created.id, a.trial, created.revision) } }
+    catch (error) {
+      const reason = error instanceof TrialBlocked ? error.message : '模拟接单未通过'
+      return { ...created, trialError: `成员已创建，${reason}。请核对配置后使用 agent_trial，不要重复创建。` }
+    }
   }),
   command('agent_trial', '让指定在职成员用实际模型和个人指令回答一条模拟任务。无工具、无外部操作，会调用模型。', 'manage',
-    { ...version, question: text }, (ctx, a) => {
-      if (profile(ctx.db, a.agentId).revision !== a.revision) throw Error('成员配置已变更，请重新核对')
-      return trial(ctx, a.agentId, a.question)
-    }),
+    { ...version, question: text }, (ctx, a) => trial(ctx, a.agentId, a.question, a.revision)),
   command('agent_update', '按 agent_get 版本修改姓名、职责、模型、个人指令或能力开关；未指定的字段及预设保留。', 'manage', {
     ...version, name: optional(text), role: optional(text), instructions: optional(Type.String()), flags: optional(flags), model: optional(model),
     defaultPresetId: optional(Type.Union([text, Type.Null()])),

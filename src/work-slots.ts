@@ -1,27 +1,31 @@
 import { availableParallelism } from 'node:os'
+import { Turns, type Ticket } from './turns.ts'
 
 interface SlotStatus {
   queued: boolean
+  modelQueued?: boolean
   position?: number
   lastProgressAt: string
   busy: number
   limit: number
 }
 
-interface Waiting {
+type SlotRequest = Ticket & { exclusive?: readonly string[]; sourceGate?: () => Promise<void> | undefined }
+
+interface Waiting extends SlotRequest {
+  parked?: boolean
+  id: string
+  exclusive: readonly string[]
   lastProgressAt: string
   signal: AbortSignal
   abort: () => void
+  reject: (error: unknown) => void
   timeout: () => void
   resolve: () => void
 }
 
-interface Group {
-  id: number
-  runs: Map<string, Waiting>
-}
-
 interface Active {
+  exclusive: readonly string[]
   lastProgressAt: string
   timeout: () => void
   timer: NodeJS.Timeout | undefined
@@ -36,53 +40,82 @@ export class WorkSlots {
   readonly #limit: number
   readonly #idleMs: number
   readonly #active = new Map<string, Active>()
-  readonly #queue: Group[] = []
-  #lastGroup?: number
+  readonly #held = new Set<string>()
+  readonly #devices = new Map<string, Turns>()
+  readonly #queue = new Map<string, Waiting>()
+  readonly #turns = new Turns()
+  #positions?: Map<string, number>
 
   constructor(limit?: number, idleMs?: number) {
     this.#limit = positiveInteger(limit ?? process.env.SWITCHBOARD_SLOTS, Math.max(8, availableParallelism()))
     this.#idleMs = positiveInteger(idleMs ?? process.env.SWITCHBOARD_IDLE_MS, 20 * 60_000, 2_147_483_647)
   }
 
-  acquire(id: string, group: number, signal: AbortSignal, timeout: () => void): Promise<void> {
+  acquire(id: string, request: number | SlotRequest, signal: AbortSignal, timeout: () => void): Promise<void> {
     if (signal.aborted) return Promise.reject(signal.reason)
-    if (this.#active.has(id) || this.#queue.some(q => q.runs.has(id))) {
-      return Promise.reject(Error(`执行已在调度中：${id}`))
-    }
-    let queue = this.#queue.find(q => q.id === group)
-    if (!queue) {
-      queue = { id: group, runs: new Map() }
-      const last = this.#queue.at(-1)
-      if (last && last.id === this.#lastGroup) this.#queue.splice(-1, 0, queue)
-      else this.#queue.push(queue)
-    }
+    if (this.#active.has(id) || this.#queue.has(id)) return Promise.reject(Error(`执行已在调度中：${id}`))
+    const ticket: SlotRequest = typeof request === 'number' ? { account: String(request), urgency: 'commitment' } : request
     return new Promise<void>((resolve, reject) => {
       const abort = () => {
-        queue.runs.delete(id)
-        if (!queue.runs.size) this.#queue.splice(this.#queue.indexOf(queue), 1)
+        this.#queue.delete(id)
+        this.#positions = undefined
         reject(signal.reason)
       }
-      queue.runs.set(id, { lastProgressAt: new Date().toISOString(), signal, abort, timeout, resolve })
+      this.#queue.set(id, { ...ticket, id, exclusive: ticket.exclusive ?? [], lastProgressAt: new Date().toISOString(),
+        signal, abort, timeout, resolve, reject })
       signal.addEventListener('abort', abort, { once: true })
       this.#fill()
     })
   }
 
+  #next(ready: Waiting[]) {
+    // Narrow contenders without reserving partial sets of devices. Only the admitted
+    // run spends a turn, even if it needs both a device and an exclusive project.
+    const proposed = new Map<string, Turns>()
+    for (const key of new Set(ready.flatMap(w => w.exclusive))) {
+      const group = ready.filter(w => w.exclusive.includes(key))
+      if (!group.length) continue
+      const turns = this.#devices.get(key)?.preview() ?? new Turns()
+      const next = turns.take(group)
+      proposed.set(key, turns)
+      if (group.length > 1) ready = ready.filter(w => w === next || !w.exclusive.includes(key))
+    }
+    const selected = this.#turns.take(ready)
+    for (const key of selected.exclusive) this.#devices.set(key, proposed.get(key)!)
+    return selected
+  }
+
+  #eligible(w: Waiting) {
+    if (w.signal.aborted || w.parked || w.exclusive.some(key => this.#held.has(key))) return false
+    const wait = w.sourceGate?.()
+    if (!wait) return true
+    w.parked = true
+    wait.then(() => {
+      if (this.#queue.get(w.id) !== w) return
+      w.parked = false
+      this.#fill()
+    }, error => {
+      if (this.#queue.get(w.id) !== w) return
+      w.signal.removeEventListener('abort', w.abort)
+      this.#queue.delete(w.id)
+      w.reject(error)
+      this.#fill()
+    })
+    return false
+  }
+
   #fill() {
-    while (this.#active.size < this.#limit && this.#queue.length) {
-      const queue = this.#queue[0]
-      const [id, waiting] = queue.runs.entries().next().value!
+    this.#positions = undefined
+    while (this.#active.size < this.#limit && this.#queue.size) {
+      const ready = [...this.#queue.values()].filter(w => this.#eligible(w))
+      if (!ready.length) return
+      const waiting = this.#next(ready)
       waiting.signal.removeEventListener('abort', waiting.abort)
-      if (waiting.signal.aborted) {
-        waiting.abort()
-        continue
-      }
-      queue.runs.delete(id)
-      this.#queue.shift()
-      if (queue.runs.size) this.#queue.push(queue)
-      this.#lastGroup = queue.id
-      const run: Active = { lastProgressAt: new Date().toISOString(), timeout: waiting.timeout, timer: undefined }
-      this.#active.set(id, run)
+      this.#queue.delete(waiting.id)
+      const { exclusive, timeout } = waiting
+      for (const key of exclusive) this.#held.add(key)
+      const run: Active = { exclusive, lastProgressAt: new Date().toISOString(), timeout, timer: undefined }
+      this.#active.set(waiting.id, run)
       this.#arm(run)
       waiting.resolve()
     }
@@ -108,6 +141,10 @@ export class WorkSlots {
     if (!run) return
     clearTimeout(run.timer)
     this.#active.delete(id)
+    for (const key of run.exclusive) {
+      this.#held.delete(key)
+      if (!this.#queue.values().some(w => w.exclusive.includes(key))) this.#devices.delete(key)
+    }
     this.#fill()
   }
 
@@ -115,20 +152,21 @@ export class WorkSlots {
     const capacity = { busy: this.#active.size, limit: this.#limit }
     const run = this.#active.get(id)
     if (run) return { queued: false, lastProgressAt: run.lastProgressAt, ...capacity }
-    for (const [index, queue] of this.#queue.entries()) {
-      const waiting = queue.runs.get(id)
-      if (!waiting) continue
-      let priorRounds = 0
-      for (const key of queue.runs.keys()) {
-        if (key === id) break
-        priorRounds++
+    const waiting = this.#queue.get(id)
+    if (!waiting) return
+    if (!this.#positions) {
+      this.#positions = new Map()
+      const pending = [...this.#queue.values()]
+      // Unknown release order or a changing deadline makes a single rank misleading.
+      if (!pending.some(item => item.exclusive.length || item.deferUntil || item.parked)) {
+        const preview = this.#turns.preview()
+        while (pending.length) {
+          const next = preview.take(pending)
+          this.#positions.set(next.id, this.#positions.size + 1)
+          pending.splice(pending.indexOf(next), 1)
+        }
       }
-      let position = 1
-      for (const [i, group] of this.#queue.entries()) {
-        const turnsBeforeRun = i < index ? priorRounds + 1 : priorRounds
-        position += Math.min(group.runs.size, turnsBeforeRun)
-      }
-      return { queued: true, position, lastProgressAt: waiting.lastProgressAt, ...capacity }
     }
+    return { queued: true, modelQueued: waiting.parked || undefined, position: this.#positions.get(id), lastProgressAt: waiting.lastProgressAt, ...capacity }
   }
 }
