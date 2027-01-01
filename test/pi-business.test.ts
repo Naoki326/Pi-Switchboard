@@ -60,6 +60,24 @@ async function lab(t: TestContext, plugin?: string) {
   return { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider }
 }
 
+test('自动读取和实际工具使用同一份筛选，领取后改配置不能偷换工具', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const file = join(dir, 'capabilities.json')
+  writeFileSync(file, JSON.stringify({ disabled: ['read'] }))
+  const business = await preparePiBusiness({ ...input, options: { flags: { 'tools:ls': false } } })
+  try {
+    assert.equal(business.enabled('read'), false)
+    assert.equal(business.enabled('ls'), false)
+    assert.equal(business.enabled('check_artifact_view'), false)
+    assert.equal(business.enabled('grep'), true)
+    const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+    writeFileSync(file, '{}')
+    assert.equal(business.enabled('read'), false)
+    await assert.rejects(business.run(opened, [], async pi => pi.prompt({ text: mail.question })), /工具或能力配置已变更/)
+    assert.equal(requests.length, 0)
+  } finally { await business.close() }
+})
+
 test('领取和启动之间更换同名模型，旧会话不出箱投递，换密钥不改变兼容性', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider } = await lab(t)
   const original = await preparePiBusiness(input)

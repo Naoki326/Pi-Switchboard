@@ -74,6 +74,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
+  const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
   const args = piArgs('/bridge', { kind: 'execution', sessionFile: '/session' })
   const environment = fingerprint([process.platform, process.arch, VERSION, args, target,
     capabilities.tools, capabilities.services, options?.flags, prefs.instructions, settings.getRetryEnabled(), plugins,
@@ -89,7 +90,8 @@ export async function preparePiBusiness(input: BusinessOptions) {
     const claim = db.prepare(`SELECT 1 FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND receipt IS NULL`)
       .get(owner.kind, String(owner.id), opened.manager.getSessionId())
     if (!claim || opened.manager.getCwd() !== input.cwd) throw Error('本次派发与会话不符')
-    const selected = tools.filter(t => !disabled.has(t.name) && !(t.name === 'check_artifact_view' && disabled.has('read')))
+    if (capabilities.revision !== capabilitySummary(dir).revision) throw Error('Pi 工具或能力配置已变更')
+    const selected = tools.filter(t => enabled(t.name))
     const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
       .openTools(signal, selected.map(t => t.name)) : undefined
     try {
@@ -130,5 +132,5 @@ export async function preparePiBusiness(input: BusinessOptions) {
       }
     } finally { await extensions?.close() }
   }
-  return { pin, model: structuredClone(target.model), run, async close() { closed = true } }
+  return { pin, model: structuredClone(target.model), enabled, run, async close() { closed = true } }
 }
