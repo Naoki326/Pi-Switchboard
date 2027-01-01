@@ -10,6 +10,8 @@ import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
+import { openPiIsolation as openTrial } from '../src/pi-isolate.ts'
+import { trialRpc } from '../src/pi-rpc.ts'
 
 const skip = process.platform !== 'darwin' && '需要 macOS 原生沙盒'
 const app = join(import.meta.dirname, '..')
@@ -81,14 +83,24 @@ async function executionFixture(t: TestContext) {
       })
     }`)
   const { openPiIsolation } = await load()
-  return async () => {
-    const box = await openPiIsolation(t.signal, { kind: 'execution' })
+  return async (session?: string) => {
+    const box = await openPiIsolation(t.signal, { kind: 'execution', session })
     t.after(() => box.close())
     const proof = await line(box.bridge)
-    box.input.write('{"type":"get_state"}\n')
-    const state = await line(box.output)
-    assert.equal(state.success, true)
-    return { box, proof, state: state.data }
+    const lines = createInterface({ input: box.output, signal: t.signal })[Symbol.asyncIterator]()
+    async function rpc(type: string, fields = {}) {
+      box.input.write(JSON.stringify({ type, ...fields }) + '\n')
+      for (;;) {
+        const { value, done } = await lines.next()
+        assert.ok(!done, 'RPC 提前断开')
+        const response = JSON.parse(value)
+        if (response.type !== 'response') continue
+        assert.equal(response.command, type)
+        assert.equal(response.success, true)
+        return response.data
+      }
+    }
+    return { box, proof, state: await rpc('get_state'), rpc }
   }
 }
 
@@ -105,6 +117,42 @@ test('新执行使用本次独立的原生会话文件，空工作目录，关�
   await first.box.close()
   assert.ok(!alive(first.proof.pid) && !existsSync(dirname(first.proof.cwd)))
   assert.ok(alive(second.proof.pid))
+})
+
+test('同一原生会话的两个选枝只读到各自输入，追加只落本次私有文件', { skip, timeout: 12000 }, async t => {
+  const open = await executionFixture(t)
+  const timestamp = '2026-12-31T00:00:00.000Z'
+  const header = { type: 'session', version: 3, id: '019fffff-2222-7000-abcd-000000000001', timestamp }
+  const source = { ...header, cwd: '/original/project', parentSession: '/original/other.jsonl' }
+  const root = { type: 'message', id: '00000001', parentId: null, timestamp,
+    message: { role: 'user', content: '开始核对', timestamp: Date.parse(timestamp) } }
+  const order = { type: 'custom', customType: 'example', data: '订单', id: '00000002', parentId: root.id, timestamp }
+  const price = { ...order, data: '报价', id: '00000003' }
+  const branch = (leaf: typeof order) => [source, root, leaf].map(row => JSON.stringify(row)).join('\n') + '\n'
+  const a = await open(branch(order))
+  const b = await open(branch(price))
+  for (const [execution, leaf] of [[a, order], [b, price]] as const) {
+    assert.equal(execution.state.sessionId, header.id)
+    assert.deepEqual(execution.proof.files, [])
+    const snapshot = await execution.rpc('get_entries')
+    assert.deepEqual(snapshot.entries.slice(0, 2), [root, leaf])
+    assert.equal(snapshot.leafId, snapshot.entries.at(-1).id)
+    const saved = readFileSync(execution.state.sessionFile, 'utf8').split('\n')
+    assert.deepEqual(JSON.parse(saved[0]), { ...header, cwd: execution.proof.cwd })
+    assert.equal(saved[2], JSON.stringify(leaf))
+  }
+  const untouched = readFileSync(b.state.sessionFile, 'utf8')
+  await a.rpc('set_session_name', { name: '订单复核' })
+  const { entries, leafId } = await a.rpc('get_entries')
+  assert.equal(entries.at(-1).name, '订单复核')
+  assert.equal(entries.at(-1).id, leafId)
+  const saved = readFileSync(a.state.sessionFile, 'utf8').trimEnd().split('\n')
+  assert.deepEqual(saved.slice(1).map(row => JSON.parse(row)), entries)
+  assert.ok(!JSON.stringify(entries).includes('报价'))
+  await a.box.close()
+  assert.ok(!existsSync(a.state.sessionFile))
+  assert.equal(readFileSync(b.state.sessionFile, 'utf8'), untouched)
+  assert.ok(!untouched.includes('订单'))
 })
 
 test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运行时、连接回环或浏览器', { skip, timeout: 10000 }, async t => {
@@ -154,6 +202,38 @@ test('扩展换成链接或运行时缺少加载器，启动失败而不改用�
   cpSync(join(app, 'test/pi-probe.mjs'), extension)
   rmSync(join(root, 'node_modules/jiti/lib/jiti.cjs'))
   await assert.rejects(openPiIsolation(t.signal).then(async box => box.close()), /Pi 隔离不可用/)
+})
+
+test('真实试单桥收到原文一次，同一个 Pi 的普通命令不能抢先发送同一帧', { skip, timeout: 10000 }, async t => {
+  const box = await openTrial(t.signal)
+  t.after(() => box.close())
+  let frames = ''
+  box.bridge.on('data', chunk => { frames += chunk })
+  // Only the test drives the CLI's bash command. The production host never forwards arbitrary RPC.
+  const request = { type: 'trial', question: 'same-question' }
+  const command = `printf 'ordinary\\n'
+    if printf '%s\\n' '${JSON.stringify(request)}' >&5; then exit 71; fi
+    if printf '%s\\n' '${JSON.stringify(request)}' >/dev/fd/5; then exit 72; fi
+    printf 'denied\\n'`
+  box.input.write(JSON.stringify({ type: 'bash', id: 'ordinary', excludeFromContext: true, command }) + '\n')
+  const lines = createInterface({ input: box.output, signal: AbortSignal.timeout(3000) })
+  let result
+  for await (const line of lines) {
+    const event = JSON.parse(line)
+    if (event.type === 'response' && event.id === 'ordinary') { result = event.data; break }
+  }
+  assert.equal(result?.exitCode, 0)
+  assert.match(result.output, /ordinary[\s\S]*denied/)
+  assert.equal(frames, '')
+  box.output.resume()
+  const accepted = Error('已到达试单出口，停止探针')
+  let calls = 0
+  await assert.rejects(trialRpc(async () => box, request.question, AbortSignal.timeout(4000), async function* () {
+    calls++
+    throw accepted
+  }), error => error === accepted)
+  assert.equal(calls, 1)
+  assert.deepEqual(frames.trim().split('\n').map(value => JSON.parse(value)), [request])
 })
 
 function alive(pid: number) {
@@ -244,16 +324,21 @@ test('回收进程停滞时限时报告未确认，不删除或复用旧副本',
   const box = await openPiIsolation(t.signal)
   box.bridge.write('{}\n')
   const { cwd, pid } = await line(box.bridge)
-  const supervisor = parent(parent(pid))
+  const waiter = parent(pid)
+  const supervisor = parent(waiter)
   assert.equal(parent(parent(supervisor)), process.pid)
   const root = dirname(cwd)
   assert.match(basename(root), /^sb-pi-[a-zA-Z0-9]{6}$/)
-  const resume = () => { if (alive(supervisor)) process.kill(supervisor, 'SIGCONT') }
-  const fallback = setTimeout(resume, 5000)
+  const resume = () => {
+    if (alive(supervisor)) process.kill(supervisor, 'SIGCONT')
+    if (alive(pid)) process.kill(pid, 'SIGCONT')
+  }
+  const fallback = setTimeout(resume, 6000)
   try {
     process.kill(supervisor, 'SIGSTOP')
-    process.kill(pid, 'SIGKILL')
+    process.kill(pid, 'SIGSTOP')
     await assert.rejects(box.close(), /回收未能确认/)
+    assert.ok(box.output.destroyed, '失联的旧进程不能继续持有宿主读端')
     assert.ok(existsSync(cwd))
     const other = await openPiIsolation(t.signal)
     try {
@@ -264,7 +349,7 @@ test('回收进程停滞时限时报告未确认，不删除或复用旧副本',
     clearTimeout(fallback)
     resume()
     await box.close().catch(() => {})
-    await until(() => !alive(pid) && !alive(supervisor))
+    await until(() => !alive(pid) && !alive(waiter) && !alive(supervisor))
     rmSync(root, { recursive: true, force: true })
   }
 })
