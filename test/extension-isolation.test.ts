@@ -65,7 +65,10 @@ async function fixture(t: TestContext) {
   const installed = await app.request('/capabilities', { section, revision: initial.revision, action: 'install', ...item })
   const { revision } = await app.request('/capabilities', { section, revision: installed.revision, name: item.name, action: 'edit', enabled: true })
   return {
-    ...app, async stop() { await app.close(); closed = true }, discover: () => app.request('/capabilities/discover', { section, revision, name: item.name }),
+    ...app,
+    async stop() { await app.close(); closed = true },
+    discover: () => app.request('/capabilities/discover', { section, revision, name: item.name }),
+    disable: () => app.request('/capabilities', { section, revision, name: item.name, action: 'edit', enabled: false }),
     check() {
       assert.deepEqual(received, ['/control'])
       assert.equal(readFileSync(sentinel, 'utf8'), 'private')
@@ -96,6 +99,15 @@ test('目录、启动和命令同样隔离，插件条目只回原工作，不�
   await run({ flag: { id: switches[0].id, enabled: true } })
   assert.deepEqual((await run({ shortcut: shortcuts[0].id })).notices, ['true'])
   await assert.rejects(run({ command: '/forge' }), /保留/)
+  app.check()
+})
+
+test('停用插件会撤销正在等待回答的首次命令', { skip: process.platform !== 'darwin' }, async t => {
+  const app = await fixture(t)
+  const { id } = await app.request('/tasks', { goal: '等待标记' })
+  const { interaction } = await app.request(`/tasks/${id}/extensions`, { interactive: true, command: '/probe' })
+  await app.disable()
+  assert.deepEqual(await app.request(`/extension-ui/${interaction.id}`, { value: '迟到' }), { done: true })
   app.check()
 })
 
