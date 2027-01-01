@@ -1,4 +1,4 @@
-import { Execution } from './Execution.tsx'
+import { Execution, executionError } from './Execution.tsx'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Archive,
@@ -453,7 +453,7 @@ export function Board({
               {run.status === 'running' && !queued(run) && run.promptDeliveryState && <p>{run.promptDeliveryState === 'unsent' ? '准备中，尚未投递要求' : run.promptDeliveryState === 'unknown' ? '已开始投递，等待接收记录' : '要求已接收，正在执行'}</p>}
               {!delivery && connections}
               {!internal && !delivery && (!asked || !questions.includes(asked)) && <Reviews task={task} run={run} />}
-              {!run.supervision && run.error && <div role="alert">{run.error}</div>}
+              {!run.supervision && run.error && <div role="alert">{executionError(run.error)}</div>}
               {!run.supervision && run.status === 'interrupted' && <p>服务退出时调查中断，记录已保留，没有自动重试。</p>}
               {incomplete && <div className="notice">
                 <p>{run.promptDeliveryState === 'unsent' ? run.supervision ? '本次要求未送达。' : '本次要求未送达。请排除故障后继续。'
@@ -575,7 +575,7 @@ function Review({ task, review }: { task: Task; review: RunSummary }) {
       {report.data?.hasArtifact && <StationArtifact taskId={task.id} runId={review.id}/>}
       <RunChecks task={task} run={review} delivery={false} />
     </>}
-    {review.supervision ? <p>{supervisionProgress(review)}</p> : review.error && <div role="alert">{review.error}</div>}
+    {review.supervision ? <p>{supervisionProgress(review)}</p> : review.error && <div role="alert">{executionError(review.error)}</div>}
     {review.slot && <p>{slotProgress(review)}</p>}
     {queued(review) ? null : report.data ? <Report run={review} data={report.data} asked={false} /> :
       report.error ? <button onClick={report.reload}>重新加载复核</button> : <small>读取中…</small>}
