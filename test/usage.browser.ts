@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 
-test('usage stays collapsed without fetching, loads relative to the instance and fits a narrow panel', { timeout: 15000 }, async t => {
+async function usagePage(t: TestContext, attempts?: object[]) {
   const bundle = await build({ write: false, bundle: true, jsx: 'automatic', outdir: 'memory',
     stdin: { loader: 'tsx', resolveDir: process.cwd(), contents: `
       import { createRoot } from 'react-dom/client'
@@ -13,7 +13,7 @@ test('usage stays collapsed without fetching, loads relative to the instance and
       window.show('one', false)` } })
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 300, height: 800 } })
+  const page = await browser.newPage({ viewport: { width: 300, height: 800 }, timezoneId: 'UTC' })
   page.setDefaultTimeout(3500)
   const requests: string[] = []
   await page.route('**/*', route => {
@@ -22,7 +22,7 @@ test('usage stays collapsed without fetching, loads relative to the instance and
     requests.push(path)
     const single = { recorded: 1, count: 1, total: 107, input: 35, output: 7, cacheRead: 60, cacheWrite: 5,
       elapsed: 1500, replies: 1, compactions: 0, context: 107, window: 100000, cost: null, hitRate: 0.6 }
-    return route.fulfill({ json: { single, reused: true, session: { ...single, total: 214 },
+    return route.fulfill({ json: { single, requests: attempts, reused: true, session: { ...single, total: 214 },
       task: { ...single, total: 321, cost: 0.000014, estimated: true } } })
   })
   await page.goto('http://127.0.0.1/instance/')
@@ -30,11 +30,17 @@ test('usage stays collapsed without fetching, loads relative to the instance and
   await page.addScriptTag({ content: bundle.outputFiles.find(f => f.path.endsWith('.js'))!.text })
   const summary = page.getByText('用量统计')
   await summary.waitFor()
+  return { page, summary, requests }
+}
+
+test('usage stays collapsed without fetching, loads relative to the instance and fits a narrow panel', { timeout: 15000 }, async t => {
+  const { page, requests, summary } = await usagePage(t)
   assert.deepEqual(requests, [])
   await summary.click()
   await page.getByText('60%', { exact: true }).waitFor()
   assert.deepEqual(requests, ['/instance/api/usage/run/one'])
   assert.match(await page.locator('dl').innerText(), /费用\s*未知/)
+  assert.match(await page.locator('body').innerText(), /未记录出口尝试.*额度与刷新未知/)
   await page.getByRole('button', { name: '本会话' }).click()
   await page.getByText('214', { exact: true }).waitFor()
   await page.getByRole('button', { name: '整项工作' }).click()
@@ -47,4 +53,50 @@ test('usage stays collapsed without fetching, loads relative to the instance and
   await summary.click()
   await page.getByText('60%', { exact: true }).waitFor()
   assert.deepEqual(requests, ['/instance/api/usage/run/one', '/instance/api/usage/run/two'])
+})
+
+test('本次出口区分排队、发送、在途和远端未知，不把本次记录算作整项工作', { timeout: 15000 }, async t => {
+  const source = 'https://secret.invalid/private'
+  const { page, summary } = await usagePage(t, [
+    { source, state: 'waiting', sentAt: null }, { source, state: 'cancelled', sentAt: null },
+    { source, state: 'sending', sentAt: null }, { source, state: 'failed', sentAt: null },
+    { source, state: 'finished', sentAt: 1 }, { source, state: 'unknown', sentAt: 2 },
+    { source, state: 'sent', sentAt: 3, requestId: 'private-id', remaining: null, reset: null },
+  ])
+  await summary.click()
+  await page.getByText('107', { exact: true }).waitFor()
+  const body = page.locator('body')
+  const text = await body.innerText()
+  assert.match(text, /出口尝试 7 次.*已发送 3 次/)
+  assert.match(text, /在途 1.*远端未知 1.*仍占位/)
+  for (const state of ['排队 1', '发送中 1', '取消 1', '失败 1']) assert.ok(text.includes(state))
+  assert.doesNotMatch(await body.innerHTML(), /secret|private/)
+  await page.getByRole('button', { name: '整项工作' }).click()
+  await page.getByText('321', { exact: true }).waitFor()
+  assert.doesNotMatch(await body.innerText(), /出口尝试/)
+})
+
+test('退避只归本来源，最近发送的额度信号保留零值，不沿用旧值或显示任意响应头', { timeout: 15000 }, async t => {
+  const { page, summary } = await usagePage(t, [
+    { source: 'A', state: 'finished', sentAt: 3, status: 429, retryAt: Date.UTC(2027, 5, 1, 12, 23, 45), remaining: 0, reset: '1m30s' },
+    { source: 'A', state: 'waiting', sentAt: null },
+    { source: 'B', state: 'finished', sentAt: 2, status: 200, remaining: null, reset: '30s /private/key' },
+    { source: 'B', state: 'finished', sentAt: 1, status: 200, remaining: 99, reset: '20s' },
+    { source: 'C', state: 'finished', sentAt: 4, status: 429, retryAt: null, remaining: 3, reset: null },
+  ])
+  await summary.click()
+  await page.getByText('107', { exact: true }).waitFor()
+  const body = page.locator('body')
+  const first = page.getByRole('group', { name: '来源 1', exact: true })
+  const second = page.getByRole('group', { name: '来源 2', exact: true })
+  assert.match(await first.innerText(), /429 退避至 .*12:23:45/)
+  assert.match(await first.innerText(), /提供方.*剩余请求 0.*刷新 1m30s/)
+  assert.match(await second.innerText(), /剩余请求 未知.*刷新 未知/)
+  assert.doesNotMatch(await second.innerText(), /429|99|20s/)
+  const third = page.getByRole('group', { name: '来源 3', exact: true })
+  assert.match(await third.innerText(), /429 退避截止时间未知/)
+  assert.match(await third.innerText(), /剩余请求 3.*刷新 未知/)
+  assert.doesNotMatch(await body.innerHTML(), /private|key/)
+  assert.match(await body.innerText(), /不代表订阅余额/)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 })
