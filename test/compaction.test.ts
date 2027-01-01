@@ -64,7 +64,7 @@ test('未配置压缩时不改变已保存的重试；工作台、成员和预�
   await app.request('/capabilities', { revision: inherited.revision, section: 'settings',
     settings: { ...inherited.settings, compaction: false } })
   const a = await run(app)
-  assert.equal(a.status, 'succeeded', a.error)
+  assert.equal(a.status, 'succeeded', a.error ?? undefined)
   await app.close()
   const next = await launchWorkbench()
   assert.equal((await next.request('/capabilities')).settings.retry, true)

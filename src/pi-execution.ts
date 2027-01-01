@@ -35,6 +35,7 @@ export type PiExecutionOptions = {
   codemode?: boolean
   skill?: { name: string; content: string }
   methodPackage?: MethodPackage
+  autoCompaction?: boolean
   maxRetries?: number
   context?(messages: Context['messages']): Context['messages']
   onEvent?(event: JsonAgentSessionEvent): void
@@ -76,7 +77,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId, verifyModel } = options
   const owner = { ...options.owner }
   const skill = options.skill && { ...options.skill }
-  const { methodPackage } = options
+  const { methodPackage, autoCompaction = true } = options
   const selected = methodPackage ?? skill
   const stop = new AbortController()
   const signal = AbortSignal.any([options.signal, stop.signal])
@@ -333,7 +334,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
         promptSnippet, promptGuidelines }))
       await write(box.bridge, { type: 'configure', systemPrompt, tools: declarations, codemode,
         model: { input, contextWindow, maxTokens, reasoning, cost } })
+      if (!autoCompaction) await rpc({ type: 'set_auto_compaction', enabled: false })
       const state = await idle()
+      if (state.autoCompactionEnabled !== autoCompaction) throw Error('Pi 自动压缩设置未生效')
       if (methodPackage) {
         const { data } = await rpc({ type: 'get_commands' })
         const skills = data.commands.filter(c => c.source === 'skill')
