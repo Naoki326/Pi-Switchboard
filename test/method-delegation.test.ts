@@ -52,9 +52,12 @@ test('手动委派只选定本次修订，更新目录并重启后仍可核对�
   assert.notEqual(next, revision)
   const replay = await postRun(app.url, body)
   assert.equal(replay.status, 200)
+  assert.equal(replay.headers.get('X-Switchboard-Error-Code'), null)
   assert.equal((await replay.json()).id, id)
   for (const method of [{ name, revision: next }, { name: 'other', revision }, undefined, { name, revision, root: 'bad' }]) {
-    assert.equal((await postRun(app.url, { ...body, method })).status, 409)
+    const conflict = await postRun(app.url, { ...body, method })
+    assert.equal(conflict.status, 409)
+    assert.equal(conflict.headers.get('X-Switchboard-Error-Code'), null)
   }
   const [task]: Task[] = await app.request('/tasks')
   assert.deepEqual(task.runs.map(run => run.method), [selected])
@@ -72,10 +75,20 @@ test('非法字段和过期修订不留下执行或占用请求号，重新选�
     { name: 'check' }, { ...method, name: '../other' }, { ...method, revision: 1 }, { ...method, revision: 'abc' }]) {
     const response = await postRun(app.url, { ...body, method: input })
     assert.equal(response.status, 400, JSON.stringify(input))
+    assert.equal(response.headers.get('X-Switchboard-Error-Code'), null)
     assert.match(await response.text(), /方法/)
   }
   publish(app.dir, '2')
-  await assert.rejects(app.request('/tasks/1/runs', { ...body, method }), /check.*修订已变化/)
+  const changed = await postRun(app.url, { ...body, method })
+  assert.equal(changed.status, 400)
+  assert.match(await changed.text(), /check.*修订已变化/)
+  assert.equal(changed.headers.get('X-Switchboard-Error-Code'), 'METHOD_SELECTION_STALE')
+  registerMethods(app.dir, [])
+  const removed = await postRun(app.url, { ...body, method })
+  assert.equal(removed.status, 400)
+  assert.match(await removed.text(), /当前没有方法 check/)
+  assert.equal(removed.headers.get('X-Switchboard-Error-Code'), 'METHOD_SELECTION_STALE')
+  publish(app.dir, '2')
   assert.deepEqual((await app.request('/tasks'))[0].runs, [])
   const [{ name, revision }] = await app.request('/methods')
   const result = await postRun(app.url, { ...body, method: { name, revision } })
@@ -92,7 +105,10 @@ test('绑定写入失败时整笔委派回滚，修复后可用原号重发', { 
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { timeout: 1500 })
   try {
     db.exec(`CREATE TRIGGER fail_binding AFTER INSERT ON run_methods BEGIN SELECT RAISE(ABORT, '绑定写入失败'); END`)
-    await assert.rejects(app.request('/tasks/1/runs', body), /绑定写入失败/)
+    const failed = await postRun(app.url, body)
+    assert.ok(!failed.ok)
+    assert.match(await failed.text(), /绑定写入失败/)
+    assert.equal(failed.headers.get('X-Switchboard-Error-Code'), null)
     assert.deepEqual((await app.request('/desk')).tasks[0].runs, [])
     db.exec('DROP TRIGGER fail_binding')
   } finally { db.close() }

@@ -21,7 +21,7 @@ import {
 import type { BoardEntry, CandidatePreview, Desk, RunSummary, Task } from '../src/model.ts'
 import { isReleaseCommand } from '../src/release-command.ts'
 import { queued, slotProgress, supervisionProgress } from '../src/progress.ts'
-import { api, Assignment, CodeOrigin, FastButton, type Editor, initialAssignment, Modal, ResourcePicker, resourceChoice } from './forms.tsx'
+import { api, ApiError, Assignment, CodeOrigin, FastButton, type Editor, initialAssignment, Modal, ResourcePicker, resourceChoice } from './forms.tsx'
 import { ExtensionCommands } from './ExtensionCommands.tsx'
 import { MethodPicker, useMethods } from './Methods.tsx'
 import { GitOptions, GitStatus, releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
@@ -865,7 +865,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
       close()
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
-      if (selectedMethod && (message.startsWith(`方法 ${selectedMethod.name} 修订已变化`) || message === `当前没有方法 ${selectedMethod.name}`)) {
+      if (selectedMethod && e instanceof ApiError && e.code === 'METHOD_SELECTION_STALE') {
         rejectRevision(selectedMethod.revision)
       }
       fail(message)

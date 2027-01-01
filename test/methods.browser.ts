@@ -191,6 +191,48 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   assert.ok((await record.innerText()).includes(updated.revision.slice(0, 8)))
 })
 
+for (const { failure, message, stub } of [
+  { failure: '换版改文案', message: '请重新挑选版本' },
+  { failure: '普通冲突', message: '方法 export-guide 修订已变化，请刷新后重新选择', stub: { status: 409 } },
+  { failure: '未知错误', message: '当前没有方法 export-guide', stub: { status: 500, headers: { 'X-Switchboard-Error-Code': 'UNKNOWN' } } },
+]) test(`委派按错误码识别失效修订 · ${failure}`, { timeout: 20000 }, async t => {
+  const { app, page, button } = await open(t, 390)
+  const [guide] = catalog(app.dir, 'v1')
+  const { id: agentId } = await app.request('/agents', { name: '北辰', role: '核对数据', provider: 'lab', model: 'scout' })
+  const { id } = await app.request('/tasks', { goal: '核对导出行序', agentId })
+  await page.goto(`${app.url}/#desk/${id}`)
+  await button('安排工作').click()
+  await page.getByLabel('本次专业方法（可选）').selectOption(guide.revision)
+  if (!stub) catalog(app.dir, 'v2')
+  const endpoint = `${app.url}/api/tasks/${id}/runs`
+  const posts: object[] = []
+  page.on('request', r => { if (r.method() === 'POST' && r.url() === endpoint) posts.push(r.postDataJSON()) })
+  await page.route(endpoint, async route => {
+    const original = stub ?? { response: await route.fetch() }
+    await route.fulfill({ ...original, body: message })
+  }, { times: 1 })
+  const submit = button('委派工作')
+  await submit.click()
+  const alert = page.getByRole('dialog').getByRole('alert').filter({ hasText: message })
+  await alert.waitFor()
+  if (!stub) {
+    await submit.focus()
+    await page.keyboard.press('Enter')
+    await button('刷新方法列表').waitFor()
+    assert.equal(posts.length, 1, '文案变化后回车不能重发过期修订')
+    assert.ok(await submit.isDisabled())
+    assert.deepEqual((await app.request('/tasks'))[0].runs, [])
+  } else {
+    assert.ok(await submit.isEnabled())
+    const retry = page.waitForResponse(endpoint)
+    await submit.press('Enter')
+    const response = await retry
+    assert.equal(response.status(), 201)
+    assert.deepEqual(posts[1], posts[0])
+    await waitRun(app, (await response.json()).id, run => run.status !== 'running')
+  }
+})
+
 for (const action of ['改选其他方法', '不指定', '刷新为空', '刷新失败']) test(`旧修订失效后${action}仍可委派`, { timeout: 20000 }, async t => {
   const { app, page, button } = await open(t, 390)
   const [guide, proof] = catalog(app.dir, 'v1')

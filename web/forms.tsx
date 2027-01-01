@@ -5,11 +5,19 @@ import type { Agent, CodeStart, Crew, Desk, Model, Project } from '../src/model.
 import { PresetPicker } from './selection.tsx'
 import './forms.css'
 
+export class ApiError extends Error {
+  readonly code: string | null
+  constructor(message: string, code: string | null) {
+    super(message)
+    this.code = code
+  }
+}
+
 export async function api(path: string, body?: object, options?: Pick<RequestInit, 'keepalive'>) {
   const response = await fetch('./api' + path, body && {
     ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
-  if (!response.ok) throw Error(await response.text())
+  if (!response.ok) throw new ApiError(await response.text(), response.headers.get('X-Switchboard-Error-Code'))
   return response.json()
 }
 

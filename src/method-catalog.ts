@@ -76,11 +76,13 @@ export function listMethods(dir: string) {
   return registry(dir).current.map(choice => describe(open(dir, choice)))
 }
 
+export class StaleMethodSelection extends Error {}
+
 export function selectMethod(dir: string, choice: MethodChoice): MethodPackage {
   if (!Value.Check(choiceSchema, choice)) throw Error('方法选择无效，请提供名称和完整修订')
   const selected = registry(dir).current.find(item => item.name === choice.name)
-  if (!selected) throw Error(`当前没有方法 ${choice.name}`)
-  if (selected.revision !== choice.revision) throw Error(`方法 ${choice.name} 修订已变化，请刷新后重新选择`)
+  if (!selected) throw new StaleMethodSelection(`当前没有方法 ${choice.name}`)
+  if (selected.revision !== choice.revision) throw new StaleMethodSelection(`方法 ${choice.name} 修订已变化，请刷新后重新选择`)
   return open(dir, choice)
 }
 
