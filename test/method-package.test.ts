@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { openMethodPackage, pinMethodPackage, readMethodResource } from '../src/method-package.ts'
+import { methodBlockers, openMethodPackage, pinMethodPackage, readMethodResource, type MethodSource } from '../src/method-package.ts'
 
 const entry = 'skills/guide/SKILL.md'
 const neighbor = 'skills/check/SKILL.md'
@@ -131,4 +134,127 @@ test('显式单文件保留 Markdown 和手动调用声明，不声称提供相�
   assert.deepEqual(readdirSync(pkg.root), ['SKILL.md'])
   assert.equal(readMethodResource(pkg, pkg.entry).toString(), content)
   assert.throws(() => readMethodResource(pkg, 'worker.md'), /worker.md/)
+})
+
+const watch = 'skills/guide/playbooks/watch.md'
+const review = 'skills/guide/playbooks/review.md'
+const worker = 'skills/guide/worker.md'
+
+test('只对所选手册报告缺失的工作者、预置依赖、子进程临时目录和实际角色模型', t => {
+  const { store, input } = fixture(t)
+  mkdirSync(join(input.root, 'skills/guide/playbooks'))
+  for (const path of [watch, review]) writeFileSync(join(input.root, path), '检查结果')
+  const requirements = {
+    [watch]: {
+      worker, files: ['skills/guide/scripts/bun.lock'], executables: [script],
+      dependencies: { Bun: '1.3.5', '子进程临时目录': '已核实', commander: '14.0.0' },
+      roles: { reviewer: 'local-b' },
+    },
+    [review]: { files: [neighbor] },
+  }
+  const pin = pinMethodPackage(store, { ...input, requirements })
+  const pkg = openMethodPackage(store, pin.revision)
+  const missing = methodBlockers(pkg, watch, { dependencies: { commander: '13' }, roles: { reviewer: 'local-a' } })
+  for (const name of [worker, 'bun.lock', 'Bun', '1.3.5', '子进程临时目录', 'commander', '14.0.0', 'reviewer', 'local-b', 'local-a']) {
+    assert.ok(missing.some(message => message.includes(name)), name)
+  }
+  assert.ok(missing.every(message => message.includes(watch)))
+  assert.deepEqual(methodBlockers(pkg, review, {}), [])
+  assert.ok(methodBlockers(pkg, watch, {}).some(message => message.includes('reviewer')))
+})
+
+test('现有脚本失去执行位会挡住手册，切换依赖和角色映射不能改掉旧安排', t => {
+  const { store, input } = fixture(t)
+  mkdirSync(join(input.root, 'skills/guide/playbooks'))
+  writeFileSync(join(input.root, watch), '核对')
+  writeFileSync(join(input.root, worker), '先读约定')
+  const expected = { roles: { reviewer: 'local-a' }, dependencies: { Bun: '1.3.5' } }
+  const needs = { worker, executables: [script], ...structuredClone(expected) }
+  const options = { ...input, requirements: { [watch]: needs } }
+  chmodSync(join(input.root, script), 0o644)
+  const blocked = pinMethodPackage(store, options)
+  assert.ok(methodBlockers(blocked, watch, expected).some(message => message.includes(script) && message.includes('执行')))
+  chmodSync(join(input.root, script), 0o755)
+  const first = pinMethodPackage(store, options)
+  needs.roles.reviewer = 'local-b'
+  const second = pinMethodPackage(store, options)
+  assert.notEqual(first.revision, second.revision)
+  needs.dependencies.Bun = '1.3.6'
+  const third = pinMethodPackage(store, options)
+  assert.notEqual(second.revision, third.revision)
+  assert.deepEqual(methodBlockers(first, watch, expected), [])
+  assert.deepEqual(methodBlockers(openMethodPackage(store, first.revision), watch, expected), [])
+  assert.ok(methodBlockers(third, watch, expected).some(message => message.includes('1.3.6')))
+})
+
+test('不收越界的手册声明、空角色或额外配置，未知手册不能报就绪', t => {
+  const { store, input } = fixture(t)
+  function reject(requirements: MethodSource['requirements']) {
+    assert.throws(() => pinMethodPackage(store, { ...input, requirements }), /手册|路径/)
+  }
+  reject({ '../watch.md': {} })
+  reject({ [watch]: { worker: '../worker.md' } })
+  reject({ [watch]: { roles: { reviewer: ' ' } } })
+  const extra = { files: [], settings: {} }
+  reject({ [watch]: extra })
+  const pkg = pinMethodPackage(store, input)
+  assert.ok(methodBlockers(pkg, entry, {}).some(message => message.includes(entry)))
+  assert.ok(methodBlockers(pkg, watch, {}).some(message => message.includes(watch)))
+})
+
+test('不能在已固定对象上热换路径或角色要求，同一映射换键顺序仍是同一修订', t => {
+  const { store, input } = fixture(t)
+  const roles = { lead: 'a', reviewer: 'b' }
+  const pkg = pinMethodPackage(store, { ...input, requirements: { [entry]: { roles } } })
+  const same = pinMethodPackage(store, { ...input, requirements: { [entry]: { roles: { reviewer: 'b', lead: 'a' } } } })
+  assert.equal(same.revision, pkg.revision)
+  const reopened = openMethodPackage(store, pkg.revision)
+  for (const selected of [pkg, reopened]) {
+    assert.equal(Reflect.set(selected, 'root', input.root), false)
+    assert.equal(Reflect.set(selected.requirements![entry].roles!, 'lead', 'b'), false)
+    assert.deepEqual(methodBlockers(selected, entry, { roles }), [])
+  }
+})
+
+test('独立进程只读旧修订，不靠当前来源、其他修订或进程缓存', t => {
+  const { store, input } = fixture(t)
+  const lock = 'skills/guide/scripts/bun.lock'
+  writeFileSync(join(input.root, worker), '先读 R1')
+  writeFileSync(join(input.root, lock), Buffer.from([0, 255, 1]))
+  const first = pinMethodPackage(store, input)
+  const isolated = store + '-old'
+  renameSync(store, isolated)
+  writeFileSync(join(input.root, worker), '后读 R2')
+  const next = pinMethodPackage(store, input)
+  const cwd = dirname(import.meta.dirname)
+  const allowed = ['package.json', 'node_modules', 'src/method-package.ts'].map(path => join(cwd, path))
+  const result = execFileSync(process.execPath, [
+    '--permission', ...allowed.map(path => '--allow-fs-read=' + path),
+    '--allow-fs-read=' + realpathSync(isolated), '--input-type=module', '-e', `
+      import assert from 'node:assert/strict'
+      import { readFileSync, writeFileSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { openMethodPackage, readMethodResource } from './src/method-package.ts'
+      const [, store, revision, worker, lock, source, next] = process.argv
+      const old = openMethodPackage(store, revision)
+      assert.throws(() => readFileSync(join(source, worker)), { code: 'ERR_ACCESS_DENIED' })
+      assert.throws(() => readFileSync(join(next, worker)), { code: 'ERR_ACCESS_DENIED' })
+      assert.throws(() => writeFileSync(join(old.root, worker), 'change'), { code: 'ERR_ACCESS_DENIED' })
+      process.stdout.write(readMethodResource(old, worker))
+      process.stdout.write(readMethodResource(old, lock))
+    `, realpathSync(isolated), first.revision, worker, lock, realpathSync(input.root), next.root,
+  ], { cwd, env: { HOME: isolated }, timeout: 8000 })
+  assert.deepEqual(result, Buffer.concat([Buffer.from('先读 R1'), Buffer.from([0, 255, 1])]))
+})
+
+test('拒绝带有本机 Pi 配置的来源，不删掉私有文件后冒充完整包', t => {
+  const { store, input } = fixture(t)
+  for (const name of ['settings.json', 'auth.json', 'models.json', '.env', '.npmrc']) {
+    const path = join(input.root, 'skills/guide', name)
+    writeFileSync(path, 'synthetic')
+    assert.throws(() => pinMethodPackage(store, input), error => String(error).includes(name))
+    unlinkSync(path)
+  }
+  const original = pinMethodPackage(store, input)
+  assert.equal(readMethodResource(original, entry).toString(), markdown)
 })
