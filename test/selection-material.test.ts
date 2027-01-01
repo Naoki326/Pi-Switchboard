@@ -102,3 +102,27 @@ test('封存原图丢失或被等长图片替换时不能选样，补回甲后�
   const plan = (await read(3)).dependencies[0]
   await waitRun(app, plan.runId, r => r.status === 'succeeded')
 })
+
+test('验收后的原图丢失，继续不能改写原判断；恢复后从甲继续，重投不重开', async t => {
+  const { app, file, a, read } = await picture(t)
+  await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+  await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+  const state = await read(2)
+  const params = { requestId: 'continue', text: '继续核对首帧', projectId: state.projectId, transferId: state.teamChanges[0].id }
+  const resume = () => app.request('/tasks/2/continue', { ...params, runId: a.id,
+    workRevision: state.workRevision, versions: a.submission!.taskRevision })
+  renameSync(file, file + '.original')
+  await assert.rejects(resume(), /缺失|损坏/)
+  await assert.rejects(app.request('/tasks/2/after-accept', { ...params, action: 'continue', acceptanceId: state.acceptances[0].id }), /缺失|损坏/)
+  const unchanged = await read(2)
+  assert.equal(unchanged.acceptedRunId, a.id)
+  assert.equal(unchanged.runs.length, 1)
+  assert.equal(unchanged.workRevision, state.workRevision)
+  renameSync(file + '.original', file)
+  const receipt = await resume()
+  const result = await waitRun(app, receipt.id, r => r.status === 'succeeded')
+  assert.equal(result.inputTree, a.submission!.versions.tree)
+  renameSync(file, file + '.original')
+  assert.deepEqual(await resume(), receipt)
+  assert.equal((await read(2)).runs.length, 2)
+})
