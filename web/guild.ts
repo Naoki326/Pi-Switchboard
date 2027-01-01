@@ -1,6 +1,6 @@
 import type { Mail } from '../src/mail.ts'
 import type { Agent, Desk, RunSummary, Task } from '../src/model.ts'
-import { awaitingTeam, runLabel, taskLink, waiting } from './work.ts'
+import { awaitingTeam, mailLabel, runLabel, taskLink, waiting, waitingForModel } from './work.ts'
 import { awaitingChildren, pendingSteps, stepProgress, progressOf, queued, recovering, slotProgress, supervisionProgress } from '../src/progress.ts'
 
 export type Station = 'map' | 'design' | 'workshop' | 'inspect'
@@ -66,7 +66,7 @@ function job(task: Task, run: RunSummary, names: Map<number, string>): Activity 
 }
 
 const rank = { decision: 0, working: 1, waiting: 2, reported: 3, related: 4 }
-export type Envelope = Pick<Mail, 'id' | 'agentId' | 'taskId' | 'status' | 'createdAt' | 'replyTo'>
+export type Envelope = Pick<Mail, 'id' | 'agentId' | 'taskId' | 'status' | 'createdAt' | 'replyTo'> & { modelQueued?: boolean }
 
 export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] = []) {
   const counts = new Map<string, number>()
@@ -134,8 +134,8 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
       if (m.status !== 'running' && !(m.status === 'succeeded' && rounds.has(m.runId))) continue
       const parent = task.reviews.find(r => r.id === m.runId)?.parentRunId ?? m.runId
       add(m.agentId, {
-        kind: m.status === 'running' ? 'working' : 'reported', title, href: taskLink(task, parent), execution: 'consultation',
-        label: m.status === 'running' ? '正在回信' : '已回信',
+        kind: waitingForModel(m) ? 'waiting' : m.status === 'running' ? 'working' : 'reported', title, href: taskLink(task, parent), execution: 'consultation',
+        label: mailLabel(m, '正在回信'),
         recipientId: [...task.runs, ...task.reviews].find(r => r.id === m.runId)?.agentId,
       })
     }
@@ -164,18 +164,19 @@ export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] 
     roots.set(id, replyTo === null ? id : roots.get(replyTo) ?? replyTo)
   }
   const shown = new Set<number>()
-  for (const { id, agentId, taskId, status, createdAt, replyTo } of direct) {
+  for (const mail of direct) {
+    const { id, agentId, taskId, status, createdAt, replyTo, modelQueued } = mail
     const member = byId.get(agentId)
     if (!member) continue
     const root = roots.get(id)!
     if (!shown.has(root)) {
       shown.add(root)
-      member.envelopes.push({ id, agentId, taskId, status, createdAt, replyTo })
+      member.envelopes.push({ id, agentId, taskId, status, createdAt, replyTo, ...modelQueued && { modelQueued } })
     }
     if (status !== 'running') continue
     const href = '#mail/' + id
     member.work.add(href)
-    member.activities.push({ kind: 'working', title: '独立对话', label: '正在回信', href })
+    member.activities.push({ kind: waitingForModel(mail) ? 'waiting' : 'working', title: '独立对话', label: mailLabel(mail, '正在回信'), href })
   }
   const members = desk.agents.map((agent): GuildMember => {
     const { activities, work, responsibilities, envelopes } = byId.get(agent.id)!

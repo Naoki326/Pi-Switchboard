@@ -56,7 +56,28 @@ export const statuses = {
   stopped: '已停止',
   interrupted: '已中断',
 }
-export const mailStatus = {
+export type Scheduling = {
+  modelQueued?: boolean
+  investment?: {
+    account: string
+    reason: string
+    urgency: 'commitment' | 'unblock' | 'background'
+    deferUntil?: string
+  }
+}
+
+export function waitingForModel(item: Scheduling & { status: string }) {
+  return item.status === 'running' && item.modelQueued === true
+}
+
+export function investmentNote({ investment }: Scheduling & { status: string }) {
+  if (!investment) return
+  const { account, reason, urgency, deferUntil } = investment
+  const priority = { commitment: '承诺', unblock: '解阻', background: '后台' }[urgency]
+  return [`投入归属：${account}`, priority, reason, deferUntil && `可推迟至 ${time(deferUntil)}`].filter(Boolean).join(' · ')
+}
+
+const mailStatus = {
   queued: '待处理',
   running: '正在回复',
   succeeded: '已回信',
@@ -64,6 +85,11 @@ export const mailStatus = {
   stopped: '回复已停止',
   interrupted: '回复中断',
 }
+export function mailLabel(mail: Scheduling & { status: keyof typeof mailStatus }, replying = mailStatus.running) {
+  if (waitingForModel(mail)) return '排队中 · 等待模型来源'
+  return mail.status === 'running' ? replying : mailStatus[mail.status]
+}
+
 export function summarize(task: Task) {
   const { phase, description } = progressOf(task)
   if (hasActiveStation(task) && ['已记录', '待推进', '待委派'].includes(phase)) {
@@ -203,7 +229,7 @@ export function changes(task: Task) {
       kind: '咨询',
       at: m.createdAt,
       who: m.fromName,
-      action: `向 ${m.toName} 咨询 · ${mailStatus[m.status]}`,
+      action: `向 ${m.toName} 咨询 · ${mailLabel(m)}`,
       runId: executionRoot(task, m.runId),
       mailId: m.id,
     })

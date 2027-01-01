@@ -57,7 +57,7 @@ import {
   changes,
   deliveries,
   historyPreviewSize,
-  mailStatus,
+  mailLabel,
   pendingSelections,
   questionFor,
   summarize,
@@ -233,7 +233,7 @@ export function Board({
       {related.map((m) => (
         <button key={m.id} onClick={() => openChat({ kind: 'thread', id: m.id })}>
           <Mail />
-          {m.fromName} 向 {m.toName} 咨询 · {mailStatus[m.status]}
+          {m.fromName} 向 {m.toName} 咨询 · {mailLabel(m)}
           <span className="end">查看原信</span>
         </button>
       ))}
