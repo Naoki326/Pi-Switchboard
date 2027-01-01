@@ -110,6 +110,8 @@ function fingerprint(mode: number, bytes: Buffer) {
   return `${mode}:${createHash('sha256').update(bytes).digest('hex')}`
 }
 
+const privateNames = new Set(['.pi', '.git', '.env', '.env.local', '.npmrc', 'settings.json', 'auth.json', 'models.json'])
+
 function snapshot(root: string, origin: string, copy?: string): Snapshot {
   const files = new Map<string, string>()
   const hash = createHash('sha256').update(origin)
@@ -122,7 +124,10 @@ function snapshot(root: string, origin: string, copy?: string): Snapshot {
     if (stat.isDirectory()) {
       hash.update(JSON.stringify([path, 'dir']))
       if (dest) mkdirSync(dest)
-      for (const child of readdirSync(from).sort()) visit(join(path, child))
+      const children = readdirSync(from).sort()
+      const config = children.find(child => privateNames.has(child.toLowerCase()))
+      if (config) throw Error(`方法包不能包含本机配置：${join(path, config)}`)
+      for (const child of children) visit(join(path, child))
       if (dest) chmodSync(dest, 0o555)
     } else {
       const bytes = file(from)

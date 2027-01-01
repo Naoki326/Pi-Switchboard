@@ -246,3 +246,15 @@ test('独立进程只读旧修订，不靠当前来源、其他修订或进程�
   ], { cwd, env: { HOME: isolated }, timeout: 8000 })
   assert.deepEqual(result, Buffer.concat([Buffer.from('先读 R1'), Buffer.from([0, 255, 1])]))
 })
+
+test('拒绝带有本机 Pi 配置的来源，不删掉私有文件后冒充完整包', t => {
+  const { store, input } = fixture(t)
+  for (const name of ['settings.json', 'auth.json', 'models.json', '.env', '.npmrc']) {
+    const path = join(input.root, 'skills/guide', name)
+    writeFileSync(path, 'synthetic')
+    assert.throws(() => pinMethodPackage(store, input), error => String(error).includes(name))
+    unlinkSync(path)
+  }
+  const original = pinMethodPackage(store, input)
+  assert.equal(readMethodResource(original, entry).toString(), markdown)
+})
