@@ -12,6 +12,7 @@ export type PiIsolation = {
 export type PiExecutionBox = {
   kind: 'execution'
   session?: string
+  codemode?: boolean
   skill?: { name: string; content: string }
 }
 
@@ -19,10 +20,11 @@ function preparation(options?: PiExecutionBox): 'trial' | PiExecutionBox {
   if (options === undefined) return 'trial'
   const { kind, session, skill } = options
   if (kind !== 'execution' || (session !== undefined && typeof session !== 'string')) throw Error('Pi 执行参数无效')
-  if (skill === undefined) return { kind, session }
+  const codemode = options.codemode === true
+  if (skill === undefined) return { kind, session, codemode }
   const { name, content } = skill
   if (typeof name !== 'string' || typeof content !== 'string') throw Error('Pi 方法参数无效')
-  return { kind, session, skill: { name, content } }
+  return { kind, session, codemode, skill: { name, content } }
 }
 
 export async function openPiIsolation(signal: AbortSignal, options?: PiExecutionBox): Promise<PiIsolation> {
