@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { OwnerFacts } from './owner-facts.ts'
 import type { Release, RunSummary, Task } from './model.ts'
 import type { Dependency } from './dependencies.ts'
@@ -65,19 +65,20 @@ export interface OwnerOutcomes {
   next: OwnerStep[]
 }
 
-// Scope the driving table by task first. Joining the view on its run key avoids
-// walking the global parentRunId=NULL index for each work group.
+// The UNIQUE(taskId, requestId) key identifies the same run as id and keeps
+// delivery lookups on the task index already used to scan the group.
 const attempts = `SELECT r.id,d.id IS NOT NULL AS delivered,r.revision,
     CASE WHEN r.rejectedAt<=:at THEN r.rejectedAt END AS rejectedAt,
     r.nextStep IS NOT NULL AS round,r.transferId,r.ownerChangeId,
     r.feedback IS NOT NULL AS feedback,json_type(r.feedback,'$.response') AS response,
-    (SELECT json_group_array(json_extract(value,'$.status')) FROM json_each(r.feedback,'$.response.items')) AS items,
+    CASE WHEN r.feedback IS NOT NULL THEN
+      (SELECT json_group_array(json_extract(value,'$.status')) FROM json_each(r.feedback,'$.response.items')) END AS items,
     s.state,a.deletedAt IS NOT NULL AS deleted,g.gaps AS documentGaps,
     json_array_length(o.basis,'$.gaps') AS gaps,json_extract(o.basis,'$.reviewIds') AS reviewIds,
     json_extract(o.basis,'$.candidateId') AS candidateId,
     octet_length(r.output)>0 OR EXISTS (SELECT 1 FROM artifacts f
       WHERE f.runId=r.id AND f.taskId=r.taskId AND f.cycle=r.cycle) AS hasMaterial
-  FROM runs r LEFT JOIN deliveries d ON d.id=r.id
+  FROM runs r LEFT JOIN deliveries d ON d.taskId=r.taskId AND d.requestId=r.requestId
   LEFT JOIN supervised_runs s ON s.runId=r.id AND s.state NOT IN ('active','done','resumed')
   LEFT JOIN agents a ON a.id=r.agentId LEFT JOIN overall_deliveries o ON o.runId=r.id
   LEFT JOIN delivery_documentation g ON g.runId=r.id
@@ -106,29 +107,33 @@ function readTasks(db: DatabaseSync, facts: OwnerFacts, ids: string, at: string)
 }
 
 function readRuns(db: DatabaseSync, facts: OwnerFacts, tasks: Map<number, Task>, ids: string, at: string) {
-  const runs = new Map(facts.runs.filter(r => r.mode === 'direct').map(r => [r.runId, r]))
+  const runs = new Map<string, OwnerFacts['runs'][number]>()
+  for (const run of facts.runs) if (run.mode === 'direct') runs.set(run.runId, run)
   const deliveries: OwnerDelivery[] = []
-  for (const row of db.prepare(attempts).iterate({ ids, at })) {
-    const fact = runs.get(String(row.id))
+  const statement = db.prepare(attempts)
+  statement.setReturnArrays(true)
+  const rows = statement.iterate({ ids, at }) as unknown as Iterable<SQLOutputValue[]>
+  for (const [id, delivered, revision, rejectedAt, round, transferId, ownerChangeId, feedback, response, items,
+    state, deleted, documentGaps, gaps, reviewIds, candidateId, hasMaterial] of rows) {
+    const fact = runs.get(String(id))
     if (!fact) continue
     const { taskId, cycle, runId, executor, agentId, status, endedAt, parentRunId, resumedFrom } = fact
     const task = tasks.get(taskId)!
     const currentCycle = cycle === task.cycle
     const run = { id: runId, taskId, cycle, executor, agentId, status, endedAt, parentRunId, resumedFrom,
-      transferId: row.transferId, agentDeleted: !!row.deleted, rejectedAt: row.rejectedAt,
-      nextStep: row.round ? '接续' : null, documentGaps: row.documentGaps,
-      overall: row.gaps ? { gaps: ['待补'] } : undefined,
-      supervision: row.state && status !== 'running' ? { state: row.state, detail: '' } : undefined,
-      feedback: row.feedback ? { ownerChangeId: row.ownerChangeId, response: row.response ? {
-        items: JSON.parse(String(row.items)).map((status: string) => ({ status })) } : undefined } : undefined,
+      transferId, agentDeleted: !!deleted, rejectedAt, nextStep: round ? '接续' : null, documentGaps,
+      overall: gaps ? { gaps: ['待补'] } : undefined,
+      supervision: state && status !== 'running' ? { state, detail: '' } : undefined,
+      feedback: feedback ? { ownerChangeId, response: response ? {
+        items: JSON.parse(String(items)).map((status: string) => ({ status })) } : undefined } : undefined,
     } as RunSummary
     if (currentCycle) (parentRunId ? task.reviews : task.runs).push(run)
-    if (!row.delivered || !agentId || status !== 'succeeded') continue
+    if (!delivered || !agentId || status !== 'succeeded') continue
     deliveries.push({ taskId, cycle, runId, executor, agentId, actor: executor, at: endedAt, currentCycle,
-      ref: `run:${runId}`, revision: row.revision as string | null,
-      hasEvidence: !!(row.revision || row.candidateId || row.hasMaterial),
-      reviewIds: row.reviewIds ? JSON.parse(String(row.reviewIds)) : [], candidateId: row.candidateId as string | null,
-      status: row.rejectedAt ? 'rejected' : isStage(run) ? 'stage' : 'delivered' })
+      ref: `run:${runId}`, revision: revision as string | null,
+      hasEvidence: !!(revision || candidateId || hasMaterial),
+      reviewIds: reviewIds ? JSON.parse(String(reviewIds)) : [], candidateId: candidateId as string | null,
+      status: rejectedAt ? 'rejected' : isStage(run) ? 'stage' : 'delivered' })
   }
   return deliveries.sort((a,b) => (b.at ?? '').localeCompare(a.at ?? ''))
 }

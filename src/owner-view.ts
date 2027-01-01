@@ -66,6 +66,42 @@ function business(db: DatabaseSync, taskId: number, { asOf, from }: OwnerWindow)
   return { coverage, heads: [...heads.values()], disputed, groups, current, changes }
 }
 
+// Hash the same JSON bytes in property order without holding one large UTF-16 string.
+function viewVersion(facts: ReturnType<typeof ownerFacts>, native: ReturnType<typeof ownerOutcomes>, receipts: ReturnType<typeof business>) {
+  const hash = createHash('sha256')
+  const chunk = 128
+  function write(value: unknown) {
+    if (!Array.isArray(value) || value.length <= chunk) {
+      hash.update(JSON.stringify(value))
+      return
+    }
+    hash.update('[')
+    for (let i = 0; i < value.length; i += chunk) {
+      if (i) hash.update(',')
+      hash.update(JSON.stringify(value.slice(i, i + chunk)).slice(1, -1))
+    }
+    hash.update(']')
+  }
+  hash.update('[')
+  for (const record of [facts, native]) {
+    hash.update('{')
+    let separator = ''
+    for (const [key, value] of Object.entries(record)) {
+      if (value === undefined) continue
+      hash.update(separator + JSON.stringify(key) + ':')
+      write(value)
+      separator = ','
+    }
+    hash.update('},')
+  }
+  write(receipts.heads)
+  hash.update(',')
+  write(receipts.current)
+  hash.update(',')
+  write(receipts.changes)
+  return hash.update(']').digest('hex')
+}
+
 export function ownerView(db: DatabaseSync, taskId: number, options: Partial<Pick<OwnerWindow, 'from' | 'asOf'>> = {}) {
   const window = { ...ownerWindow('', options.asOf), ...options }
   const standalone = !db.isTransaction
@@ -84,7 +120,7 @@ export function ownerView(db: DatabaseSync, taskId: number, options: Partial<Pic
         if (run.status === 'succeeded' && run.agentId !== null && run.agentId === facts.ownerAgentId) period.selfSuccess++
       }
     }
-    const version = createHash('sha256').update(JSON.stringify([facts, native, receipts.heads, receipts.current, receipts.changes])).digest('hex')
+    const version = viewVersion(facts, native, receipts)
     return { facts, native, receipts, period, window, version }
   } finally {
     if (standalone) db.exec('ROLLBACK')

@@ -59,22 +59,24 @@ function nullableId(value: SQLOutputValue) {
   return value === null ? null : Number(value)
 }
 
-function runFact(row: Record<string, SQLOutputValue>, at: string): RunFact {
-  const startedAt = row.startedAt ? String(row.startedAt) : null
-  const end = row.endedAt ? String(row.endedAt) : null
+function runFact(row: SQLOutputValue[], at: string): RunFact {
+  const [id, taskId, cycle, agentId, executor, start, finish, recordedStatus, parentRunId, resumedFrom,
+    retryOf, target, seq, origin, delegatedByAgentId, handback] = row
+  const startedAt = start ? String(start) : null
+  const end = finish ? String(finish) : null
   const pending = end !== null && end > at
-  const status = pending ? 'running' : row.status
+  const status = pending ? 'running' : recordedStatus
   if (status !== 'succeeded' && status !== 'failed' && status !== 'stopped' && status !== 'interrupted' && status !== 'running') {
     throw Error('未知执行状态')
   }
   return {
-    runId: String(row.id), sourceTaskId: Number(row.taskId), taskId: Number(row.target ?? row.taskId),
-    cycle: Number(row.cycle), agentId: nullableId(row.agentId), executor: String(row.executor), status,
-    mode: row.target !== null ? 'history' : row.seq !== null ? 'internal' : 'direct', internalSeq: nullableId(row.seq),
-    ...(row.origin ? { origin: String(row.origin) } : {}),
-    ...(status === 'succeeded' && row.handback ? { handback: String(row.handback) } : {}),
-    parentRunId: row.parentRunId === null ? null : String(row.parentRunId), delegatedByAgentId: nullableId(row.delegatedByAgentId),
-    retryOf: row.retryOf === null ? null : String(row.retryOf), resumedFrom: row.resumedFrom === null ? null : String(row.resumedFrom),
+    runId: String(id), sourceTaskId: Number(taskId), taskId: Number(target ?? taskId),
+    cycle: Number(cycle), agentId: nullableId(agentId), executor: String(executor), status,
+    mode: target !== null ? 'history' : seq !== null ? 'internal' : 'direct', internalSeq: nullableId(seq),
+    ...(origin ? { origin: String(origin) } : {}),
+    ...(status === 'succeeded' && handback ? { handback: String(handback) } : {}),
+    parentRunId: parentRunId === null ? null : String(parentRunId), delegatedByAgentId: nullableId(delegatedByAgentId),
+    retryOf: retryOf === null ? null : String(retryOf), resumedFrom: resumedFrom === null ? null : String(resumedFrom),
     startedAt, endedAt: pending ? null : end,
     // Imported records may repeat the only known instant in both columns.
     timeIssue: !end && status !== 'running' ? 'end-missing' : !startedAt || startedAt === end ? 'start-unverified' : null,
@@ -98,7 +100,9 @@ export function ownerFacts(db: DatabaseSync, taskId: number, asOf = Date.now()):
     let selfSuccess = 0
     const ids = JSON.stringify(tasks.map(task => task.id))
     const runs: RunFact[] = []
-    for (const row of db.prepare(attempts).iterate({ ids, at })) {
+    const statement = db.prepare(attempts)
+    statement.setReturnArrays(true)
+    for (const row of statement.iterate({ ids, at }) as unknown as Iterable<SQLOutputValue[]>) {
       const run = runFact(row, at)
       runs.push(run)
       byStatus[run.status]++
