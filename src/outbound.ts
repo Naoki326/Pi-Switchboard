@@ -148,10 +148,11 @@ class Outbound {
   }
 
   // Retry only the ledger write. Until it commits the original reservation still counts.
-  #finish(source: string, attemptId: string, state: Attempt['state'], refused: boolean) {
+  #finish(source: string, attemptId: string, state: Attempt['state'], refused: boolean, pending?: () => void) {
     const db = this.#db
     const endedAt = state === 'unknown' && !refused ? null : Date.now()
     const write = () => {
+      pending?.()
       if (refused) {
         db.prepare("UPDATE outbound_attempts SET state='failed',status=407,sentAt=NULL,endedAt=? WHERE attemptId=?")
           .run(endedAt, attemptId)
@@ -184,7 +185,10 @@ class Outbound {
     }
     const db = this.#db
     let redirected = false
+    let receiptFailure: Error | undefined
     return dispatcher.compose(next => (options, handler) => {
+      // The SDK may retry an aborted response after the lock has already cleared.
+      if (receiptFailure) throw receiptFailure
       if (redirected) throw Error('受管请求不跟随提供方重定向')
       const source = outboundSource(String(options.origin))
       const attemptId = crypto.randomUUID()
@@ -203,25 +207,36 @@ class Outbound {
       let waiting: Dispatcher.DispatchController | undefined
       let cancelled: Error | undefined
       const stop = () => cancel(signal!.reason)
+      let pending: (() => void) | undefined
+      function record(write: () => void) {
+        try { write() }
+        catch (error) {
+          pending = write
+          receiptFailure = error instanceof Error ? error : Error('模型出口记录失败')
+          throw receiptFailure
+        }
+      }
       function markSent() {
         if (sent) return
         sent = true
-        db.prepare("UPDATE outbound_attempts SET state='sent',sentAt=? WHERE attemptId=?").run(Date.now(), attemptId)
+        const sentAt = Date.now()
+        record(() => db.prepare("UPDATE outbound_attempts SET state='sent',sentAt=? WHERE attemptId=?").run(sentAt, attemptId))
       }
       const finish = (state: Attempt['state']) => {
         if (settled) return
         settled = true
         signal?.removeEventListener('abort', stop)
-        return this.#finish(source, attemptId, state, wire.refused)
+        const failure = this.#finish(source, attemptId, state, wire.refused, pending)
+        receiptFailure ??= failure
+        return receiptFailure
       }
       // The native result belongs only to the last attempt, never a previous retry.
       if (stream) {
         stream.onEnd?.(false)
         stream.onEnd = confirmed => {
           expectingResult = false
-          if (response !== 'stream') return
-          const failure = finish(confirmed ? 'finished' : 'unknown')
-          if (failure) throw failure
+          if (response === 'stream') finish(confirmed && !receiptFailure ? 'finished' : 'unknown')
+          if (receiptFailure) throw receiptFailure
         }
       }
       const start = AsyncLocalStorage.bind(() => {
@@ -260,8 +275,9 @@ class Outbound {
             const reset = signals['x-ratelimit-reset-requests']
             const refresh = typeof reset === 'string' && reset.length <= 48 &&
               /^(?=\d)(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?(?:\d+ms)?$/.test(reset) ? reset : null
-            db.prepare('UPDATE outbound_attempts SET status=?,providerRef=?,remaining=?,reset=?,retryAt=? WHERE attemptId=?')
-              .run(status, providerRef, remaining, refresh, status === 429 ? retryTime(signals) : null, attemptId)
+            const retryAt = status === 429 ? retryTime(signals) : null
+            record(() => db.prepare('UPDATE outbound_attempts SET status=?,providerRef=?,remaining=?,reset=?,retryAt=? WHERE attemptId=?')
+              .run(status, providerRef, remaining, refresh, retryAt, attemptId))
             handler.onResponseStart?.(controller, status, headers, message)
           },
           onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
