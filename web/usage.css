@@ -19,7 +19,8 @@
 .sb-usage .usage-outbound > div {
   margin: 6px 0; padding: 6px 10px; border-radius: 6px; background: var(--soft);
 }
-.sb-usage .usage-outbound strong { color: var(--ink); font-weight: 600; }
+.sb-usage .usage-heading { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 12px; }
+.sb-usage .usage-heading strong { color: var(--ink); font-weight: 600; }
 .sb-usage > p { margin: 5px 0; font-size: inherit; color: inherit; }
 .sb-usage > dl {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
