@@ -14,7 +14,7 @@ async function fixture(t: TestContext) {
   const received: string[] = []
   const listener = createServer((req, res) => { received.push(req.url!); res.end() })
   await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve))
-  t.after(() => listener.close())
+  t.after(() => { listener.close() })
   const address = listener.address()
   assert.ok(address && typeof address === 'object')
   const url = `http://127.0.0.1:${address.port}`
@@ -33,6 +33,9 @@ async function fixture(t: TestContext) {
     }
     export default async pi => {
       const where = await probe('factory')
+      pi.registerFlag('compact', { type: 'boolean', default: false })
+      pi.registerShortcut('ctrl+alt+l', { handler: ctx => ctx.ui.notify(String(pi.getFlag('compact'))) })
+      pi.registerCommand('forge', { handler: () => pi.appendEntry('switchboard.run', 'wrong') })
       pi.registerCommand('probe', { description: where, async handler(args, ctx) {
         ctx.ui.notify(await probe('command'))
         pi.appendEntry('label', args)
@@ -64,7 +67,24 @@ test('发现扩展列出真实注册项，工厂不能直接联网或访问工�
   const app = await fixture(t)
   const info = await app.discover()
   app.check()
-  assert.deepEqual(info.commands, [{ name: 'probe', description: 'isolated' }])
+  assert.deepEqual(info.commands, [{ name: 'forge' }, { name: 'probe', description: 'isolated' }])
   assert.deepEqual(info.tools, [{ name: 'probe_tool', description: '读回标记', exposure: 'direct' }])
   assert.deepEqual(info.events, ['session_start'])
+})
+
+test('目录、启动和命令同样隔离，插件条目只回原工作，不能写业务标记', { skip: process.platform !== 'darwin' }, async t => {
+  const app = await fixture(t)
+  const { id } = await app.request('/tasks', { goal: '订单' })
+  const other = await app.request('/tasks', { goal: '报价' })
+  const run = (body: object) => app.request(`/tasks/${id}/extensions`, body)
+  const { switches, shortcuts } = await run({ catalog: true })
+  const result = await run({ command: '/probe 订单' })
+  app.check()
+  assert.deepEqual(result.notices, ['isolated'])
+  assert.deepEqual((await run({})).status, ['isolated', '订单'])
+  assert.deepEqual((await app.request(`/tasks/${other.id}/extensions`, {})).status, ['isolated'])
+  await run({ flag: { id: switches[0].id, enabled: true } })
+  assert.deepEqual((await run({ shortcut: shortcuts[0].id })).notices, ['true'])
+  await assert.rejects(run({ command: '/forge' }), /保留/)
+  app.check()
 })
