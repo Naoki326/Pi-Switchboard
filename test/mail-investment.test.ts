@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { Task } from '../src/model.ts'
+import { calls, launch, waitRun } from './fixture.ts'
+import { reply } from './quote-journey.ts'
+
+const singleSlot = new URL(`data:text/javascript,process.env.SWITCHBOARD_SLOTS='1'`)
+
+for (const project of [true, false]) test(`${project ? '同一项目' : '无项目'}私信交办三项，拆出的动画乙不抢研究甲的下一轮`, { timeout: 30000 }, async t => {
+  const busy = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let first = true
+  const app = await launch(undefined, { preload: singleSlot, async beforeReply() {
+    if (!first) return
+    first = false
+    busy.resolve()
+    await release.promise
+  } })
+  t.after(async () => { release.resolve(); await app.close() })
+  const { request } = app
+  const { id: agentId } = await request('/agents', { name: '青禾', role: '统筹', provider: 'lab', model: 'scout' })
+  const projectId = project ? (await request('/projects', { name: '春季企划' })).id : null
+  const blocker = await request('/tasks', { goal: '占住工位' })
+  await request(`/tasks/${blocker.id}/runs`, { agentId, requestId: 'busy' })
+  await busy.promise
+  const input = { requestId: 'plan', agentId, question: `${project ? '春季企划' : '独立工作'}，制作动画甲，制作动画乙，另查研究甲。` }
+  const mail = await reply(app, (await request('/mail', input)).id)
+  assert.deepEqual(mail.dispositions?.map(r => r.scope), ['制作动画甲', '制作动画乙', '另查研究甲'], mail.answer!)
+  const retry = await request('/mail', input)
+  assert.deepEqual((await request(`/mail/${retry.id}/wake`, {})).dispositions, mail.dispositions)
+  const tasks = (await request('/tasks') as Task[]).filter(task => task.id !== blocker.id)
+  assert.equal(tasks.length, 3)
+  for (const task of tasks) {
+    assert.equal(task.projectId, projectId)
+    assert.equal(task.runs.length, 1)
+    assert.equal(task.runs[0].slot?.queued, true)
+  }
+  release.resolve()
+  for (const receipt of mail.dispositions!) await waitRun(app, receipt.runId!, run => run.status === 'succeeded')
+  const order = calls(app.dir).flatMap(({ input }) => input.match(/^工作目标：(动画甲|动画乙|研究甲)$/m)?.slice(1) ?? [])
+  t.diagnostic(JSON.stringify(order))
+  assert.deepEqual(order, ['动画甲', '研究甲', '动画乙'])
+  assert.match(mail.answer!, /该范围已有处置/)
+  for (const { goal, runs } of tasks) {
+    assert.deepEqual(runs[0].investment, { account: goal === '研究甲' ? '研究' : '动画', urgency: 'commitment',
+      reason: goal === '研究甲' ? '保留本期调研窗口' : '两镜头合交一集', deferUntil: '2035-05-06T12:00:00Z' })
+  }
+})

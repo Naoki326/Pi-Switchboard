@@ -7,6 +7,18 @@ export function dispositionReply(prompt: string, history: string, results: strin
   const call = (scope: string, action: object) => mcp('mail_dispose', { scope, action })
   const create = (scope: string, goal: string, material?: object) => call(scope, { kind: 'create', ...material, brief: {
     goal, projectId: null, ownerAgentId: 1, participantIds: [], consultantIds: [], mode: 'start' } })
+  if (question.includes('制作动画甲，制作动画乙，另查研究甲') && tools.has('prepare_handoff')) {
+    const scope = ['制作动画甲', '制作动画甲', '制作动画甲', '制作动画乙', '另查研究甲'][results.length]
+    if (!scope) stop(results.join('\n'))
+    else {
+      const goal = scope.slice(2)
+      const investment = { account: results.length === 2 ? '改归其他事业' : goal.slice(0, 2), urgency: 'commitment',
+        reason: goal === '研究甲' ? '保留本期调研窗口' : '两镜头合交一集', deferUntil: '2035-05-06T12:00:00Z' }
+      call(scope, { kind: 'create', brief: { goal, projectId: question.includes('春季企划') ? 1 : null,
+        ownerAgentId: 1, participantIds: [], consultantIds: [], mode: 'start', investment } })
+    }
+    return true
+  }
   if (history.includes('先读报价不要转交')) {
     if (question.startsWith('先读')) stop('只作参考。')
     else if (results.length < 2) call('查全年报价', { kind: 'create', reference: 1,
