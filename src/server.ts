@@ -20,7 +20,8 @@ import { taskTeam } from './team.ts'
 import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
 import { backfillInvestments, exclusiveKeys, investRun, investTask, modelQueued, readExclusive, readInvestment, sourceGate, type Investment } from './investment.ts'
-import { checkRound, finalReports, installRunMethods } from './team-rounds.ts'
+import { bindRunMethod, checkRound, finalReports, installRunMethods, runMethod } from './team-rounds.ts'
+import { selectMethod, type MethodChoice } from './method-catalog.ts'
 import { continuations, installContinuations, type WorkWait } from './continuations.ts'
 import { supervision } from './supervision.ts'
 import { workPlans } from './work-plan.ts'
@@ -631,7 +632,7 @@ const mail = mountMail(app, db, dir, letter => {
     const revision = task.runs.find(r => r.id === runId)!.revision
     const run = startRun(task.id, { agentId: transfer.agentId, requestId, question: text, sourceRunId: runId, projectId,
       resource: boundResource(db, runId, projectId),
-      review: { ownerChangeId: transfer.id, projectId, revision, anchor: selection.anchor } }, after, undefined, selection.passage)
+      review: { ownerChangeId: transfer.id, projectId, revision, anchor: selection.anchor } }, after, { passage: selection.passage })
     return { id: run.id, launch: () => after.forEach(effect => effect()) }
   },
   create(mailId, brief, start) {
@@ -770,12 +771,14 @@ function listTasks(summary: boolean, only?: number) {
     // Keep the history cursor open so per-run lookups share its SQLite read transaction.
     const runs = Array.from(history.iterate(task.id), ({ file, sessionLeaf, contextLost, intent, pendingActions, confirmedActions, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
+      const method = runMethod(db, String(run.id))
       if (pendingActions && run.status !== 'running') {
         run.recovery = `${run.recovery ?? ''}${pendingActions} 结果待核对。请检查实际状态，继续时先查回执。`
       }
       const isolatedAcceptance = run.cwd && run.revision && run.workRevision !== task.workRevision && !run.resourceId &&
         legacyAcceptance(db, String(run.id), task.projectId as number | null)
       return { ...run, investment: run.investment ? JSON.parse(String(run.investment)) : undefined,
+        method: method && { ...method.choice, invoke: method.invoke },
         exclusive: run.exclusive ? JSON.parse(String(run.exclusive)) : undefined,
         ...run.status === 'running' && runQueue(String(run.id)),
         completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
@@ -1938,7 +1941,9 @@ function attachFeedback(job: Job, taskId: number, review: import('./feedback.ts'
   if (work.originalArtifact) job.work.materials += '\n所读原稿：' + JSON.stringify(work.originalArtifact.draft)
   if (work.context) job.work.materials += '\n' + work.context
 }
-function startRun(taskId: number, body: StartInput, after: Effect[], instruction?: string, passage?: FeedbackWork['attempt']['passage']) {
+function startRun(taskId: number, body: StartInput, after: Effect[], { instruction, passage, method }: {
+  instruction?: string; passage?: FeedbackWork['attempt']['passage']; method?: MethodChoice
+} = {}) {
   const { requestId, agentId, question = null, collaborate = true, consultantIds } = body ?? {}
   if (typeof requestId !== 'string' || !requestId) invalid('参数不完整')
   if (body.answerOnly !== undefined && (typeof body.answerOnly !== 'boolean' || !question || body.review)) invalid('请区分答疑与正式意见')
@@ -1950,6 +1955,10 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   const previous = db.prepare(`SELECT id,retryOf,agentId,question,sourceRunId,feedback,access,cwd,json_extract(intent,'$.answerOnly') AS answerOnly,json_extract(intent,'$.relocateFrom') AS fork,json_extract(choice,'$.id') AS presetId
     FROM runs WHERE taskId=? AND requestId=?`).get(taskId, requestId)
   if (previous) {
+    const savedMethod = runMethod(db, String(previous.id))
+    if (!isDeepStrictEqual(method, savedMethod?.invoke ? savedMethod.choice : undefined)) {
+      invalid('本次请求已经提交，方法选择不同', 409)
+    }
     if (body.exclusive !== undefined && !isDeepStrictEqual(exclusiveKeys(body.exclusive), readExclusive(db, 'run', String(previous.id)))) {
       invalid('本次请求已经提交，独占资源不同', 409)
     }
@@ -1974,6 +1983,9 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
       invalid('本次请求已经提交，补充内容或执行者不同', 409)
     }
     return { id: String(previous.id), created: false }
+  }
+  if (method !== undefined && (question !== null || body.candidateId !== undefined || body.inspectAcceptedRunId !== undefined)) {
+    invalid('只能在初次委派工作时选择方法')
   }
   const task = openTask(taskId)
   if (task.projectId && body.cwd !== undefined) {
@@ -2039,13 +2051,18 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
       teams.read(taskId).ownerAgentId === agent.id ? review.ownerChangeId : null),
     autonomous: body.transferId != null && body.autonomous !== false,
     source: question ? body.sourceRunId ?? null : null, instruction, answerOnly: body.answerOnly, candidateId: body.candidateId, exclusive: body.exclusive })
+  if (method !== undefined) {
+    selectMethod(dir, method)
+    bindRunMethod(db, job.id, method)
+  }
   if (review) attachFeedback(job, taskId, { ...review, passage })
   if (relocateFrom) job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })
   return { id: job.id, created: true }
 }
 app.post('/api/tasks/:id/runs', (req, res) => {
-  const { id, created } = commit(after => startRun(Number(req.params.id), req.body, after))
+  const { method, ...body } = req.body ?? {}
+  const { id, created } = commit(after => startRun(Number(req.params.id), body, after, { method }))
   res.status(created ? 201 : 200).json({ id, status: db.prepare('SELECT status FROM runs WHERE id=?').get(id)!.status })
 })
 
@@ -2260,7 +2277,7 @@ mountMailControl(app, db, {
       if (!transfer) throw Error('请先指定负责人')
       return startRun(task.id, { ...input, transferId: transfer.id, consultantIds: cmd.consultantIds }, after).id
     }
-    if (cmd.action === 'delegate') return startRun(task.id, input, after, cmd.text.trim()).id
+    if (cmd.action === 'delegate') return startRun(task.id, input, after, { instruction: cmd.text.trim() }).id
     if (cmd.action === 'review') {
       const source = task.runs.find(r => r.id === cmd.runId)!
       if (source.agentId === cmd.agentId) throw Error('请选另一位成员独立复核')
