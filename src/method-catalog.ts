@@ -1,5 +1,7 @@
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve, sep } from 'node:path'
+import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
 import { methodBlockers, openMethodPackage, pinMethodPackage, type MethodPackage, type MethodSource } from './method-package.ts'
@@ -35,7 +37,19 @@ function describe(pkg: MethodPackage) {
   return { name, revision, source, version, kind, disableModelInvocation, blockers }
 }
 
+function directoryPrefix(path: string) {
+  return (existsSync(path) ? realpathSync(path) : resolve(path)) + sep
+}
+
 export function registerMethods(dir: string, sources: readonly MethodSource[]) {
+  for (const source of sources) {
+    if (source.kind !== 'directory') continue
+    const root = directoryPrefix(source.root)
+    const agent = directoryPrefix(getAgentDir())
+    if (directoryPrefix(homedir()).startsWith(root) || agent.startsWith(root) || root.startsWith(agent)) {
+      throw Error('请提供独立材料目录，不要使用用户主目录或 Pi 配置树')
+    }
+  }
   const methods = sources.map(source => describe(pinMethodPackage(join(dir, store), source)))
   const names = new Set<string>()
   const current = methods.map(({ name, revision }) => {

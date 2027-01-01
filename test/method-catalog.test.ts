@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { listMethods, registerMethods, restoreMethod, selectMethod, type MethodChoice } from '../src/method-catalog.ts'
@@ -82,6 +83,30 @@ test('只接受名称和完整修订，拒绝额外路径、错名和被替换�
   chmodSync(join(pkg.root, worker), 0o600)
   writeFileSync(join(pkg.root, worker), '已替换')
   for (const resolve of [selectMethod, restoreMethod]) assert.throws(() => resolve(dir, valid), /无法核实方法 guide/)
+})
+
+test('即使只找到有效技能，用户主目录和 Pi 配置树也不是独立材料目录', t => {
+  const { dir, source } = fixture(t)
+  const script = `
+    import { registerMethods } from ${JSON.stringify(new URL('../src/method-catalog.ts', import.meta.url).href)}
+    const [dir, input] = process.argv.slice(1)
+    registerMethods(dir, [JSON.parse(input)])
+  `
+  const link = join(dir, 'alias')
+  symlinkSync(join(source.root, '..'), link, 'dir')
+  const alias = { ...source, root: join(link, 'public') }
+  for (const [env, input] of [
+    [{ HOME: source.root }, source],
+    [{ HOME: dir, PI_CODING_AGENT_DIR: source.root }, source],
+    [{ HOME: source.root }, alias],
+  ] as const) {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, dir, JSON.stringify(input)], {
+      env: { ...env, NODE_DISABLE_COMPILE_CACHE: '1' }, encoding: 'utf8', timeout: 5000,
+    })
+    assert.notEqual(child.status, 0)
+    assert.match(child.stderr, /独立材料目录/)
+    assert.deepEqual(listMethods(dir), [])
+  }
 })
 
 test('预置来源、版本和要求中的宿主绝对路径不能进入公开清单', t => {
