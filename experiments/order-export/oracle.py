@@ -3,15 +3,31 @@ import hashlib
 import json
 import signal
 import sqlite3
+import stat
 import sys
 from collections import Counter
 from pathlib import Path
 
 ORDERS_SHA256 = 'e83f6c9c86f55d3b5b5f2aae0007c45466c019e0ad0a78ed07e5e683f9562c97'
+B7_SHA256 = 'c3cc3e0c4056d3df92f4694bc35675ee31d750e2684be6e72ce622b368e83b05'
+FIXED = {
+    'index.html': '078c64fa0126636efb3ad828af82034260e5572d4d83ba3c5fb189daa34bc18d',
+    'data.js': '91b708c941c156efd981eb42bd1ce899b8c9f1a532173bcb71b404b835b50934',
+}
+A_SCRIPT = '156b4f82e94934ce836d76c43c8971b7e396df10600ad64700c9e038417fba9c'
 HEADER = ['订单编号', '下单时间', '区域', '状态', '金额（元）']
 WIDTHS = (1360, 390)
 SCOPES = {'华东': 'east', '华北': 'north', '西南': 'empty', '全部': 'all'}
 B7 = Path(__file__).resolve().parents[2] / 'docs/evidence/artifact-reader/AR-18/reopen-b7.csv'
+
+
+def read_file(path, expected=None):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f'不是普通文件：{path}')
+    data = path.read_bytes()
+    if expected is not None and hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f'原始输入不符：{path.name}')
+    return data
 
 
 def compare(path, expected):
@@ -31,12 +47,13 @@ def compare(path, expected):
 
 def verify(run):
     folder = run / 'observed-a'
-    record = json.loads((folder / 'observed.json').read_bytes())
-    digests = {name: hashlib.sha256((run / 'orders-start' / name).read_bytes()).hexdigest()
-               for name in ('index.html', 'data.js', 'orders.js')}
-    raw = (run / 'orders-original.json').read_bytes()
-    if record['digests'] != digests or hashlib.sha256(raw).hexdigest() != ORDERS_SHA256:
-        raise ValueError('取件版本或原始订单不符')
+    record = json.loads(read_file(folder / 'observed.json'))
+    digests = {**FIXED, 'orders.js': A_SCRIPT}
+    for name, digest in digests.items():
+        read_file(run / 'orders-start' / name, digest)
+    if record['digests'] != digests:
+        raise ValueError('取件记录与副本不符')
+    raw = read_file(run / 'orders-original.json', ORDERS_SHA256)
     views = [(d['width'], d['scope'], d['key']) for d in record['seen']]
     required = [(w, scope, key) for w in WIDTHS for scope, key in SCOPES.items()]
     if sorted(views) != sorted(required):
@@ -64,9 +81,11 @@ def verify(run):
             results[name] = compare(folder / name, [HEADER] + expected)
     db.close()
 
-    lines = B7.read_text(encoding='utf-8').splitlines()
+    lines = read_file(B7, B7_SHA256).decode('utf-8').splitlines()
     column = next(csv.reader([lines[0]])).index('width')
     goal = [lines[0]] + [line for line in lines[1:] if next(csv.reader([line]))[column] == '390']
+    if len(goal) - 1 != 421:
+        raise ValueError('B7 原表 width=390 应有 421 行')
     for width in WIDTHS:
         name = f'{width}-timing.csv'
         actual = (folder / name).read_text(encoding='utf-8-sig').splitlines()
