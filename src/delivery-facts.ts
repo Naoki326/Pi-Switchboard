@@ -34,6 +34,7 @@ export function runFacts(task: Task) {
     const { id, cycle, agentId, executor, status, revision, parentRunId, startedAt, endedAt, rejectedAt, overall } = run
     const candidate = overall && task.candidates?.find(c => c.id === overall.candidateId)
     return { id, cycle, agentId, executor, status, revision, parentRunId, startedAt, endedAt, rejectedAt, deliveryCommit: run.deliveryCommit,
+      submission: run.submission && { id: run.submission.id, kind: run.submission.kind, versions: run.submission.versions, gapCount: run.submission.gaps.length },
       releases: run.releases?.map(({ id, status, revision, rollbackId, service, relation, git, verification }) => ({
         id, status, revision, rollbackId, service, relation,
         git: git && { commit: git.commit, pushed: git.pushed, state: git.state },
