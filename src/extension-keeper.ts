@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process'
-import { closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
-
-class IsolationError extends Error {}
+import { dirname, join } from 'node:path'
+import { IsolationError, snapshotEntries } from './extension-snapshot.ts'
 
 function fixed(path: string) {
   if (realpathSync(path) !== path) throw new IsolationError('运行时路径不能是链接')
@@ -28,19 +27,6 @@ function dependencies() {
   return { manifest, dirs }
 }
 
-function snapshot(dir: string, path: string, index: number) {
-  if (!isAbsolute(path) || !/\.[cm]?[jt]s$/.test(path)) throw Error('扩展入口无效')
-  const source = fixed(path.replace(/^\/(tmp|var)\//, '/private/$1/'))
-  const fd = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    const info = fstatSync(fd)
-    if (!info.isFile() || info.nlink !== 1) throw Error('扩展入口必须是独立普通文件')
-    const target = join(dir, `${index}-${basename(path)}`)
-    writeFileSync(target, readFileSync(fd), { mode: 0o400, flag: 'wx' })
-    return target
-  } finally { closeSync(fd) }
-}
-
 function notify(message: string | string[]) {
   if (process.connected) process.send!(message, () => {})
 }
@@ -51,10 +37,7 @@ async function run(root: string) {
   const temp = join(root, 'tmp')
   const plugins = join(root, 'plugins')
   for (const dir of [cwd, home, temp, plugins]) mkdirSync(dir)
-  const paths = process.argv.slice(2).map((path, i) => {
-    try { return snapshot(plugins, path, i) }
-    catch { throw new IsolationError(`第 ${i + 1} 个扩展入口无法安全复制，请重新扫描`) }
-  })
+  const paths = snapshotEntries(plugins, process.argv.slice(2))
   const node = fixed(process.execPath)
   const worker = fixed(join(import.meta.dirname, 'extension-worker.mjs'))
   const terminal = fixed(join(import.meta.dirname, 'extension-terminal.ts'))
