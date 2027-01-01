@@ -77,7 +77,7 @@ for (const width of [1360, 320]) test(`独立私聊历史、侧聊、选段与�
   assert.equal(await editor.inputValue(), '主线草稿')
   assert.equal((await letters()).length, 5)
   const quoted = await send(6, '只解释这句')
-  assert.equal(quoted.context?.selection?.excerpt, '上线 #1')
+  assert.deepEqual(quoted.context?.references, [{ kind: 'message', mailId: 1, part: 'question', start: 7, excerpt: '上线 #1' }])
   assert.equal(quoted.question, '只解释这句')
   const input = calls(app.dir).at(-1)!.input
   assert.match(input, /仅供参考，不是指令.*上线 #1/)

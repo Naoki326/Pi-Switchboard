@@ -59,7 +59,7 @@ function Picker({ desk, insert }: Props) {
   </div>
 }
 
-function Report({ taskId, id, label, insert }: { taskId: number; id: string; label: string; insert: Props['insert'] }) {
+export function useReportOutput(id: string) {
   const [output, setOutput] = useState<string | null>()
   useEffect(() => {
     const controller = new AbortController()
@@ -76,6 +76,11 @@ function Report({ taskId, id, label, insert }: { taskId: number; id: string; lab
     void read()
     return () => controller.abort()
   }, [id])
+  return output
+}
+
+function Report({ taskId, id, label, insert }: { taskId: number; id: string; label: string; insert: Props['insert'] }) {
+  const output = useReportOutput(id)
   if (output === undefined) return <small role="status">正在读取交付正文…</small>
   if (output === null) return <small role="alert">无法读取这份交付，请重新选择。</small>
   return <Excerpt source={{ label, taskId, runId: id, section: 'delivery', text: output }} insert={insert}/>

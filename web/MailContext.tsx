@@ -3,6 +3,7 @@ import type { MailContext, MailSelection } from '../src/mail.ts'
 import type { Desk, Task } from '../src/model.ts'
 import { InquiryForm } from './Overall.tsx'
 import { deliveries, taskLink } from './work.ts'
+import { dragSource, ReferenceDraft, selectedDocument } from './References.tsx'
 import './context.css'
 
 type Anchor = { desk: Desk; context: MailContext }
@@ -17,6 +18,7 @@ function describe({ desk, context }: Anchor) {
 }
 
 export function DraftAnchor({ desk, context, change }: Anchor & { change: (context?: MailContext) => void }) {
+  if (context.references) return <ReferenceDraft refs={context.references} change={change}/>
   const { title, source } = describe({ desk, context })
   const { taskId, runId, selection } = context
   return <div className="ctx-anchor">
@@ -96,6 +98,8 @@ function readSelection(taskId?: number) {
   for (const child of node.querySelectorAll(excluded)) if (range.intersectsNode(child)) return
   const excerpt = selected.toString().trim().slice(0, 600).toWellFormed()
   if (!excerpt) return
+  const selectedVersion: MailContext | undefined = selectedDocument(node, range)
+  if (selectedVersion) return { context: selectedVersion, range }
   const { section, sourceLabel } = sourceOf(node, range)
   const selection = { section, sourceLabel: sourceLabel.slice(0, 120).toWellFormed(), excerpt }
   const context: MailContext = taskId === undefined ? { selection } : { taskId, runId: readingId(taskId), selection }
@@ -204,7 +208,7 @@ export function PageSelection({ task, onChat, onInquiry }: SelectionProps) {
   }
   return <div ref={toolbar} role="toolbar" aria-label="选区沟通动作" className="sel-bar" data-carbon="true"
     style={{ top: bar.top, left: bar.left }} onPointerDown={event => event.preventDefault()}>
-    <button type="button" className="btn-dm" onClick={() => apply(onChat)}>带入私聊</button>
+    <button type="button" className="btn-dm" {...dragSource(context)} onClick={() => apply(onChat)}>带入私聊</button>
     {run && (section === 'delivery' || section === 'code') && <button type="button" className="btn-inq"
       disabled={run.agentDeleted} title={run.agentDeleted ? '原交付人已删除，无法追问。' : run.executor}
       onClick={() => apply(ask)}>追问交付人</button>}

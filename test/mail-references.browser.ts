@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { seed } from './artifact-fixture.ts'
+import test from 'node:test'
+import { chromium, type Locator } from 'playwright-core'
+import { calls, launch, prepare } from './fixture.ts'
+
+for (const width of [1440, 390]) test(`两版报价与旧信只进原分支，答复另指原件 · ${width}`, { timeout: 75000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const other = await app.request('/agents', { name: '乔木', role: '复核', provider: 'lab', model: 'scout' })
+  await app.request('/mail', { requestId: 'old', agentId: other.id, question: '不外传的前句。\n只参考美元。\n内部预算。' })
+  const exit = '退出期为' + width + '天'
+  const clause = '条款：按月计费。'
+  const table = '| 美元 | 820 |'
+  const text = [clause, ...Array(55).fill('报价说明'), exit, clause].join('\n')
+  const first = await app.request('/artifacts', { requestId: 'one', title: '报价', text })
+  const second = await app.request('/artifacts', { requestId: 'two', title: '报价', text: [clause, table, '退出期为三天'].join('\n'), parent: first })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
+  t.after(() => browser.close())
+  const phone = width < 600
+  const options = { viewport: { width, height: phone ? 844 : 900 }, hasTouch: phone, isMobile: phone }
+  const page = await browser.newPage(options)
+  page.setDefaultTimeout(5000)
+  const press = (el: Locator) => phone ? el.tap() : el.press('Enter')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const snap = async (name: string, p = page) => {
+    if (process.env.MAIL_EVIDENCE) await p.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${width}-${name}.png`) })
+  }
+  const version = (v: typeof first) => `${app.url}/#artifacts/${v.artifactId}/${v.versionId}`
+  await page.goto(version(first))
+  await page.locator('[data-block]').waitFor()
+  await snap('before')
+  await press(button('对话'))
+  await press(button('找北辰聊聊'))
+  const editor = page.getByLabel('对话内容', { exact: true })
+  await editor.waitFor()
+  async function addLine(line: string) {
+    if (phone) await press(button('收起对话'))
+    await press(page.getByText('引用文稿', { exact: true }))
+    const choice = page.getByRole('button', { name: line, exact: true }).first()
+    if (phone) await choice.tap()
+    else await choice.dragTo(editor)
+  }
+  await addLine(clause)
+  const refs = page.locator('.mail-composer .ref-item')
+  await refs.first().waitFor()
+  if (phone) await press(button('收起对话'))
+  await press(page.locator(`nav a[href$="${second.versionId}"]`))
+  await page.locator(`[data-version-id="${second.versionId}"]`).waitFor()
+  if (phone) await press(button('对话'))
+  await addLine(table)
+  await refs.nth(1).waitFor()
+  await press(page.getByText('引用所见', { exact: true }))
+  await page.getByLabel('材料来源').selectOption({ label: '旧消息' })
+  const quote = button('只参考美元。')
+  if (phone) await quote.tap()
+  else await quote.dragTo(editor)
+  await refs.nth(2).waitFor()
+  await editor.fill('查原稿的退出期')
+  await snap('three')
+  await press(button('返回同事与话题'))
+  await press(button('找乔木聊聊'))
+  assert.equal(await refs.count(), 0)
+  assert.equal(await editor.inputValue(), '')
+  await press(button('返回同事与话题'))
+  await press(button('找北辰聊聊'))
+  assert.equal(await refs.count(), 3)
+  await press(button('收起对话'))
+  await press(button('从这版另存'))
+  await page.getByLabel('文稿正文').fill('报价已改')
+  await press(button('保存候选'))
+  await page.getByText('报价已改', { exact: true }).waitFor()
+  await press(button('对话'))
+  assert.equal(await editor.inputValue(), '查原稿的退出期')
+  const sent = page.waitForResponse(r => r.url().endsWith('/api/mail') && r.request().method() === 'POST')
+  await press(button('发送'))
+  await page.evaluate(() => { location.hash = '#home' })
+  const mail = await (await sent).json()
+  assert.equal(mail.agentId, agentId)
+  assert.deepEqual(mail.context.references.map((r: { excerpt: string }) => r.excerpt), [clause, table, '只参考美元。'])
+  assert.deepEqual(mail.context.references.slice(0, 2).map((r: typeof first) => r.versionId), [first.versionId, second.versionId])
+  const fresh = await browser.newPage(options)
+  fresh.setDefaultTimeout(6000)
+  await fresh.goto(`${app.url}/#mail/${mail.id}`)
+  const link = fresh.locator('.mail-turn').last().getByRole('link').filter({ hasText: exit })
+  await link.waitFor()
+  const input = calls(app.dir).at(-1)!
+  assert.doesNotMatch(JSON.stringify(input.messages), /不外传|内部预算|报价已改|退出期为/)
+  for (const part of [clause, table, '只参考美元。']) assert.ok(input.input.includes(part))
+  await snap('reply', fresh)
+  await (phone ? link.tap() : link.click())
+  const mark = fresh.locator(`[data-version-id="${first.versionId}"] mark`)
+  assert.equal(await mark.innerText(), exit)
+  assert.equal(await fresh.locator('[data-block]').textContent(), text)
+  assert.ok(await mark.evaluate(m => m.getBoundingClientRect().top > 0 && m.getBoundingClientRect().bottom <= innerHeight))
+  await snap('return', fresh)
+  assert.deepEqual(await app.request('/tasks'), [])
+
+  // Warm return above. Start on the browser click, not on Playwright's wait for the link.
+  const samples = []
+  for (let i = 0; i < 30; i++) {
+    await fresh.goto(`${app.url}/#mail/${mail.id}`)
+    await link.waitFor()
+    assert.equal(await fresh.locator('.cite-plate').count(), 4)
+    assert.equal(await mark.count(), 0)
+    await link.evaluate((el, { exit, versionId }) => {
+      performance.clearResourceTimings()
+      el.addEventListener('click', e => {
+        const start = e.timeStamp
+        function check() {
+          const hit = document.querySelector(`[data-version-id="${versionId}"] mark`)
+          const box = hit?.getBoundingClientRect()
+          if (hit?.textContent !== exit || !box || box.top < 0 || box.bottom > innerHeight) {
+            if (performance.now() - start < 1500) requestAnimationFrame(check)
+            return
+          }
+          requestAnimationFrame(() => performance.measure('located', { start, end: performance.now() }))
+        }
+        requestAnimationFrame(check)
+      }, { once: true })
+      performance.clearMeasures('located')
+    }, { exit, versionId: first.versionId })
+    await (phone ? link.tap() : link.click())
+    await fresh.waitForFunction(() => performance.getEntriesByName('located').length === 1)
+    const sample = await fresh.evaluate(id => {
+      const measure = performance.getEntriesByName('located')[0]
+      const requests = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter(r => r.name.endsWith('/versions/' + id))
+      return { ms: measure.duration, requests: requests.length, received: requests[0]?.responseEnd - measure.startTime,
+        status: requests[0]?.responseStatus, bytes: requests[0]?.decodedBodySize }
+    }, first.versionId)
+    assert.equal(sample.requests, 1)
+    assert.equal(sample.status, 200)
+    assert.ok(sample.bytes > 0 && sample.received > 0 && sample.received < sample.ms)
+    assert.equal(await fresh.locator('[data-block]').textContent(), text)
+    samples.push(sample)
+  }
+  const times = samples.map(s => s.ms).sort((a,b) => a - b)
+  const results = { width, node: process.version, browser: browser.version(), min: times[0], median: (times[14] + times[15]) / 2,
+    p95: times[28], max: times[29], samples }
+  if (process.env.MAIL_EVIDENCE) writeFileSync(join(process.env.MAIL_EVIDENCE, `${width}-latency.json`), JSON.stringify(results, null, 2))
+  t.diagnostic(JSON.stringify({ ...results, samples: samples.length }))
+  assert.ok(results.max <= 1000)
+
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try { db.prepare('UPDATE artifact_versions SET manifest=NULL WHERE versionId=?').run(first.versionId) } finally { db.close() }
+  await fresh.reload()
+  const fallback = fresh.getByRole('alert').filter({ hasText: '仅显示保存的片段' })
+  assert.ok((await fallback.innerText()).includes(exit))
+  assert.equal(await fresh.locator('[data-block]').count(), 0)
+  await snap('missing', fresh)
+  assert.deepEqual(await app.request('/tasks'), [])
+})
+
+test('同事的兄弟分支不共用选区；未手选时发送才固定版本、排序和可见行', { timeout: 45000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  async function branch(question: string, replyTo?: number) {
+    const { id } = await app.request('/mail', { requestId: question, agentId, question, replyTo })
+    await app.request(`/mail/${id}/wake`, {})
+    await t.waitFor(async () => assert.equal((await app.request('/mail'))[0].status, 'succeeded'), { timeout: 6000 })
+    return id
+  }
+  const root = await branch('共同前提')
+  const original = await branch('第一分支', root)
+  const sibling = await branch('同人的其他分支', root)
+  const text = ['重复位置', ...Array.from({ length: 80 }, (_, i) => `说明第${i}行`), '重复位置'].join('\n')
+  const v1 = await app.request('/artifacts', { requestId: 'one', title: '报价', text })
+  const v2 = await app.request('/artifacts', { requestId: 'two', title: '报价', text: text.replaceAll('说明', '计价'), parent: v1 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  page.setDefaultTimeout(5000)
+  const editor = page.getByLabel('对话内容', { exact: true })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const mail = async (id: number) => {
+    await page.goto(`${app.url}/#mail/${id}`)
+    await page.locator(`.mail-answer[data-mail-id="${id}"]`).waitFor()
+    await editor.waitFor()
+  }
+  const version = (v: typeof v1) => `${app.url}/#artifacts/${v.artifactId}/${v.versionId}`
+  await mail(original)
+  await page.goto(version(v1))
+  await page.locator('[data-block]').evaluate(el => {
+    const node = el.firstChild!
+    const pos = node.textContent!.lastIndexOf('重复位置')
+    window.getSelection()!.setBaseAndExtent(node, pos, node, pos + 4)
+    window.scrollTo(0, document.body.scrollHeight)
+  })
+  await button('带入私聊').waitFor()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await page.locator('.ref-item').waitFor()
+  await editor.fill('这句重复了')
+  await mail(sibling)
+  assert.equal(await page.locator('.ref-item').count(), 0)
+  assert.equal(await editor.inputValue(), '')
+  await page.goto(version(v1))
+  await page.locator('[data-block]').waitFor()
+  await button('对话').click()
+  await editor.fill('这里呢')
+  await page.locator(`nav a[href$="${v2.versionId}"]`).click()
+  await page.locator(`[data-version-id="${v2.versionId}"]`).waitFor()
+  await page.getByLabel('版本顺序').selectOption('oldest')
+  await page.evaluate(() => window.scrollTo(0, 1450))
+  const sending = page.waitForRequest(r => r.url().endsWith('/api/mail') && r.method() === 'POST')
+  await button('发送').click()
+  await page.getByLabel('版本顺序').selectOption('newest')
+  await page.goto(version(v1))
+  const body = (await sending).postDataJSON()
+  assert.equal(body.replyTo, sibling)
+  const [visible] = body.context.references
+  assert.equal(visible.versionId, v2.versionId)
+  assert.equal(visible.order, 'oldest')
+  assert.match(visible.excerpt, /^计价第\d+行/)
+  assert.equal(visible.start, text.replaceAll('说明', '计价').indexOf(visible.excerpt))
+  await t.waitFor(async () => assert.equal((await app.request('/mail'))[0].status, 'succeeded'), { timeout: 6000 })
+  assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /重复位置|第一分支/)
+  await mail(original)
+  assert.equal(await editor.inputValue(), '这句重复了')
+  await button('发送').click()
+  await page.locator('a.cite-plate').click()
+  const mark = page.locator('[data-block] mark')
+  assert.equal(await mark.textContent(), '重复位置')
+  assert.equal(await mark.evaluate(m => m.previousSibling?.textContent?.length), text.lastIndexOf('重复位置'))
+  assert.deepEqual(await app.request('/tasks'), [])
+})
+
+for (const method of ['键盘', '触屏', '拖放']) test(`混合引用成员、工作、核验和旧信 · ${method}`, { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const { agentId } = await prepare(app)
+  const before = await app.request('/tasks')
+  await app.request('/mail', { agentId: 1, question: '私密前句\n只取这一句\n私密尾句', requestId: 'old' })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
+  t.after(() => browser.close())
+  const phone = method === '触屏'
+  const page = await browser.newPage({ viewport: { width: phone ? 390 : 1440, height: 844 }, hasTouch: phone, isMobile: phone })
+  page.setDefaultTimeout(5000)
+  const press = (el: Locator) => phone ? el.tap() : el.press('Enter')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const editor = page.getByLabel('对话内容', { exact: true })
+  await page.goto(`${app.url}/#mail/new/${agentId}`)
+  const refs = page.locator('.ref-item')
+  const items = [['成员', '方乔'], ['工作', '选择导出格式'], ['核验材料', '|导出|回归|失败|编码|'], ['旧消息', '只取这一句']]
+  for (const [i, [label, value]] of items.entries()) {
+    const toggle = page.getByText('引用所见', { exact: true })
+    if (!await page.getByLabel('材料来源').isVisible()) await press(toggle)
+    await page.getByLabel('材料来源').selectOption({ label })
+    if (label === '核验材料') await page.getByLabel('选择原件').selectOption('report')
+    if (method === '拖放') await button(value).dragTo(editor)
+    else await press(button(value))
+    await refs.nth(i).waitFor()
+  }
+  await editor.fill('仅供比较')
+  await press(button('发送'))
+  await page.locator('.mail-answer').waitFor()
+  const [mail] = await app.request('/mail')
+  assert.deepEqual(mail.context.references.map((r: { kind: string }) => r.kind), ['member', 'work', 'evidence', 'message'])
+  const input = calls(app.dir)[0].input
+  for (const [, value] of items) assert.ok(input.includes(value))
+  assert.doesNotMatch(input, /私密前句|私密尾句|样本来源与边界/)
+  assert.deepEqual(await app.request('/tasks'), before)
+})
