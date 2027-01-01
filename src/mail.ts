@@ -142,7 +142,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
     if (source) control?.assertRunCurrent?.(source.runId, true)
   }
   check()
-  const mcp = report || (!direct && !source) ? undefined : piMcpTools(dir, mail.toName + ' · 邮件 #' + mail.id, signal, saved?.options.flags, scope,
+  const mcp = report || (!direct && !project) ? undefined : piMcpTools(dir, mail.toName + ' · 邮件 #' + mail.id, signal, saved?.options.flags, scope,
     direct && control
       ? { ...control, kind: 'chat', scopes, onWork, repairPlan: plan, selection: handoff?.selection, actor: mail.agentId, taskIds: new Set(workIds), signal } : undefined,
     journal)
