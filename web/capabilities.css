@@ -100,6 +100,9 @@
 .cap-item { border-top: 1px solid var(--line); padding: 15px 0; font-size: 14px; }
 .cap-item:last-child { padding-bottom: 0; }
 .cap-item p { margin-top: 3px; }
+.method-catalog { margin-bottom: 16px; }
+.method-catalog h3 small { color: var(--blue); margin-left: 6px; font-weight: 500; }
+.method-catalog .cap-warning { margin-top: 6px; padding: 5px 10px; }
 .cap-list > p { margin-bottom: 16px; }
 .cap-list h2 { flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
 .cap-list button { font-size: 14px; white-space: nowrap; }
