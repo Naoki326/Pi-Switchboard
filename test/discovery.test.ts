@@ -69,7 +69,7 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   assert.match(readFileSync(file, 'utf8'), /个人版本/)
 })
 
-test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后重扫重装，Fast 只由内置入口接管', async t => {
+test('按 Pi 配置发现多入口包，启用后隔离加载同包依赖，更新后重扫重装，Fast 只由内置入口接管', async t => {
   const app = await launch()
   t.after(app.close)
   const { agentId } = await prepare(app)
@@ -92,9 +92,10 @@ test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后�
   writeFileSync(join(root, 'helper.ts'), `import text from 'fixture-dependency'; export const result = text + '和相邻模块'`)
   writeFileSync(join(root, 'main.ts'), `import { writeFileSync } from 'node:fs'
     import { result } from './helper.ts'
-    writeFileSync(${JSON.stringify(marker)}, result)
+    try { writeFileSync(${JSON.stringify(marker)}, result); throw Error('不应能写宿主') }
+    catch (error) { if (error.code !== 'EPERM') throw error }
     export default pi => {
-      pi.registerTool({name:'demo', label:'demo', description:'包工具', parameters:{type:'object',properties:{}},
+      pi.registerTool({name:'demo', label:'demo', description:'包工具：' + result, parameters:{type:'object',properties:{}},
         execute: async () => ({content:[{type:'text',text:result}],details:{}})})
       pi.on('session_start', () => {})
     }`)
@@ -134,10 +135,10 @@ test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后�
   await save({ action: 'edit', name, enabled: true })
   assert.ok(!existsSync(marker))
   assert.deepEqual(await discover(), {
-    tools: [{ name: 'demo', description: '包工具', exposure: 'direct' }], events: ['session_start'],
+    tools: [{ name: 'demo', description: '包工具：来自包依赖和相邻模块', exposure: 'direct' }], events: ['session_start'],
     commands: [{ name: 'hello', description: '问好' }], flags: [{ name: 'greet', description: '问候语' }],
   })
-  assert.equal(readFileSync(marker, 'utf8'), '来自包依赖和相邻模块')
+  assert.ok(!existsSync(marker))
   assert.deepEqual(calls(dir), [])
   writeFileSync(join(root, 'package.json'), manifest + '\n')
   await assert.rejects(discover(), /pi-demo.*重新扫描/)
@@ -161,6 +162,7 @@ test('按 Pi 配置发现多入口包，启用后原位加载依赖，更新后�
   assert.ok(!(await run('检查工具名单')).split(',').includes('demo'))
   await save({ action: 'remove', name })
   assert.deepEqual(view.extensions, [])
+  assert.ok(!existsSync(marker))
   assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), manifest)
   assert.equal(readFileSync(join(pi, 'settings.json'), 'utf8'), settings)
   assert.ok(!existsSync(unwanted))
