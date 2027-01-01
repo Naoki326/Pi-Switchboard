@@ -17,11 +17,13 @@ export default function install(pi) {
     models: [{ id: 'trial', name: '试单', reasoning: false, input: ['text'], contextWindow: 128000,
       maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
     streamSimple(model, context, { signal } = {}) {
-      const [user] = context.messages
+      // Pi 1.11 folds tool declarations into system messages before calling the provider.
+      const user = context.messages.at(-1)
+      const invalid = context.messages.slice(0, -1).some(m => m.role !== 'system' || m.toolsAdded?.length)
       const parts = user?.content
       const question = typeof parts === 'string' ? parts : parts?.length === 1 && parts[0].type === 'text' && parts[0].text
-      if (used || pi.getActiveTools().length || context.tools?.length || context.messages.length !== 1 ||
-          user.role !== 'user' || typeof question !== 'string') throw Error('只允许一次无工具试单')
+      if (used || invalid || pi.getActiveTools().length || context.tools?.length ||
+          user?.role !== 'user' || typeof question !== 'string') throw Error('只允许一次无工具试单')
       used = true
       return trialStream(model, question, signal)
     },

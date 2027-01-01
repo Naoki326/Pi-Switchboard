@@ -22,7 +22,7 @@ test('固定试单桥只传原文，按宿主的流和用量交回回答', { tim
     })
     await literal.handler(JSON.stringify({ message: '/skill:test\\n正文' }))
     const stream = run({ id: 'trial', provider: 'switchboard', api: 'trial' }, {
-      messages: [{role:'user', content:[{type:'text', text}]}], tools: [],
+      messages: [{role:'system', content:'Pi', toolsAdded:[]}, {role:'user', content:[{type:'text', text}]}],
     }, { apiKey: 'not-for-export' })
     for await (const event of stream) console.log(JSON.stringify(event))
   `], { env: {}, timeout: 4000, stdio: ['ignore', 'pipe', 'inherit', 'ignore', 'ignore', 'pipe'] })
@@ -31,7 +31,7 @@ test('固定试单桥只传原文，按宿主的流和用量交回回答', { tim
   const closed = once(child, 'close')
   let output = ''
   child.stdout!.on('data', chunk => { output += chunk })
-  const [request] = await once(pipe, 'data')
+  const [request] = await Promise.race([once(pipe, 'data'), closed.then(() => { throw Error('桥提前退出') })])
   assert.deepEqual(JSON.parse(request), { type: 'trial', question: '/skill:test\n正文' })
   const usage = { input: 9, output: 3, totalTokens: 12, cacheRead: 0, cacheWrite: 0,
     cost: { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0 } }
