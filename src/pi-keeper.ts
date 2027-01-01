@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -53,26 +53,34 @@ function localSession(session: string, cwd: string) {
   } catch { throw Error('本次 Pi 会话不是有效的单枝 JSONL') }
 }
 
-function installMethod(root: string, snapshot: MethodSnapshot) {
+function installMethod(root: string, snapshot: MethodSnapshot, locked: string[]) {
   function local(path: string) {
     if (path.split('/').some(part => !part || part === '.' || part === '..')) throw Error('Pi 方法包路径无效')
     return join(root, path)
   }
   mkdirSync(root)
-  for (const path of snapshot.directories) mkdirSync(local(path), { recursive: true })
+  const directories = snapshot.directories.map(local)
+  for (const dir of directories) mkdirSync(dir, { recursive: true })
   const entry = local(snapshot.entry)
   const worker = join(dirname(entry), 'worker.md')
   let foundWorker = false
   for (const { path, bytes, mode } of snapshot.files) {
     const file = local(path)
-    writeFileSync(file, bytes, { flag: 'wx', mode: 0o444 | (mode & 0o111) })
+    writeFileSync(file, bytes, { flag: 'wx', mode: 0o400 })
+    chmodSync(file, 0o444 | (mode & 0o111))
     if (file === worker) foundWorker = true
   }
   if (!statSync(entry).isFile()) throw Error('Pi 方法包入口无效')
+  for (const dir of [root, ...directories]) {
+    chmodSync(dir, 0o555)
+    locked.push(dir)
+  }
   return { root, entry, worker: foundWorker ? worker : undefined }
 }
 
-function prepareExecution(root: string, options: PiPreparation) {
+type Box = { root: string; canRemove: boolean; locked: string[] }
+
+function prepareExecution({ root, locked }: Box, options: PiPreparation) {
   // The host supplies size-checked images. Pi's resize worker cannot load Photon in this sandbox.
   const agentDir = join(root, 'home/agent')
   mkdirSync(agentDir)
@@ -81,7 +89,7 @@ function prepareExecution(root: string, options: PiPreparation) {
   if (options.session !== undefined) {
     writeFileSync(sessionFile, localSession(options.session, join(root, 'work')), { flag: 'wx', mode: 0o600 })
   }
-  const method = options.methodPackage && installMethod(join(root, 'method'), options.methodPackage)
+  const method = options.methodPackage && installMethod(join(root, 'method'), options.methodPackage, locked)
   let skillFile = method?.entry
   if (options.skill !== undefined) {
     const { name, content } = options.skill
@@ -96,7 +104,8 @@ function prepareExecution(root: string, options: PiPreparation) {
   return { kind: options.kind, sessionFile, skillFile, method }
 }
 
-function runtime(root: string, options: 'trial' | PiPreparation) {
+function runtime(box: Box, options: 'trial' | PiPreparation) {
+  const { root } = box
   function fixed(path: string) {
     if (realpathSync(path) !== path) throw Error('Pi 运行时路径不能是链接')
     return path
@@ -125,7 +134,7 @@ function runtime(root: string, options: 'trial' | PiPreparation) {
   const home = join(root, 'home')
   mkdirSync(cwd)
   mkdirSync(home)
-  const execution = options === 'trial' ? undefined : prepareExecution(root, options)
+  const execution = options === 'trial' ? undefined : prepareExecution(box, options)
   const method = execution?.method
   if (execution?.skillFile && !method) files.push(execution.skillFile)
   const ancestors = new Set<string>()
@@ -165,8 +174,8 @@ function notify(message: string | number | PiReady) {
   if (process.connected) process.send!(message, () => {})
 }
 
-function run(box: { root: string; canRemove: boolean }, options: 'trial' | PiPreparation) {
-  const { cwd, env, args, method } = runtime(box.root, options)
+function run(box: Box, options: 'trial' | PiPreparation) {
+  const { cwd, env, args, method } = runtime(box, options)
   const identity = commandIdentity()
   const child = spawn('/usr/bin/sandbox-exec', [...identity.params, ...args], {
     cwd, env, stdio: [0, 1, 2, 'pipe', 'ignore', 5],
@@ -243,9 +252,12 @@ process.once('message', async (options: 'trial' | PiPreparation) => {
   if (!process.connected) return
   try {
     if (options !== 'trial' && options.kind !== 'execution') throw Error('未知 Pi 启动模式')
-    const box = { root: realpathSync(mkdtempSync(join(tmpdir(), 'sb-pi-'))), canRemove: true }
+    const box: Box = { root: realpathSync(mkdtempSync(join(tmpdir(), 'sb-pi-'))), canRemove: true, locked: [] }
     try { await run(box, options) } finally {
-      if (box.canRemove) rmSync(box.root, { recursive: true, force: true })
+      if (box.canRemove) {
+        for (const dir of box.locked) chmodSync(dir, 0o700)
+        rmSync(box.root, { recursive: true, force: true })
+      }
     }
   } catch (error) {
     process.exitCode = 1
