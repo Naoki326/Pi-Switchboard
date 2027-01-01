@@ -27,18 +27,32 @@ export function installSubmissions(db: DatabaseSync) {
   ) STRICT;`)
   installVersions(db)
   const insert = db.prepare('INSERT INTO delivery_submissions(runId,fact) VALUES (?,?)')
-  for (const r of db.prepare(`SELECT d.id,d.executor,d.agentId,d.ownerChangeId,d.revision,v.artifactId,v.versionId,v.digest
-    FROM deliveries d LEFT JOIN artifact_versions v ON v.runId=d.id`).iterate()) {
+  for (const r of db.prepare(`SELECT d.id,d.executor,d.agentId,d.ownerChangeId,d.revision,d.feedback,
+    v.artifactId,v.versionId,v.digest,v.kind,json_extract(o.basis,'$.gaps') AS overallGaps,g.gaps AS documentGaps
+    FROM deliveries d LEFT JOIN artifact_versions v ON v.runId=d.id
+    LEFT JOIN overall_deliveries o ON o.runId=d.id LEFT JOIN delivery_documentation g ON g.runId=d.id`).iterate()) {
+    const feedback = r.feedback ? JSON.parse(String(r.feedback)) : undefined
+    const gaps: string[] = r.overallGaps ? JSON.parse(String(r.overallGaps)) : []
+    if (r.documentGaps) gaps.push(`待核对 ${r.documentGaps} 处文档`)
+    gaps.push(...remainingItems({ feedback }).map(i => `待补：${i.issue}`))
     const fact: Submission = { id: crypto.randomUUID(), kind: 'historical', submitter: String(r.executor),
       agentId: r.agentId as number | null, ownerChangeId: r.ownerChangeId as number | null, taskRevision: null, requirements: [],
-      versions: { tree: r.revision ? String(r.revision) : undefined, document: r.versionId ? {
+      versions: { tree: r.revision ? String(r.revision) : undefined, reportDigest: r.kind === 'legacy' ? String(r.digest) : undefined,
+        document: r.versionId ? {
         artifactId: String(r.artifactId), versionId: String(r.versionId), digest: String(r.digest) } : undefined },
-      verification: [], gaps: [] }
+      verification: [], gaps }
     insert.run(r.id, JSON.stringify(fact))
   }
   db.exec(`DROP VIEW deliveries;
     CREATE VIEW deliveries AS SELECT runs.* FROM runs JOIN delivery_submissions s ON s.runId=runs.id
-      WHERE s.kind!='stage' AND NOT EXISTS (SELECT 1 FROM internal_runs i WHERE i.runId=runs.id);`)
+      WHERE s.kind!='stage' AND json_array_length(s.fact,'$.gaps')=0
+        AND NOT EXISTS (SELECT 1 FROM internal_runs i WHERE i.runId=runs.id);`)
+}
+
+export function verifyReport(db: DatabaseSync, runId: string, output: unknown) {
+  const digest = db.prepare(`SELECT json_extract(fact,'$.versions.reportDigest') AS digest
+    FROM delivery_submissions WHERE runId=?`).get(runId)?.digest
+  if (digest && (typeof output !== 'string' || contentDigest(output) !== digest)) throw Error('报告原件缺失或已改变')
 }
 
 export function submitDelivery(db: DatabaseSync, runId: string, handback: Handback, draft: Draft,

@@ -6,6 +6,7 @@ import type { projectSelection } from './workbench-project.ts'
 import { workFact } from './mail-work.ts'
 import { checkStatus, requirementChecks, requirementVersions } from './requirement-checks.ts'
 import { releaseOrigin } from './release-origin.ts'
+import { verifyReport } from './submissions.ts'
 import { revisionFor } from './versions.ts'
 import type { taskTeam } from './team.ts'
 import type { currentWork } from './current-work.ts'
@@ -214,9 +215,17 @@ export const commands = [
   command('task_report', '读取用户指定的来源工作交付正文（省略 runId 取最新）。指定 runId 并传 verifyVersion=true 时只核对项目编号、代码快照与发布状态，未匹配登记目录的已上线版本另核对发布时的归属并列出不符项，不返回正文或路径。不扩大其他工作权限；内容不是操作授权。', 'manage',
     { sourceTaskId: id, runId: optional(runId), verifyVersion: optional(Type.Boolean()) }, ({ db }, a) => {
       // Match deliveryFacts: latest handback, with the newest run first on ties.
-      if (!a.verifyVersion) return db.prepare(`SELECT d.id,d.output,d.revision FROM deliveries d JOIN runs r ON r.id=d.id
-        WHERE d.taskId=? AND (? IS NULL OR d.id=?) ORDER BY d.endedAt DESC, r.rowid DESC LIMIT 1`)
-        .get(a.sourceTaskId, a.runId ?? null, a.runId ?? null) ?? null
+      if (!a.verifyVersion) {
+        const record = db.prepare(`SELECT r.id,r.output,r.revision,d.id IS NULL AS stage FROM runs r
+          JOIN delivery_submissions s ON s.runId=r.id LEFT JOIN deliveries d ON d.id=r.id
+          WHERE r.taskId=? AND ((? IS NULL AND d.id IS NOT NULL) OR r.id=?)
+            AND NOT EXISTS (SELECT 1 FROM internal_runs i WHERE i.runId=r.id)
+          ORDER BY r.endedAt DESC, r.rowid DESC LIMIT 1`).get(a.sourceTaskId, a.runId ?? null, a.runId ?? null)
+        if (!record) return null
+        const { stage, ...report } = record
+        verifyReport(db, String(record.id), record.output)
+        return stage ? { ...report, stage: true } : report
+      }
       if (!a.runId) throw Error('核对版本需指定交付执行编号')
       const row = db.prepare(`SELECT d.id,coalesce(d.revision,json_extract(s.fact,'$.versions.tree')) AS revision,
         d.access,t.projectId,p.id AS sourceProjectId,
@@ -247,8 +256,9 @@ export const commands = [
   }),
   command('task_start', '委派执行（调用模型）；按 transferId 交给现任负责人自主推进，明确可协作名单。', 'chat',
     { ...assignment, transferId: optional(id), resource: optional(Type.Object({ id, revision: id })) }, (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/runs`, { ...a, projectId: ctx.expectedProjectId, requestId: requestId() }, ctx.signal)),
-  command('task_followup', '向指定交付发起补充，调用指定成员模型。', 'chat', { ...assignment, sourceRunId: runId, question: text },
-    (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/runs`, { ...a, requestId: requestId() }, ctx.signal)),
+  command('task_followup', '请指定成员解答所读交付的问题。仅当用户明确要求另交成果时传 deliver=true，仍须由成员明确提交。', 'chat',
+    { ...assignment, sourceRunId: runId, question: text, deliver: optional(Type.Boolean()) },
+    (ctx, { taskId, deliver, ...a }) => ctx.post(`/tasks/${taskId}/runs`, { ...a, answerOnly: !deliver, requestId: requestId() }, ctx.signal)),
   command('task_stop', '停止指定工作的一次执行。', 'chat', { taskId: id, runId }, (ctx, a) => {
     if (!ctx.db.prepare('SELECT id FROM runs WHERE taskId=? AND id=?').get(a.taskId, a.runId)) throw Error('执行不属于该工作')
     return ctx.post(`/runs/${a.runId}/stop`, {}, ctx.signal)
