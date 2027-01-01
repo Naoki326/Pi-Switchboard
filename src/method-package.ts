@@ -80,7 +80,7 @@ export function readMethodResource(pkg: MethodPackage, path: string) {
 
 export type HandbookReason = string | { kind: keyof MethodEnvironment; name: string; expected: string; actual?: string }
 
-export function checkHandbook(pkg: MethodPackage, playbook: string, available: MethodEnvironment) {
+export function checkHandbook(pkg: MethodPackage, playbook: string, available: MethodEnvironment, scriptLimit?: string) {
   const reasons: HandbookReason[] = []
   const needs = pkg.requirements && Object.hasOwn(pkg.requirements, playbook) ? pkg.requirements[playbook] : undefined
   function check(path: string, label: string) {
@@ -94,8 +94,18 @@ export function checkHandbook(pkg: MethodPackage, playbook: string, available: M
   for (const path of needs?.executables ?? []) {
     try {
       readMethodResource(pkg, path)
-      accessSync(join(pkg.root, path), constants.X_OK)
-    } catch { reasons.push(`缺少可执行脚本 ${path}`) }
+      const script = join(pkg.root, path)
+      if (scriptLimit && !(lstatSync(script).mode & 0o111)) {
+        reasons.push(`脚本 ${path} 无执行位`)
+        continue
+      }
+      accessSync(script, constants.X_OK)
+      if (scriptLimit) reasons.push(`脚本 ${path} 已封存，${scriptLimit}`)
+    } catch {
+      if (!scriptLimit) reasons.push(`缺少可执行脚本 ${path}`)
+      else if (!pkg[manifest].has(path)) reasons.push(`缺少脚本 ${path}`)
+      else reasons.push(`无法核实脚本 ${path}`)
+    }
   }
   for (const kind of ['dependencies', 'roles'] as const) {
     for (const [name, expected] of Object.entries(needs?.[kind] ?? {})) {

@@ -29,7 +29,8 @@ function registry(dir: string): Static<typeof catalogSchema> {
 function describe(pkg: MethodPackage) {
   const { name, revision, source, version, kind, disableModelInvocation } = pkg
   const books = Object.keys(pkg.requirements ?? {})
-  const checks = books.map(book => checkHandbook(pkg, book, {}))
+  const scriptLimit = process.platform === 'darwin' ? '当前 Pi 沙盒不能直接运行' : '当前平台的 Pi 沙盒尚未核实直接运行能力'
+  const checks = books.map(book => checkHandbook(pkg, book, {}, scriptLimit))
   const blockers = checks.flatMap(check => check.blockers)
   const handbookGaps = checks.filter(check => check.reasons.length).map(({ book, reasons }) => ({ book, reasons }))
   if (kind === 'directory' && !books.length) blockers.push('未记录手册要求，无法核实运行条件')
