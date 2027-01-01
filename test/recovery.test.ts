@@ -2,21 +2,28 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import type { Run } from '../src/model.ts'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import { mcpHttp } from './mcp-http.ts'
 import legacy from './legacy-run-input.json' with { type: 'json' }
 
 type App = Awaited<ReturnType<typeof launch>>
-function publisher(app: App, state?: string) {
-  writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
-    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs'), 'recovery'], readOnly: ['operation_status'],
-  } } }))
-  if (state) writeFileSync(join(app.dir, 'status'), state)
-  return () => readFileSync(join(app.dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).name)
+
+function assertReconciled(service: Awaited<ReturnType<typeof mcpHttp>>, operationId: string, since = 1) {
+  const ledger = service.calls()
+  const [write, ...checks] = ledger
+  assert.equal(write?.name, 'publish')
+  assert.equal(write.arguments.operationId, operationId)
+  assert.ok(ledger.length > since, '未重新查证外部回执')
+  for (const check of checks) {
+    assert.equal(check.name, 'operation_status')
+    assert.deepEqual(check.arguments, { tool: 'publish', operationId })
+  }
 }
+
 async function approveWrites(app: App) {
   for (const approval of (await app.request('/desk')).approvals ?? []) {
     await app.request(`/approvals/${approval.id}`, { approved: true })
@@ -68,7 +75,7 @@ test('工作流重试不脱离步骤：回执未知时保留失败尝试，核�
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  const actions = publisher(app, 'unknown')
+  const service = await mcpHttp(t, app.dir, { state: 'unknown' })
   const flow = await app.request('/workflows', { name: '发布', goal: '同轮重复发布', enabled: true,
     steps: [{ id: 'publish', kind: 'agent', agentId: 1, text: '核对结果' }] })
   await app.request(`/workflows/${flow.id}/start`, { requestId: 'start', revision: flow.revision })
@@ -78,6 +85,8 @@ test('工作流重试不脱离步骤：回执未知时保留失败尝试，核�
     return item.status === status ? item : undefined
   })
   const original = await step('failed')
+  assertReconciled(service, 'repeat')
+  const first = service.calls().length
   await assert.rejects(app.request(`/runs/${original.runId}/retry`, retry), /工作流/)
   const resume = (revision: number) => app.request('/workflows/tasks/1', { action: 'retry', revision })
   await resume(original.revision)
@@ -86,20 +95,22 @@ test('工作流重试不脱离步骤：回执未知时保留失败尝试，核�
   assert.equal(task.runs[0].retryOf, original.runId)
   assert.equal(task.runs[0].id, blocked.runId)
   assert.equal(calls(app.dir).length, 1)
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  assertReconciled(service, 'repeat', first)
+  const before = service.calls().length
+  service.setState('completed')
   await resume(blocked.revision)
   const done = await step('completed')
   const [last] = (await app.request('/tasks'))[0].runs
   assert.equal(last.id, done.previous)
   assert.equal(last.retryOf, blocked.runId)
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  assertReconciled(service, 'repeat', before)
 })
 
 test('本轮私信的写入也要查证，私信正文与回执标识不进共享记录或无关委派', async t => {
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  const actions = publisher(app, 'unknown')
+  const service = await mcpHttp(t, app.dir, { state: 'unknown' })
   const { id } = await startRound(app, '私信回执核对')
   const blocked = await until(async () => {
     await approveWrites(app)
@@ -109,7 +120,9 @@ test('本轮私信的写入也要查证，私信正文与回执标识不进共�
   assert.equal(blocked.status, 'failed')
   assert.match(blocked.error, /定向咨询.*待核对/)
   assert.equal(calls(app.dir).length, 2)
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  assertReconciled(service, 'private-receipt')
+  const before = service.calls().length
+  service.setState('completed')
   const run = await app.request(`/runs/${blocked.id}/retry`, retry)
   await waitRun(app, run.id, r => r.status === 'succeeded')
   assert.match(calls(app.dir).at(-1)!.input, /原信标记/)
@@ -118,33 +131,35 @@ test('本轮私信的写入也要查证，私信正文与回执标识不进共�
   await waitRun(app, other.id, r => r.status === 'succeeded')
   assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /原信标记|private-receipt/)
   assert.doesNotMatch(JSON.stringify(await app.request('/tasks')), /原信标记|private-receipt/)
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  assertReconciled(service, 'private-receipt', before)
 })
 
 test('分工写入后中断，负责人接续和后续重试先查证同轮动作，不把无关委派的回执串进来', async t => {
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  const actions = publisher(app)
+  const service = await mcpHttp(t, app.dir)
   const { id } = await startRound(app, '分工回执核对')
   await until(async () => {
     await approveWrites(app)
-    return existsSync(join(app.dir, 'calls.jsonl'))
+    return service.calls().length
   })
   await app.close()
-  writeFileSync(join(app.dir, 'status'), 'unknown')
+  service.setState('unknown')
   const next = await launch(app.dir)
   t.after(next.close)
   const resumed = await until(async () => (await next.request('/tasks'))[0].runs.find((r: { resumedFrom: string }) => r.resumedFrom === id))
-  await until(async () => actions().length > 1 || calls(app.dir).length > 2)
+  await until(async () => service.calls().length > 1 || calls(app.dir).length > 2)
   assert.equal(calls(app.dir).length, 2)
   const blocked = await waitRun(next, resumed.id, r => r.status === 'failed')
   assert.match(blocked.error!, /publish.*待核对/)
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  assertReconciled(service, 'round-61')
+  const before = service.calls().length
+  service.setState('completed')
   const run = await next.request(`/runs/${blocked.id}/retry`, retry)
   const done = await waitRun(next, run.id, r => r.status === 'succeeded')
   assert.match(done.output, /未重复执行/)
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  assertReconciled(service, 'round-61', before)
   const other = await next.request(path, { ...dispatch, requestId: 'unrelated' })
   await until(async () => (await next.request('/desk')).approvals?.length)
   await next.request(`/runs/${other.id}/stop`, {})
@@ -167,7 +182,7 @@ test('同步复核的外部动作仍未核实，发起人不能把失败回报�
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  const actions = publisher(app, 'running')
+  const service = await mcpHttp(t, app.dir, { state: 'running' })
   await startRound(app, '复核外部回执')
   const result = await until(async () => {
     await approveWrites(app)
@@ -176,7 +191,8 @@ test('同步复核的外部动作仍未核实，发起人不能把失败回报�
   })
   assert.equal(result.status, 'failed')
   assert.match(result.error, /publish.*仍在运行/)
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  assert.ok(!result.submission)
+  assertReconciled(service, 'review-61')
 })
 
 test('工作台写操作在执行前被拒绝，不残留结果未知的写入', async t => {
@@ -197,9 +213,7 @@ test('并发同一操作只发起一次，收到成功回执后同一执行也�
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
-    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs')],
-  } } }))
+  const service = await mcpHttp(t, app.dir, { mode: '查到记录' })
   await app.request('/tasks', { goal: '并发同一操作' })
   const { id } = await app.request(path, dispatch)
   let requests = 0
@@ -215,7 +229,7 @@ test('并发同一操作只发起一次，收到成功回执后同一执行也�
   assert.equal(done.status, 'succeeded')
   assert.match(done.output, /未重复执行/)
   assert.equal(requests, 1)
-  assert.equal(readFileSync(join(app.dir, 'calls.jsonl'), 'utf8').trim().split('\n').length, 1)
+  assert.deepEqual(service.calls(), [{ name: 'publish', arguments: { operationId: 'parallel' } }])
   assert.match(JSON.stringify((await app.request(`/runs/${id}/report`)).events), /已模拟发布/)
 })
 
@@ -223,7 +237,7 @@ test('接续步骤重试与执行恢复沿同一条回执链核对，交接后�
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  const actions = publisher(app, 'unknown')
+  const service = await mcpHttp(t, app.dir, { state: 'unknown' })
   await app.request('/tasks', { goal: '汇总' })
   const { id: source } = await app.request('/tasks/1/children', { goal: '调研' })
   const { id: target } = await app.request('/tasks/1/children', { goal: '同轮重复发布', ownerAgentId: 1 })
@@ -244,48 +258,65 @@ test('接续步骤重试与执行恢复沿同一条回执链核对，交接后�
   const blocked = await app.request(`/runs/${next.id}/retry`, retry)
   await waitRun(app, blocked.id, r => r.status === 'failed')
   assert.ok((await task()).dependencies[1].attempts.includes(blocked.id))
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  assertReconciled(service, 'repeat')
+  service.setState('completed')
   await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
   await assert.rejects(app.request(`/runs/${blocked.id}/retry`, { requestId: 'late' }), /撤下|交接/)
   assert.equal((await task()).runs.length, 3)
+})
+
+test('未核实隔离的 stdio MCP 被拒绝，模型声称发布也没有外部投递或交件', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  writeFileSync(join(app.dir, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: {
+    command: process.execPath, args: [join(process.cwd(), 'test/mcp-fixture.mjs'), 'recovery'], readOnly: ['operation_status'],
+  } } }))
+  await app.request('/tasks', { goal: '同轮重复发布' })
+  const { id } = await app.request(path, dispatch)
+  const run = await waitRun(app, id, r => r.status !== 'running')
+  const { events } = await app.request(`/runs/${id}/report`)
+  assert.match(run.output, /声称已经发布/)
+  assert.match(JSON.stringify(events), /MCP 服务 fixture 尚未验证隔离/)
+  assert.equal(existsSync(join(app.dir, 'calls.jsonl')), false)
+  assert.ok(!run.submission)
 })
 
 test('同轮重复发布：丢回执后不能再写，未知不能冒充交付，核实后才可继续', async t => {
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  const actions = publisher(app, 'unknown')
+  const service = await mcpHttp(t, app.dir, { state: 'unknown' })
   await app.request('/tasks', { goal: '同轮重复发布' })
   const { id } = await app.request(path, dispatch)
   const failed = await until(async () => {
     await approveWrites(app)
     return (await app.request('/tasks'))[0].runs.find((r: { status: string }) => r.status !== 'running')
   })
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
-  assert.ok(actions().includes('operation_status'))
+  assertReconciled(service, 'repeat')
+  assert.ok(!failed.submission)
   assert.equal(failed.status, 'failed')
   assert.match(failed.error!, /publish.*待核对/)
   await assert.rejects(app.request('/tasks/1/accept', { runId: id }))
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  const before = service.calls().length
+  service.setState('completed')
   const run = await app.request(`/runs/${id}/retry`, retry)
   await waitRun(app, run.id, r => r.status === 'succeeded')
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  assertReconciled(service, 'repeat', before)
 })
 
 test('外部写入已生效但无回执：在用或未知时不唤醒，查证后模型再次要求同一操作也只发布一次', async t => {
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  const actions = publisher(app)
+  const service = await mcpHttp(t, app.dir)
   await app.request('/tasks', { goal: '核对发布回执' })
   const { id } = await app.request(path, dispatch)
   await until(async () => {
     await approveWrites(app)
-    return existsSync(join(app.dir, 'calls.jsonl'))
+    return service.calls().length
   })
-  const writes = () => actions().filter(a => a === 'publish').length
-  assert.equal(writes(), 1)
+  assert.deepEqual(service.calls(), [{ name: 'publish', arguments: { operationId: 'release-61' } }])
   await app.close()
   const next = await launch(app.dir)
   t.after(next.close)
@@ -293,8 +324,16 @@ test('外部写入已生效但无回执：在用或未知时不唤醒，查证�
   assert.match(lost.recovery!, /publish.*待核对/)
   let previous = id
   for (const state of ['running', 'unknown', 'completed']) {
-    if (state === 'completed') unlinkSync(sessionFile(app.dir, lost.sessionId!))
-    writeFileSync(join(app.dir, 'status'), state)
+    if (state === 'completed') {
+      // The first tool call may outlive the host before Pi flushes its session.
+      assert.ok(lost.sessionId)
+      const sessions = join(app.dir, 'sessions')
+      const original = () => readdirSync(sessions).filter(name => name.endsWith(lost.sessionId + '.jsonl'))
+      for (const file of original()) unlinkSync(join(sessions, file))
+      assert.deepEqual(original(), [])
+    }
+    const before = service.calls().length
+    service.setState(state)
     const run = await next.request(`/runs/${previous}/retry`, { requestId: state })
     const result = await waitRun(next, run.id, r => r.status !== 'running', 7000)
     if (state !== 'completed') {
@@ -304,11 +343,12 @@ test('外部写入已生效但无回执：在用或未知时不唤醒，查证�
     } else {
       assert.equal(result.status, 'succeeded')
       assert.match(result.output, /未重复发布/)
+      assert.equal(result.sessionMode, 'rebuild')
       assert.match(result.recovery!, /publish.*已核实.*重建/)
       assert.match(calls(app.dir).at(-1)!.input, /release-61/)
     }
     previous = run.id
-    assert.equal(writes(), 1)
+    assertReconciled(service, 'release-61', before)
   }
 })
 
