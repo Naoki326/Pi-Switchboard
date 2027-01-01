@@ -93,6 +93,19 @@ test('原生 Pi 同次调用内重试；图像与后台分类分别按服务端�
   assert.equal(new Set(rows.map(r => r.requestId)).size, 3)
 })
 
+test('明确限制下拒绝独立传输和替换 fetch，不把未见的请求当成已受管', async t => {
+  const db = studio(t)
+  const runtime = await sessionRuntime(direct, db, run)
+  t.after(() => runtime.dispose())
+  const model = { id: 'probe', name: 'probe', provider: 'not-registered', api: 'bedrock-converse-stream',
+    baseUrl: 'http://127.0.0.1:1', reasoning: false, input: ['text' as const], contextWindow: 1000,
+    maxTokens: 10, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+  assert.throws(() => runtime.streamSimple(model, { messages: [] }), /受管/)
+  assert.throws(() => runtime.streamSimple({ ...model, api: 'openai-completions' }, { messages: [] },
+    { fetch: async () => new Response() }), /受管/)
+  assert.deepEqual(outbound(db).history(run), [])
+})
+
 test('模型返回首段不腾出名额。私信等到流结束，独立提供方看到的在途峰值为一', async t => {
   const db = studio(t)
   const release = Promise.withResolvers<void>()
@@ -128,6 +141,16 @@ test('模型返回首段不腾出名额。私信等到流结束，独立提供�
   assert.equal(entry.remaining, null)
   assert.equal(entry.reset, null)
   assert.ok(entry.sentAt && entry.endedAt && entry.sentAt >= entry.queuedAt)
+})
+
+test('HTTP 202 只代表受理，即使响应完整也不证明远端停止', async t => {
+  const db = studio(t)
+  const url = await provider(t, (_, res) => { res.writeHead(202, { 'x-request-id': 'accepted' }).end('pending') })
+  assert.equal(await (await managedFetch(db, run, direct, url, { method: 'POST' })).text(), 'pending')
+  const [entry] = outbound(db).history(run)
+  assert.equal(entry.state, 'unknown')
+  assert.equal(entry.endedAt, null)
+  assert.ok(outbound(db).confirmEnd(entry.attemptId, url, 'accepted'))
 })
 
 test('429 退避跨重启和别名，仅挡当前来源。余额和刷新只认提供方信号', async t => {

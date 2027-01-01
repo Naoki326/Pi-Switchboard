@@ -37,6 +37,7 @@ function retryTime(headers: IncomingHttpHeaders) {
 class Outbound {
   readonly #db: DatabaseSync
   readonly #limit: number
+  readonly explicitLimit = process.env.SWITCHBOARD_MODEL_LIMIT !== undefined
   readonly #queues = new Map<string, Pending[]>()
   readonly #timers = new Map<string, NodeJS.Timeout>()
   choose = (_source: string, waiting: readonly Waiting[]) => waiting[0].attemptId
@@ -122,6 +123,7 @@ class Outbound {
       const queue = this.#queues.get(source) ?? []
       this.#queues.set(source, queue)
       let sent = false
+      let acceptedOnly = false
       function markSent() {
         if (sent) return
         sent = true
@@ -147,6 +149,7 @@ class Outbound {
           onResponseStarted() { handler.onResponseStarted?.() },
           onResponseStart(controller, status, headers, message) {
             markSent()
+            acceptedOnly = status === 202
             const ref = headers['x-request-id'] ?? headers['request-id']
             const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) ? ref : null
             const count = headers['x-ratelimit-remaining-requests']
@@ -160,7 +163,7 @@ class Outbound {
           },
           onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
           onResponseEnd(controller, trailers) {
-            finish('finished')
+            finish(acceptedOnly ? 'unknown' : 'finished')
             handler.onResponseEnd?.(controller, trailers)
           },
           onResponseError(controller, error) {
