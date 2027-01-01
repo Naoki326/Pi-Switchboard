@@ -7,15 +7,14 @@ import { codeDelivery, forkHistory } from './versions.ts'
 import type { requirements, proofSchema, Requirement } from './requirements.ts'
 import { requirementChecks } from './requirement-checks.ts'
 import { investTask, readInvestment } from './investment.ts'
+import { timingFields } from './investment-schema.ts'
 
 const text = Type.String({ pattern: '\\S' })
 export const scheduling = {
   exclusive: Type.Optional(Type.Array(Type.String({ pattern: '\\S', maxLength: 160 }), { maxItems: 16,
     description: '仅列本次确须独占的设备或工程稳定标识。同一资源沿用同一标识，独立副本无需独占。' })),
-  timing: Type.Optional(Type.Object({
-    urgency: Type.Union([Type.Literal('unblock'), Type.Literal('commitment'), Type.Literal('background')]),
-    reason: Type.String({ pattern: '\\S', maxLength: 1000 }), deferUntil: Type.Optional(Type.String({ format: 'date-time' })),
-  }, { additionalProperties: false, description: '默认沿用原投入。解阻可有限先行；调整时说明理由、推迟哪件事及最迟时机。' })),
+  timing: Type.Optional(Type.Object(timingFields, { additionalProperties: false,
+    description: '默认沿用原投入。解阻可有限先行；调整时说明理由、推迟哪件事及最迟时机。' })),
 }
 export type Scheduling = Pick<Static<typeof briefSchema>, 'timing' | 'exclusive'>
 export const briefSchema = Type.Object({
