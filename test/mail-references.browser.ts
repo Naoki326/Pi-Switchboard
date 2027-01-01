@@ -7,7 +7,7 @@ import type { ArtifactVersion } from '../src/artifacts/versions.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { seed } from './artifact-fixture.ts'
 import test from 'node:test'
-import { chromium, type Locator } from 'playwright-core'
+import { chromium, type Locator, type Page } from 'playwright-core'
 import { calls, launch, prepare } from './fixture.ts'
 
 for (const width of [1440, 390]) test(`两版报价与旧信只进原分支，答复另指原件 · ${width}`, { timeout: 75000 }, async t => {
@@ -402,6 +402,50 @@ test('工作目标在第 600 个 UTF-16 单元截到高代理项，原文前缀�
   const [mail] = await app.request('/mail')
   assert.deepEqual(mail.context.references, [{ kind: 'work', taskId: id, excerpt: prefix }])
 })
+
+async function mixWithMember(page: Page, target: Locator, start: number, end: number, name: string) {
+  await target.scrollIntoViewIfNeeded()
+  await target.evaluate((el, [from, to]) => {
+    const text = el.firstChild!
+    window.getSelection()!.setBaseAndExtent(text, from, text, to)
+  }, [start, end])
+  await page.getByRole('button', { name: '带入私聊', exact: true }).click()
+  await page.locator('.mail-panel').getByRole('button', { name: '找方乔聊聊' }).click()
+  await page.getByText('引用所见', { exact: true }).click()
+  await page.locator('.ref-picker').getByRole('button', { name: '方乔', exact: true }).click()
+  await page.locator('.ref-item').nth(1).waitFor()
+  if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${name}.png`) })
+  await page.getByLabel('对话内容', { exact: true }).fill('核对选段')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await page.locator('.mail-answer').waitFor()
+}
+
+for (const [name, start, end] of [['第二处', 8, 10], ['跨实体', 2, 6]] as const) {
+  test(`实体解码后划选${name}，不误指同文`, { timeout: 25000 }, async t => {
+    const app = await launch()
+    t.after(app.close)
+    await seed(app)
+    const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+    try { db.prepare("UPDATE runs SET output=? WHERE id='report'").run('A &amp; 重复、 重复') } finally { db.close() }
+    const browser = await chromium.launch({ executablePath: process.env.CHROME })
+    t.after(() => browser.close())
+    const page = await browser.newPage()
+    page.setDefaultTimeout(4500)
+    await page.goto(`${app.url}/#desk/1/report`)
+    const text = page.locator('.delivery p').filter({ hasText: 'A & 重复、 重复' })
+    await mixWithMember(page, text, start, end, name)
+    const [mail] = await app.request('/mail')
+    const [ref, member] = mail.context.references
+    assert.equal(member.kind, 'member')
+    if (name === '跨实体') {
+      assert.deepEqual(ref, { kind: 'clip', excerpt: '& 重复' })
+      return
+    }
+    assert.deepEqual(ref, { kind: 'evidence', part: 'output', taskId: 1, runId: 'report', start: 12, excerpt: '重复' })
+    await page.locator('.cite-plate').filter({ hasText: '交付正文' }).click()
+    assert.equal(await page.locator('.delivery mark').evaluate(m => m.previousSibling?.textContent), 'A &amp; 重复、 ')
+  })
+}
 
 for (const width of [1440, 390]) test(`工作页直接划选后混引成员，保留旧交付中重复文字的原位置 · ${width}`, { timeout: 25000 }, async t => {
   const app = await launch()
