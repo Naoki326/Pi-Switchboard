@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Task } from '../src/model.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { sameProvider } from './work-provider.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
 async function task(app: App, id = 1) {
@@ -52,15 +53,14 @@ test('答复在子任务请求发出后到达：旧执行保留原版收据但�
 })
 
 test('真实压缩、重启后不凭摘要登记送达；重发适用要求而非整块背景，随后改要求只认现行版', async t => {
-  const first = await launch(undefined, { contextWindow: 43000 })
-  t.after(first.close)
+  const launchWorkbench = await sameProvider(t, { contextWindow: 43000 })
+  const first = await launchWorkbench()
   await prepare(first)
   await first.request('/tasks', { goal: '压缩演练', context: '长背景' + 'a'.repeat(40000), criteria: '离线验证\n保留顺序' })
   const a = await deliver(first, 1)
   const b = await deliver(first, 1, a.id, '近期意见标记' + 'r'.repeat(82000))
   await first.close()
-  const app = await launch(first.dir)
-  t.after(app.close)
+  const app = await launchWorkbench()
   const c = await deliver(app, 1, b.id, '压缩后继续')
   assert.equal(c.sessionId, a.sessionId)
   const restored = calls(app.dir).at(-1)!
