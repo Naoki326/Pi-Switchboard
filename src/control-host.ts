@@ -4,6 +4,35 @@ import { capabilitySummary, networkConfig, sessionPreferences } from './capabili
 import { performer } from './profiles.ts'
 import { sessionRuntime } from './network.ts'
 import type { ControlHost } from './management.ts'
+import { ownerView, type OwnerWindow } from './owner-view.ts'
+import { ownerSummary } from './owner-summary.ts'
+import { evidencePage, type EvidenceQuery } from './owner-evidence.ts'
+
+export type OwnerBinding = { taskId: number; agentId: number; transferId: number; cycle: number }
+
+export function stillResponsible(db: ControlHost['db'], binding: OwnerBinding) {
+  const { taskId, agentId, transferId, cycle } = binding
+  return !!db.prepare(`SELECT 1 FROM tasks t JOIN team_changes c ON c.taskId=t.id
+    WHERE t.id=? AND t.cycle=? AND t.archivedAt IS NULL AND t.canceledAt IS NULL AND c.agentId=? AND c.id=?
+      AND c.id=(SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')`)
+    .get(taskId, cycle, agentId, transferId)
+}
+
+export function ownerReading(db: ControlHost['db'], binding: OwnerBinding, branch: string, window: OwnerWindow) {
+  const check = () => {
+    if (!stillResponsible(db, binding)) throw Error('工作责任或周期已变更，旧读取已失效')
+  }
+  check()
+  const view = ownerView(db, binding.taskId, window)
+  if (view.facts.transferId !== binding.transferId) throw Error('读取时点不属于本次交接')
+  return { ...ownerSummary(view), binding, window, version: view.version,
+    page(query: EvidenceQuery) {
+      check()
+      const now = ownerView(db, binding.taskId, { from: window.from })
+      if (now.version !== view.version) throw Error('工作事实已变化，请重新读取')
+      return evidencePage(view, branch, query)
+    } }
+}
 
 // Use the existing command handlers, including revision checks and the writer
 // handoff. No configurable base URL, HTTP proxy, cookies or redirects.
