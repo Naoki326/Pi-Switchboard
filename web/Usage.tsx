@@ -17,27 +17,55 @@ type Attempt = {
   source: string
   state: 'waiting' | 'sending' | 'sent' | 'finished' | 'unknown' | 'cancelled' | 'failed'
   sentAt: number | null
+  status: number | null
+  retryAt: number | null
+  remaining: number | null
+  reset: string | null
 }
 
 type Report = UsageReport & { requests?: Attempt[] }
 
+function resetSignal(value: string | null | undefined) {
+  if (!value || value.length > 40) return '未知'
+  const duration = /^(?:\d+(?:\.\d+)?(?:ms|[dhms]))+$/
+  const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/
+  return duration.test(value) || timestamp.test(value) || /^\d{1,13}$/.test(value) ? value : '未知'
+}
+
+function SourceUsage({ name, attempts }: { name: string; attempts: Attempt[] }) {
+  const counts = { waiting: 0, sending: 0, sent: 0, finished: 0, unknown: 0, cancelled: 0, failed: 0 }
+  let sent = 0
+  let latest: Attempt | undefined
+  let limited: Attempt | undefined
+  for (const attempt of attempts) {
+    counts[attempt.state]++
+    if (attempt.sentAt !== null) {
+      sent++
+      if (attempt.sentAt >= (latest?.sentAt ?? 0)) latest = attempt
+    }
+    if (attempt.status === 429 && (attempt.sentAt ?? 0) >= (limited?.sentAt ?? 0)) limited = attempt
+  }
+  const states = [`在途 ${counts.sent}`, `远端未知 ${counts.unknown}${counts.unknown ? '（仍占位）' : ''}`]
+  for (const [state, label] of [['waiting', '排队'], ['sending', '发送中'], ['cancelled', '取消'], ['failed', '失败']] as const) {
+    if (counts[state]) states.push(`${label} ${counts[state]}`)
+  }
+  const remaining = latest?.remaining ?? null
+  const reported = remaining !== null && Number.isSafeInteger(remaining) && remaining >= 0 ? number(remaining) : '未知'
+  return <div role="group" aria-label={name}>
+    <strong>{name} · 出口尝试 {attempts.length} 次 · 已发送 {sent} 次</strong>
+    <div>{states.join(' · ')}</div>
+    {limited && <div>上次 429 退避{limited.retryAt ? `至 ${new Date(limited.retryAt).toLocaleString('zh-CN', { hour12: false })}` : '截止时间未知'}</div>}
+    <div>提供方{latest && '（最近发送）'} · 剩余请求 {reported} · 刷新 {resetSignal(latest?.reset)}</div>
+  </div>
+}
+
 function Outbound({ requests }: { requests: Attempt[] }) {
+  if (!requests.length) return <p>本次未记录出口尝试，提供方额度与刷新未知。</p>
   const sources = Map.groupBy(requests, attempt => attempt.source)
   return <div className="usage-outbound">
-    {Array.from(sources.values(), (attempts, index) => {
-      const sent = attempts.filter(a => a.sentAt !== null)
-      const count = (state: Attempt['state']) => attempts.filter(a => a.state === state).length
-      const unknown = count('unknown')
-      const states = [`在途 ${count('sent')}`, `远端未知 ${unknown}${unknown ? '（仍占位）' : ''}`]
-      for (const [state, label] of [['waiting', '排队'], ['sending', '发送中'], ['cancelled', '取消'], ['failed', '失败']] as const) {
-        const n = count(state)
-        if (n) states.push(`${label} ${n}`)
-      }
-      return <div key={index}>
-        <strong>来源 {index + 1} · 出口尝试 {attempts.length} 次 · 已发送 {sent.length} 次</strong>
-        <div>{states.join(' · ')}</div>
-      </div>
-    })}
+    {Array.from(sources.values(), (attempts, index) =>
+      <SourceUsage key={index} name={`来源 ${index + 1}`} attempts={attempts} />)}
+    仅含本次受管请求。剩余请求数和用量不代表订阅余额。
   </div>
 }
 
@@ -87,7 +115,7 @@ function Details({ kind, id, active }: Props) {
       {(Object.keys(scopes) as (keyof typeof scopes)[]).map(key => data[key] &&
         <button type="button" key={key} aria-pressed={scope === key} onClick={() => setScope(key)}>{scopes[key]}</button>)}
     </div>
-    {scope === 'single' && data.requests && <Outbound requests={data.requests} />}
+    {scope === 'single' && <Outbound requests={data.requests ?? []} />}
     {!stats.recorded ? <p>{active ? '等待统计记录…' : '没有本次统计记录，历史用量未知。'}</p> : <>
       {scope !== 'task' && <p>{continuity} · {scope === 'session' ? '最近' : '本次'}上下文估算 {number(context)}
         {limit ? ` / ${number(limit)}${context !== null ? `（${percent(context / limit)}）` : ''}` : ''}</p>}
