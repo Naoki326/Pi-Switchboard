@@ -214,11 +214,13 @@ for (const accepted of [true, false]) test(`原话题要求复算${accepted ? '�
   assert.equal((await read(2)).runs.length, 2)
 })
 
-for (const mode of ['选样', '继续']) test(`${mode}后排队期间原件丢失，取得工位时不能把缺件交给成员`, async t => {
+for (const mode of ['选样', '继续', '原话题已验收', '原话题未结']) test(`${mode}后排队期间原件丢失，取得工位时不能把缺件交给成员`, async t => {
   let occupied = false
   const slot = Promise.withResolvers<void>()
   const { app, a, file, arrange, read } = await picture(t, async () => {
-    if (occupied) await slot.promise
+    if (!occupied) return
+    occupied = false
+    await slot.promise
   })
   const { id } = await app.request('/tasks', { goal: '可独立检查字幕' })
   occupied = true
@@ -230,6 +232,13 @@ for (const mode of ['选样', '继续']) test(`${mode}后排队期间原件丢�
       const choose = await arrange()
       await choose()
       runId = (await read(3)).dependencies[0].runId
+    } else if (mode.startsWith('原话题')) {
+      await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+      if (mode === '原话题已验收') await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+      const sent = await app.request('/mail', { agentId: 1, requestId: 'queued', question: '复算差额并交回',
+        context: { references: [{ kind: 'evidence', part: 'output', taskId: 2, runId: a.id, start: 0, excerpt: a.output.slice(0, 14) }] } })
+      const mail = await mailReply(app, sent.id)
+      runId = mail.dispositions![0].runId!
     } else {
       await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
       await app.request('/tasks/2/accept', { runId: a.id, revision: null })
@@ -246,10 +255,11 @@ for (const mode of ['选样', '继续']) test(`${mode}后排队期间原件丢�
   const result = await waitRun(app, runId, r => r.status !== 'running')
   assert.equal(result.status, 'failed')
   assert.match(result.error!, /缺失|损坏/)
-  assert.equal(calls(app.dir).length, 2)
+  const requests = mode.startsWith('原话题') ? 3 : 2
+  assert.equal(calls(app.dir).length, requests)
   renameSync(file + '.original', file)
   const retry = await app.request(`/runs/${runId}/retry`, { requestId: 'restored' })
   const restored = await waitRun(app, retry.id, r => r.status === 'succeeded')
   assert.equal(restored.inputTree, a.submission!.versions.tree)
-  assert.equal(calls(app.dir).length, 3)
+  assert.equal(calls(app.dir).length, requests + 1)
 })
