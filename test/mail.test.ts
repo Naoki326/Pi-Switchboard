@@ -126,7 +126,7 @@ test('同一执行重复咨询只调用一次，回复归原咨询，在隔离�
   t.after(lab.close)
   const previous = process.env
   process.env = {
-    PI_CODING_AGENT_DIR: lab.agentDir, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
+    PI_CODING_AGENT_DIR: lab.agentDir, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', SWITCHBOARD_LAB: '1',
     SystemRoot: previous.SystemRoot, PATH: previous.PATH, HOME: dir, USERPROFILE: dir,
     TEMP: dir, TMP: dir, APPDATA: dir, LOCALAPPDATA: dir,
   }
@@ -138,7 +138,10 @@ test('同一执行重复咨询只调用一次，回复归原咨询，在隔离�
     CREATE VIEW active_agents AS SELECT * FROM agents;
     CREATE TABLE tasks(id INTEGER PRIMARY KEY, projectId INTEGER, priority TEXT, parentTaskId INTEGER);
     INSERT INTO tasks VALUES (1,NULL,'普通',NULL);
-    CREATE TABLE runs(id TEXT PRIMARY KEY); INSERT INTO runs VALUES ('run-1'),('run-2');`)
+    CREATE TABLE team_changes(id INTEGER PRIMARY KEY, taskId, kind);
+    CREATE TABLE runs(id TEXT PRIMARY KEY, taskId DEFAULT 1, agentId DEFAULT 1, status DEFAULT 'running',
+      access DEFAULT 'develop', cwd, parentRunId, sessionId, file);`)
+  db.prepare(`INSERT INTO runs(id,cwd) VALUES ('run-1',?),('run-2',?)`).run(lab.project, lab.project)
   const mail = mountMail(express(), db, dir)
   const input = {
     from: { ...scout, id: 1, name: '林深' }, to: { ...scout, id: 2 }, question: '请核对 src/start.ts',
