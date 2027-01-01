@@ -58,6 +58,7 @@ export interface Dependency extends Omit<Order, 'requestId'> {
   transfer: number | null
   organizerTransfer: number | null
   withdrawn?: { at: string; reason: string; stopping: string[] }
+  dispatchWithdrawn?: Dependency['withdrawn']
   projectId: number | null
   createdAt: string
   inputs: Condition[]
@@ -88,7 +89,7 @@ interface Host {
 
 // A citation or a task waiting for any future delivery is not a wait for a particular step.
 function markCycles(plans: Dependency[]) {
-  const waiting = plans.filter(p => !p.withdrawn && !p.error && !p.runId)
+  const waiting = plans.filter(p => !p.withdrawn && !p.dispatchWithdrawn && !p.error && !p.runId)
   const seen = new Set<number>()
   function visit(plan: Dependency, path: Dependency[]) {
     const start = path.indexOf(plan)
@@ -266,7 +267,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
   function selectionInput(id: number, order: { planId: number; inputIndex: number }) {
     const plan = all().find(p => p.id === order.planId && (p.target === id || p.organizer === id))
     const input = plan?.inputs[order.inputIndex]
-    if (!plan || plan.withdrawn || plan.error || input?.kind !== 'selection') throw Error('选样安排已变化')
+    if (!plan || plan.error || input?.kind !== 'selection' || (plan.withdrawn && !(plan.dispatchWithdrawn && input.selection))) throw Error('选样安排已变化')
     return { plan, input }
   }
   function choose(id: number, order: { planId: number; inputIndex: number; runId: string; submissionId: string }) {
@@ -349,7 +350,10 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     return all().some(p => !p.runId && !p.withdrawn && (p.target === id ||
       (p.organizer === id && p.inputs.some(i => i.kind === 'selection' || i.kind === 'acceptance'))))
   }
-  function withdraw(test: (p: Plan) => boolean, reason: string, after: Effect[]) {
+  function pendingDecision(input: Condition) {
+    return (input.kind === 'selection' || input.kind === 'acceptance') && !input.matched
+  }
+  function withdraw(test: (p: Plan) => boolean, reason: string, after: Effect[], mode?: 'handoff') {
     const withdrawn: number[] = []
     for (const plan of all()) {
       if (plan.withdrawn || !test(plan)) continue
@@ -359,7 +363,9 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
           (SELECT 1 FROM board b WHERE b.kind='question' AND b.runId=r.id AND NOT EXISTS (SELECT 1 FROM runs WHERE replyTo=b.id)))`).all(plan.id)
       if (plan.runId && !active.length) continue
       const stopping = active.map(row => String(row.runId)).filter(id => host.stop(id, after))
-      plan.withdrawn = { at: new Date().toISOString(), reason, stopping }
+      const record = { at: new Date().toISOString(), reason, stopping }
+      if (mode === 'handoff' && !plan.runId && plan.inputs.some(pendingDecision)) plan.dispatchWithdrawn ??= record
+      else plan.withdrawn = record
       save(plan)
       withdrawn.push(plan.id)
     }
@@ -409,6 +415,13 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     host.commit(after => {
       for (const plan of waiting) {
         const before = JSON.stringify(plan)
+        if (plan.dispatchWithdrawn) {
+          // A handoff retires the command, not the user's outstanding decision.
+          for (const input of plan.inputs) if (input.kind === 'acceptance') collect(plan, input)
+          if (!plan.inputs.some(pendingDecision)) plan.withdrawn = plan.dispatchWithdrawn
+          if (JSON.stringify(plan) !== before) save(plan)
+          continue
+        }
         try {
           if (plan.origin) {
             const author = db.prepare('SELECT status FROM runs WHERE id=?').get(plan.origin)

@@ -1088,7 +1088,7 @@ function changeTeam(id: number, body: Parameters<typeof teams.update>[1], after:
   if (transfer) {
     supervisor.withdraw(id)
     dependencies.withdraw(p => (p.organizer === id && p.organizerTransfer !== transfer.id) || (p.target === id && p.transfer !== transfer.id),
-      `#${id} 已交接给${transfer.name}`, after)
+      `#${id} 已交接给${transfer.name}`, after, 'handoff')
     const waiting = db.prepare('SELECT id FROM pending_rounds WHERE taskId=? AND transferId<>?')
     for (const round of waiting.all(id, transfer.id)) cancelRound(String(round.id), after)
     // A separately assigned member keeps working. Only their old owner's check expires.

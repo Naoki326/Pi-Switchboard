@@ -87,6 +87,7 @@ export function acceptanceDue(task: Task) {
 }
 export function stepProgress(plan: Dependency) {
   if (plan.error) return `${plan.step} · 未派发，需重新安排`
+  if (plan.dispatchWithdrawn) return `${plan.step} · 原派发已撤下，仍按约定等待选样或验收`
   const missing = plan.inputs.filter(i => !i.matched).map(i => {
     if (i.kind === 'verification') {
       const check = i.checks?.at(-1)

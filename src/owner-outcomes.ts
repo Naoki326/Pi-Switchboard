@@ -159,7 +159,8 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
   }
   // Keep only condition kinds and match flags, not actions, evidence, or errors.
   const plans = db.prepare(`SELECT id,json_extract(plan,'$.target') AS target,json_extract(plan,'$.retryOf') AS retryOf,
-      json_type(plan,'$.error') AS error,json_extract(plan,'$.agentId') AS agentId,runId,
+      json_type(plan,'$.error') AS error,json_type(plan,'$.dispatchWithdrawn') AS dispatchWithdrawn,
+      json_extract(plan,'$.agentId') AS agentId,runId,
       (SELECT json_group_array(json_object('source',json_extract(value,'$.source'),'kind',json_extract(value,'$.kind'),
         'matched',json_type(value,'$.matched'),'runId',json_extract(value,'$.runId'),'releaseId',json_extract(value,'$.releaseId')))
         FROM json_each(plan,'$.inputs')) AS inputs
@@ -199,7 +200,8 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
         return tasks.has(i.source) ? `#${i.source} ${kind}` : kind
       })
       if (missing.length) waits.push({ taskId, ref, text: `等${missing.join('、')}` })
-      next.push({ taskId, ref, text: `条件满足后由成员 #${plan.agentId} ${plan.retryOf ? '重试' : '接续'}` })
+      next.push({ taskId, ref, text: plan.dispatchWithdrawn ? '原派发已撤下，待现任负责人重新安排'
+        : `条件满足后由成员 #${plan.agentId} ${plan.retryOf ? '重试' : '接续'}` })
     }
     for (const run of [...task.runs, ...task.reviews]) {
       const ref = `run:${run.id}`
