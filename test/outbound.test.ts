@@ -6,9 +6,10 @@ import { join } from 'node:path'
 import { createServer, type RequestListener } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
+import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { managedFetch } from '../src/network.ts'
+import { managedFetch, sessionRuntime, withManagedNetwork } from '../src/network.ts'
 import { outbound } from '../src/outbound.ts'
 
 const run = { kind: 'run', id: 'job' } as const
@@ -33,6 +34,96 @@ function studio(t: TestContext, path = ':memory:') {
   t.after(() => { if (db.isOpen) db.close() })
   return db
 }
+
+test('原生 Pi 同次调用内重试；图像与后台分类分别按服务端收到的请求记账', { timeout: 10000 }, async t => {
+  const db = studio(t)
+  const observed: string[] = []
+  const url = await provider(t, async (req, res) => {
+    observed.push(req.url!)
+    const input = await json(req) as { content: string }
+    if (req.url === '/tokenize') {
+      const tokens = input.content === '\n' ? [0] : [0, input.content.endsWith('Yes') ? 1 : 2]
+      return res.end(JSON.stringify({ tokens }))
+    }
+    if (req.url === '/apply-template') return res.end(JSON.stringify({ prompt: 'probe' }))
+    if (req.url === '/completion') return res.end(JSON.stringify({ completion_probabilities: [
+      { top_logprobs: [{ id: 1, logprob: -1 }, { id: 2, logprob: -2 }] },
+    ] }))
+    if (observed.length === 1) return res.writeHead(503, { 'retry-after-ms': '10' }).end('busy')
+    if (req.url === '/images') return res.end(JSON.stringify({ data: [{ b64_json: 'YWJj', media_type: 'image/png' }] }))
+    if (req.url !== '/chat/completions') return res.writeHead(400).end('unsupported')
+    res.writeHead(200, { 'content-type': 'text/event-stream',
+      'x-ratelimit-remaining-requests': '-1', 'x-ratelimit-reset-requests': 'secret-marker' })
+    const chunk = { id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1, model: 'probe',
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }
+    res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+  })
+  const runtime = await sessionRuntime(direct, db, run)
+  t.after(() => runtime.dispose())
+  const common = { name: 'loopback', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+  runtime.registerProvider('outbound-test', { baseUrl: url, apiKey: 'loopback-only', models: [
+    { ...common, id: 'probe', input: ['text'], reasoning: false, contextWindow: 10000, maxTokens: 20, api: 'openai-completions' },
+    { ...common, id: 'picture', input: ['text'], type: 'image', output: ['image'], api: 'openrouter-images' },
+    { ...common, id: 'review', input: ['text'], type: 'classifier', contextWindow: 10000, api: 'llama-cpp-classify' },
+  ] })
+  const model = runtime.getModel('outbound-test', 'probe')!
+  assert.equal(model.baseUrl, url)
+  const result = await runtime.completeSimple(model, { messages: [{ role: 'user', content: 'probe', timestamp: 1 }] }, { maxRetries: 1 })
+  assert.equal(result.stopReason, 'stop', result.errorMessage)
+  const [first, second] = outbound(db).report(run)
+  assert.deepEqual(observed, ['/chat/completions', '/chat/completions'])
+  assert.deepEqual([first.status, second.status], [503, 200])
+  assert.equal(first.requestId, second.requestId)
+  assert.notEqual(first.attemptId, second.attemptId)
+  assert.equal(second.reset, null)
+  assert.equal(second.remaining, null)
+  const [image] = await runtime.getAvailableOfType('image', 'outbound-test')
+  assert.equal(image.baseUrl, url)
+  const output = await runtime.generateImages(image, { input: [{ type: 'text', text: 'probe' }] })
+  assert.equal(output.stopReason, 'stop', output.errorMessage)
+  assert.equal(observed[2], '/images')
+  const [classifier] = await runtime.getAvailableOfType('classifier', 'outbound-test')
+  assert.equal(classifier.baseUrl, url)
+  const review = await runtime.classify(classifier, { state: { probe: true },
+    questions: { known: { type: 'bool', instructions: 'known?', criteria: { true: 'yes', false: 'no' } } } })
+  assert.equal(review.stopReason, 'stop', review.errorMessage)
+  assert.equal(observed.at(-1), '/completion')
+  const rows = outbound(db).history(run)
+  assert.deepEqual(rows.map(r => r.status), observed.map((_, i) => i === 0 ? 503 : 200))
+  assert.equal(new Set(rows.map(r => r.requestId)).size, 3)
+})
+
+test('供应商 307 不把生产会话的原文转交给另一个来源', async t => {
+  const db = studio(t)
+  const accepted: string[] = []
+  const destination = await provider(t, (req, res) => { accepted.push(req.url!); res.writeHead(400).end() })
+  const source = await provider(t, (_, res) => { res.writeHead(307, { location: destination + '/other' }).end() })
+  const runtime = await sessionRuntime(direct, db, run)
+  t.after(() => runtime.dispose())
+  runtime.registerProvider('redirect-test', { baseUrl: source, apiKey: 'loopback-only', api: 'openai-completions', models: [
+    { id: 'probe', name: 'redirect', input: ['text'], reasoning: false, contextWindow: 10000, maxTokens: 20,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+  ] })
+  const model = runtime.getModel('redirect-test', 'probe')!
+  assert.equal(model.baseUrl, source)
+  const reply = await runtime.completeSimple(model, { messages: [{ role: 'user', content: 'private', timestamp: 1 }] }, { maxRetries: 0 })
+  assert.equal(reply.stopReason, 'error')
+  assert.deepEqual(accepted, [])
+  assert.deepEqual(outbound(db).history(run).map(r => r.status), [307])
+})
+
+test('明确限制下拒绝独立传输和替换 fetch，不把未见的请求当成已受管', async t => {
+  const db = studio(t)
+  const runtime = await sessionRuntime(direct, db, run)
+  t.after(() => runtime.dispose())
+  const model = { id: 'probe', name: 'probe', provider: 'not-registered', api: 'bedrock-converse-stream',
+    baseUrl: 'http://127.0.0.1:1', reasoning: false, input: ['text' as const], contextWindow: 1000,
+    maxTokens: 10, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+  assert.throws(() => runtime.streamSimple(model, { messages: [] }), /受管/)
+  assert.throws(() => runtime.streamSimple({ ...model, api: 'openai-completions' }, { messages: [] },
+    { fetch: async () => new Response() }), /受管/)
+  assert.deepEqual(outbound(db).history(run), [])
+})
 
 test('模型返回首段不腾出名额。私信等到流结束，独立提供方看到的在途峰值为一', async t => {
   const db = studio(t)
@@ -69,6 +160,41 @@ test('模型返回首段不腾出名额。私信等到流结束，独立提供�
   assert.equal(entry.remaining, null)
   assert.equal(entry.reset, null)
   assert.ok(entry.sentAt && entry.endedAt && entry.sentAt >= entry.queuedAt)
+})
+
+test('提供方自己中止等待的 fetch，旧请求让位后也不补发', async t => {
+  const db = studio(t)
+  const observed: string[] = []
+  const url = await provider(t, (req, res) => {
+    observed.push(req.url!)
+    if (req.url === '/busy') res.writeHead(202, { 'x-request-id': 'busy' })
+    res.end('reply')
+  })
+  await (await managedFetch(db, run, direct, url + '/busy', { method: 'POST' })).text()
+  const ledger = outbound(db)
+  const [old] = ledger.history(run)
+  await withManagedNetwork(db, mail, direct, async () => {
+    const cancel = new AbortController()
+    const pending = fetch(url + '/cancelled', { method: 'POST', signal: cancel.signal })
+    assert.equal(ledger.history(mail)[0].state, 'waiting')
+    cancel.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    assert.equal(ledger.history(mail)[0].state, 'cancelled')
+    assert.ok(ledger.confirmEnd(old.attemptId, url, 'busy'))
+    assert.equal(await (await fetch(url + '/allowed', { method: 'POST' })).text(), 'reply')
+  })
+  assert.deepEqual(observed, ['/busy', '/allowed'])
+  assert.equal(ledger.history(mail)[0].sentAt, null)
+})
+
+test('HTTP 202 只代表受理，即使响应完整也不证明远端停止', async t => {
+  const db = studio(t)
+  const url = await provider(t, (_, res) => { res.writeHead(202, { 'x-request-id': 'accepted' }).end('pending') })
+  assert.equal(await (await managedFetch(db, run, direct, url, { method: 'POST' })).text(), 'pending')
+  const [entry] = outbound(db).history(run)
+  assert.equal(entry.state, 'unknown')
+  assert.equal(entry.endedAt, null)
+  assert.ok(outbound(db).confirmEnd(entry.attemptId, url, 'accepted'))
 })
 
 test('429 退避跨重启和别名，仅挡当前来源。余额和刷新只认提供方信号', async t => {
