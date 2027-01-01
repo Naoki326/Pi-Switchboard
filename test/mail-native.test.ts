@@ -49,6 +49,32 @@ test('私信同号重取不重投，原生会话交回的叶与受管出口都�
   assert.deepEqual(attempts.map(row => [row.kind, row.owner, row.state]), [['mail', String(id), 'finished']])
 })
 
+test('私信按需读取启用的单文件，不预置正文，也不把扫描和手动技能列为可读', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { id } = await app.request('/agents', recipient)
+  let view = await app.request('/capabilities')
+  assert.equal(view.settings.thinking, 'auto')
+  for (const [source, markdown, enabled] of [
+    ['文件', '---\nname: verify\ndescription: 查验报价\n---\n核实币种和有效期', true],
+    ['本机 Pi', '---\nname: scanned\ndescription: 扫描摘要\n---\n扫描原文', true],
+    ['工作台', '---\nname: manual\ndescription: 手动摘要\ndisable-model-invocation: true\n---\n手动原文', false],
+  ]) {
+    view = await app.request('/capabilities', { section: 'skills', action: 'add', revision: view.revision, source, markdown, enabled })
+  }
+  const mail = await ask(app, id, '调用技能测试')
+  assert.equal(mail.status, 'succeeded', mail.error ?? undefined)
+  assert.match(mail.answer!, /核实币种和有效期/)
+  const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  assert.equal(wire.length, 2)
+  assert.match(wire[0], /查验报价/)
+  assert.doesNotMatch(wire[0], /核实币种和有效期/)
+  assert.doesNotMatch(wire.join(''), /扫描摘要|扫描原文|手动摘要|手动原文/)
+  const result = JSON.parse(wire[1]).messages.at(-1)
+  assert.equal(result.role, 'tool')
+  assert.match(result.content, /核实币种和有效期/)
+})
+
 test('重启工作台但保留同一模型来源，续写和从旧位置分叉都只含选定父链', { timeout: 30000 }, async t => {
   const dir = temporaryRoot('mail-reopen-')
   const lab = await simulator(dir)
