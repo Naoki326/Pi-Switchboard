@@ -32,6 +32,10 @@ function format(method: Methods[number]) {
   return (method.kind === 'directory' ? '完整包' : '仅单文件') + (method.disableModelInvocation ? ' · 仅手动' : '')
 }
 
+function handbookGap(gap: string) {
+  return '手册缺口：' + gap.replace(/，实际 不可用$/, '（不可用）')
+}
+
 function Origin({ method }: { method: Methods[number] }) {
   return <>来源 {method.source} · {method.version} · 修订 <code title={method.revision}>{method.revision.slice(0, 8)}</code></>
 }
@@ -56,7 +60,7 @@ export function MethodPicker({ methods, selected, cleared, change, busy }: {
     {selected && <div role="status">
       <small><Origin method={selected}/></small>
       <small>仅本次指定。正文、引用和纠偏不会触发调用。</small>
-      {selected.blockers.map((gap, i) => <small className="method-gap" key={i}>{gap}</small>)}
+      {selected.blockers.map((gap, i) => <small className="method-gap" key={i}>{handbookGap(gap)}</small>)}
     </div>}
   </div>
 }
@@ -71,7 +75,7 @@ export function MethodCatalog({ methods }: { methods: Methods | null | undefined
           <div>
             <h3>{method.name} <small>{format(method)}</small></h3>
             <p><Origin method={method}/></p>
-            {method.blockers.map((gap, i) => <div className="cap-warning" key={i}>{gap}</div>)}
+            {method.blockers.map((gap, i) => <div className="cap-warning" key={i}>{handbookGap(gap)}</div>)}
           </div>
         </div>)}
       </>}
