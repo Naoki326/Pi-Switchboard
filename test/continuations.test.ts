@@ -221,6 +221,13 @@ test('子任务程序已派发后失联，不用程序重试次数重发未知�
   const child = tasks.find(task => task.id === 3)!
   assert.equal(child.runs[0].status, 'interrupted')
   assert.equal(child.runs[0].supervision?.state, 'blocked')
+  // 负责人和另一子任务仍可能在恢复工作区，等它们收尾后再核对程序没有重发。
+  const settled = await t.waitFor(async () => {
+    const current: Task[] = await f.app.request('/tasks')
+    assert.ok(current.every(task => task.runs.every(run => run.status !== 'running')))
+    return current
+  }, { timeout: 15000 })
+  assert.deepEqual(settled.find(task => task.id === child.id)!.runs.map(run => run.id), [child.runs[0].id])
 })
 
 test('已认领后失联，监督不再另起尝试', { timeout: 30000 }, async t => {
