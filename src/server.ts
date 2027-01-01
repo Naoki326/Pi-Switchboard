@@ -590,7 +590,7 @@ installCatalog(db)
 reconcileMessages(db, dir)
 mountProfiles(app, db, transaction)
 function member(id: number) { return withPresets(db, teams.member(id)) }
-function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null }) {
+function confirmedTask(input: { goal: string; context: string; criteria: string; projectId: number | null; investment?: Investment }) {
   const id = createTask(input, '我')
   // An independent card (including a manual edit) is an actual decision,
   // not a legacy missing association to be overridden on the next run.
@@ -630,7 +630,7 @@ const mail = mountMail(app, db, dir, letter => {
   },
   create(mailId, brief, start) {
     const { goal, context, criteria, projectId, ownerAgentId, presetId, participantIds, consultantIds } = brief
-    const taskId = confirmedTask({ goal, context, criteria, projectId })
+    const taskId = confirmedTask({ goal, context, criteria, projectId, investment: brief.investment })
     if (!start) return { taskId }
     const team = teams.update(taskId, { revision: 0, ownerAgentId, participantIds, presetId })
     const transferId = team.teamChanges.find(c => c.kind === 'transfer')!.id
