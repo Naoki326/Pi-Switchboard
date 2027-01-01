@@ -601,7 +601,7 @@ function Thread({
               </div>
               {!m.sessionId && m.work && !m.work.candidates && !!m.work.ids.length && <small>查询时的记录</small>}
               {m.recovery && <small className="mail-model">{m.recovery}</small>}
-              {m.status === 'running' && <Execution kind="mail" id={m.id} active/>}
+              {m.status === 'running' && <Execution kind="mail" id={m.id} active onSettled={reload}/>}
               {m.answer && <div className="mail-answer" data-mail-id={m.id}>
                 {m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}
               </div>}

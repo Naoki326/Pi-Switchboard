@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SlidersHorizontal } from 'lucide-react'
 import type { LiveView } from '../src/live.ts'
@@ -50,7 +50,8 @@ export function Guide(target: Target) {
   </div>
 }
 
-function Process({ path, active }: { path: string; active: boolean }) {
+function Process({ path, active, onSettled }: { path: string; active: boolean; onSettled?: () => void }) {
+  const settled = useEffectEvent(() => onSettled?.())
   const [view, show] = useState<LiveView>()
   const [offline, reconnect] = useState(false)
   useEffect(() => {
@@ -68,14 +69,24 @@ function Process({ path, active }: { path: string; active: boolean }) {
         if (stopped) return
         reconnect(false)
         show(snapshot)
-        if (!active || snapshot.done) return
+        if (!active) return
+        if (snapshot.done) return settled()
         const stream = events = new EventSource('./api' + path + '/stream')
         stream.onmessage = e => {
           const next: LiveView = JSON.parse(e.data)
-          if (!stopped) show(next)
-          if (next.done) stream.close()
+          if (stopped) return
+          show(next)
+          if (next.done) {
+            stream.close()
+            settled()
+          }
         }
-        stream.onerror = () => { stream.close(); retry() }
+        stream.onerror = () => {
+          // A turn can finish between the snapshot and subscription (HTTP 204).
+          if (!stopped && stream.readyState === EventSource.CLOSED) settled()
+          stream.close()
+          retry()
+        }
       } catch { retry() }
     }
     function retry() {
@@ -114,11 +125,11 @@ function Compact({ path }: { path: string }) {
   </div>
 }
 
-export function Execution(props: Target & { active: boolean; compact?: boolean }) {
+export function Execution(props: Target & { active: boolean; compact?: boolean; onSettled?: () => void }) {
   const [open, expand] = useState(false)
   const path = endpoint(props)
   return <div className="sb-execution">
-    {props.active && <Process path={path} active/>}
+    {props.active && <Process path={path} active onSettled={props.onSettled}/>}
     {props.active && props.kind === 'run' && <Guide {...props}/>}
     {!props.active && <details onToggle={e => expand(e.currentTarget.open)}>
       <summary>执行过程</summary>
