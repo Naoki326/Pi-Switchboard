@@ -12,7 +12,8 @@ const markdown = '---\nname: verify\ndescription: 核对验收要求\n---\n技�
 test('能力设置重启保留，新工作和私信都接收通用指令并按需读取技能，不改旧成员', async t => {
   const first = await launch()
   t.after(first.close)
-  const { agentId } = await prepare(first)
+  const originalModel = 'reason'
+  const { agentId } = await prepare(first, first.project, originalModel)
   const initial: Capabilities = await first.request(path)
   const instructions = '优先提供可复现的依据。'
   const defaultModel = { provider: 'lab', model: 'lead' }
@@ -28,7 +29,7 @@ test('能力设置重启保留，新工作和私信都接收通用指令并按�
   t.after(app.close)
   assert.deepEqual(await app.request(path), saved)
   assert.deepEqual((await app.request('/models?defaults=1')).defaultModel, defaultModel)
-  assert.equal((await app.request('/desk')).agents[0].model, 'scout')
+  assert.equal((await app.request('/desk')).agents[0].model, originalModel)
   const session = sessionPreferences(app.dir)
   assert.equal(session.settingsManager.getDefaultThinkingLevel(), 'high')
   assert.equal(session.settingsManager.getRetryEnabled(), true)
@@ -49,8 +50,10 @@ test('能力设置重启保留，新工作和私信都接收通用指令并按�
   assert.match(mail.answer, /逐条核对证据/)
   const requests = calls(app.dir)
   assert.equal(requests.length, 2)
+  const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(wire.map(r => r.reasoning_effort), ['high', 'high', 'high', 'high'])
   for (const { messages, model } of requests) {
-    assert.equal(model, 'scout')
+    assert.equal(model, originalModel)
     assert.ok(JSON.stringify(messages).includes(instructions))
     assert.doesNotMatch(JSON.stringify(messages), /逐条核对证据/)
   }

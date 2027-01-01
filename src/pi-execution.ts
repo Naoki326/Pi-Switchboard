@@ -2,7 +2,8 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
-import type { Api, AssistantMessage, Context, ImageContent, Model, Usage } from '@earendil-works/pi-ai'
+import { getSupportedThinkingLevels, isContextOverflow, type Api, type AssistantMessage, type Context,
+  type ImageContent, type Model, type ModelThinkingLevel, type ThinkingLevel, type Usage } from '@earendil-works/pi-ai'
 import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentToolUpdateCallback,
   type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
@@ -19,7 +20,8 @@ export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'descripti
 }
 
 type ToolCall = { type: 'tool'; id: string; name: string; params: Record<string, unknown>; parentToolCallId?: string }
-type Frame = ToolCall | { type: 'cancel'; id: string } | { type: 'model'; context: Context; summary: boolean }
+type ModelCall = { type: 'model'; context: Context; summary: boolean; reasoning?: ThinkingLevel }
+type Frame = ToolCall | { type: 'cancel'; id: string } | ModelCall
 
 export type PiExecutionOptions = {
   db: DatabaseSync
@@ -35,6 +37,7 @@ export type PiExecutionOptions = {
   codemode?: boolean
   skill?: { name: string; content: string }
   methodPackage?: MethodPackage
+  thinkingLevel?: ModelThinkingLevel
   autoCompaction?: boolean
   maxRetries?: number
   context?(messages: Context['messages']): Context['messages']
@@ -78,7 +81,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId, verifyModel } = options
   const owner = { ...options.owner }
   const skill = options.skill && { ...options.skill }
-  const { methodPackage, autoCompaction = true } = options
+  const { methodPackage, thinkingLevel, autoCompaction = true } = options
   const selected = methodPackage ?? skill
   const stop = new AbortController()
   const signal = AbortSignal.any([options.signal, stop.signal])
@@ -96,6 +99,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
     if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
       throw Error('Pi 执行仅开放本地回环验证')
     verifyModel?.(model)
+    const levels = getSupportedThinkingLevels(model)
+    if (thinkingLevel !== undefined && !levels.includes(thinkingLevel))
+      throw Error(`模型 ${modelId} 不支持思考级别 ${thinkingLevel}`)
     const auth = await runtime.getAuth(model, { signal })
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
@@ -109,6 +115,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const jobs = new Set<Promise<void>>()
     let turn: Turn | undefined
     let compacting = false
+    let compactionError: string | undefined
     let inFlightUsage: Usage | undefined
     function failedUsage() {
       return signal.aborted && inFlightUsage ? structuredClone(inFlightUsage) : undefined
@@ -143,8 +150,10 @@ export async function openPiExecution(options: PiExecutionOptions) {
         return
       }
       if (event.type === 'extension_error') throw Error('Pi 受管扩展执行失败')
-      if (event.type === 'compaction_end' && event.errorMessage && event.reason !== 'manual')
+      if (event.type === 'compaction_end' && event.errorMessage && event.reason !== 'manual') {
+        compactionError = event.errorMessage
         void rpc({ type: 'set_auto_compaction', enabled: false }).catch(fail)
+      }
       if (turn && event.type === 'agent_start') turn.streaming = true
       if (event.type === 'agent_settled') {
         if (!turn || event.aborted !== false || calls.size || turn.queued.steer.length || turn.queued.followUp.length)
@@ -178,8 +187,11 @@ export async function openPiExecution(options: PiExecutionOptions) {
       }
       return users[0]
     }
-    async function relay(context: Context, summary: boolean) {
+    async function relay({ context, summary, reasoning }: ModelCall) {
       current()
+      const level = reasoning ?? 'off'
+      if (!levels.includes(level) || (!summary && thinkingLevel !== undefined && level !== thinkingLevel))
+        throw Error('Pi 模型请求的思考级别不符')
       const active = turn
       let confirmReceipt: ReturnType<OnInput> = undefined
       if (!active && !(summary && compacting)) throw Error('Pi 未绑定本轮派发')
@@ -207,7 +219,17 @@ export async function openPiExecution(options: PiExecutionOptions) {
           attempt.state === 'finished' && attempt.source === source)) return last.status
       }
       inFlightUsage = undefined
-      const stream = runtime.streamSimple(target, context, { signal, maxRetries })
+      const stream = runtime.streamSimple(target, context, { signal, maxRetries, reasoning,
+        onPayload(payload) {
+          if (summary || thinkingLevel === undefined) return
+          const effort = target.thinkingLevelMap?.[thinkingLevel] ?? reasoning
+          if ((payload as { reasoning_effort?: string }).reasoning_effort !== effort) {
+            const error = Error(`模型 ${modelId} 的传输不支持思考级别 ${thinkingLevel}`)
+            fail(error)
+            throw error
+          }
+        },
+      })
       for await (const event of stream) {
         signal.throwIfAborted()
         if (event.type === 'done') {
@@ -232,21 +254,29 @@ export async function openPiExecution(options: PiExecutionOptions) {
           if (usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0 || usage.cost.totalFromProvider)
             inFlightUsage = usage
           if (event.type === 'error') {
+            const result = await stream.result()
             const status = completedStatus()
-            if (status === 429) throw Error('请求受限（429）。请查看本次用量统计。')
-            if (status && status >= 400 && status < 600) throw Error(`模型请求失败（HTTP ${status}）。`)
-            throw Error('Pi 回环模型流中断')
+            // Only a completed HTTP rejection can reach Pi's compaction recovery. EOF is still fatal.
+            if (event.reason === 'error' && status && status >= 400 && (summary || isContextOverflow(result))) {
+              if (result.stopReason !== event.reason) throw Error('Pi 模型请求缺少受管出口回执')
+              current()
+              if (active && !summary) active.answer = result
+            } else {
+              if (status === 429) throw Error('请求受限（429）。请查看本次用量统计。')
+              if (status && status >= 400 && status < 600) throw Error(`模型请求失败（HTTP ${status}）。`)
+              throw Error('Pi 回环模型流中断')
+            }
           }
         }
         await write(box.bridge, { type: 'model', event })
-        if (event.type === 'done') return
+        if (event.type === 'done' || event.type === 'error') return
       }
       throw Error('Pi 模型缺少终态')
     }
     async function execute({ name, params, id, parentToolCallId }: ToolCall) {
       current()
       const tool = tools.get(name)
-      const content = turn?.answer?.content
+      const content = turn?.answer?.stopReason === 'toolUse' ? turn.answer.content : undefined
       const requested = parentToolCallId === undefined
         ? content?.some(p => p.type === 'toolCall' && p.name === name && p.id === id)
         : codemode && content?.some(p => p.type === 'toolCall' && p.name === 'codemode' && p.id === parentToolCallId)
@@ -273,7 +303,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     observe(box.bridge, (frame: Frame) => {
       if (frame.type === 'cancel') return calls.get(frame.id)?.abort()
       if (frame.type !== 'model' && frame.type !== 'tool') throw Error('Pi 执行桥协议不符')
-      const job = (frame.type === 'model' ? relay(frame.context, frame.summary) : execute(frame)).catch(fail)
+      const job = (frame.type === 'model' ? relay(frame) : execute(frame)).catch(fail)
       jobs.add(job)
       void job.then(() => jobs.delete(job))
     }, fail)
@@ -334,6 +364,10 @@ export async function openPiExecution(options: PiExecutionOptions) {
         const command = input.skill ? { message: `/skill:${input.skill} ${input.text}`, images: input.images }
           : { message: '/sb-input ' + JSON.stringify({ text: input.text, images: input.images }) }
         const [response] = await Promise.all([rpc({ type: 'prompt', ...command }), active.settled.promise])
+        if (active.answer?.stopReason === 'error') {
+          const cause = compactionError ? `压缩失败：${compactionError}。` : ''
+          throw Error(cause + (active.answer.errorMessage ?? 'Pi 模型请求失败'))
+        }
         if (response.data.disposition !== (input.skill ? 'started' : 'handled') || active.answer?.stopReason !== 'stop')
           throw Error('Pi 未取得完整回答')
         await idle()
@@ -348,16 +382,18 @@ export async function openPiExecution(options: PiExecutionOptions) {
     }
     try {
       if (methodPackage && method) tools.set('read', methodRead(methodPackage, method.root, tools.get('read')))
-      const { input, contextWindow, maxTokens, reasoning, cost } = model
+      const { input, contextWindow, maxTokens, reasoning, thinkingLevelMap, cost } = model
       const declarations = [...tools.values()].map(({ name, label, description, parameters, outputSchema, executionMode,
         promptSnippet, promptGuidelines }) => ({ name, label, description, parameters, outputSchema, executionMode,
         promptSnippet, promptGuidelines }))
       const methodLocation = methodPackage?.kind === 'directory' && method
         ? `\n\n本轮只读方法入口（修订 ${methodPackage.revision}）：${method.entry}\n读取配套资料以此位置为准，历史路径已失效。` : ''
       await write(box.bridge, { type: 'configure', systemPrompt: systemPrompt + methodLocation, tools: declarations, codemode,
-        model: { input, contextWindow, maxTokens, reasoning, cost } })
+        model: { input, contextWindow, maxTokens, reasoning, thinkingLevelMap, cost } })
+      if (thinkingLevel !== undefined) await rpc({ type: 'set_thinking_level', level: thinkingLevel })
       if (!autoCompaction) await rpc({ type: 'set_auto_compaction', enabled: false })
       const state = await idle()
+      if (thinkingLevel !== undefined && state.thinkingLevel !== thinkingLevel) throw Error('Pi 思考级别设置未生效')
       if (state.autoCompactionEnabled !== autoCompaction) throw Error('Pi 自动压缩设置未生效')
       if (methodPackage) {
         const { data } = await rpc({ type: 'get_commands' })
