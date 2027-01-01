@@ -8,6 +8,7 @@ import type { OwnerBinding } from './control-host.ts'
 
 export interface WorkContext {
   submission?: import('./submissions.ts').Handback & { report: string }
+  completion?: { conclusion: string; submission: WorkContext['submission']; report: NonNullable<WorkContext['feedback']>['report'] }
   owner?: OwnerBinding
   isolated?: boolean
   feedback?: import('./feedback.ts').FeedbackWork

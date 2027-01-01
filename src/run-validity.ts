@@ -9,7 +9,7 @@ export function decisionStamp(items: Requirement[]) {
 
 export function runValidity(db: DatabaseSync, needs: ReturnType<typeof requirements>, dependencies: ReturnType<typeof mountDependencies>) {
   const current = db.prepare(`SELECT r.taskId,r.status,r.revokedAt,r.cwd,r.transferId,r.parentRunId,r.assignment,
-      json_extract(r.intent,'$.decisions') AS decisions, t.canceledAt, t.cycle<>r.cycle AS expired,
+      json_extract(r.intent,'$.decisions') AS decisions, t.canceledAt, t.closedAt IS NOT NULL OR t.workRevision<>r.workRevision AS expired,
       b.projectId IS NOT t.projectId AS relocated, b.runId AS pinned,
       (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer') AS owner
     FROM runs r JOIN tasks t ON t.id=r.taskId LEFT JOIN run_resources b ON b.runId=r.id WHERE r.id=?`)

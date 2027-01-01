@@ -23,7 +23,8 @@ export function deliveryFacts(task: Task, overall = task.overall) {
     !last || (r.endedAt ?? '') > (last.endedAt ?? '') ? r : last, undefined)
   const adoptions = overall?.reviews.filter(r => overall.reviewIds.includes(r.id) && isAdopted(r) &&
     (!task.parentTaskId || r.childTaskId === task.id)).map(adoptionRef) ?? []
-  return { cycle: task.cycle, latestDeliveryRunId: latest?.id ?? null, acceptedRunId: task.acceptedRunId,
+  return { cycle: task.cycle, workRevision: task.workRevision, startingRunId: task.startingRunId,
+    completion: task.completion, latestDeliveryRunId: latest?.id ?? null, acceptedRunId: task.acceptedRunId,
     lastAcceptedRunId: task.acceptances?.at(-1)?.runId ?? null, adoptions }
 }
 

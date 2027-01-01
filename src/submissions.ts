@@ -47,7 +47,7 @@ export function submitDelivery(db: DatabaseSync, runId: string, handback: Handba
   const run = db.prepare(`SELECT r.executor,r.agentId,r.ownerChangeId,r.output,r.revision,r.feedback,
     (SELECT sourceRunId FROM runs WHERE id=json_extract(r.feedback,'$.id')) AS originalRunId
     FROM runs r JOIN tasks t ON t.id=r.taskId WHERE r.id=? AND r.parentRunId IS NULL AND r.nextStep IS NULL
-      AND r.status='succeeded' AND r.cycle=t.cycle AND t.canceledAt IS NULL
+      AND r.status='succeeded' AND r.workRevision=t.workRevision AND t.closedAt IS NULL AND t.canceledAt IS NULL
       AND r.ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
       AND NOT EXISTS (SELECT 1 FROM internal_runs WHERE runId=r.id)
       AND NOT EXISTS (SELECT 1 FROM board WHERE runId=r.id AND kind='question')`).get(runId)

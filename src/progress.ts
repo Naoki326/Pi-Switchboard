@@ -93,13 +93,14 @@ export function stepProgress(plan: Dependency) {
   return `${plan.step} · ${plan.cycle ? '相互等待' : '等'} ${missing.join('、')}，条件满足后由${plan.executor}接续：${plan.action}`
 }
 
-export const phases = ['待答复', '待复核', '可继续', '需跟进', '进行中', '待推进', '待委派', '已记录', '已验收', '已取消'] as const
+export const phases = ['待答复', '待复核', '可继续', '需跟进', '进行中', '待推进', '待委派', '已记录', '已验收', '已完成', '已取消'] as const
 // Only collaboration facts: never put raw errors, board text or private messages in a lookup.
 export function progressOf(task: Task) {
   function state(phase: typeof phases[number], description: string) {
     return { phase, description }
   }
   if (task.canceledAt) return state('已取消', '不再推进，可查看历史或重新开启')
+  if (task.completion) return state('已完成', `${task.owner} 已核对并完成，交付 ${task.completion.runId}`)
   if (task.acceptedAt) return state('已验收', '工作已验收')
   const questions = waiting(task)
   const open = questions.filter(q => !q.answer)

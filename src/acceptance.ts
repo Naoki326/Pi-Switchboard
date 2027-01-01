@@ -71,7 +71,7 @@ export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction
       const entryId = Number(db.prepare(`INSERT INTO board(taskId,requestId,kind,author,text,createdAt,runId,acceptanceId)
         VALUES (?,?,?,'我',?,?,?,?)`).run(taskId, requestId, kind, message, new Date().toISOString(), current.runId, acceptanceId).lastInsertRowid)
       if (action !== 'note') {
-        db.prepare(`UPDATE tasks SET acceptedAt=NULL,acceptedRunId=NULL,archivedAt=NULL,cycle=cycle+1 WHERE id=?`).run(taskId)
+        db.prepare(`UPDATE tasks SET closedAt=NULL,acceptedAt=NULL,acceptedRunId=NULL,archivedAt=NULL,cycle=cycle+1 WHERE id=?`).run(taskId)
       }
       if (!advance) return { entryId, id: null }
       if (projectId !== current.projectId || !current.runId || current.sourceRevision !== current.revision ||

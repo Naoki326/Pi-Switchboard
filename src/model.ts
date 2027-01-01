@@ -170,6 +170,10 @@ export interface Candidate {
 }
 
 export interface Task {
+  completion?: import('./completion.ts').Completion
+  closedAt?: string | null
+  workRevision?: number
+  startingRunId?: string | null
   crew?: Crew
   candidates?: Candidate[]
   requirements?: import('./requirements.ts').Requirement[]
@@ -322,6 +326,8 @@ export interface FeedbackAttempt {
 }
 
 export interface RunSummary {
+  workRevision?: number
+  completion?: import('./completion.ts').Completion
   submission?: import('./submissions.ts').Submission
   slot?: { queued: boolean; position?: number; lastProgressAt: string; busy: number; limit: number }
   supervision?: { state: 'retry' | 'blocked' | 'waiting' | 'resumed'; detail: string; dueAt?: string }

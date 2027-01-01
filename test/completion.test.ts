@@ -1,0 +1,57 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { launch, prepare, waitRun } from './fixture.ts'
+import { progress } from './delivery-fixture.ts'
+
+export async function commission(app: Awaited<ReturnType<typeof launch>>, goal = '履约演练：复算两种付款的差额') {
+  const { request } = app
+  const { id } = await request('/tasks', { goal })
+  await request(`/tasks/${id}/team`, { ownerAgentId: 1, revision: 0, participantIds: [] })
+  const task = (await request('/tasks')).find((t: { id: number }) => t.id === id)
+  const transferId = task.teamChanges[0].id
+  const run = async (owner: boolean) => {
+    const result = await request(`/tasks/${id}/runs`, { requestId: crypto.randomUUID(), agentId: 1,
+      ...owner && { transferId, collaborate: true, autonomous: false } })
+    return waitRun(app, result.id, r => r.status === 'succeeded')
+  }
+  return { id, run, transferId, read: async () => (await request('/tasks')).find((t: { id: number }) => t.id === id) }
+}
+
+test('负责人核对报告才能完成，不是代替人验收，也不发布；普通委派同一成员只交付', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const task = await commission(app)
+  const direct = await task.run(false)
+  assert.equal(direct.submission?.kind, 'formal')
+  assert.ok(!(await task.read()).completion)
+  const run = await task.run(true)
+  const state = await task.read()
+  assert.equal(state.completion?.runId, run.id)
+  assert.equal(state.completion.submissionId, run.submission?.id)
+  assert.equal(state.completion.transferId, task.transferId)
+  assert.equal(state.completion.conclusion, '已按原报价复算，差额为 60。')
+  assert.equal(state.acceptedAt, null)
+  assert.deepEqual(state.acceptances, [])
+  assert.equal(run.runningService, undefined)
+  assert.equal((await progress(app.request, task.id)).phase, '已完成')
+  await assert.rejects(task.run(true), /已完成/)
+})
+
+test('阶段稿不误结；结束前要求改回同文也不再有效', async t => {
+  let app: Awaited<ReturnType<typeof launch>>
+  let replies = 0
+  app = await launch(undefined, { beforeReply: async () => {
+    if (++replies !== 6) return
+    const { decision } = await app.request('/tasks/2/requirements', { key: '2:0', text: '临时复算', decision: 0 })
+    await app.request('/tasks/2/requirements', { key: '2:0', text: '履约演练：复算两种付款的差额', decision })
+  } })
+  t.after(app.close)
+  await prepare(app)
+  const stage = await commission(app, '履约演练：缺件')
+  assert.equal((await stage.run(true)).submission?.kind, 'stage')
+  assert.ok(!(await stage.read()).completion)
+  const changed = await commission(app)
+  await assert.rejects(changed.run(true), /要求已变化/)
+  assert.ok(!(await changed.read()).completion)
+})

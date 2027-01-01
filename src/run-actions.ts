@@ -141,7 +141,7 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
   function observe(checkpoint?: () => Promise<void>): ExtensionFactory {
     const pending = new Map<string, ReturnType<typeof begin>>()
     const skip = ['codemode', 'post_board', 'record_documentation', 'consult', 'request_review', 'mcp_call', 'mcp_list', 'load_skill', 'read_board', 'read', 'ls', 'grep', 'ask_human', 'dispatch_team',
-      'submit_delivery', 'artifact_help', 'prepare_artifact', 'check_artifact_view', 'read_plan', 'read_children', 'deliver_feedback', 'verify_feedback', 'conclude_overall', 'revise_child', 'integrate_candidate']
+      'complete_task', 'submit_delivery', 'artifact_help', 'prepare_artifact', 'check_artifact_view', 'read_plan', 'read_children', 'deliver_feedback', 'verify_feedback', 'conclude_overall', 'revise_child', 'integrate_candidate']
     // A rejected local transaction has no side effect. Unknown external actions still require reconciliation.
     const transactional = ['plan_work', 'manage_work', 'verify_requirement', 'review_child', 'task_dependencies']
     return pi => {

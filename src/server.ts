@@ -52,6 +52,7 @@ import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { contentDigest, hasArtifact, installArtifacts, type Snapshot } from './artifacts/store.ts'
 import { installSubmissions, submitDelivery } from './submissions.ts'
+import { finishCommitment, installCompletion } from './completion.ts'
 import { finalizeArtifact, retryArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
 import { artifactFor, mountArtifacts } from './artifacts/routes.ts'
@@ -391,6 +392,7 @@ async function execute(job: Job, parent?: AbortSignal) {
           const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
           if (requirementVersions(items) !== requirementVersions(needs.current(taskId).requirements)) throw Error('现行要求已变化，未提交')
           submitDelivery(db, id, submission, artifact, items, adoptions.basis(id), documentation?.gaps)
+          finishCommitment(db, id, work, requirementVersions(items))
         }
       }
     })
@@ -512,6 +514,7 @@ app.post('/api/tasks/:id/codex-fast', (req, res) => {
   if (!result.changes) return res.sendStatus(404)
   res.json({ codexFast })
 })
+transaction(() => installCompletion(db))
 installResources(db)
 const needs = requirements(db)
 const workInfo = currentWork(db, needs, teams, taskSummary)
@@ -674,7 +677,7 @@ function listTasks(summary: boolean, only?: number) {
     LEFT JOIN run_sources s ON s.runId=t.startRunId LEFT JOIN candidate_sources c ON c.id=t.startCandidateId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
   const fields = summary
-    ? 'id, taskId, cycle, choice, feedback, ownerChangeId, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, recovery, promptDeliveryState, retryOf, error, lastActivity, substr(output,1,160) AS output'
+    ? 'id, taskId, cycle, workRevision, completion, choice, feedback, ownerChangeId, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, recovery, promptDeliveryState, retryOf, error, lastActivity, substr(output,1,160) AS output'
     : '*'
   const history = db.prepare(`SELECT ${fields},
     CASE WHEN cwd IS NULL THEN (SELECT projectId FROM run_resources WHERE runId=runs.id)
@@ -704,7 +707,7 @@ function listTasks(summary: boolean, only?: number) {
       }
       const isolatedAcceptance = run.cwd && run.revision && run.cycle !== task.cycle && !run.resourceId &&
         legacyAcceptance(db, String(run.id), task.projectId as number | null)
-      return { ...run, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
+      return { ...run, completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
         feedback: run.feedback ? { ...JSON.parse(String(run.feedback)), ownerChangeId, confirmedActions } : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }
@@ -720,7 +723,7 @@ function listTasks(summary: boolean, only?: number) {
     }
     const current = workInfo.read(Number(task.id))
     const advanceProject = !task.projectId && current.ownerAgentId ? developmentProject(db, Number(task.id)) : undefined
-    return { ...task, internal: internalHistory(db,Number(task.id)),
+    return { ...task, completion: runs.find(r => r.completion?.runId === task.completionRunId)?.completion, internal: internalHistory(db,Number(task.id)),
       internalOf: db.prepare('SELECT target FROM internal_history WHERE sourceId=?').get(task.id)?.target,
       crew: crews.read(Number(task.id)), codexFast: !!taskFast, ...extensionState(db, 'task:' + (task.parentTaskId ?? task.id)), startFrom, candidateStart: task.startCandidateId ? { id: task.startCandidateId, tree: startTree } : undefined,
       startDetached: startRoot && (!startProject || startProject !== task.projectId) ? true : undefined, ...current, advanceProject,
@@ -1226,10 +1229,10 @@ function acceptDelivery(id: number, body: AcceptanceRequest, verified: Snapshot 
   if (body.versions !== undefined && body.versions !== requirementVersions(items)) invalid('现行要求已变化，请重新核对指定交付', 409)
   const stale = latestRunId !== undefined && latestRunId !== db.prepare(`SELECT id FROM runs
     WHERE taskId=? AND parentRunId IS NULL AND NOT EXISTS(SELECT 1 FROM internal_runs WHERE runId=runs.id) ORDER BY rowid DESC LIMIT 1`).get(id)?.id
-  const accepted = !stale && canReview(db, id) && db.prepare(`UPDATE tasks SET acceptedAt=?, acceptedRunId=?
-    WHERE id=? AND EXISTS (SELECT 1 FROM deliveries WHERE taskId=tasks.id AND cycle=tasks.cycle AND id=?
-      AND rejectedAt IS NULL AND agentId IS NOT NULL AND revision IS ?)
-    RETURNING acceptedAt, acceptedRunId`).get(new Date().toISOString(), runId, id, runId, revision)
+  const accepted = !stale && canReview(db, id) && db.prepare(`UPDATE tasks SET closedAt=:at, acceptedAt=:at, acceptedRunId=:runId
+    WHERE id=:id AND EXISTS (SELECT 1 FROM deliveries WHERE taskId=tasks.id AND workRevision=tasks.workRevision AND id=:runId
+      AND rejectedAt IS NULL AND agentId IS NOT NULL AND revision IS :revision)
+    RETURNING acceptedAt, acceptedRunId`).get({ at: new Date().toISOString(), runId, id, revision })
   if (!accepted) invalid('请选择本轮成功交付的成果，请刷新后核对工作状态')
   const { lastInsertRowid } = db.prepare(`INSERT INTO acceptances(taskId,cycle,runId,revision,actor,acceptedAt,conclusion)
     VALUES (?,?,?,?,'我',?,'通过')`).run(id, task.cycle, runId, revision, accepted.acceptedAt)
@@ -1296,7 +1299,7 @@ function openTask(taskId: number) {
     LEFT JOIN project_scopes p ON tasks.projectId=p.id WHERE tasks.id=?`).get(taskId)
   if (!task) throw Error('没有这项任务')
   if (task.canceledAt) invalid('工作已取消，请先重新开启', 409)
-  if (task.acceptedAt) throw Error('该任务已验收')
+  if (task.closedAt) throw Error(task.completionRunId ? '工作已完成，请指定起点继续' : '该任务已验收')
   return task
 }
 
@@ -1454,13 +1457,13 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const id = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id, taskId, cycle, requestId, executor, startedAt, status, question,
       agentId, role, provider, model, cwd, sourceRunId, collaborate, consultants, replyTo, transferId, parentRunId,
-      autonomous, assignment, resumedFrom, access, choice, ownerChangeId, sessionFrom)
-    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      autonomous, assignment, resumedFrom, access, choice, ownerChangeId, sessionFrom, workRevision)
+    VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, taskId, task.cycle, requestId, agent.name, new Date().toISOString(), question,
       agent.id, agent.role, agent.provider, agent.model, cwd, source, Number(collaborate),
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
       Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null),
-      transfer?.id ?? null, sessionFrom)
+      transfer?.id ?? null, sessionFrom, task.workRevision)
   pinResource(db, id, projectId, selectedResource)
   bindImage(db, taskId, id)
   const job: Job = { id, items, prompt, work, agent, cwd, access, prior, priorRunId, relocateFrom: acceptedFork, review, assignment: assignment?.question }
