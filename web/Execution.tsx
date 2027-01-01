@@ -38,8 +38,9 @@ export function Guide(target: Target) {
     } catch (e) { fail(String(e)) }
     finally { sending(false) }
   }
+  if (target.modelQueued) return null
   return <div className="sb-guide">
-    <textarea rows={1} aria-label={target.modelQueued ? '排队时补充' : '执行中补充'} placeholder="补充给当前执行者…" disabled={busy} value={message} maxLength={8000}
+    <textarea rows={1} aria-label="执行中补充" placeholder="补充给当前执行者…" disabled={busy} value={message} maxLength={8000}
       onChange={e => { change(e.target.value); request.current = undefined; fail('') }}/>
     {message && <>
       <small>纠正会在本轮工具结束后送达，排队会等当前回答结束。{target.kind === 'run' && '不改写工作要求。'}</small>

@@ -1033,7 +1033,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
               {action?.error && <div role="alert">{action.error}</div>}
               {current.fromId === null && <Guide key={current.id} kind="mail" id={current.id} modelQueued={current.modelQueued}/>}
               {current.fromId === null && <button disabled={!!action && !action.error} onClick={() => act(current, 'stop')}>
-                <Square /> 停止回复
+                <Square /> {waitingForModel(current) ? '取消排队' : '停止回复'}
               </button>}
             </div>
           )}

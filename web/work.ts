@@ -36,7 +36,9 @@ export function advanceFrom(task: Task) {
 }
 
 export function queueReason(run: RunSummary) {
-  if (queued(run)) return run.modelQueued ? '等待模型来源' : '等待空闲工位'
+  if (!queued(run)) return
+  if (run.modelQueued) return '等待模型来源'
+  return run.exclusive?.length ? '等待工位与独占资源' : '等待空闲工位'
 }
 
 export function runLabel(task: Task, run: RunSummary) {
