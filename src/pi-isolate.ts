@@ -1,7 +1,10 @@
 import { fork } from 'node:child_process'
 import type { Duplex, Readable, Writable } from 'node:stream'
+import type { MethodPackage } from './method-package.ts'
+import type { MethodSnapshot } from './pi-method-box.ts'
 
 export type PiIsolation = {
+  method?: { root: string; entry: string; worker?: string }
   input: Writable
   output: Readable
   bridge: Duplex
@@ -14,13 +17,28 @@ export type PiExecutionBox = {
   session?: string
   codemode?: boolean
   skill?: { name: string; content: string }
+  methodPackage?: MethodPackage
 }
 
-function preparation(options?: PiExecutionBox): 'trial' | PiExecutionBox {
+export type PiPreparation = Omit<PiExecutionBox, 'methodPackage'> & { methodPackage?: MethodSnapshot }
+export type PiReady = { type: 'ready'; method?: PiIsolation['method'] }
+
+async function preparation(options?: PiExecutionBox): Promise<'trial' | PiPreparation> {
   if (options === undefined) return 'trial'
-  const { kind, session, skill } = options
+  const { kind, session, skill, methodPackage } = options
   if (kind !== 'execution' || (session !== undefined && typeof session !== 'string')) throw Error('Pi 执行参数无效')
   const codemode = options.codemode === true
+  if (methodPackage !== undefined) {
+    if (skill !== undefined) throw Error('Pi 只能指定一个方法入口')
+    const { methodSnapshot } = await import('./pi-method-box.ts')
+    try {
+      return { kind, session, codemode, methodPackage: methodSnapshot(methodPackage) }
+    } catch {
+      const revision = methodPackage?.revision
+      if (!/^[a-f0-9]{64}$/.test(revision)) throw Error('Pi 方法包修订无效')
+      throw Error(`无法核对 Pi 方法包修订：${revision}`)
+    }
+  }
   if (skill === undefined) return { kind, session, codemode }
   const { name, content } = skill
   if (typeof name !== 'string' || typeof content !== 'string') throw Error('Pi 方法参数无效')
@@ -32,15 +50,16 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
   if (process.platform !== 'darwin') {
     throw Error(`Pi 隔离不可用：${process.platform} 尚未通过原生沙盒与回收验证`)
   }
-  const request = preparation(options)
+  const request = await preparation(options)
+  signal.throwIfAborted()
   const keeper = fork(new URL('./pi-keeper.ts', import.meta.url), [], {
-    cwd: '/', env: {}, execArgv: [], detached: true,
+    cwd: '/', env: {}, execArgv: [], detached: true, serialization: 'advanced',
     stdio: ['pipe', 'pipe', 'pipe', 'ipc', 'ignore', 'pipe'],
   })
   const input = keeper.stdin!
   const output = keeper.stdout!
   const bridge = keeper.stdio.at(5) as Duplex
-  const ready = Promise.withResolvers<void>()
+  const ready = Promise.withResolvers<PiIsolation['method']>()
   const ended = Promise.withResolvers<number | null>()
   let phase: 'opening' | 'open' | 'closing' | 'closed' = 'opening'
   let status: number | null = null
@@ -78,13 +97,13 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
       finish(null)
     }, 5000)
   }
-  keeper.on('message', message => {
-    if (message === 'ready' && phase === 'opening') {
+  keeper.on('message', (message: string | number | PiReady) => {
+    if (typeof message === 'object' && message.type === 'ready' && phase === 'opening') {
       clearTimeout(timer)
       phase = 'open'
-      ready.resolve()
+      ready.resolve(message.method)
     } else if (typeof message === 'number') status = message
-    else if (typeof message === 'string' && message !== 'ready') failure = Error(message)
+    else if (typeof message === 'string') failure = Error(message)
   })
   keeper.on('error', error => {
     failure = error
@@ -102,9 +121,9 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
   }
   try { keeper.send(request) } catch (error) { ready.reject(error) }
   try {
-    await ready.promise
+    const method = await ready.promise
     signal.throwIfAborted()
-    return { input, output, bridge, exited: ended.promise, close }
+    return { input, output, bridge, exited: ended.promise, close, method }
   } catch (error) {
     await close()
     signal.throwIfAborted()
