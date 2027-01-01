@@ -332,6 +332,7 @@ export interface FeedbackAttempt {
 export type RunQueue = Pick<RunSummary, 'slot' | 'modelQueued' | 'exclusive'> & { status: string }
 
 export interface RunSummary {
+  method?: import('./method-catalog.ts').MethodChoice & { invoke: boolean }
   investment?: import('./investment.ts').Investment
   exclusive?: string[]
   modelQueued?: boolean
