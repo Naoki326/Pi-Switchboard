@@ -73,6 +73,32 @@ test('RPC 的命令、原文、流片、终止与宿主一致才返回回答', a
   assert.equal(pi.closed(), 1)
 })
 
+test('Pi 已收束但仍在回收时停止，不交回已撤销的回答', async () => {
+  const pi = fixture()
+  const stop = new AbortController()
+  const closing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const written = once(pi.input, 'data')
+  const result = trialRpc(async () => {
+    const box = await pi.open()
+    return { ...box, async close() {
+      closing.resolve()
+      await release.promise
+      await box.close()
+    } }
+  }, question, stop.signal, provider)
+  await written
+  pi.peer.on('data', chunk => {
+    if (JSON.parse(chunk).type === 'done') { pi.delta(); pi.end(); pi.settle() }
+  })
+  pi.acknowledge()
+  pi.receive()
+  await closing.promise
+  stop.abort()
+  release.resolve()
+  await assert.rejects(result, { name: 'AbortError' })
+  assert.equal(pi.closed(), 1)
+})
+
 test('有命令确认、工具自报或伪造的 RPC 答案都不能单独触发出口', async () => {
   for (const attempt of ['exit', 'spoof', 'tool', 'wrong', 'duplicate', 'preplay']) {
     const pi = fixture()

@@ -1,6 +1,5 @@
 import type { Duplex, Readable, Writable } from 'node:stream'
 import type { AssistantMessageEvent } from '@earendil-works/pi-ai'
-
 import type { openPiIsolation } from './pi-isolate.ts'
 
 type ModelStream = (signal: AbortSignal) => AsyncIterable<AssistantMessageEvent>
@@ -119,8 +118,10 @@ export async function trialRpc(open: typeof openPiIsolation, question: string,
     }
   }, fail)
   try {
-    signal.throwIfAborted()
-    const sent = write(pi.input, { type: 'prompt', id, message: '/literal ' + JSON.stringify({ message: question }) })
+    const sent = (async () => {
+      signal.throwIfAborted()
+      await write(pi.input, { type: 'prompt', id, message: '/literal ' + JSON.stringify({ message: question }) })
+    })()
     const model = Promise.all([sent, ack.promise, dispatch.promise]).then(async () => {
       phase = 'streaming'
       const { text, usage } = await relay(pi.bridge, request, signal)
@@ -132,7 +133,6 @@ export async function trialRpc(open: typeof openPiIsolation, question: string,
     const [answer, received] = await Promise.all([model, receipt.promise])
     signal.throwIfAborted()
     if (received !== answer) throw Error('Pi 试单回执与模型回答不符')
-    return answer.trim()
   } catch (error) {
     revoked.abort()
     if (pi.input.writable) pi.input.write('{"type":"abort"}\n')
@@ -144,4 +144,6 @@ export async function trialRpc(open: typeof openPiIsolation, question: string,
     pi.input.end()
     await pi.close()
   }
+  lifetime.throwIfAborted()
+  return text.trim()
 }
