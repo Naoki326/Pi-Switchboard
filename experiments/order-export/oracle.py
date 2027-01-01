@@ -32,8 +32,18 @@ def read_file(path, expected=None):
 
 
 def capture(folder, receipt):
-    files = {p.name: read_file(p) for p in folder.iterdir()
-             if p.name == 'observed.json' or p.suffix.lower() in ('.csv', '.png')}
+    files = {}
+    for path in folder.iterdir():
+        if path.name != 'observed.json' and path.suffix.lower() not in ('.csv', '.png'):
+            continue
+        if path.lstat().st_nlink != 1:
+            raise ValueError(f'不是独立实物：{path.name}')
+        files[path.name] = read_file(path)
+    for width in WIDTHS:
+        name = f'{width}-export.png'
+        image = files[name]
+        if not image.startswith(b'\x89PNG\r\n\x1a\n') or int.from_bytes(image[16:20], 'big') != width:
+            raise ValueError(f'截图或视口不符：{name}')
     if receipt is not None:
         recorded = Counter(read_file(receipt).decode('utf-8').splitlines())
         actual = Counter(f'{hashlib.sha256(data).hexdigest()}  {name}' for name, data in files.items())
