@@ -23,7 +23,7 @@ for (const width of [1440, 390]) test(`原话题选段复算，换人后分别�
       }), `无需滚动即可点击 ${await link.innerText()}`)
     }
   }
-  const { app, result, other, v2 } = await quoteJourney(t, {
+  const { app, result, other, v1, v2 } = await quoteJourney(t, {
     async send(app, replyTo, path, excerpt) {
       await page.goto(`${app.url}/#mail/${replyTo}`)
       await page.locator(`.mail-answer[data-mail-id="${replyTo}"]`).waitFor()
@@ -51,6 +51,10 @@ for (const width of [1440, 390]) test(`原话题选段复算，换人后分别�
       assert.match(await receipts.getByRole('listitem').first().innerText(), /顾言.*(失败|中断).*未交付/)
     },
   })
+  const original = v1.submission!.versions.document!
+  const response = v2.submission!.versions.document!
+  assert.notEqual(response.artifactId, original.artifactId)
+  assert.equal((await app.request(`/artifacts/${response.artifactId}/versions/${response.versionId}`)).parentVersionId, null)
   const topic = `${app.url}/#mail/${result.id}`
   await page.goto(topic)
   await receipts.waitFor()
@@ -65,10 +69,21 @@ for (const width of [1440, 390]) test(`原话题选段复算，换人后分别�
     await page.waitForURL(`${app.url}/#artifacts/${version.artifactId}/${version.versionId}`)
     await page.locator('[data-block]').filter({ hasText: index ? '3666' : '7092' }).first().waitFor()
     await snap(index ? 'exit' : 'v2')
+    const reader = page.locator('.version-library')
+    assert.doesNotMatch(await reader.innerText(), /原版|原报告/)
+    assert.match(await reader.locator('.version-info').innerText(), /正式交付/)
+    const source = reader.getByRole('link', { name: /回应原件/ })
+    assert.equal(await source.count(), index ? 0 : 1)
+    if (!index) assert.equal(await source.getAttribute('href'), `#artifacts/${original.artifactId}/${original.versionId}`)
     await press(page.getByRole('button', { name: '回到原话题' }))
     await page.waitForURL(topic)
     await receipts.waitFor()
     await checkLinks()
     await snap(index ? 'return-exit' : 'return-v2')
   }
+  await press(receipts.getByRole('link', { name: /打开结果/ }).first())
+  await press(page.getByRole('link', { name: /回应原件/ }))
+  await page.waitForURL(`${app.url}/#artifacts/${original.artifactId}/${original.versionId}`)
+  await page.locator('[data-block]').filter({ hasText: 'V1 报价' }).first().waitFor()
+  await snap('original')
 })
