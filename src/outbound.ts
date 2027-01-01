@@ -293,7 +293,8 @@ class Outbound {
     }
     const persist = (wait: number): Error | undefined => {
       try {
-        if (wait) sampleNow(db, write)
+        // A pending receipt already waited for the lock in record().
+        if (wait || pending) sampleNow(db, write)
         else write()
         queueMicrotask(() => this.#pump(source))
       } catch (error) {
