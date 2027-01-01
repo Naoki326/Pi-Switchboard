@@ -88,8 +88,15 @@ function resolve(tasks: Responsibility[], via: string, prior?: Mail): Scope {
 export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope {
   const none = { kind: 'none' } as const
   const stale = { kind: 'stale' } as const
-  if (!direct(mail)) return none
   const text = questionText(mail.question)
+  // An overall question from the work desk may carry its selected delivery. An actual inquiry never changes scope.
+  if (!direct(mail)) {
+    if (mail.taskId !== null || mail.runId !== null || mail.fromId !== null || mail.anchor || !mail.context?.runId ||
+        mail.context.selection || !/整体|整个工作|整个任务|这项工作|这个任务/.test(text) || !progress(text) || command(text) || unrelated.test(text)) return none
+    const source = responsibilities(db, mail.agentId).find(t => t.taskId === mail.context?.taskId && t.active)
+    if (!source || !isMailContext(db, mail.context)) return none
+    return resolve([source], 'context')
+  }
   if (!text || command(text) || unrelated.test(text)) return none
   const inquiry = progress(text)
   const follow = continuation.test(text)
@@ -121,8 +128,9 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   if (current) return current
   const answers = previousAnswers(db, branch)
   for (const [index, prior] of branch.entries()) {
-    if (!direct(prior) || prior.agentId !== mail.agentId) return none
+    if (prior.agentId !== mail.agentId) return none
     const answer = answers.get(prior.id)
+    if (!direct(prior) && !answer) return none
     if (answer) {
       const task = byId.get(answer.taskId)
       if (!task || task.transferId !== answer.transferId || task.cycle !== answer.cycle) return stale
