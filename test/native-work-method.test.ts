@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -214,6 +214,102 @@ test('关闭 read 挡住首投，恢复后同一委托只展开原修订一次�
   assert.equal(branch.filter(e => e.type === 'message' && e.message.role === 'user').length, 1)
   assert.equal(receipt(id), undefined)
   assert.equal(receipt(next.id), sha(block.userMessage!))
+})
+
+test('同源满载排队时重启，未入箱的委托重试只展开原修订一次，已出站的委托不重展', { timeout: 30000 }, async t => {
+  const dir = temporaryRoot('method-queue-')
+  const method = register(dir, 'alpha')
+  const inputs: string[] = []
+  const disconnected = Promise.withResolvers<void>()
+  let token = ''
+  const server = createServer(async (req, res) => {
+    const { messages } = await json(req) as { messages: { content: string | { text: string }[] }[] }
+    const { content } = messages.at(-1)!
+    inputs.push(typeof content === 'string' ? content : content.map(p => p.text).join(''))
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'x-request-id': `remote-${inputs.length}` })
+    if (inputs.length === 1) {
+      token = String(req.headers['x-switchboard-attempt'])
+      res.once('close', () => disconnected.resolve())
+      return res.write(': running\n\n')
+    }
+    const choices = [{ index: 0, delta: { role: 'assistant', content: '已核对' }, finish_reason: 'stop' }]
+    res.end(`data: ${JSON.stringify({ object: 'chat.completion.chunk', model: 'scout', choices })}\n\ndata: [DONE]\n\n`)
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const source = `http://127.0.0.1:${address.port}`
+  const cfg = join(dir, 'lab')
+  mkdirSync(cfg)
+  const lab = { api: 'openai-completions', baseUrl: source + '/v1', apiKey: 'synthetic', models: [{ id: 'scout' }] }
+  writeFileSync(join(cfg, 'models.json'), JSON.stringify({ providers: { lab } }))
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const issuer = { source, directory: dir, publicKey: publicKey.export({ type: 'spki', format: 'pem' }) }
+  const env = { SWITCHBOARD_SLOTS: '2', SWITCHBOARD_MODEL_LIMIT: '1', SWITCHBOARD_MODEL_RECEIPTS: JSON.stringify([issuer]) }
+  const preload = new URL('data:text/javascript,' + encodeURIComponent(`Object.assign(process.env, ${JSON.stringify(env)})`))
+  const open = () => serve(dir, cfg, true, false, undefined, preload)
+  let app = await open()
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true, timeout: 1500 })
+  t.after(async () => { db.close(); await app.close(); cleanup(dir) })
+  const { id: agentId } = await app.request('/agents', { name: '核对者', role: '核对', provider: 'lab', model: 'scout' })
+  const start = async (goal: string) => {
+    const task = await app.request('/tasks', { goal })
+    return (await app.request(`/tasks/${task.id}/runs`, { agentId, method, requestId: goal })).id as string
+  }
+  const ticket = db.prepare(`SELECT attemptId,state,sentAt,status FROM outbound_attempts WHERE kind='run' AND owner=? AND source=?`)
+  const first = await start('占满来源')
+  await t.waitFor(() => assert.equal(ticket.get(first, source)?.status, 200), { timeout: 8000 })
+  const received = db.prepare('SELECT hash FROM run_input_receipts WHERE runId=?')
+  assert.equal(received.get(first)?.hash, sha(parseSkillBlock(inputs[0])!.userMessage!))
+  const id = await start('核对原件，先不上线。引用 /skill:check')
+  const queued = await waitRun(app, id, r => !!r.modelQueued, 6000)
+  assert.equal(queued.slot?.busy, 1)
+  const attemptId = ticket.get(id, source)?.attemptId
+  assert.ok(attemptId)
+  const unsent = (state: string) => {
+    const run = db.prepare(`SELECT promptDeliveryState,sessionId,file,sessionLeaf,revokedAt FROM runs WHERE id=?`).get(id)!
+    const handoff = db.prepare("SELECT 1 FROM session_handoffs WHERE kind='run' AND owner=?").get(id)
+    const receipt = received.get(id)
+    const attempts = ticket.all(id, source).map(r => ({ ...r }))
+    t.diagnostic(JSON.stringify({ id, run, handoff: !!handoff, receipt: !!receipt, attempts, http: inputs.length }))
+    assert.deepEqual({ ...run }, { promptDeliveryState: 'unsent', sessionId: null, file: null, sessionLeaf: null, revokedAt: null })
+    assert.ok(!handoff && !receipt)
+    assert.deepEqual(attempts, [{ attemptId, state, sentAt: null, status: null }])
+    assert.equal(inputs.length, 1)
+    assert.match(inputs[0], /占满来源/)
+  }
+  unsent('waiting')
+  await app.close()
+  await disconnected.promise
+  unsent('waiting')
+  register(dir, 'beta')
+  app = await open()
+  unsent('cancelled')
+  assert.equal(ticket.get(first, source)?.state, 'unknown')
+  const payload = JSON.stringify(['switchboard.outbound.v1', source, token, 'remote-1', 'finished'])
+  writeFileSync(join(dir, `${token}.sig`), sign(null, Buffer.from(payload), privateKey))
+  const retry = (run: string) => app.request(`/runs/${run}/retry`, { requestId: 'again' })
+  const next = await retry(id)
+  const sent = await waitRun(app, next.id, r => r.status === 'succeeded', 8000)
+  assert.equal((await retry(id)).id, next.id)
+  assert.deepEqual(sent.method, { ...method, invoke: false })
+  assert.equal(ticket.get(first, source)?.state, 'finished')
+  assert.equal(inputs.length, 2)
+  const block = parseSkillBlock(inputs[1])
+  assert.equal(block?.name, 'check', inputs[1])
+  assert.match(block.content, /核对手册 alpha/)
+  assert.match(block.userMessage!, /先不上线。引用 \/skill:check/)
+  assert.equal(received.get(next.id)?.hash, sha(block.userMessage!))
+  const branch = SessionManager.open(sessionFile(dir, sent.sessionId!)).getBranch()
+  const users = branch.flatMap(e => e.type === 'message' && e.message.role === 'user' ? [e.message.content] : [])
+  assert.deepEqual(users, [[{ type: 'text', text: inputs[1] }]])
+  assert.equal(ticket.get(id, source)?.state, 'cancelled')
+  assert.equal(ticket.get(next.id, source)?.state, 'finished')
+  const resumed = await retry(first)
+  await waitRun(app, resumed.id, r => r.status === 'succeeded', 8000)
+  assert.equal(inputs.length, 3)
+  assert.doesNotMatch(inputs[2], /<skill name=|核对手册/)
 })
 
 test('两次未发出后异号并发只首投一次；已送达后再遇未发出也不重展', { timeout: 30000 }, async t => {
