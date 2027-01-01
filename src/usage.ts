@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { sampleNow } from './sqlite-lock.ts'
+import { isSqliteBusy, retryLedgerWrite, sampleNow } from './sqlite-lock.ts'
 import { readInvestment } from './investment.ts'
 import { outbound } from './outbound.ts'
 import type { DatabaseSync } from 'node:sqlite'
@@ -70,13 +70,16 @@ function usageWriter(db: DatabaseSync, kind: Kind | 'trial', id: string | number
   active.set(key, start)
   return (totals: Counters, context: SessionStats['contextUsage'], finished = false) => {
     if (finished) active.delete(key)
+    const snapshot: Snapshot = { ...totals, tokens: context?.tokens ?? null, window: context?.contextWindow ?? null,
+      elapsed: Math.round(performance.now() - start), finished }
+    const write = () => save.run(kind, String(id), sessionId, JSON.stringify(snapshot))
     try {
-      const snapshot: Snapshot = { ...totals, tokens: context?.tokens ?? null, window: context?.contextWindow ?? null,
-        elapsed: Math.round(performance.now() - start), finished }
-      sampleNow(db, () => save.run(kind, String(id), sessionId, JSON.stringify(snapshot)))
+      sampleNow(db, write)
       return true
-    } catch {
-      console.warn('未能保存本次用量统计')
+    } catch (error) {
+      const warning = '未能保存本次用量统计'
+      if (finished && isSqliteBusy(error)) retryLedgerWrite(db, key, write, warning)
+      else console.warn(warning)
       return false
     }
   }

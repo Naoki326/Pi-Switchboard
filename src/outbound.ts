@@ -5,7 +5,7 @@ import type { IncomingHttpHeaders } from 'node:http'
 import type { Dispatcher } from 'undici'
 import { mergeMappedSources, outboundSource } from './outbound-source.ts'
 import { reconciliation } from './outbound-reconcile.ts'
-import { isSqliteBusy, sampleNow } from './sqlite-lock.ts'
+import { isSqliteBusy, retryLedgerWrite, sampleNow } from './sqlite-lock.ts'
 
 export type RequestOwner = { kind: 'run' | 'mail' | 'trial' | 'extension'; id: string | number }
 type Waiting = { attemptId: string; owner: RequestOwner; queuedAt: number }
@@ -236,7 +236,7 @@ class Outbound {
     const queue = this.#queues.get(entry.source)
     const index = queue?.findIndex(p => p.item === entry.item) ?? -1
     if (index >= 0) queue!.splice(index, 1)
-    this.#finish(entry.source, entry.item.attemptId, 'cancelled', false)
+    this.#finish(entry.source, entry.item, 'cancelled', false)
   }
 
   #pump(source: string) {
@@ -279,7 +279,7 @@ class Outbound {
   }
 
   // Retry only the ledger write. Until it commits the original reservation still counts.
-  #finish(source: string, attemptId: string, state: Attempt['state'], refused: boolean, pending?: () => void) {
+  #finish(source: string, { attemptId, owner }: Waiting, state: Attempt['state'], refused: boolean, pending?: () => void) {
     const db = this.#db
     const endedAt = state === 'unknown' && !refused ? null : Date.now()
     const write = () => {
@@ -290,22 +290,18 @@ class Outbound {
       } else {
         db.prepare('UPDATE outbound_attempts SET state=?,endedAt=? WHERE attemptId=?').run(state, endedAt, attemptId)
       }
+      queueMicrotask(() => this.#pump(source))
     }
-    const persist = (wait: number): Error | undefined => {
-      try {
-        // A pending receipt already waited for the lock in record().
-        if (wait || pending) sampleNow(db, write)
-        else write()
-        queueMicrotask(() => this.#pump(source))
-      } catch (error) {
-        if (isSqliteBusy(error)) {
-          const next = Math.min(1000, wait * 2 || 50)
-          setTimeout(() => { if (db.isOpen) persist(next) }, next).unref()
-        } else console.warn('模型出口收尾未能落账')
-        return error instanceof Error ? error : Error('模型出口收尾未能落账')
-      }
+    try {
+      // A pending receipt already waited for the lock in record().
+      if (pending) sampleNow(db, write)
+      else write()
+    } catch (error) {
+      const warning = '模型出口收尾未能落账'
+      if (isSqliteBusy(error)) retryLedgerWrite(db, ownerKey(owner), write, warning)
+      else console.warn(warning)
+      return error instanceof Error ? error : Error(warning)
     }
-    return persist(0)
   }
 
   // One Pi stream may dispatch multiple HTTP attempts, including SDK retries.
@@ -364,7 +360,7 @@ class Outbound {
         if (settled) return
         settled = true
         signal?.removeEventListener('abort', stop)
-        const failure = this.#finish(source, attemptId, state, wire.refused, pending)
+        const failure = this.#finish(source, item, state, wire.refused, pending)
         receiptFailure ??= failure
         return receiptFailure
       }
