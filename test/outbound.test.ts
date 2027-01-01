@@ -141,6 +141,26 @@ for (const status of [504, 200]) {
   })
 }
 
+test('Pi 认出的 SSE 终态不依赖 Content-Type 或 HTTP 尾包', { timeout: 5000 }, async t => {
+  const db = studio(t)
+  let received = 0
+  const url = await provider(t, (req, res) => {
+    req.resume()
+    if (++received === 1) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    } else {
+      res.end('data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n')
+    }
+  })
+  const call = await chat(t, db, url)
+  assert.equal((await call(AbortSignal.timeout(1500))).stopReason, 'stop')
+  assert.equal(outbound(db).history(run)[0].state, 'finished')
+  assert.equal((await call(AbortSignal.timeout(500))).stopReason, 'error')
+  assert.equal(received, 2)
+  assert.equal(outbound(db).history(run)[1].state, 'unknown')
+})
+
 for (const status of [407, 429, 202]) {
   test(`HTTP 代理自行返回 ${status}，不把代理拒绝或报头当作提供方凭据`, { timeout: 5000 }, async t => {
     const db = studio(t)
