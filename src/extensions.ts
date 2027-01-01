@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
-import { InMemoryCredentialStore, InMemoryModelsStore } from '@earendil-works/pi-ai'
-import { classifierErrorResult, imageErrorResult } from '@earendil-works/pi-ai/utils/model-operations'
 import { extensionPackages, selectPackage } from './extension-packages.ts'
+import { openExtensionChannel } from './extension-channel.ts'
 import {
   createCodemodeExtension, DefaultResourceLoader, getAgentDir, SettingsManager, type ToolDefinition, type InlineExtension,
-  type ExtensionRuntime, type ModelRegistry, ModelRuntime,
 } from '@earendil-works/pi-coding-agent'
 
 const projectTools = ['read', 'ls', 'grep', 'edit', 'write', 'bash']
@@ -48,10 +46,6 @@ function file(dir: string, item: LocalExtension) {
 export async function install(dir: string, requested: LocalExtension): Promise<InstalledExtension> {
   if (requested.source === 'Pi 包') {
     const { item } = selectPackage(await extensionPackages(), requested)
-    // Pi 1.11 caches factories by path across loaders. Reinstalling a package keeps that path.
-    const sdk = import.meta.resolve('@earendil-works/pi-coding-agent')
-    const { clearExtensionCache } = await import(new URL('./core/extensions/loader.js', sdk).href)
-    clearExtensionCache()
     return { ...item, enabled: false }
   }
   const candidate = candidates(dir).find(c => c.name === requested.name && c.source === requested.source)
@@ -72,20 +66,17 @@ export function discard(dir: string, item: InstalledExtension, remaining: Instal
 }
 
 export async function loadResources(dir: string, cwd: string, settingsManager: SettingsManager,
-  extensions: InstalledExtension[], codemode: boolean, systemPrompt: string, instructions: string, observers: InlineExtension[] = [], extraPath?: string) {
-  const owners = await extensionPaths(dir, extensions)
-  const additionalExtensionPaths = [...owners.keys()]
-  if (extraPath) additionalExtensionPaths.push(extraPath)
+  codemode: boolean, systemPrompt: string, instructions: string, observers: InlineExtension[] = []) {
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir: join(dir, 'agent'), settingsManager, noExtensions: true, noContextFiles: true,
-    noSkills: true, noPromptTemplates: true, noThemes: true, additionalExtensionPaths,
+    noSkills: true, noPromptTemplates: true, noThemes: true,
     extensionFactories: [...codemode ? [createCodemodeExtension({ models: false })] : [], ...observers],
     systemPrompt, appendSystemPrompt: [], appendSystemPromptOverride: () => instructions.trim() ? [instructions] : [],
   })
   await resourceLoader.reload()
-  const loaded = resourceLoader.getExtensions()
-  checkResources(loaded, owners, extraPath)
-  return Object.assign(resourceLoader, { extensionNames: owners })
+  const failure = resourceLoader.getExtensions().errors[0]
+  if (failure) throw Error(`Pi 内置扩展加载失败：${loadFailure(failure.error)}`)
+  return resourceLoader
 }
 
 export async function extensionPaths(dir: string, extensions: InstalledExtension[]) {
@@ -104,75 +95,6 @@ export async function extensionPaths(dir: string, extensions: InstalledExtension
   return owners
 }
 
-function checkResources(loaded: ReturnType<DefaultResourceLoader['getExtensions']>, owners: Map<string, string>, extraPath?: string) {
-  const names = new Set(reserved)
-  const byPath = new Map(loaded.extensions.map(e => [e.resolvedPath, e]))
-  for (const [path, owner] of owners) {
-    const extension = byPath.get(path)
-    if (!extension) {
-      const failure = loaded.errors.find(e => e.path === path)
-      throw Error(`Pi 扩展 ${owner} 加载失败：${failure ? loadFailure(failure.error) : '未找到扩展入口'}`)
-    }
-    for (const name of extension.tools.keys()) {
-      if (names.has(name)) throw Error(`扩展 ${owner} 的工具 ${name} 与已有工具重名`)
-      names.add(name)
-    }
-  }
-  // The managed shortcut diagnoses its own entry without blocking unrelated sessions.
-  const failure = loaded.errors.find(error => error.path !== extraPath)
-  if (failure) {
-    const owner = owners.get(failure.path) ?? '内置扩展'
-    throw Error(`Pi 扩展 ${owner} 加载失败：${loadFailure(failure.error)}`)
-  }
-}
-
-export function commandModels() {
-  return ModelRuntime.create({
-    credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), refreshOnCreate: false,
-  })
-}
-
-export function restrictProviderTransports(models: ModelRuntime) {
-  const blocked = (name: string) => { throw Error(`扩展提供方 ${name} 的自定义传输未接入受管模型出口`) }
-  const register = models.registerProvider.bind(models)
-  models.registerProvider = (name, config) => {
-    if (config.streamSimple || config.images || config.classifiers) blocked(name)
-    register(name, config)
-  }
-  models.registerNativeProvider = provider => blocked(provider.id)
-}
-
-export function restrictModelRegistry(registry: ModelRegistry, reason: string) {
-  const blocked = () => { throw Error(reason) }
-  registry.getApiKeyForProvider = async () => undefined
-  registry.getApiKeyAndHeaders = async () => ({ ok: false, error: reason })
-  registry.getProviderAuth = async () => undefined
-  registry.getProvider = () => undefined
-  registry.getRegisteredNativeProvider = () => undefined
-  registry.getRegisteredProviderConfig = () => undefined
-  registry.stream = blocked
-  registry.streamSimple = blocked
-  registry.complete = async () => blocked()
-  registry.classify = async model => classifierErrorResult(model, Error(reason))
-  registry.generateImages = async model => imageErrorResult(model, Error(reason))
-}
-
-// The SDK otherwise flushes these queues before bindExtensions can subscribe to errors.
-export function registerModels(runtime: ExtensionRuntime, models: ModelRuntime, report: (path: string, event: string, message: string) => void) {
-  function register(path: string, event: string, apply: () => void) {
-    try { apply() } catch (e) { report(path, event, e instanceof Error ? e.message : String(e)) }
-  }
-  for (const r of runtime.pendingProviderRegistrations.splice(0)) {
-    register(r.extensionPath, 'register_provider', () => models.registerProvider(r.name, r.config))
-  }
-  for (const r of runtime.pendingNativeProviderRegistrations.splice(0)) {
-    register(r.extensionPath, 'register_provider', () => models.registerNativeProvider(r.provider))
-  }
-  for (const r of runtime.pendingVirtualModelRegistrations.splice(0)) {
-    register(r.extensionPath, 'register_virtual_model', () => models.registerVirtualModel(r.definition))
-  }
-}
-
 function loadFailure(error: string) {
   const conflict = error.match(/^(Tool|Flag) "([\w.-]+)" conflicts with /)
   if (conflict) return `${conflict[1] === 'Tool' ? '工具' : '选项'} ${conflict[2]} 重名`
@@ -185,23 +107,39 @@ function loadFailure(error: string) {
   return '扩展初始化出错，请检查入口代码和依赖'
 }
 
-export async function inspectExtension(dir: string, item: InstalledExtension): Promise<ExtensionInfo> {
-  const loader = await loadResources(dir, dir, SettingsManager.inMemory(), [item], false, '', '')
-  const { extensions, runtime } = loader.getExtensions()
-  const models = await commandModels()
-  const errors: string[] = []
-  try { registerModels(runtime, models, (_, event, message) => errors.push(`${item.name} · ${event} · ${message}`)) }
-  finally { await models.dispose() }
-  if (errors.length) throw Error(errors.join('\n'))
-  const registration = ({ name, description }: Registration) => ({ name, description })
-  return {
-    tools: extensions.flatMap(e => Array.from(e.tools.values(), ({ definition: t }) => ({
-      name: t.name, description: t.description, exposure: t.exposure ?? 'direct',
-    }))),
-    events: [...new Set(extensions.flatMap(e => [...e.handlers.keys()]))],
-    commands: extensions.flatMap(e => Array.from(e.commands.values(), registration)),
-    flags: extensions.flatMap(e => Array.from(e.flags.values(), registration)),
+export async function openExtensions(owners: Map<string, string>, signal: AbortSignal) {
+  const paths = [...owners.keys()]
+  const channel = await openExtensionChannel(signal, paths)
+  const names = new Set(reserved)
+  try {
+    const entries = channel.entries.map((entry, index) => {
+      const owner = owners.get(paths[index])!
+      if ('error' in entry) throw Error(`Pi 扩展 ${owner} 加载失败：${loadFailure(entry.error)}`)
+      for (const { name } of entry.tools) {
+        if (names.has(name)) throw Error(`扩展 ${owner} 的工具 ${name} 与已有工具重名`)
+        names.add(name)
+      }
+      return { ...entry, owner, index }
+    })
+    return { ...channel, entries }
+  } catch (error) {
+    await channel.close()
+    throw error
   }
+}
+
+export async function inspectExtension(dir: string, item: InstalledExtension, signal: AbortSignal): Promise<ExtensionInfo> {
+  const channel = await openExtensions(await extensionPaths(dir, [item]), signal)
+  const registration = ({ name, description }: Registration) => ({ name, description })
+  try {
+    if (channel.issues.length) throw Error(channel.issues.map(e => `${item.name} · ${e.event} · ${e.error}`).join('\n'))
+    return {
+      tools: channel.entries.flatMap(e => e.tools.map(({ name, description, exposure }) => ({ name, description, exposure }))),
+      events: [...new Set(channel.entries.flatMap(e => e.events))],
+      commands: channel.commands.map(registration),
+      flags: channel.entries.flatMap(e => e.flags.map(registration)),
+    }
+  } finally { await channel.close() }
 }
 
 export function toolSelection(custom: ToolDefinition[], disabled: string[]) {

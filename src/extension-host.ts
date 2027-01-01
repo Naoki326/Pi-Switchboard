@@ -1,15 +1,13 @@
-import { basename } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { stripVTControlCharacters as plain } from 'node:util'
 import type { Express } from 'express'
-import { createAgentSession, initTheme, type ModelRuntime, SessionManager, type AgentSession, type InlineExtension, type ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { AgentSession, InlineExtension, ModelRuntime, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { extensionCatalog, sessionPreferences } from './capabilities.ts'
 import { extensionDialogs, mountDialogs } from './extension-dialogs.ts'
-import { extensionTerminal } from './extension-terminal.ts'
-import { appendHistory, commandHistory, mailBranch } from './extension-history.ts'
-import { commandModels, registerModels, restrictModelRegistry, restrictProviderTransports } from './extensions.ts'
+import { commandHistory, mailBranch } from './extension-history.ts'
+import { openExtensions } from './extensions.ts'
 import { extensionControls, extensionState, type FlagChange } from './extension-controls.ts'
-import { codexFastPath, codexFastProviders, fastSwitch, rootTask } from './codex-fast.ts'
+import { codexFastPath, codexFastProviders, rootTask } from './codex-fast.ts'
 import type { Options } from './choices.ts'
 import type { Agent } from './model.ts'
 import { performer } from './profiles.ts'
@@ -17,6 +15,9 @@ import { performer } from './profiles.ts'
 type Scope = { kind: 'task' | 'mail'; id: number } | { kind: 'draft'; id: string; fast: boolean }
 type Dialogs = ReturnType<typeof extensionDialogs>
 type Entry = { customType: string; data?: unknown }
+type Channel = Awaited<ReturnType<typeof openExtensions>>
+type Reply = Awaited<ReturnType<Channel['invoke']>>
+type Target = { provider: string; model?: string; options?: Options }
 
 function draftKey(agentId: number, draftId: unknown) {
   if (typeof draftId !== 'string' || !draftId) throw Error('请指定对话草稿')
@@ -30,7 +31,6 @@ export function attachDraft(db: DatabaseSync, agentId: number, draftId: unknown,
   const active = sessions.get(from)
   if (active) {
     sessions.delete(from)
-    active.host.move({ kind: 'mail', id: mailId })
     sessions.set('mail:' + mailId, active)
   }
 }
@@ -64,194 +64,148 @@ function taskScope(db: DatabaseSync, id: number): Scope {
   return { kind: 'task', id: Number(task.id) }
 }
 
-export function extensionHost(db: DatabaseSync, dir: string, target: { provider: string; options?: Options }, scope: Scope, local = false) {
+function stored(db: DatabaseSync, key: string): Entry[] {
+  const row = db.prepare('SELECT entries FROM extension_state WHERE scope=?').get(key)
+  const entries: Entry[] = JSON.parse(String(row?.entries ?? '[]'))
+  return entries.filter(e => !e.customType.startsWith('switchboard.'))
+}
+
+function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply, seen: number) {
+  const status = Object.create(null)
+  for (const [name, text] of Object.entries(reply.status)) status[name] = text ? plain(text) : null
+  const notices = reply.notices.map(plain)
+  for (const { index, event, error } of reply.issues) {
+    const owner = channel.entries[index]?.owner ?? '插件'
+    const message = plain(`${owner} · ${event} · ${error}`)
+    status[`error:${owner}:${event}`] = message
+    notices.push(message)
+  }
+  const entries = stored(db, key)
+  // A command may have waited for input while a tool committed to the same scope.
+  // Only advance the sandbox cursor if its local order still matches the committed order.
+  const offset = reply.added.length && entries.length !== seen ? null : seen + reply.added.length
+  for (const { customType, data } of reply.added) entries.push({ customType, data })
+  const changes = JSON.stringify(status)
+  db.prepare(`INSERT INTO extension_state(scope,entries,status) VALUES (?,?,json_patch('{}',?))
+    ON CONFLICT(scope) DO UPDATE SET entries=excluded.entries, status=json_patch(status,?)`)
+    .run(key, JSON.stringify(entries), changes, changes)
+  return { offset, output: { notices, status: Object.values(status).filter(Boolean), editorText: reply.editorText } }
+}
+
+export function extensionHost(db: DatabaseSync, dir: string, target: Target, scope: Scope) {
   const prefs = sessionPreferences(dir, target.options)
-  const path = codexFastProviders.includes(target.provider) ? codexFastPath() : undefined
-  if (!local && scope.kind === 'task' && (path || prefs.hasExtensions)) scope = taskScope(db, scope.id)
-  let key = `${scope.kind}:${scope.id}`
+  const fast = codexFastProviders.includes(target.provider) ? codexFastPath() : undefined
+  if (scope.kind === 'task' && (fast || prefs.hasExtensions)) scope = taskScope(db, scope.id)
+  const key = `${scope.kind}:${scope.id}`
   const table = scope.kind === 'task' ? 'tasks' : 'mail'
   const readFast = () => scope.kind === 'draft' ? scope.fast : !!db.prepare(`SELECT codexFast FROM ${table} WHERE id=?`).get(scope.id)?.codexFast
-  let fast = path ? fastSwitch(path, readFast) : undefined
-  const notices: string[] = []
-  const status: Record<string, string> = Object.create(null)
-  let changes: Record<string, string | null> = Object.create(null)
-  let names: Map<string, string>
-  let closed = false
-  let entries: Entry[] = []
-
-  let controls: ReturnType<typeof extensionControls>
-  let dialogs: Dialogs | undefined
-  let terminal: ReturnType<typeof extensionTerminal> | undefined
-  function move(next: Scope) {
-    scope = next
-    key = `${scope.kind}:${scope.id}`
+  async function open(signal: AbortSignal, production = false) {
+    signal.throwIfAborted()
+    const owners = await prefs.verify()
+    if (fast && !production) owners.set(fast, 'Codex Fast')
+    if (fast && production) {
+      const issue = 'Codex Fast 的提供方钩子尚未接入受管出口，未启用'
+      if (readFast()) throw Error(issue)
+      db.prepare(`INSERT INTO extension_state(scope,status) VALUES (?,?)
+        ON CONFLICT(scope) DO UPDATE SET status=json_patch(status,excluded.status)`).run(key, JSON.stringify({ 'error:fast': issue }))
+    }
+    if (!owners.size) return
+    return openExtensions(owners, signal)
   }
-  function report(path: string, event: string, error: string) {
-    const source = names.get(path) ?? basename(path)
-    const message = `${source} · ${event} · ${plain(error)}`
-    saveStatus(`error:${source}:${event}`, message)
-    if (local) notices.push(message)
+  async function openTools(signal: AbortSignal, existing: string[] = []) {
+    const channel = await open(signal, true)
+    if (!channel) return { tools: [], close: async () => {} }
+    const controls = extensionControls(db, key, channel.entries)
+    let closed = false
+    let offset: number | null = 0
+    let pending = Promise.resolve()
+    const close = async () => {
+      closed = true
+      await channel.close()
+    }
+    const invoke = async (action: object, update?: Parameters<Channel['invoke']>[1]) => {
+      signal.throwIfAborted()
+      if (closed) throw Error('插件已停止')
+      const entries = stored(db, key)
+      const reply = await channel.invoke({ ...action, rebuild: offset === null, history: entries.slice(offset ?? 0), flags: controls.apply().values,
+        model: target.model && { provider: target.provider, id: target.model } }, update)
+      signal.throwIfAborted()
+      if (closed) throw Error('插件已停止')
+      offset = record(db, key, channel, reply, entries.length).offset
+      return reply.tool
+    }
+    try {
+      const tools = channel.entries.flatMap(({ owner, tools }) => tools.map(({ name, label, description, exposure, parameters }) => {
+        if (existing.includes(name)) throw Error(`扩展 ${owner} 的工具 ${name} 与已有工具重名`)
+        return {
+          name, label, description, exposure, parameters, executionMode: 'sequential',
+          async execute(call, params, abort, update) {
+            const result = pending.then(async () => {
+              abort?.throwIfAborted()
+              abort?.addEventListener('abort', stop, { once: true })
+              function stop() { void close().catch(() => {}) }
+              try {
+                const tool = await invoke({ kind: 'tool', call, params, name }, update)
+                if (!tool) throw Error(`${owner} 未返回工具 ${name} 的结果`)
+                return tool
+              } finally { abort?.removeEventListener('abort', stop) }
+            })
+            pending = result.then(() => {}, () => {})
+            return result
+          },
+        } satisfies ToolDefinition
+      }))
+      await invoke({ kind: 'start' })
+      return { tools, close }
+    } catch (error) {
+      await close()
+      throw error
+    }
   }
-  async function options(models: ModelRuntime, cwd: string, prompt: string, tools: ToolDefinition[], ...observers: InlineExtension[]) {
-    const live = !local && (fast || prefs.hasExtensions)
-    if (live) observers.push({ name: 'switchboard-flags', factory: pi => {
-      pi.on('before_provider_request', async () => {
-        controls.apply()
-        await fast?.sync()
+  let live: Awaited<ReturnType<typeof openTools>> | undefined
+  let names: string[] = []
+  async function options(_models: ModelRuntime, cwd: string, prompt: string, tools: ToolDefinition[], ...observers: InlineExtension[]) {
+    if (prefs.hasExtensions) observers.push({ name: 'switchboard-plugins', factory: pi => {
+      pi.on('session_start', () => {
+        for (const tool of live?.tools ?? []) pi.registerTool(tool)
       })
     } })
-    const options = await prefs.options(cwd, prompt, tools, observers, path)
-    names = options.resourceLoader.extensionNames
-    const loaded = options.resourceLoader.getExtensions()
-    if (live) {
-      // Pi loads inline observers last. Refresh flags before any plugin reads the next payload.
-      const index = loaded.extensions.findIndex(e => e.path === '<inline:switchboard-flags>')
-      loaded.extensions.unshift(...loaded.extensions.splice(index, 1))
-      restrictProviderTransports(models)
-    }
-    registerModels(loaded.runtime, models, report)
-    controls = extensionControls(db, () => key, loaded, names)
-    controls.apply()
-    const issue = fast?.configure(loaded)
-    if (issue) {
-      if (readFast()) throw Error(issue)
-      fast = undefined
-      if (local) notices.push(issue)
-      saveStatus('error:fast', issue)
-    } else if (fast && !local) saveStatus('error:fast')
+    const options = await prefs.options(cwd, prompt, tools, observers)
+    names = options.customTools.map(t => t.name)
     return options
   }
-  function saveStatus(name: string, text?: string) {
-    if ((closed && !name.startsWith('error:')) || (fast && name === 'fast-priority')) return
-    if (text) status[name] = plain(text)
-    else delete status[name]
-    if (local) changes[name] = status[name] ?? null
-    else if (!text) db.prepare('UPDATE extension_state SET status=json_patch(status,?) WHERE scope=?').run(JSON.stringify({ [name]: null }), key)
-    else db.prepare(`INSERT INTO extension_state(scope,status) VALUES (?,?)
-      ON CONFLICT(scope) DO UPDATE SET status=json_patch(status,excluded.status)`).run(key, JSON.stringify({ [name]: status[name] }))
-  }
-  async function bind(session: AgentSession, signal?: AbortSignal, interaction?: Dialogs, editorText = '') {
-    if (!local && !fast && !prefs.hasExtensions) return
-    fast?.bind(session)
-    const runner = session.extensionRunner
+  async function bind(session: AgentSession, signal?: AbortSignal) {
+    if (!prefs.hasExtensions && !fast) return
+    live = await openTools(signal ?? new AbortController().signal, names)
     const manager = session.sessionManager
-    const stored = db.prepare('SELECT entries FROM extension_state WHERE scope=?').get(key)
-    if (stored) {
-      entries = JSON.parse(String(stored.entries))
-      const last = manager.getEntries().findLast(e => e.type === 'custom' && e.customType === 'switchboard.extensions')
-      const offset = last?.type === 'custom' ? Number(last.data) : 0
-      for (const entry of entries.slice(offset)) manager.appendCustomEntry(entry.customType, entry.data)
-      if (!local && offset < entries.length) manager.appendCustomEntry('switchboard.extensions', entries.length)
-    }
-    const reason = local ? '插件命令不能在此启动模型对话' : '插件注册表未接入受管出口，不能直接调用模型'
-    restrictModelRegistry(runner.getModelRegistry(), reason)
-    if (local) {
-      const { runtime } = session.resourceLoader.getExtensions()
-      const noTurn = () => { throw Error(reason) }
-      session.compact = async () => noTurn()
-      runtime.sendUserMessage = noTurn
-      runtime.sendMessage = (message, options) => {
-        if (options?.triggerTurn) noTurn()
-        if (typeof message.content === 'string') notices.push(plain(message.content))
-      }
-    }
-    dialogs = local ? interaction : extensionDialogs(db, scope.kind === 'task' ? '工作 #' + scope.id : '私聊 #' + scope.id, signal)
-    const channel = () => {
-      if (!dialogs) throw Error('此命令需要交互式终端，请打开网页插件面板')
-      return dialogs
-    }
-    const ui = runner.getUIContext()
-    terminal = extensionTerminal(ui.theme, screen => channel().show(screen), saveStatus, {
-      getExtensionStatuses: () => new Map(Object.entries(status)),
-      getAvailableProviderCount: () => new Set(session.modelRuntime.getAvailableSnapshot().map(model => model.provider)).size,
-    })
-    terminal.begin(editorText)
-    await session.bindExtensions({
-      mode: 'rpc',
-      uiContext: {
-        ...ui, ...terminal.ui,
-        setStatus: saveStatus,
-        notify(text, type) {
-          if (local) notices.push(plain(text))
-          else saveStatus('notice:' + type, text)
-        },
-        select: (...args) => channel().ui.select!(...args),
-        input: (...args) => channel().ui.input!(...args),
-        editor: (...args) => channel().ui.editor!(...args),
-        confirm: (...args) => channel().ui.confirm!(...args),
-      },
-      onError: e => report(e.extensionPath, e.event, e.error),
-    })
-  }
-  async function resume(session: AgentSession, next: Scope, interaction: Dialogs, editorText: string) {
-    move(next)
-    notices.length = 0
-    const current = db.prepare('SELECT entries FROM extension_state WHERE scope=?').get(key)
-    if (current) {
-      const stored: Entry[] = JSON.parse(String(current.entries))
-      for (const entry of stored.slice(entries.length)) session.sessionManager.appendCustomEntry(entry.customType, entry.data)
-      entries = stored
-    }
-    dialogs = interaction
-    terminal!.begin(editorText)
-    controls.apply()
-    await fast?.sync()
-    session.refreshContext()
+    const entries = stored(db, key)
+    const last = manager.getBranch().findLast(e => e.type === 'custom' && e.customType === 'switchboard.extensions')
+    const offset = last?.type === 'custom' ? Number(last.data) : 0
+    for (const entry of entries.slice(offset)) manager.appendCustomEntry(entry.customType, entry.data)
+    if (offset < entries.length) manager.appendCustomEntry('switchboard.extensions', entries.length)
+    await session.bindExtensions({ mode: 'rpc' })
   }
   async function close(session: AgentSession) {
-    closed = true
-    if (!local) dialogs?.stop()
-    dialogs = undefined
     try { await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }) }
-    finally { terminal?.dispose(); session.dispose() }
+    finally { session.dispose(); await live?.close() }
   }
-  async function invoke(session: AgentSession, action: Action) {
-    const runner = session.extensionRunner
-    const commands = runner.getRegisteredCommands().filter(c => !fast || (c.name !== 'codex-ultrafast' && !(action.kind === 'catalog' && c.name === 'codex-fast')))
-      .map(c => ({ name: c.invocationName, description: c.description }))
-    let codexFast = fast ? readFast() : undefined
-    if (action.kind === 'flag') controls.change(action.change)
-    if (action.kind === 'command' || action.kind === 'shortcut') {
-      if (fast && action.kind === 'command' && action.name === 'codex-fast') {
-        codexFast = await fast.toggle()
-        if (scope.kind !== 'draft') db.prepare(`UPDATE ${table} SET codexFast=? WHERE id=?`).run(Number(codexFast), scope.id)
-      } else {
-        const manager = session.sessionManager
-        changes = Object.create(null)
-        const before = manager.getEntries().length
-        if (action.kind === 'shortcut') await controls.shortcut(action.id)(runner.createContext())
-        else {
-          const command = runner.getCommand(action.name)
-          if (!command || !commands.some(c => c.name === action.name)) throw Error('找不到该插件命令，请使用列表中的 /命令')
-          await command.handler(action.args, runner.createCommandContext())
-        }
-        for (const entry of manager.getEntries().slice(before)) {
-          if (entry.type === 'custom') entries.push({ customType: entry.customType, data: entry.data })
-        }
-        db.prepare(`INSERT INTO extension_state(scope,entries,status) VALUES (?,?,?)
-          ON CONFLICT(scope) DO UPDATE SET entries=excluded.entries, status=json_patch(status,?)`)
-          .run(key, JSON.stringify(entries), JSON.stringify(status), JSON.stringify(changes))
-      }
-    }
-    const flags = controls.apply()
-    const current = action.kind === 'catalog' || action.kind === 'flag' ? extensionState(db, key).extensionStatus ?? [] : Object.values(status)
-    return { commands, status: current, notices: local && !dialogs ? notices : [...notices], editorText: terminal?.editorText(), codexFast, switches: controls.switches, shortcuts: controls.shortcuts, flags }
+  function toggle() {
+    const value = !readFast()
+    if (scope.kind !== 'draft') db.prepare(`UPDATE ${table} SET codexFast=? WHERE id=?`).run(Number(value), scope.id)
+    return value
   }
-  return { options, bind, close, invoke, resume, move, verify: prefs.verify }
+  return { options, bind, close, open, openTools, verify: prefs.verify, fast, readFast, toggle }
 }
 
 type CommandSession = {
-  host: ReturnType<typeof extensionHost>
-  session: AgentSession
+  channel: Channel
   version: string
-  generation: number
   history: string[]
-  close: () => Promise<void>
+  offset: number | null
 }
 const commandSessions = new WeakMap<DatabaseSync, Map<string, CommandSession>>()
 
 export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) {
-  initTheme('dark')
   db.exec(`CREATE TABLE IF NOT EXISTS extension_state (
     scope TEXT PRIMARY KEY, entries TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT '{}'
   ) STRICT`)
@@ -262,64 +216,72 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
   const sessions = new Map<string, CommandSession>()
   commandSessions.set(db, sessions)
   const pending = new Map<string, Promise<unknown>>()
-  let generation = 0
+  let generation = new AbortController()
   async function reset() {
-    generation++
-    const closing = []
+    generation.abort(Error('插件配置已改变'))
+    generation = new AbortController()
+    const closing: Promise<unknown>[] = [Promise.allSettled(pending.values())]
     for (const [key, s] of sessions) {
-      if (pending.has(key)) continue
       sessions.delete(key)
-      closing.push(s.close())
+      closing.push(s.channel.close())
     }
     await Promise.all(closing)
   }
-  async function run(key: string, scope: Scope, agentId: number | null, presetId: string | undefined, action: Action,
+  async function run(signal: AbortSignal, key: string, scope: Scope, agentId: number | null, presetId: string | undefined, action: Action,
     dialogs: Dialogs | undefined, editorText: string, taskId?: number, branch?: ReturnType<typeof mailBranch>) {
-    const started = generation
+    signal.throwIfAborted()
     const row = agentId && db.prepare('SELECT * FROM active_agents WHERE id=?').get(agentId)
     const target = row ? performer(db, row as unknown as Agent, presetId) : undefined
     const provider = target?.provider ?? 'openai-codex'
-    const version = JSON.stringify([generation, extensionCatalog(dir), agentId, provider, target?.model, target?.choice, codexFastPath()])
+    const host = extensionHost(db, dir, { provider, options: target?.choice?.options }, scope)
+    const version = JSON.stringify([extensionCatalog(dir), agentId, provider, target?.model, target?.choice, host.fast])
     const interactive = action.kind !== 'catalog' && action.kind !== 'flag'
     const messages = interactive ? commandHistory(db, dir, taskId, agentId, branch) : []
     const history = messages.map(m => m.id)
-    const active = sessions.get(key)
-    if (active && dialogs && (active.version !== version || active.history.some((id, i) => history[i] !== id))) {
+    let active = dialogs && sessions.get(key)
+    if (active && (active.version !== version || active.history.some((id, i) => history[i] !== id))) {
       sessions.delete(key)
-      await active.close()
-    } else if (active && dialogs) {
-      await active.host.verify()
-      const oldLeafId = active.session.sessionManager.getLeafId()
-      appendHistory(active.session.sessionManager, messages, active.history.length)
-      active.history = history
-      await active.host.resume(active.session, scope, dialogs, editorText)
-      const newLeafId = active.session.sessionManager.getLeafId()
-      if (oldLeafId !== newLeafId) await active.session.extensionRunner.emit({ type: 'session_tree', oldLeafId, newLeafId })
-      return active.host.invoke(active.session, action)
+      await active.channel.close()
+      active = undefined
     }
-    const host = extensionHost(db, dir, { provider, options: target?.choice?.options }, scope, true)
-    const modelRuntime = await commandModels()
-    let session: AgentSession | undefined
-    const close = async () => {
-      try {
-        if (session && interactive) await host.close(session)
-        else session?.dispose()
-      } finally { await modelRuntime.dispose() }
-    }
+    if (active) await host.verify()
+    const channel = active?.channel ?? await host.open(signal)
     let retained = false
     try {
-      const options = await host.options(modelRuntime, dir, '', [])
-      const model = target && modelRuntime.getModel(provider, target.model)
-      const manager = SessionManager.inMemory(dir)
-      appendHistory(manager, messages, 0)
-      session = (await createAgentSession({ ...options, modelRuntime, model, sessionManager: manager })).session
-      if (interactive) await host.bind(session, undefined, dialogs, editorText)
+      signal.throwIfAborted()
+      const controls = extensionControls(db, key, channel?.entries ?? [])
+      const commands = (channel?.commands ?? []).filter(c => !host.fast || (c.name !== 'codex-ultrafast' && !(action.kind === 'catalog' && c.name === 'codex-fast')))
+        .map(({ name, description }) => ({ name, description }))
+      let codexFast = host.fast ? host.readFast() : undefined
+      if (action.kind === 'flag') controls.change(action.change)
+      const { flags, values } = controls.apply()
+      const result = { commands, codexFast, switches: controls.switches, shortcuts: controls.shortcuts, flags }
+      if (action.kind === 'command' && !commands.some(c => c.name === action.name)) throw Error('找不到该插件命令，请使用列表中的 /命令')
+      const which = action.kind === 'shortcut' ? controls.shortcut(action.id) : undefined
+      if (!channel || !interactive) return { ...result, status: extensionState(db, key).extensionStatus ?? [], notices: [] }
+      const entries = stored(db, key)
+      const rebuild = active?.offset === null
+      const previous = messages.slice(rebuild ? 0 : active?.history.length ?? 0).map(m => m.entry).filter(e => e.type === 'message'
+        ? !['branchSummary', 'compactionSummary'].includes(e.message.role) : !e.customType.startsWith('switchboard.'))
+      const reply = await channel.invoke({ ...action, ...which, editorText, flags: values, rebuild,
+        model: target && { provider, id: target.model }, history: [...previous, ...entries.slice(active?.offset ?? 0)] }, undefined, dialogs)
+      signal.throwIfAborted()
+      if (host.fast && action.kind === 'command' && action.name === 'codex-fast') codexFast = host.toggle()
+      const { output, offset } = record(db, key, channel, reply, entries.length)
       if (dialogs) {
-        sessions.set(key, { host, session, version, generation: started, history, close })
+        sessions.set(key, { channel, version, history, offset })
         retained = true
+      } else {
+        const end = await channel.invoke({ kind: 'shutdown' })
+        output.notices.push(...end.notices.map(plain), ...end.issues.map(e => plain(`${e.event} · ${e.error}`)))
       }
-      return await host.invoke(session, action)
-    } finally { if (!retained) await close() }
+      return { ...result, ...output, codexFast }
+    } finally {
+      if (!retained && channel) {
+        if (active) sessions.delete(key)
+        await channel.close()
+      }
+    }
   }
   app.post('/api/:area/:id/extensions', async (req, res, next) => {
     const id = Number(req.params.id)
@@ -352,24 +314,16 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
       default: return next()
     }
     const key = `${scope.kind}:${scope.id}`
-    const dialogs = req.body?.interactive === true && action.kind !== 'catalog' && action.kind !== 'flag' ? extensionDialogs(db) : undefined
+    const { signal } = generation
+    const dialogs = req.body?.interactive === true && action.kind !== 'catalog' && action.kind !== 'flag' ? extensionDialogs(db, undefined, signal) : undefined
     const text = typeof req.body?.editorText === 'string' ? req.body.editorText : ''
     const result = (pending.get(key) ?? Promise.resolve()).catch(() => {}).then(() =>
-      run(key, scope, agentId, preset, action, dialogs, text, req.params.area === 'tasks' ? id : undefined, branch))
-      .finally(async () => {
-        if (pending.get(key) !== result) return
-        pending.delete(key)
-        const session = sessions.get(key)
-        if (session && session.generation !== generation) {
-          sessions.delete(key)
-          await session.close()
-        }
+      run(signal, key, scope, agentId, preset, action, dialogs, text, req.params.area === 'tasks' ? id : undefined, branch))
+      .finally(() => {
+        if (pending.get(key) === result) pending.delete(key)
       })
     pending.set(key, result)
     res.json(await (dialogs ? dialogs.start(result) : result))
   })
-  return {
-    active: () => pending.size,
-    close: reset,
-  }
+  return { active: () => pending.size, close: reset }
 }
