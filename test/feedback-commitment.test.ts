@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { submissionLab } from './submission-lab.ts'
+import { waitRun } from './fixture.ts'
 
 for (const reassess of [false, true]) test(`从树甲改交树乙，${reassess ? '重新核对乙才能完成' : '不能沿用甲的完成判断'}`, async t => {
   const { app, run, projectId, ownerChangeId, submit } = await submissionLab(t, '核对导出结果')
@@ -81,4 +82,23 @@ test('退回唯一完整代码回应，只有明确返修原号才结清，旧�
   const [task] = await app.request('/tasks')
   assert.equal(task.completion.runId, fixed.id)
   assert.equal(task.runs.find((r: { id: string }) => r.id === b.id).rejectedAt, rejectedAt)
+})
+
+test('未交完整建议时本人沿原号接续，明确补交前不能验收另一条完整报告', async t => {
+  const { app, run, submit, projectId, ownerChangeId, replies } = await submissionLab(t, '是否保留标题')
+  const original = await run({}, submit)
+  const source = { sourceRunId: original.id, review: { projectId, ownerChangeId, revision: original.revision } }
+  const suggestion = { kind: 'unchanged', evidence: '标题含日期', recommendation: '保留' }
+  const missing = await run({ ...source, question: '评估标题影响' }, ['deliver_feedback', suggestion])
+  assert.equal(missing.feedback?.response, undefined)
+  const other = await run({ ...source, question: '核实日期' }, ['deliver_feedback', { ...suggestion, impact: '可按日定位' }])
+  assert.equal(other.submission?.kind, 'formal')
+  const accept = () => app.request('/tasks/1/accept', { runId: other.id, revision: other.revision })
+  await assert.rejects(accept(), /未回应的正式意见/)
+  replies.push(['deliver_feedback', { ...suggestion, impact: '移除标题会丢失日期' }], '标题已复核')
+  const { id } = await app.request(`/runs/${missing.id}/retry`, { requestId: 'same-opinion', ownerChangeId })
+  const fixed = await waitRun(app, id, r => r.status === 'succeeded')
+  assert.equal(fixed.feedback?.id, missing.id)
+  assert.equal(fixed.submission?.kind, 'formal')
+  assert.equal((await accept()).acceptedRunId, other.id)
 })

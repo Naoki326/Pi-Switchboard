@@ -62,7 +62,7 @@ test('旧视图中的阶段回应保留所读版，不能代替正式交付或�
   const historical = (await next.request('/tasks'))[0].runs[0].submission
   assert.equal(historical.kind, 'historical')
   assert.match(historical.gaps.join(''), /乙/)
-  await assert.rejects(next.request('/tasks/1/accept', { runId: stage.id, revision: stage.revision }), /交付/)
+  await assert.rejects(next.request('/tasks/1/accept', { runId: stage.id, revision: stage.revision }), /尚有未回应的正式意见.*交付/)
 })
 
 test('重启恢复原版本标识，报告被截断时不换摘要也不返回截断正文', async t => {

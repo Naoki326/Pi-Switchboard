@@ -53,7 +53,7 @@ test('正式意见只安排一次；解释、普通补充和无关新版均不�
   assert.equal(a.feedback?.id, a.id)
   assert.equal(a.feedback?.response, undefined)
   assert.deepEqual(deliveries(await task()).map(r => r.id), [original.id])
-  await assert.rejects(app.request(root + '/accept', { runId: a.id }), /交付/)
+  await assert.rejects(app.request(root + '/accept', { runId: a.id }), /尚有未回应的正式意见.*交付/)
   const answer = await run('answer', { sourceRunId: original.id, question: '仅解释范围' })
   assert.equal(answer.submission, undefined)
   assert.deepEqual(deliveries(await task()).map(r => r.id), [original.id])
@@ -63,10 +63,19 @@ test('正式意见只安排一次；解释、普通补充和无关新版均不�
   assert.equal((await task()).runs.find(r => r.id === a.id)?.feedback?.response, undefined)
 })
 
-test('维持原状需要核查依据、影响和建议，报告本身不是验收；重开保留原验收', async t => {
+test('缺少影响的建议仍欠原号，另提意见交回的完整报告也不能验收', async t => {
   const { app, root, task, submit } = await setup(t)
   const incomplete = await submit('缺少影响的建议')
   assert.equal(incomplete.feedback?.response, undefined)
+  const other = await submit('评估是否保留筛选')
+  assert.equal(other.submission?.kind, 'formal')
+  assert.notEqual(other.feedback?.id, incomplete.feedback?.id)
+  await assert.rejects(app.request(root + '/accept', { runId: other.id }), /尚有未回应的正式意见/)
+  assert.equal((await task()).closedAt, null)
+})
+
+test('维持原状需要核查依据、影响和建议，报告本身不是验收；重开保留原验收', async t => {
+  const { app, root, task, submit } = await setup(t)
   const report = await submit('评估是否保留筛选')
   assert.equal(report.feedback?.response?.kind, 'unchanged')
   assert.equal(report.submission?.versions.originalRunId, report.sourceRunId)

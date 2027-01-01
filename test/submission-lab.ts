@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { serve, temporaryRoot, waitRun } from './fixture.ts'
 
-type Step = [name: string, args: object] | string
+type Reply = [name: string, args: object] | string
+type Step = Reply | (() => Promise<Reply>)
 
 // Only the model response is scripted. Git, verification and persistence run in the temporary service.
 export async function submissionLab(t: TestContext, goal: string) {
@@ -20,7 +21,8 @@ export async function submissionLab(t: TestContext, goal: string) {
   const server = createServer(async (req, res) => {
     if (req.method === 'HEAD') return res.writeHead(204).end()
     requests.push(await json(req) as typeof requests[number])
-    const reply = replies.shift()
+    const step = replies.shift()
+    const reply = typeof step === 'function' ? await step() : step
     if (!reply) return res.writeHead(400).end('意外调用')
     const id = crypto.randomUUID()
     const delta = typeof reply === 'string' ? { content: reply } : { tool_calls: [{ index: 0, id, type: 'function',
