@@ -514,6 +514,35 @@ test('按行引用交付后追加成员，仍定位到重复正文的第二处',
   assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), '重复\r\n')
 })
 
+for (const part of ['output', 'evidence'] as const) test(`从回链高亮处再划选混引，保留字段和第二处位置 · ${part}`, { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try {
+    db.prepare("UPDATE runs SET output=?, evidence=? WHERE id='report'").run('重复\n正文前重复尾', '重复\n核验前重复尾')
+  } finally { db.close() }
+  const proof = { kind: 'evidence', taskId: 1, runId: 'report', part, start: 5, excerpt: '前重复尾' }
+  const original = await app.request('/mail', { agentId: 1, question: '原句', requestId: 'original', context: { references: [proof] } })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const width = part === 'output' ? 1440 : 390
+  const page = await browser.newPage({ viewport: { width, height: 844 } })
+  page.setDefaultTimeout(4500)
+  await page.goto(`${app.url}/#mail/${original.id}`)
+  await page.locator('.cite-plate').click()
+  const mark = page.locator('.delivery mark')
+  assert.equal(await mark.textContent(), proof.excerpt)
+  await mixWithMember(page, mark, 1, 3, part)
+  const [mail] = await app.request('/mail')
+  assert.deepEqual(mail.context.references[0], { ...proof, start: 6, excerpt: '重复' })
+  assert.equal(mail.context.references[1].kind, 'member')
+  await page.locator('.cite-plate').filter({ hasText: '重复' }).click()
+  assert.equal(await mark.textContent(), '重复')
+  assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), part === 'output' ? '重复\n正文前' : '重复\n核验前')
+  if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `return-${part}.png`) })
+})
+
 for (const width of [1440, 390]) test(`新浏览器从同一封信分别回到交付正文和核验记录的第二处 · ${width}`, { timeout: 25000 }, async t => {
   const app = await launch()
   t.after(app.close)
