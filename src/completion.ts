@@ -35,7 +35,7 @@ export function completionTool(db: DatabaseSync, work: WorkContext) {
     parameters: Type.Object({ conclusion: Type.String({ pattern: '\\S' }) }),
     async execute(_, { conclusion }) {
       if (!work.owner || !stillResponsible(db, work.owner)) throw Error('当前责任已变化')
-      if ((!work.submission && !work.feedback?.report && !work.feedback?.checkpointEvidence) || work.submission?.gaps.length)
+      if ((!work.submission && !work.feedback?.report) || work.submission?.gaps.length)
         throw Error('请先交回本次完整成果，阶段稿不能完成')
       work.completion = { conclusion, submission: work.submission, report: work.feedback?.report }
       return { content: [{ type: 'text', text: '已记录核对结论，封存后按现行要求和未结事项复核。' }], details: undefined }

@@ -312,11 +312,12 @@ async function execute(job: Job, parent?: AbortSignal) {
           if (work.submission?.tree && work.submission.tree !== result.tree) throw Error('提交后代码已改变，请重新核对')
           // Opening the previous attempt's copy isn't a handback. Require a new change or explicit verification.
           if (work.feedback) {
-            const { submittedTree, report, checkpointEvidence, originalTree, attempt } = work.feedback
-            if ((submittedTree && submittedTree !== result.tree) || (report && result.tree !== startingTree)) {
+            const { report, originalTree, attempt } = work.feedback
+            const revision = report?.response.kind === 'revision'
+            if ((report?.tree && report.tree !== result.tree) || (report && !revision && result.tree !== startingTree)) {
               attempt.gap = '代码与交回的意见报告不符，请重新核对并提交'
               work.feedback.report = undefined
-            } else if (checkpointEvidence && result.tree !== (originalTree ?? startingTree)) work.feedback.changedTree = result.tree
+            } else if (revision && result.tree !== (originalTree ?? startingTree)) work.feedback.changedTree = result.tree
           }
           const returning = !work.isolated && status === 'succeeded' && !signal.aborted && !team?.questions.size && !team?.plan && !review && !assignment &&
             !(team?.work && supervisor.unreviewed(id))
@@ -408,7 +409,7 @@ async function execute(job: Job, parent?: AbortSignal) {
         }
         if ((work.isolated && access !== 'inspect') || assignment) return finalizeArtifact(db, id, artifact)
         const response = work.feedback?.attempt.response
-        const submission = response ? { evidence: response.evidence, gaps: [], tree: work.feedback?.submittedTree,
+        const submission = response ? { evidence: response.evidence, gaps: [], tree: work.feedback?.report?.tree,
           draftAttempt: work.feedback?.report?.draft?.attempt } : work.submission
         if (submission && !review) {
           const taskId = Number(db.prepare('SELECT taskId FROM runs WHERE id=?').get(id)!.taskId)
