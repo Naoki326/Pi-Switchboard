@@ -149,7 +149,8 @@ test('原生 Pi 的 MCP 写入靠独立查回执确认，禁止换号重复和�
     let result
     if (method === 'initialize') result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'local', version: '1' } }
     if (method === 'tools/list') result = { tools: ['publish', 'operation_status'].map(name => ({
-      name, inputSchema: { type: 'object' }, annotations: { readOnlyHint: name === 'operation_status' },
+      name, inputSchema: name === 'publish' ? { type: 'object', required: ['quote'], properties: { quote: { type: 'number' } } } : { type: 'object' },
+      annotations: { readOnlyHint: name === 'operation_status' },
     })) }
     if (method === 'tools/call') {
       ledger.push(params)
@@ -178,7 +179,9 @@ test('原生 Pi 的 MCP 写入靠独立查回执确认，禁止换号重复和�
     assert.match(requests[3].messages.at(-1)!.content, /未重复/)
     assert.doesNotMatch(JSON.stringify(requests), /127\.0\.0\.1/)
     await journal.reconcile(mcp.lookup, true)
-    const [list] = tools
+    const [list, call] = tools
+    const invalid = { ...publish, args: { operationId: 'op-bad' } }
+    await assert.rejects(call.execute('invalid', invalid, t.signal, () => {}), /参数/)
     for (const name of ['bare', 'external']) await assert.rejects(list.execute(name, { server: name }, t.signal, () => {}), new RegExp(name))
     await assert.rejects(list.execute('redirect', { server: 'redirect' }, t.signal, () => {}))
     const builtin = await list.execute('builtin', { server: 'pi-switchboard' }, t.signal, () => {})
