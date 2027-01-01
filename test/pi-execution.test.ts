@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
+import { setTimeout as delay } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
 import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
 
@@ -43,7 +44,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
     models: [{ id: 'selected', input: ['text', 'image'] }] }
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
   const env = process.env
-  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
   t.after(() => { process.env = env })
   const { openPiExecution } = await import('../src/pi-execution.ts')
   const events: JsonAgentSessionEvent[] = []
@@ -247,6 +248,24 @@ test('503 后受管模型重试只结算当前 requestId 的成功终态', darwi
   assert.equal(ledger[1].state, 'finished')
 })
 
+test('504 留下未知占位，停止排队中的原生重试不产生第二次发送', darwin, async t => {
+  const stop = new AbortController()
+  const { open, options, db, requests } = await lab(t, res => {
+    res.writeHead(504, { 'retry-after-ms': '10' }).end('timeout')
+  })
+  const pi = await open({ ...options, maxRetries: 1, signal: AbortSignal.any([stop.signal, options.signal]) })
+  const attempt = pi.prompt({ text: '查价' })
+  const ledger = db.prepare('SELECT requestId, state FROM outbound_attempts ORDER BY rowid')
+  for (let i = 0; i < 100 && ledger.all().length < 2; i++) await Promise.race([delay(20), attempt])
+  stop.abort()
+  await assert.rejects(attempt)
+  await pi.close()
+  const rows = ledger.all()
+  assert.deepEqual(rows.map(e => e.state), ['unknown', 'cancelled'])
+  assert.equal(rows[0].requestId, rows[1].requestId)
+  assert.equal(requests.length, 1)
+})
+
 test('缺少终态的 SSE EOF 不产生交付或自动重发', darwin, async t => {
   const { open, options, db, requests } = await lab(t, res => {
     delta(res, '尚未结束')
@@ -267,7 +286,7 @@ test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，�
     first = res
     delta(res, '首段')
   })
-  const pi = await open({ ...options, onEvent(event) {
+  const pi = await open({ ...options, skill, onEvent(event) {
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') started.resolve()
   } })
   const result = pi.prompt({ text: '核对订单' })
