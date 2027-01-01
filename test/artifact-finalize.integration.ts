@@ -8,6 +8,7 @@ import { launch, temporaryRoot, waitRun } from './fixture.ts'
 import { prepareArtifact, verifyDraft, finalizeArtifact } from '../src/artifacts/finalize.ts'
 import { snapshot } from '../src/artifacts/store.ts'
 import { samples } from './artifact-baseline.ts'
+import { assertRejectsResourceSchema } from './obsolete-server.ts'
 
 const text = samples()[0].output
 const draft = { formatVersion: 1, title: '原文', assets: [],
@@ -30,6 +31,7 @@ for (const when of ['before','after','normal','invalid']) test('真实服务提�
       const db = new DatabaseSync(join(dir,'board.sqlite'))
       try {
         const id = String(db.prepare("SELECT id FROM runs WHERE status='running'").get()!.id)
+        if (db.prepare('SELECT 1 FROM artifact_drafts WHERE runId=?').get(id)) return
         if (when === 'invalid') {
           await assert.rejects(prepareArtifact(db,dir,id,undefined,{ ...draft, assets: [{
             id: 'required', digest: 'a'.repeat(64), byteLength: 1, relation: 'work', caption: '原图', mediaType: 'image/png',
@@ -115,7 +117,7 @@ test('旧表原文保留，阶段说明、提问与待回应意见不封存，�
   assert.equal(db.prepare('SELECT count(*) n FROM artifacts').get()!.n,3)
 })
 
-test('由主干实例建库，再用新实例读取，旧实例可回读说明', { skip: !process.env.ARTIFACT_MAIN, timeout: 30000 }, async t => {
+test('由主干实例建库，新版保留说明并明确提交新稿，旧实例拒绝不兼容副本', { skip: !process.env.ARTIFACT_MAIN, timeout: 30000 }, async t => {
   const previous = pathToFileURL(resolve(process.env.ARTIFACT_MAIN!, 'test/fixture.ts'))
   const old: typeof launch = (await import(previous.href)).launch
   const original = await old()
@@ -127,14 +129,20 @@ test('由主干实例建库，再用新实例读取，旧实例可回读说明',
     const db = new DatabaseSync(join(dir,'board.sqlite'))
     try {
       const id = String(db.prepare("SELECT id FROM runs WHERE status='running'").get()!.id)
-      await prepareArtifact(db,dir,id,undefined,draft)
+      if (!db.prepare('SELECT 1 FROM artifact_drafts WHERE runId=?').get(id)) await prepareArtifact(db,dir,id,undefined,draft)
     } finally { db.close() }
   } })
   const id = (await upgraded.request('/tasks/1/runs',{ agentId: 1, requestId: crypto.randomUUID() })).id
   const added = await waitRun(upgraded,id,r => r.status === 'succeeded')
   await upgraded.close()
-  const back = await old(dir)
+  const copy = temporaryRoot('obsolete-artifact-')
+  const dbCopy = new DatabaseSync(join(dir, 'board.sqlite'))
+  try { dbCopy.prepare('VACUUM INTO ?').run(join(copy, 'board.sqlite')) } finally { dbCopy.close() }
+  assertRejectsResourceSchema(resolve(process.env.ARTIFACT_MAIN!), copy)
+  const back = await launch(dir)
   t.after(back.close)
+  const [task] = await back.request('/tasks')
+  assert.deepEqual(task.runs.map((r: { submission: { kind: string } }) => r.submission.kind), ['formal', 'historical'])
   for (const row of [report,added]) assert.equal((await back.request('/runs/' + row.id + '/report')).output, row.output)
   const db = new DatabaseSync(join(dir,'board.sqlite'), { readOnly: true })
   t.after(() => db.close())
