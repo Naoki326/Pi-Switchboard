@@ -608,7 +608,7 @@ const mail = mountMail(app, db, dir, letter => {
     return true
   }
 }, {
-  transaction, workInfo, change: needs.change,
+  transaction, workInfo, change: needs.change, verifyMaterials,
   respond(task, runId, text, requestId, selection) {
     const transfer = task.teamChanges.findLast(c => c.kind === 'transfer')
     if (!transfer?.agentId) throw Error('需要明确当前负责人')

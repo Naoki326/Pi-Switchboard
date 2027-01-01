@@ -23,6 +23,7 @@ export type HandoffHost = {
   transaction: <T>(write: () => T) => T
   workInfo: import('./management.ts').ControlHost['workInfo']
   change: ReturnType<typeof import('./requirements.ts').requirements>['change']
+  verifyMaterials: (taskId: number, runId: string) => Promise<unknown>
   respond: (task: import('./model.ts').Task, runId: string, text: string, requestId: string, selection: import('./feedback.ts').FeedbackSelection) => { id: string; launch: () => void }
   create: (mailId: number | string, brief: Brief, start: boolean) => { taskId: number; runId?: string; launch?: () => void }
 }
