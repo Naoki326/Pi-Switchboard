@@ -69,7 +69,7 @@ async function executionFixture(t: TestContext) {
   cpSync(join(app, 'src/pi-launch.ts'), join(root, 'src/pi-launch.ts'))
   writeFileSync(join(root, 'src/pi-bridge.mjs'), `
     import { Socket } from 'node:net'
-    import { readdirSync } from 'node:fs'
+    import { chmodSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
     export default function (pi) {
       pi.registerProvider('switchboard', {
         apiKey: 'local-placeholder', api: 'test', baseUrl: 'http://unused.invalid',
@@ -79,12 +79,20 @@ async function executionFixture(t: TestContext) {
       })
       pi.on('session_start', () => {
         const bridge = new Socket({ fd: 5, readable: true, writable: true })
-        bridge.write(JSON.stringify({ pid: process.pid, cwd: process.cwd(), files: readdirSync('.') }) + '\\n')
+        let method
+        const index = process.argv.indexOf('--skill')
+        if (index !== -1) {
+          const file = process.argv[index + 1]
+          method = { file, content: readFileSync(file, 'utf8') }
+          try { chmodSync(file, 0o600) } catch (e) { method.chmod = e.code }
+          try { writeFileSync(file, 'changed') } catch (e) { method.write = e.code }
+        }
+        bridge.write(JSON.stringify({ pid: process.pid, cwd: process.cwd(), files: readdirSync('.'), method }) + '\\n')
       })
     }`)
   const { openPiIsolation } = await load()
-  return async (session?: string) => {
-    const box = await openPiIsolation(t.signal, { kind: 'execution', session })
+  return async (session?: string, skill?: { name: string; content: string }) => {
+    const box = await openPiIsolation(t.signal, { kind: 'execution', session, skill })
     t.after(() => box.close())
     const proof = await line(box.bridge)
     const lines = createInterface({ input: box.output, signal: t.signal })[Symbol.asyncIterator]()
@@ -153,6 +161,22 @@ test('同一原生会话的两个选枝只读到各自输入，追加只落本�
   assert.ok(!existsSync(a.state.sessionFile))
   assert.equal(readFileSync(b.state.sessionFile, 'utf8'), untouched)
   assert.ok(!untouched.includes('订单'))
+})
+
+test('原生 Pi 只发现本次指定的手动方法，箱内不能改权限或覆盖原件', { skip, timeout: 10000 }, async t => {
+  const open = await executionFixture(t)
+  const content = '---\nname: check-order\ndescription: 核对订单\ndisable-model-invocation: true\n---\n逐条核对。\n'
+  const { box, proof, rpc } = await open(undefined, { name: 'check-order', content })
+  const { commands } = await rpc('get_commands')
+  assert.deepEqual(commands.map((c: { name: string }) => c.name), ['skill:check-order'])
+  assert.equal(commands[0].source, 'skill')
+  assert.deepEqual(proof.files, [])
+  assert.equal(proof.method.content, content)
+  assert.equal(proof.method.chmod, 'EPERM')
+  assert.ok(['EACCES', 'EPERM'].includes(proof.method.write))
+  assert.equal(readFileSync(proof.method.file, 'utf8'), content)
+  await box.close()
+  assert.ok(!existsSync(proof.method.file))
 })
 
 test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运行时、连接回环或浏览器', { skip, timeout: 10000 }, async t => {

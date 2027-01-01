@@ -9,7 +9,11 @@ export type PiIsolation = {
   close(): Promise<void>
 }
 
-export type PiExecutionBox = { kind: 'execution'; session?: string }
+export type PiExecutionBox = {
+  kind: 'execution'
+  session?: string
+  skill?: { name: string; content: string }
+}
 
 export async function openPiIsolation(signal: AbortSignal, options?: PiExecutionBox): Promise<PiIsolation> {
   signal.throwIfAborted()

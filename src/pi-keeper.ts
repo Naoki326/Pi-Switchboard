@@ -43,6 +43,25 @@ function localSession(session: string, cwd: string) {
   } catch { throw Error('本次 Pi 会话头无效') }
 }
 
+function prepareExecution(root: string, options: PiExecutionBox) {
+  const sessionFile = join(root, 'home/session.jsonl')
+  if (options.session !== undefined) {
+    writeFileSync(sessionFile, localSession(options.session, join(root, 'work')), { flag: 'wx', mode: 0o600 })
+  }
+  let skillFile: string | undefined
+  if (options.skill !== undefined) {
+    const { name, content } = options.skill
+    if (typeof name !== 'string' || name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+      throw Error('本次 Pi 方法名称无效')
+    }
+    const dir = join(root, 'skills', name)
+    mkdirSync(dir, { recursive: true })
+    skillFile = join(dir, 'SKILL.md')
+    writeFileSync(skillFile, content, { flag: 'wx', mode: 0o400 })
+  }
+  return { kind: options.kind, sessionFile, skillFile }
+}
+
 function runtime(root: string, options: 'trial' | PiExecutionBox) {
   function fixed(path: string) {
     if (realpathSync(path) !== path) throw Error('Pi 运行时路径不能是链接')
@@ -72,11 +91,8 @@ function runtime(root: string, options: 'trial' | PiExecutionBox) {
   const home = join(root, 'home')
   mkdirSync(cwd)
   mkdirSync(home)
-  const sessionFile = join(home, 'session.jsonl')
-  if (options !== 'trial' && options.session !== undefined) {
-    writeFileSync(sessionFile, localSession(options.session, cwd), { flag: 'wx', mode: 0o600 })
-  }
-  const launch = piArgs(bridge, options === 'trial' ? undefined : { kind: 'execution', sessionFile })
+  const execution = options === 'trial' ? undefined : prepareExecution(root, options)
+  if (execution?.skillFile) files.push(execution.skillFile)
   const ancestors = new Set<string>()
   for (const file of [node, ...files, cwd]) {
     for (let dir = dirname(file); dir !== '/'; dir = dirname(dir)) ancestors.add(dir)
@@ -106,7 +122,7 @@ function runtime(root: string, options: 'trial' | PiExecutionBox) {
   const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
     PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
   return { cwd, env, args: [...params, '-p', profile, '/bin/bash', '--noprofile', '--norc', '-c', supervise,
-    'supervisor', node, cli, ...launch] }
+    'supervisor', node, cli, ...piArgs(bridge, execution)] }
 }
 
 function notify(message: string | number) {
