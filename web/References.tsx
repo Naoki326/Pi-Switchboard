@@ -5,6 +5,7 @@ import type { Desk } from '../src/model.ts'
 import { deliveries } from './work.ts'
 import { useReport } from './ProjectQuote.tsx'
 import './references.css'
+import { quoteText } from './quote-text.ts'
 
 export function appendContext(current: MailContext | null | undefined, next: MailContext): MailContext {
   if (!current?.references && !current?.selection) return next
@@ -85,7 +86,7 @@ function choices(refs: ContextReference[], add: (context: MailContext) => void) 
 }
 
 function lines(text: string) {
-  return Array.from(text.matchAll(/[^\r\n]+/g), m => ({ start: m.index, excerpt: m[0].slice(0, 600).toWellFormed() }))
+  return Array.from(text.matchAll(/[^\r\n]+/g), m => ({ start: m.index, excerpt: quoteText(m[0]) }))
     .filter(line => line.excerpt.trim())
 }
 
@@ -126,7 +127,7 @@ export function ReferencePicker({ desk, letters, add }: { desk: Desk; letters: M
     }))) : []
   const source = sources.find(item => item.id === key) ?? sources[0]
   const refs: ContextReference[] = !open ? [] : kind === '成员' ? desk.agents.map(a => ({ kind: 'member', agentId: a.id, excerpt: a.name }))
-    : kind === '工作' ? desk.tasks.map(t => ({ kind: 'work', taskId: t.id, excerpt: t.goal.slice(0, 600).toWellFormed() }))
+    : kind === '工作' ? desk.tasks.map(t => ({ kind: 'work', taskId: t.id, excerpt: quoteText(t.goal) }))
     : []
   return <details className="ref-picker" onToggle={e => show(e.currentTarget.open)}>
     <summary>引用所见</summary>
@@ -159,7 +160,7 @@ export function selectedDocument(node: Element, range: Range) {
   prefix.setEnd(range.startContainer, range.startOffset)
   const text = range.toString()
   const start = prefix.toString().length + text.length - text.trimStart().length
-  return { references: [{ ...ref, start, excerpt: text.trim().slice(0, 600).toWellFormed() }] }
+  return { references: [{ ...ref, start, excerpt: quoteText(text.trim()) }] }
 }
 
 export function visibleDocument(): MailContext | undefined {
@@ -189,7 +190,7 @@ export function visibleDocument(): MailContext | undefined {
       else end = mid
     }
     const visible = text.slice(start).trimStart()
-    const excerpt = visible.split(/\r?\n/, 1)[0].slice(0, 600).toWellFormed()
+    const excerpt = quoteText(visible.split(/\r?\n/, 1)[0])
     if (excerpt) return { references: [{ ...ref, start: text.length - visible.length, excerpt }] }
   }
 }

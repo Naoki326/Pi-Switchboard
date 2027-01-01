@@ -4,6 +4,7 @@ import type { Desk, Task } from '../src/model.ts'
 import { InquiryForm } from './Overall.tsx'
 import { deliveries, taskLink } from './work.ts'
 import { beginReferenceDrag, dragSource, ReferenceDraft, selectedDocument } from './References.tsx'
+import { quoteText } from './quote-text.ts'
 import './context.css'
 
 type Anchor = { desk: Desk; context: MailContext }
@@ -96,7 +97,7 @@ function readSelection(taskId?: number) {
   const node = common instanceof Element ? common : common.parentElement
   if (!node?.closest('main') || node.closest(excluded)) return
   for (const child of node.querySelectorAll(excluded)) if (range.intersectsNode(child)) return
-  const excerpt = selected.toString().trim().slice(0, 600).toWellFormed()
+  const excerpt = quoteText(selected.toString().trim())
   if (!excerpt) return
   const selectedVersion: MailContext | undefined = selectedDocument(node, range)
   if (selectedVersion) return { context: selectedVersion, range }

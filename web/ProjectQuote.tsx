@@ -5,10 +5,12 @@ import type { MailContext, MailSelection } from '../src/mail.ts'
 import type { Desk } from '../src/model.ts'
 import { Modal } from './forms.tsx'
 import { deliveries } from './work.ts'
+import { quoteText } from './quote-text.ts'
 import './project-quote.css'
 
 type Props = { desk: Desk; insert: (context: MailContext) => void }
 type Source = { label: string; text: string; taskId?: number; runId?: string; section: MailSelection['section'] }
+
 const limit = 600
 
 export function ProjectQuote({ desk, insert }: Props) {
@@ -130,7 +132,7 @@ function Excerpt({ source, insert }: { source: Source; insert: Props['insert'] }
   const first = Number(start), last = Number(end)
   const valid = Number.isInteger(first) && Number.isInteger(last) && first >= 1 && first <= last && last <= lines.length && last - first < 40
   const selected = valid ? source.text.slice(lines[first - 1], lines[last]).replace(/(?:\r\n?|[\n\u2028\u2029])$/, '') : ''
-  const excerpt = selected.slice(0, limit).toWellFormed()
+  const excerpt = quoteText(selected, limit)
   const through = first + excerpt.split(/\r\n?|[\n\u2028\u2029]/).length - 1
   const label = `${source.label} · L${first}${through > first ? `-L${through}` : ''}${selected.length > limit ? ' · 已截断' : ''}`
   function add() {
