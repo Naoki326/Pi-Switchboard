@@ -80,7 +80,8 @@ export function readMethodResource(pkg: MethodPackage, path: string) {
 
 export type HandbookReason = string | { kind: keyof MethodEnvironment; name: string; expected: string; actual?: string }
 
-export function checkHandbook(pkg: MethodPackage, playbook: string, available: MethodEnvironment, scriptLimit?: string) {
+export function checkHandbook(pkg: MethodPackage, playbook: string, available: MethodEnvironment,
+  directRun: 'static' | 'denied' | 'unknown' = 'static') {
   const reasons: HandbookReason[] = []
   const needs = pkg.requirements && Object.hasOwn(pkg.requirements, playbook) ? pkg.requirements[playbook] : undefined
   function check(path: string, label: string) {
@@ -95,14 +96,15 @@ export function checkHandbook(pkg: MethodPackage, playbook: string, available: M
     try {
       readMethodResource(pkg, path)
       const script = join(pkg.root, path)
-      if (scriptLimit && !(lstatSync(script).mode & 0o111)) {
+      if (directRun !== 'static' && !(lstatSync(script).mode & 0o111)) {
         reasons.push(`脚本 ${path} 无执行位`)
         continue
       }
       accessSync(script, constants.X_OK)
-      if (scriptLimit) reasons.push(`脚本 ${path} 已封存，${scriptLimit}`)
+      if (directRun === 'denied') reasons.push(`脚本 ${path} 已封存，当前 Pi 沙盒不能直接运行`)
+      if (directRun === 'unknown') reasons.push(`脚本 ${path} 已封存，当前平台的 Pi 沙盒尚未核实直接运行能力`)
     } catch {
-      if (!scriptLimit) reasons.push(`缺少可执行脚本 ${path}`)
+      if (directRun === 'static') reasons.push(`缺少可执行脚本 ${path}`)
       else if (!pkg[manifest].has(path)) reasons.push(`缺少脚本 ${path}`)
       else reasons.push(`无法核实脚本 ${path}`)
     }

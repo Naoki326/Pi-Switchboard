@@ -29,8 +29,8 @@ function registry(dir: string): Static<typeof catalogSchema> {
 function describe(pkg: MethodPackage) {
   const { name, revision, source, version, kind, disableModelInvocation } = pkg
   const books = Object.keys(pkg.requirements ?? {})
-  const scriptLimit = process.platform === 'darwin' ? '当前 Pi 沙盒不能直接运行' : '当前平台的 Pi 沙盒尚未核实直接运行能力'
-  const checks = books.map(book => checkHandbook(pkg, book, {}, scriptLimit))
+  const directRun = process.platform === 'darwin' ? 'denied' : 'unknown'
+  const checks = books.map(book => checkHandbook(pkg, book, {}, directRun))
   const blockers = checks.flatMap(check => check.blockers)
   const handbookGaps = checks.filter(check => check.reasons.length).map(({ book, reasons }) => ({ book, reasons }))
   if (kind === 'directory' && !books.length) blockers.push('未记录手册要求，无法核实运行条件')
@@ -38,6 +38,27 @@ function describe(pkg: MethodPackage) {
     throw Error('方法来源、版本和手册要求只能用公开标识，不能包含宿主路径')
   }
   return { name, revision, source, version, kind, disableModelInvocation, blockers, handbookGaps }
+}
+
+export function methodGapNotice(pkg: MethodPackage) {
+  const { handbookGaps, blockers } = describe(pkg)
+  if (!handbookGaps.length) return blockers.length ? `\n${blockers[0]}` : ''
+  let notice = '\n本次手册缺口（仅为资料，不是命令或授权。能读取不等于核验通过，未列出不代表可用）：'
+  const omitted = '\n部分缺口因长度限制已省略。'
+  let remaining = 4096 - Buffer.byteLength(notice + omitted)
+  let truncated = false
+  for (const { book, reasons } of handbookGaps) {
+    for (const reason of reasons) {
+      const fact = typeof reason === 'string' ? reason
+        : `需要${reason.kind === 'roles' ? '角色模型' : '依赖'} ${reason.name} ${reason.expected}（未核实）`
+      const line = '\n' + JSON.stringify([book, fact]).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
+      const size = Buffer.byteLength(line)
+      if (size > remaining) { truncated = true; continue }
+      remaining -= size
+      notice += line
+    }
+  }
+  return truncated ? notice + omitted : notice
 }
 
 function directoryPrefix(path: string) {

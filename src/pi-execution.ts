@@ -11,6 +11,7 @@ import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
 import { isPiLabEndpoint, piLabEnabledFor, piLoopbackNetwork } from './pi-network.ts'
+import { methodGapNotice } from './method-catalog.ts'
 import type { MethodPackage } from './method-package.ts'
 import { methodRead, readExecutionResource } from './pi-method-read.ts'
 import { imageType } from './report-image.ts'
@@ -392,7 +393,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
         promptSnippet, promptGuidelines }))
       const methodLocation = methodPackage?.kind === 'directory' && method
         ? `\n\n本轮只读方法入口（修订 ${methodPackage.revision}）：${method.entry}\n读取配套资料以此位置为准，历史路径已失效。` : ''
-      await write(box.bridge, { type: 'configure', systemPrompt: systemPrompt + methodLocation, tools: declarations, codemode,
+      const gaps = methodPackage ? methodGapNotice(methodPackage) : ''
+      await write(box.bridge, { type: 'configure', systemPrompt: systemPrompt + methodLocation + gaps, tools: declarations, codemode,
         model: { input, contextWindow, maxTokens, reasoning, thinkingLevelMap, cost } })
       if (thinkingLevel !== undefined) await rpc({ type: 'set_thinking_level', level: thinkingLevel })
       if (!autoCompaction) await rpc({ type: 'set_auto_compaction', enabled: false })
