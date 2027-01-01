@@ -103,8 +103,8 @@ export function sessionPreferences(dir: string, overrides: Options = {}, trial =
       return { content: [{ type: 'text', text: parseFrontmatter(selected.markdown).body }], details: undefined }
     },
   })] : []
-  async function options(cwd: string, systemPrompt: string, custom: ToolDefinition[], observers: InlineExtension[] = [], managedPath?: string) {
-    const resourceLoader = await loadResources(dir, cwd, settingsManager, extensions, !trial && !disabled.includes('codemode'), systemPrompt, instructions, observers, managedPath)
+  async function options(cwd: string, systemPrompt: string, custom: ToolDefinition[], observers: InlineExtension[] = []) {
+    const resourceLoader = await loadResources(dir, cwd, settingsManager, !trial && !disabled.includes('codemode'), systemPrompt, instructions, observers)
     return { cwd, agentDir: join(dir, 'agent'), resourceLoader, settingsManager, ...toolSelection([...custom, ...tools], disabled) }
   }
   return { settingsManager, instructions, tools, options, verify: () => extensionPaths(dir, extensions), hasExtensions: extensions.some(item => item.enabled) }
@@ -164,14 +164,14 @@ export function mountCapabilities(app: Express, dir: string, resetExtensions: ()
     const { view } = current(dir)
     const { revision, section, name } = req.body ?? {}
     if (revision !== view.revision) return res.status(409).send('配置已更新，请刷新页面后重试')
+    const controller = new AbortController()
+    res.on('close', () => controller.abort())
     if (section === 'extensions') {
       const item = view.extensions.find(e => e.name === name && e.enabled)
       if (!item) throw Error('请先启用该扩展')
-      return res.json(await inspectExtension(dir, item))
+      return res.json(await inspectExtension(dir, item, controller.signal))
     }
     if (section !== 'mcp' || !view.services.some(s => s.enabled && s.name === name)) throw Error('请先启用该 MCP 服务')
-    const controller = new AbortController()
-    res.on('close', () => controller.abort())
     res.json(await mcpTools(dir, '能力检查', controller.signal, {}, undefined, 'inspect').inspect(name))
   })
   app.get('/api/models', async (req, res) => {
