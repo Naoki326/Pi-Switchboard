@@ -13,7 +13,7 @@ export function TaskFamily({ desk, task, refresh }: { desk: Desk; task: Task; re
   const children = desk.tasks.filter(other => other.projectId === task.projectId && other.parentTaskId === task.id)
   const project = desk.projects.find(p => p.id === task.projectId)
   const versions = creating && project ? desk.tasks.filter(t => t.projectId === project.id).flatMap(t =>
-    deliveries(t).filter(r => r.revision && r.cwd === project.path && r.access === 'develop').map(r => ({
+    deliveries(t).filter(r => r.revision && r.sourceProjectId === project.id && r.access === 'develop').map(r => ({
       start: { taskId: t.id, runId: r.id, tree: r.revision! }, label: `#${t.id} ${t.goal} · ${attempt(t, r.id)} · ${r.revision}`,
     }))) : []
   async function submit(data: FormData) {

@@ -1351,7 +1351,6 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
         JSON.stringify(checks.map(c => ({ ...c, status: checkStatus(c) })))
     }
   }
-  // Continuing a conversation does not acquire the destination project's file operations.
   const sameScope = selectedResource ? cwd === task.path : !db.prepare(
     'SELECT 1 FROM project_resources WHERE projectId=? AND removed=0').get(projectId)
   if (team?.mode === 'owner' && transferId && sameScope) {
@@ -1950,7 +1949,7 @@ mountMailControl(app, db, {
       const source = task.runs.find(r => r.id === cmd.runId)!
       if (source.agentId === cmd.agentId) throw Error('请选另一位成员独立复核')
       const current = openTask(task.id)
-      if (source.cwd !== null && source.cwd !== current.path) invalid('原代码版本不属于当前项目，未启动复核', 409)
+      if (source.cwd !== null && source.sourceProjectId !== current.projectId) invalid('原代码版本不属于当前项目，未启动复核', 409)
       const job = schedule({ task: current, requestId: input.requestId, scope: source.cwd,
         agent: performer(db, teams.member(cmd.agentId), cmd.presetId), consultants: [], collaborate: true,
         question: cmd.text.trim(), source: source.id, review: { parentRunId: source.id, question: cmd.text.trim() } })
