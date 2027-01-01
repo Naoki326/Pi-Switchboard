@@ -1,8 +1,6 @@
 import { request } from 'node:http'
-import { createAgentSession, SessionManager } from '@earendil-works/pi-coding-agent'
-import { capabilitySummary, networkConfig, sessionPreferences } from './capabilities.ts'
-import { performer } from './profiles.ts'
-import { sessionRuntime } from './network.ts'
+import { capabilitySummary } from './capabilities.ts'
+import { runTrial } from './pi-trial.ts'
 import type { ControlHost } from './management.ts'
 import { ownerView, type OwnerWindow } from './owner-view.ts'
 import { workRecords, type RecordQuery } from './owner-records.ts'
@@ -91,30 +89,6 @@ export function controlHost(db: ControlHost['db'], dir: string, teams: ControlHo
         req.end(JSON.stringify(payload))
       })
     },
-    async trial(agent, question, signal) {
-      const target = performer(db, agent)
-      const runtime = await sessionRuntime(networkConfig(dir), db, { kind: 'trial', id: crypto.randomUUID() }, signal)
-      try {
-        const model = runtime.getModel(target.provider, target.model)
-        if (!model) throw Error('目标模型不可用')
-        const prefs = sessionPreferences(dir, target.choice?.options, true)
-        const prompt = `你是 ${target.name}。职责：${target.role}\n这是一次无工具的模拟接单验证，只用中文回答拟采取的行动及拟稿。不能声称已进行外部操作。`
-        const { session } = await createAgentSession({ ...await prefs.options(dir, prompt, []), model, modelRuntime: runtime,
-          sessionManager: SessionManager.inMemory(dir) })
-        const abort = () => { void session.abort() }
-        try {
-          signal.throwIfAborted()
-          signal.addEventListener('abort', abort, { once: true })
-          session.setActiveToolsByName([])
-          await session.prompt(question, { expandPromptTemplates: false })
-          signal.throwIfAborted()
-          const last = session.messages.findLast(m => m.role === 'assistant')
-          if (last?.stopReason !== 'stop') throw Error('模拟接单未完成')
-          const answer = last.content.map(c => c.type === 'text' ? c.text : '').join('').trim()
-          if (!answer) throw Error('没有收到模拟回报')
-          return answer
-        } finally { signal.removeEventListener('abort', abort); session.dispose() }
-      } finally { await runtime.dispose() }
-    },
+    trial: (agent, question, signal) => runTrial(db, dir, agent, question, signal),
   }
 }

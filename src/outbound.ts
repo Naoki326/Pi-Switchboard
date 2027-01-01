@@ -99,7 +99,10 @@ class Outbound {
       if (Number(used.n) >= this.#limit) return
       const selected = this.choose(source, queue.map(p => p.item))
       const index = queue.findIndex(p => p.item.attemptId === selected)
-      if (index < 0) throw Error('所选模型请求不在等待队列中')
+      if (index < 0) {
+        if (!queue.length) break
+        throw Error('所选模型请求不在等待队列中')
+      }
       queue.splice(index, 1)[0].start()
     }
     this.#queues.delete(source)
@@ -113,7 +116,9 @@ class Outbound {
       signal = signal ? AbortSignal.any([signal, deadline]) : deadline
     }
     const db = this.#db
+    let redirected = false
     return dispatcher.compose(next => (options, handler) => {
+      if (redirected) throw Error('受管请求不跟随提供方重定向')
       const source = new URL(String(options.origin)).origin
       const attemptId = crypto.randomUUID()
       const item = { attemptId, owner, queuedAt: Date.now() }
@@ -124,32 +129,41 @@ class Outbound {
       this.#queues.set(source, queue)
       let sent = false
       let acceptedOnly = false
+      let connected: Dispatcher.DispatchController | undefined
+      let waiting: Dispatcher.DispatchController | undefined
+      let cancelled: Error | undefined
+      const stop = () => cancel(signal!.reason)
       function markSent() {
         if (sent) return
         sent = true
         db.prepare("UPDATE outbound_attempts SET state='sent',sentAt=? WHERE attemptId=?").run(Date.now(), attemptId)
       }
       const finish = (state: Attempt['state']) => {
+        signal?.removeEventListener('abort', stop)
         db.prepare('UPDATE outbound_attempts SET state=?,endedAt=? WHERE attemptId=?')
           .run(state, state === 'unknown' ? null : Date.now(), attemptId)
         queueMicrotask(() => this.#pump(source))
       }
       const start = AsyncLocalStorage.bind(() => {
-        signal?.removeEventListener('abort', cancel)
-        if (expires !== undefined && Date.now() >= expires) {
+        if (signal?.aborted || (expires !== undefined && Date.now() >= expires)) {
           finish('cancelled')
-          handler.onResponseError?.(null!, Error('单图传输已超时，禁止发送'))
+          handler.onResponseError?.(waiting ?? null!, signal?.reason ?? Error('单图传输已超时，禁止发送'))
           return
         }
         db.prepare("UPDATE outbound_attempts SET state='sending' WHERE attemptId=?").run(attemptId)
         next(options, {
-          onRequestStart(controller, context) { handler.onRequestStart?.(controller, context) },
+          onRequestStart(controller, context) {
+            connected = controller
+            if (cancelled) controller.abort(cancelled)
+            else if (!waiting) handler.onRequestStart?.(controller, context)
+          },
           onBodySent(chunk) { markSent(); handler.onBodySent?.(chunk) },
           onRequestSent() { markSent(); handler.onRequestSent?.() },
           onResponseStarted() { handler.onResponseStarted?.() },
           onResponseStart(controller, status, headers, message) {
             markSent()
             acceptedOnly = status === 202
+            if ([301, 302, 303, 307, 308].includes(status) && headers.location) redirected = true
             const ref = headers['x-request-id'] ?? headers['request-id']
             const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) ? ref : null
             const count = headers['x-ratelimit-remaining-requests']
@@ -167,24 +181,38 @@ class Outbound {
             handler.onResponseEnd?.(controller, trailers)
           },
           onResponseError(controller, error) {
-            finish(sent ? 'unknown' : 'failed')
+            finish(sent ? 'unknown' : cancelled ? 'cancelled' : 'failed')
             handler.onResponseError?.(controller, error)
           },
         })
       })
-      function cancel() {
+      function cancel(reason: Error) {
+        if (cancelled) return
+        cancelled = reason ?? new DOMException('请求已撤销', 'AbortError')
+        if (connected) return connected.abort(cancelled)
         const i = queue.findIndex(p => p.item === item)
         if (i < 0) return
         queue.splice(i, 1)
         finish('cancelled')
         // Undici passes null for dispatch errors before a connection exists.
-        handler.onResponseError?.(null!, signal!.reason)
+        handler.onResponseError?.(waiting ?? null!, cancelled)
       }
       queue.push({ item, start })
-      if (signal?.aborted) cancel()
+      if (signal?.aborted) stop()
       else {
-        signal?.addEventListener('abort', cancel, { once: true })
+        signal?.addEventListener('abort', stop, { once: true })
         this.#pump(source)
+        if (queue.some(p => p.item === item)) {
+          // fetch attaches its own timeout and cancellation only at onRequestStart.
+          // Hand off to the real controller when an upstream connection opens.
+          waiting = {
+            get aborted() { return !!cancelled || !!connected?.aborted },
+            get reason() { return cancelled ?? connected?.reason ?? null },
+            get paused() { return connected?.paused ?? false },
+            pause() { connected?.pause() }, resume() { connected?.resume() }, abort: cancel,
+          }
+          handler.onRequestStart?.(waiting, null)
+        }
       }
       return true
     })

@@ -437,7 +437,7 @@ export function Board({
                   当前查看较早记录，查看{attempt(task, last.id)}执行 · {isStage(last) ? '阶段稿（有缺口）' : runLabel(task, last)} <ArrowRight />
                 </a>
               )}
-              {run.agentId && !queued(run) && <Execution key={`execution:${run.id}`} kind="run" id={run.id} active={run.status === 'running'}
+              {run.agentId && !queued(run) && <Execution key={`execution:${run.id}`} kind="run" id={run.id} lab={desk.lab} active={run.status === 'running'}
                 compact={run.status === 'succeeded' && !run.parentRunId && !!run.sessionId}/>}
               {run.sessionFrom && run.sessionMode && <div className="connection">
                 <a href={taskLink(task, run.sessionFrom)}>
