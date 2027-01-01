@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
-import type { AssistantMessage, Context, ImageContent } from '@earendil-works/pi-ai'
+import type { AssistantMessage, Context, ImageContent, Usage } from '@earendil-works/pi-ai'
 import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentToolUpdateCallback,
   type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
@@ -93,6 +93,10 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const jobs = new Set<Promise<void>>()
     let turn: Turn | undefined
     let compacting = false
+    let inFlightUsage: Usage | undefined
+    function failedUsage() {
+      return signal.aborted && inFlightUsage ? structuredClone(inFlightUsage) : undefined
+    }
     function current() {
       signal.throwIfAborted()
       check()
@@ -165,11 +169,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
         current()
       }
       const attempts = outbound(db).history(owner).length
+      inFlightUsage = undefined
       const stream = runtime.streamSimple(target, context, { signal, maxRetries })
       for await (const event of stream) {
         signal.throwIfAborted()
-        if (event.type === 'error') throw Error('Pi 回环模型流中断')
         if (event.type === 'done') {
+          inFlightUsage = undefined
           const result = await stream.result()
           const history = outbound(db).history(owner).slice(attempts)
           const last = history.at(-1)
@@ -178,6 +183,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
             throw Error('Pi 模型请求缺少受管出口回执')
           current()
           if (active && !summary) active.answer = event.message
+        } else {
+          // Pi reports cumulative usage, sometimes only on the error that never reaches RPC.
+          const usage = event.type === 'error' ? event.error.usage : event.partial.usage
+          if (usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0 || usage.cost.totalFromProvider)
+            inFlightUsage = usage
+          if (event.type === 'error') throw Error('Pi 回环模型流中断')
         }
         await write(box.bridge, { type: 'model', event })
         if (event.type === 'done') return
@@ -302,7 +313,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         stop.abort()
         return closing ??= Promise.all([box.close(), runtime.dispose(), ...jobs]).then(() => {})
       }
-      return { prompt, send, entries, append, stats, compact, close }
+      return { prompt, send, entries, append, stats, compact, failedUsage, close }
     } catch (error) {
       fail(error)
       await box.close()
