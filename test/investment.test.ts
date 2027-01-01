@@ -5,7 +5,106 @@ import { calls, launch, serve, temporaryRoot, waitRun } from './fixture.ts'
 import { simulator } from './provider.ts'
 import type { Task } from '../src/model.ts'
 
-const capacity = (n: number) => new URL(`data:text/javascript,process.env.SWITCHBOARD_SLOTS='${n}'`)
+const capacity = (n: number, models = 8) => new URL(`data:text/javascript,process.env.SWITCHBOARD_SLOTS='${n}';process.env.SWITCHBOARD_MODEL_LIMIT='${models}'`)
+
+async function until<T>(read: () => Promise<T | undefined>) {
+  for (let i = 0; i < 300; i++) {
+    const result = await read()
+    if (result) return result
+    await delay(30)
+  }
+  throw Error('未等到工作台接续')
+}
+
+test('同一出口满时工作和咨询显示排队；首封私信先到，承诺不被持续咨询挤掉', async t => {
+  const release = Promise.withResolvers<void>()
+  const app = await launch(undefined, { preload: capacity(4, 1), beforeReply: () => release.promise })
+  t.after(async () => { release.resolve(); await app.close() })
+  const { request } = app
+  const { id: agentId } = await request('/agents', { name: '甲', role: '调查', provider: 'lab', model: 'scout' })
+  const start = async (goal: string, priority = '普通') => {
+    const { id } = await request('/tasks', { goal, priority })
+    return (await request(`/tasks/${id}/runs`, { agentId, requestId: goal })).id
+  }
+  const waiting = (kind: string, id: string) => until(async () =>
+    (await request(`/usage/${kind}/${id}`)).requests.find((r: { state: string }) => r.state === 'waiting'))
+  await start('卡住来源')
+  await until(async () => calls(app.dir).length)
+  await waiting('run', await start('后台制作', '低'))
+  const promise = await start('未结承诺')
+  await waiting('run', promise)
+  for (const question of ['私信甲', '私信乙', '私信丙']) {
+    const { id } = await request('/mail', { requestId: question, agentId, question })
+    await request(`/mail/${id}/wake`, {})
+    await waiting('mail', id)
+  }
+  const [task] = (await request('/desk')).tasks
+  assert.equal(task.runs[0].modelQueued, true)
+  assert.equal(task.runs[0].slot.queued, false)
+  assert.equal((await request('/mail')).filter((m: { modelQueued: boolean }) => m.modelQueued).length, 3)
+  assert.equal(calls(app.dir).length, 1)
+  release.resolve()
+  await until(async () => calls(app.dir).length === 6)
+  await waitRun(app, promise, r => r.status === 'succeeded')
+  const order = calls(app.dir).map(call => call.input.match(/卡住来源|后台制作|未结承诺|私信[甲乙丙]/)?.[0])
+  assert.deepEqual(order.slice(0, 3), ['卡住来源', '私信甲', '未结承诺'])
+  assert.ok(order.includes('后台制作'))
+})
+
+test('独占工程正在编辑，解阻不抢占；另一个设备可借闲，停止排队不会触发执行', async t => {
+  const gate = Promise.withResolvers<void>()
+  let count = 0
+  const app = await launch(undefined, { preload: capacity(2), async beforeReply() {
+    if (++count === 1) await gate.promise
+  } })
+  t.after(async () => { gate.resolve(); await app.close() })
+  const { request } = app
+  const { id: agentId } = await request('/agents', { name: '甲', role: '制作', provider: 'lab', model: 'scout' })
+  const start = async (goal: string, exclusive: string[], priority = '普通') => {
+    const { id } = await request('/tasks', { goal, priority })
+    return (await request(`/tasks/${id}/runs`, { requestId: goal, agentId, exclusive })).id
+  }
+  const edit = await start('剪辑', ['工程甲', '设备甲'])
+  await until(async () => count)
+  const urgent = await start('紧急修复', ['工程甲'], '高')
+  const discard = await start('准备撤销', ['设备甲'])
+  const record = await start('录音', ['设备乙'])
+  await waitRun(app, record, r => r.status === 'succeeded')
+  const runs = (await request('/desk')).tasks.flatMap((t: Task) => t.runs) as Task['runs']
+  assert.equal(runs.find(r => r.id === edit)?.slot?.queued, false)
+  assert.equal(runs.find(r => r.id === urgent)?.slot?.queued, true)
+  assert.equal(runs.find(r => r.id === discard)?.slot?.queued, true)
+  assert.deepEqual(runs.find(r => r.id === edit)?.exclusive, ['工程甲', '设备甲'])
+  await assert.rejects(request('/tasks/1/runs', { requestId: '剪辑', agentId, exclusive: ['设备乙'] }))
+  await request(`/runs/${discard}/stop`, {})
+  assert.equal(calls(app.dir).length, 2)
+  gate.resolve()
+  await waitRun(app, urgent, r => r.status === 'succeeded')
+  assert.equal(calls(app.dir).length, 3)
+  assert.ok(calls(app.dir)[2].input.includes('紧急修复'))
+})
+
+test('负责人退出唯一工位后，调查提升为独立关联工作仍归原承诺', async t => {
+  const app = await launch(undefined, { preload: capacity(1) })
+  t.after(app.close)
+  for (const name of ['林深', '甲', '乙']) await app.request('/agents', { name, provider: 'lab', model: 'scout', role: '调研' })
+  const sample = crypto.randomUUID()
+  const investment = { account: '动画', urgency: 'commitment', reason: '交回整集' }
+  const root = await app.request('/tasks', { goal: '主片', investment })
+  const { id } = await app.request(`/tasks/${root.id}/children`, { goal: '分解演练：对比两地样本关联提升演练', criteria: `样本=${sample}` })
+  await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: 1, participantIds: [] })
+  const [task] = await app.request('/tasks')
+  await app.request(`/tasks/${id}/runs`, { requestId: 'lead', agentId: 1, transferId: task.teamChanges[0].id, consultantIds: [2, 3] })
+  const promoted = await until(async () => (await app.request('/tasks') as Task[]).find(t => t.goal === '继续调查样本遗漏' && t.runs.length))
+  assert.equal(promoted.parentTaskId, null)
+  const report = await waitRun(app, promoted.runs[0].id, r => r.status === 'succeeded')
+  assert.ok(report.output.includes(sample))
+  assert.deepEqual(report.investment, investment)
+  const tasks: Task[] = await app.request('/tasks')
+  const reports = tasks.flatMap(t => [...t.reviews, ...t.runs])
+  assert.ok(reports.some(r => r.resumedFrom))
+  for (const r of reports) assert.deepEqual(r.investment, investment)
+})
 
 for (const split of [false, true]) test(`一工位，动画${split ? '拆成四项独立工作' : '只建一项'}不挤掉研究`, async t => {
   const release = Promise.withResolvers<void>()
