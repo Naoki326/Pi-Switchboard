@@ -16,7 +16,7 @@ import { piTools } from './pi-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 
 export type PiExecution = Awaited<ReturnType<typeof openPiExecution>>
-type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'maxRetries' | 'verifyModel'> & {
+type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'maxRetries' | 'verifyModel' | 'codemode'> & {
   owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
   dir: string
   cwd: string
@@ -89,14 +89,16 @@ function pluginScope({ db, owner, scope, structured }: BusinessOptions) {
 }
 
 export async function preparePiBusiness(input: BusinessOptions) {
-  const { db, dir, owner, signal, provider, model, options, scope, plugins = false, interactive, structured } = input
+  const { db, dir, owner, provider, model, options, scope, plugins = false, interactive, structured } = input
+  const stop = new AbortController()
+  const signal = AbortSignal.any([input.signal, stop.signal])
   function check() {
     signal.throwIfAborted()
     input.check()
   }
   check()
   const dispatch = db.prepare(owner.kind === 'run'
-    ? `SELECT provider,model FROM runs WHERE id=? AND status='running'`
+    ? `SELECT provider,model,access FROM runs WHERE id=? AND status='running'`
     : `SELECT provider,model FROM mail WHERE id=? AND status='running'`).get(owner.id)
   if (dispatch?.provider !== provider || dispatch.model !== model) throw Error('本次派发模型与选定来源不符')
   if (plugins && !pluginScope(input)) throw Error('未核实本次派发的插件范围')
@@ -111,18 +113,29 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
+  if (!plugins || structured || interactive === false || dispatch.access === 'inspect') disabled.add('codemode')
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
+  const codemode = enabled('codemode')
   const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
     capabilities.tools, capabilities.services, serviceIdentities(dir, options), options?.flags,
-    prefs.instructions, settings.getRetryEnabled(), !!structured, plugins,
+    prefs.instructions, settings.getRetryEnabled(), !!structured, codemode, plugins,
     plugins && extensionCatalog(dir)])
   const pin: SessionPin = Object.freeze({ environment, method: skill ? fingerprint(input.method) : 'none' })
   const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')
-  let closed = false
+  let done: Promise<void> | undefined
+  async function close() {
+    stop.abort(Error('本次执行已结束'))
+    await done
+  }
   async function run<T>(opened: ReturnType<typeof sessionHandoff>, tools: readonly PiExecutionTool[],
     perform: (execution: PiExecution, compact: Compact) => Promise<T>) {
-    if (closed) throw Error('本次执行已结束')
-    closed = true
+    if (done || stop.signal.aborted) throw Error('本次执行已结束')
+    const finished = Promise.withResolvers<void>()
+    done = finished.promise
+    try { return await dispatchOnce(opened, tools, perform) } finally { finished.resolve() }
+  }
+  async function dispatchOnce<T>(opened: ReturnType<typeof sessionHandoff>, tools: readonly PiExecutionTool[],
+    perform: (execution: PiExecution, compact: Compact) => Promise<T>) {
     check()
     const claim = db.prepare(`SELECT 1 FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND receipt IS NULL`)
       .get(owner.kind, String(owner.id), opened.manager.getSessionId())
@@ -134,45 +147,45 @@ export async function preparePiBusiness(input: BusinessOptions) {
       if (names.has(name)) throw Error(`Pi 工具重名：${name}`)
       names.add(name)
     }
+    const lease = opened.handoff(check)
     const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
       .openTools(signal, [...names]) : undefined
+    const live = observePiExecution(db, owner.kind, owner.id, signal, interactive, structured)
+    let execution: PiExecution | undefined
+    let value: T
     try {
-      const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
-      const lease = opened.handoff(check)
-      const live = observePiExecution(db, owner.kind, owner.id, signal, interactive, structured)
-      let execution: PiExecution | undefined
       try {
-        let value: T
-        try {
-          execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
-            session: lease.session, skill, tools: [...selected, ...pluginTools], context: input.context,
-            maxRetries: settings.getRetryEnabled() ? undefined : 0,
-            verifyModel(actual) {
-              if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
-            },
-            onEvent(event) { live.onEvent(event); input.onEvent?.(event) } })
-          await live.bind(execution)
-          check()
-          value = await perform(execution, live.compact)
-        } finally { await live.close() }
-        check()
-        const peer = execution
-        const restored = await lease.reclaim({
-          async entries() {
-            const snapshot = await peer.entries()
-            const last = snapshot.entries.at(-1)
-            if (last?.type !== 'custom' || last.customType !== `switchboard.${owner.kind}` || last.data !== owner.id)
-              throw Error('未核实本次派发结束')
-            return snapshot
+        const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
+        execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
+          session: lease.session, skill, codemode, tools: [...selected, ...pluginTools], context: input.context,
+          maxRetries: settings.getRetryEnabled() ? undefined : 0,
+          verifyModel(actual) {
+            if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
           },
-          close: peer.close,
-        })
-        return { value, restored }
-      } catch (error) {
-        await execution?.close()
-        throw error
+          onEvent(event) { live.onEvent(event); input.onEvent?.(event) } })
+        await live.bind(execution)
+        check()
+        value = await perform(execution, live.compact)
+      } finally {
+        try { await live.close() } finally { await extensions?.close() }
       }
-    } finally { await extensions?.close() }
+      check()
+    } catch (error) {
+      await execution?.close()
+      throw error
+    }
+    const peer = execution
+    const restored = await lease.reclaim({
+      async entries() {
+        const snapshot = await peer.entries()
+        const last = snapshot.entries.at(-1)
+        if (last?.type !== 'custom' || last.customType !== `switchboard.${owner.kind}` || last.data !== owner.id)
+          throw Error('未核实本次派发结束')
+        return snapshot
+      },
+      close: peer.close,
+    })
+    return { value, restored }
   }
-  return { pin, model: structuredClone(target.model), enabled, run, async close() { closed = true } }
+  return { pin, model: structuredClone(target.model), enabled, run, close }
 }

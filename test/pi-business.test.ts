@@ -11,7 +11,7 @@ import { test, type TestContext } from 'node:test'
 import type { Mail } from '../src/mail.ts'
 
 const isolated = { skip: process.platform !== 'darwin', timeout: 15000 }
-async function lab(t: TestContext, plugin?: string) {
+async function lab(t: TestContext, plugin?: string, code?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-business-'))
   const db = new DatabaseSync(join(dir, 'case.sqlite'))
   const env = process.env
@@ -21,7 +21,7 @@ async function lab(t: TestContext, plugin?: string) {
     requests.push(JSON.stringify(await json(req)))
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     if (plugin && requests.length === 1) {
-      const call = { index: 0, id: 'order-1', type: 'function', function: { name: plugin, arguments: '{}' } }
+      const call = { index: 0, id: 'order-1', type: 'function', function: { name: plugin, arguments: JSON.stringify({ code }) } }
       res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] } }] }) + '\n\n')
       return res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
     }
@@ -117,6 +117,60 @@ test('自动读取和实际工具使用同一份筛选，领取后改配置不�
     await assert.rejects(business.run(opened, [], async pi => pi.prompt({ text: mail.question })), /工具或能力配置已变更/)
     assert.equal(requests.length, 0)
   } finally { await business.close() }
+})
+
+test('普通话题选中 Codemode，原生脚本仅能调用本次副本工具，不能调用模型', isolated, async t => {
+  const code = `return [typeof models, ALL_TOOLS.map(t => t.name), await tools.read({path:'quote'})]`
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t, 'codemode', code)
+  const { openWorkspace } = await import('../src/development.ts')
+  const { piTools, piWorkspaceTools } = await import('../src/pi-tools.ts')
+  const project = join(dir, 'project')
+  const board = join(dir, 'board')
+  mkdirSync(project)
+  mkdirSync(board)
+  writeFileSync(join(project, 'quote'), 'original')
+  const business = await preparePiBusiness({ ...input, plugins: true,
+    options: { flags: { 'tools:codemode': true, 'tools:ls': false } } })
+  const workspace = await openWorkspace(board, crypto.randomUUID(), project)
+  try {
+    await workspace.write('quote', '42')
+    const tools = piTools(piWorkspaceTools(project, workspace, business.model).filter(t => ['read','ls'].includes(t.name)))
+    const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+    await business.run(opened, tools, async pi => {
+      await pi.append('switchboard.mail.begin', mail.id)
+      await pi.prompt({ text: mail.question })
+      await pi.append('switchboard.mail', mail.id)
+    })
+    assert.deepEqual(JSON.parse(requests[0]).tools.map((tool: { function: { name: string } }) => tool.function.name).sort(), ['codemode', 'read'])
+    assert.equal(requests.length, 2)
+    assert.match(JSON.parse(requests[1]).messages.at(-1).content, /\["undefined",\["read"\],"42"\]/)
+    assert.equal(readFileSync(join(project, 'quote'), 'utf8'), 'original')
+  } finally {
+    await business.close()
+    await workspace.close()
+  }
+})
+
+test('回顾、禁用预设和全局停用不会向模型声明 Codemode', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, db, dir, requests } = await lab(t)
+  db.exec(`INSERT INTO mail(id,question) VALUES(2,'预设停用'),(3,'全局停用')`)
+  for (const id of [1, 2, 3]) {
+    if (id === 3) writeFileSync(join(dir, 'capabilities.json'), JSON.stringify({ disabled: ['codemode'] }))
+    const mail = db.prepare('SELECT * FROM mail WHERE id=?').get(id) as unknown as Mail
+    const business = await preparePiBusiness({ ...input, owner: { kind: 'mail', id }, scope: { kind: 'mail', id },
+      structured: id === 1, plugins: id !== 1, options: { flags: { 'tools:codemode': id !== 2 } } })
+    try {
+      assert.equal(business.enabled('codemode'), false)
+      const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+      await business.run(opened, [], async pi => {
+        await pi.append('switchboard.mail.begin', id)
+        await pi.prompt({ text: mail.question })
+        await pi.append('switchboard.mail', id)
+      })
+      assert.equal(requests.length, id)
+      assert.deepEqual(JSON.parse(requests.at(-1)!).tools ?? [], [])
+    } finally { await business.close() }
+  }
 })
 
 test('实际 Pi 清单按 enabled 过滤副本工具，重名工具在投递前指出名称', isolated, async t => {
@@ -263,6 +317,29 @@ test('缺少结束标记不能确认成功，也不能第二次调用', isolated
     assert.equal(requests.length, 1)
     assert.equal(db.prepare('SELECT receipt FROM session_handoffs').get()!.receipt, null)
   } finally { await business.close() }
+})
+
+test('外层提前关闭后在途执行不可继续投递，重复关闭不撤回调用方信号', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const business = await preparePiBusiness(input)
+  const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+  const ready = Promise.withResolvers<void>()
+  const proceed = Promise.withResolvers<void>()
+  const running = business.run(opened, [], async pi => {
+    await pi.append('switchboard.mail.begin', mail.id)
+    ready.resolve()
+    await proceed.promise
+    await pi.prompt({ text: mail.question })
+    return pi.append('switchboard.mail', mail.id)
+  })
+  await Promise.race([ready.promise, running])
+  const closing = business.close()
+  proceed.resolve()
+  await assert.rejects(running, /本次执行已结束/)
+  await closing
+  await business.close()
+  assert.equal(input.signal.aborted, false)
+  assert.equal(requests.length, 0)
 })
 
 test('停止撤回派发，关闭后不接受原生叶也不能再发', isolated, async t => {
