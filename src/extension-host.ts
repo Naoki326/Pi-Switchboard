@@ -305,8 +305,19 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
         const message = observed(entry.message)
         return message ? [{ type: 'message', message }] : []
       })
+      const shutdown = async () => {
+        const end = await channel.invoke({ kind: 'shutdown' })
+        return [...end.notices.map(plain), ...end.issues.map(e => plain(`${e.event} · ${e.error}`))]
+      }
       const reply = await channel.invoke({ ...action, ...which, editorText, flags: values, rebuild,
         model: target && { provider, id: target.model }, history: [...previous, ...entries.slice(rebuild ? 0 : active?.offset ?? 0)] }, undefined, dialogs)
+        .catch(async error => {
+          if (signal.aborted || action.kind !== 'command' || !channel.entries.some(e => e.events.includes('session_shutdown'))) throw error
+          // Report cleanup alongside the command error without committing a failed command's state.
+          const notices = await shutdown()
+          if (!notices.length) throw error
+          throw Error([error.message, ...notices].join('\n'), { cause: error })
+        })
       signal.throwIfAborted()
       if (host.fast && action.kind === 'command' && action.name === 'codex-fast') codexFast = host.toggle()
       const { output, offset } = record(db, key, channel, reply, entries.length, path)
@@ -315,10 +326,7 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
         if (active) Object.assign(active, { history, offset, path })
         else sessions.set(key, { channel, version, history, offset, taskId, runId, path })
         retained = true
-      } else {
-        const end = await channel.invoke({ kind: 'shutdown' })
-        output.notices.push(...end.notices.map(plain), ...end.issues.map(e => plain(`${e.event} · ${e.error}`)))
-      }
+      } else output.notices.push(...await shutdown())
       return { ...result, ...output, codexFast }
     } finally {
       if (!retained && channel) {
