@@ -6,6 +6,7 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
+import { mcpTools } from './mcp.ts'
 import type { PiExecutionTool } from './pi-execution.ts'
 import type { ActionJournal } from './run-actions.ts'
 
@@ -75,6 +76,12 @@ export function piWorkspaceTools(cwd: string, workspace: Workspace, model: Pick<
     })
   }
   return tools
+}
+
+export function piMcpTools(...[dir, source, signal, flags, mail, management, journal]: Parameters<typeof mcpTools>) {
+  const mcp = mcpTools(dir, source, signal, flags, mail, management, journal, 'pi')
+  for (const tool of mcp.tools) isolated.set(tool, tool.execute as PiExecutionTool['execute'])
+  return mcp
 }
 
 type Hooks = {
