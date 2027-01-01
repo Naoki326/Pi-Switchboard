@@ -15,7 +15,7 @@ function catalog(dir: string, version: string) {
   return registerMethods(dir, [
     { kind: 'directory', root, entry: 'SKILL.md', source: 'studio/export', version,
       requirements: { 'check.md': { dependencies: { bun: '1.3.5' } }, 'review.md': {} } },
-    { kind: 'single', source: 'studio/proof', version: 'v1',
+    { kind: 'single', source: 'studio/proof', version,
       markdown: '---\nname: proof\ndescription: 校对\n---\n核对标题。' },
   ])
 }
@@ -52,6 +52,25 @@ for (const width of [390, 1360]) test(`在技能页核对方法修订和各手�
   }
   assert.ok(!text.includes(app.dir))
   await capture(page, 'capabilities-methods')
+})
+
+for (const width of [390, 1360]) test(`技能页指出扫描正文和同名旧技能的缺口 · ${width}`, { timeout: 20000 }, async t => {
+  const { app, page, button } = await open(t, width)
+  catalog(app.dir, 'v1')
+  for (const [name, source] of [['export-guide', '文件'], ['review', '本机 Pi']]) {
+    const { revision } = await app.request('/capabilities')
+    await app.request('/capabilities', { section: 'skills', action: 'add', enabled: true, revision, source,
+      markdown: `---\nname: ${name}\ndescription: 复核\n---\n检查原件。` })
+  }
+  await page.goto(`${app.url}/#capabilities/skills`)
+  await page.getByText(/已有同名专业方法/).waitFor()
+  await page.getByText(/仅有扫描正文/).scrollIntoViewIfNeeded()
+  await capture(page, 'method-legacy')
+  await button('内置工具').click()
+  await page.getByText(/按场景自动装配/).click()
+  await page.getByText('load_skill').waitFor()
+  await page.getByText(/跳过扫描正文/).waitFor()
+  assert.equal(await page.getByText(/2 项技能可加载/).count(), 0)
 })
 
 for (const width of [390, 1360]) test(`委派时引用不代选，有手册受阻仍可选整包 · ${width}`, { timeout: 30000 }, async t => {
@@ -139,6 +158,7 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   const quote = '/skill:export-guide 只是引用，核对第二行。'
   await dialog.getByLabel('补充要求').pressSequentially(quote, { delay: 20 })
   assert.equal(await picker.count(), 0)
+  await capture(page, 'method-quote')
   const follow = await submit('提交补充')
   assert.ok(!('method' in follow.body))
   assert.equal(follow.body.question, quote)
@@ -155,4 +175,55 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   await history.selectOption(runId)
   await record.waitFor()
   assert.ok((await record.innerText()).includes(updated.revision.slice(0, 8)))
+})
+
+for (const state of ['空目录', '目录请求失败', '不指定']) test(`${state}不妨碍普通委派`, { timeout: 20000 }, async t => {
+  const { app, page, button } = await open(t, 390)
+  if (state !== '空目录') catalog(app.dir, 'v1')
+  if (state === '目录请求失败') await page.route('**/api/methods', route => route.abort())
+  const { id: agentId } = await app.request('/agents', { name: '北辰', role: '核对数据', provider: 'lab', model: 'scout' })
+  const { id } = await app.request('/tasks', { goal: '解释引用中的 /skill:export-guide', agentId })
+  await page.goto(`${app.url}/#desk/${id}`)
+  await button('安排工作').click()
+  const dialog = page.getByRole('dialog')
+  if (state === '目录请求失败') await dialog.getByText(/无法读取方法目录/).waitFor()
+  if (state === '不指定') assert.equal(await dialog.getByLabel('本次专业方法（可选）').inputValue(), '')
+  const sent = page.waitForResponse(r => r.url().endsWith(`/api/tasks/${id}/runs`))
+  await button('委派工作').click()
+  const response = await sent
+  assert.ok(!('method' in response.request().postDataJSON()))
+  assert.equal(response.status(), 201)
+  const run = await waitRun(app, (await response.json()).id, r => r.status !== 'running')
+  assert.equal(run.method, undefined)
+})
+
+for (const width of [390, 1360]) test(`负责人推进选单文件，答复并继续只沿用旧修订 · ${width}`, { timeout: 30000 }, async t => {
+  const { app, page, button } = await open(t, width)
+  const [, proof] = catalog(app.dir, 'v1')
+  const { id: ownerAgentId } = await app.request('/agents', { name: '北辰', role: '核对数据', provider: 'lab', model: 'scout' })
+  const { id } = await app.request('/tasks', { goal: '核对导出行序', context: '待决演练={"question":"核对哪一页？"}' })
+  await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId, participantIds: [] })
+  await page.goto(`${app.url}/#desk/${id}`)
+  await button('请北辰推进').click()
+  const picker = page.getByLabel('本次专业方法（可选）')
+  await picker.selectOption({ label: 'proof · 仅单文件' })
+  const sent = page.waitForResponse(r => r.url().endsWith(`/api/tasks/${id}/runs`))
+  await button('开始推进').click()
+  const response = await sent
+  assert.deepEqual(response.request().postDataJSON().method, { name: 'proof', revision: proof.revision })
+  assert.equal(response.status(), 201)
+  await page.getByLabel('答复内容').fill('第二页')
+  const [, latest] = catalog(app.dir, 'v2')
+  assert.notEqual(proof.revision, latest.revision)
+  const answer = page.waitForResponse(r => r.url().endsWith('/answer'))
+  await button('答复并继续').click()
+  const { id: continued } = await (await answer).json()
+  await waitRun(app, continued, r => r.status !== 'running')
+  await page.goto(`${app.url}/#desk/${id}/${continued}`)
+  await page.reload()
+  const record = page.getByText(/沿用修订.*proof/)
+  await record.scrollIntoViewIfNeeded()
+  assert.ok((await record.innerText()).includes(proof.revision.slice(0, 8)))
+  assert.equal(await page.getByText(/本次选定.*proof/).count(), 0)
+  await capture(page, 'method-inherited')
 })
