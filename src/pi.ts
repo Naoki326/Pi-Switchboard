@@ -56,6 +56,7 @@ function methodInput(db: DatabaseSync, id: string, method: ReturnType<typeof run
   if (!box) throw Error('未核实本次工作的方法入口')
   if (method.invoke || pendingMethodRetry(db, id, method.originRunId)) return { name: method.choice.name, entry: box.entry }
   if (method.worker) {
+    if (box.workerError) throw Error(box.workerError)
     const first = box.worker ? `Read ${box.worker} before anything else.\n` : ''
     return { prefix: `${first}方法入口：${box.entry}\n` }
   }
