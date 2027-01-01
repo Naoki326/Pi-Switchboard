@@ -1,5 +1,5 @@
 import type { RunSummary, Task } from '../src/model.ts'
-import { attempt, questionFor, runLabel, statuses, taskLink, transferFor } from './work.ts'
+import { attempt, questionFor, queueReason, runLabel, statuses, taskLink, transferFor } from './work.ts'
 import { isStage } from '../src/delivery-facts.ts'
 import { queued, recovering, supervisionProgress } from '../src/progress.ts'
 import { FeedbackItems } from './FeedbackItems.tsx'
@@ -17,7 +17,7 @@ function progress(task: Task, run: RunSummary) {
       : stage ? '仍有缺口，可从这版补充' : '已交回回应，可查看本版依据'
     return { status: stage ? '已有阶段交付' : '已有回应交付', next }
   }
-  if (queued(run)) return { status: '排队中', next: `等空闲工位，由${run.executor}处理` }
+  if (queued(run)) return { status: '排队中', next: `${queueReason(run)}，由${run.executor}处理` }
   if (recovering(run)) return { status: '等待接续', next: supervisionProgress(run) }
   if (run.supervision?.state === 'resumed' && run.status !== 'running') return { status: '已接续', next: supervisionProgress(run) }
   if (run.status === 'running') return { status: '处理中', next: checkRunId ? `等${task.owner}核对交回成果` : `等${run.executor}交回成果` }
