@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -52,6 +52,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   mkdirSync(join(root, 'manuals/other'))
   writeFileSync(join(root, entry), `---\nname: check\ndescription: 检验\ndisable-model-invocation: true\n---\n${body}\n`)
   writeFileSync(join(root, 'manuals/check/worker.md'), '核对原始编号')
+  writeFileSync(join(root, 'manuals/check/sample.png'), Buffer.from(image.data, 'base64'))
   writeFileSync(join(root, 'manuals/other/SKILL.md'), '---\nname: other\ndescription: 其他方法\n---\n仅供相邻引用')
   const methodPackage = pinMethodPackage(join(dir, 'store'), { kind: 'directory', source: '手册', version: '1', root, entry })
   const options: PiExecutionOptions = { db, signal: AbortSignal.any([t.signal, AbortSignal.timeout(12000)]),
@@ -80,6 +81,31 @@ test('独立执行只开放方法 read，原件换版后仍能按箱内路径读
     assert.deepEqual(requests[0].tools?.map((tool: any) => tool.function.name), ['read'])
     assert.deepEqual(requests.slice(1).map(r => r.messages.at(-1).content), ['核对原始编号', '仅供相邻引用'])
     assert.doesNotMatch(JSON.stringify(requests), /新版约定/)
+  } finally { await pi.close() }
+})
+
+test('方法中的图片保留原件，封存文件变更时不泄露宿主路径也不返回替换内容', darwin, async t => {
+  const paths: string[] = []
+  const { requests, options, openPiExecution, methodPackage } = await lab(t, (res, n) => {
+    if (n <= paths.length) requestRead(res, n, { path: paths[n - 1] })
+    else reply(res)
+  })
+  const pi = await openPiExecution(options)
+  try {
+    assert.ok(pi.method?.worker)
+    const worker = join(methodPackage.root, 'manuals/check/worker.md')
+    chmodSync(worker, 0o600)
+    writeFileSync(worker, '不能返回的替换内容')
+    chmodSync(worker, 0o444)
+    paths.push(join(dirname(pi.method.entry), 'sample.png'), pi.method.worker)
+    await pi.prompt({ text: '核对手册原件' })
+    const results = (await pi.entries()).entries.flatMap(e =>
+      e.type === 'message' && e.message.role === 'toolResult' ? [e.message] : [])
+    assert.deepEqual(results[0].content.find(p => p.type === 'image'), image)
+    assert.equal(results[1].isError, true)
+    assert.match(requests.at(-1).messages.at(-1).content, /方法修订/)
+    assert.ok(!JSON.stringify(requests).includes(methodPackage.root))
+    assert.doesNotMatch(JSON.stringify(requests), /不能返回的替换内容/)
   } finally { await pi.close() }
 })
 
@@ -115,6 +141,19 @@ test('同一 read 读取项目副本相对路径和方法绝对路径，其他�
       }
     } finally { await pi.close() }
   } finally { await workspace.close() }
+})
+
+test('开箱后原修订失联时拒绝给回执或投递，不在错误中暴露封存路径', darwin, async t => {
+  const { requests, options, openPiExecution, dir } = await lab(t)
+  const pi = await openPiExecution(options)
+  try {
+    renameSync(join(dir, 'store'), join(dir, 'offline'))
+    let received = false
+    await assert.rejects(pi.prompt({ text: '核对原件', skill: 'check' }, () => { received = true }), error =>
+      error instanceof Error && error.message.includes('方法修订') && !error.message.includes(dir))
+    assert.equal(received, false)
+    assert.equal(requests.length, 0)
+  } finally { await pi.close() }
 })
 
 test('只有显式选中的入口由 Pi 展开，首发前核实原生消息、原要求和图片，重放仍为原文', darwin, async t => {
