@@ -7,7 +7,7 @@ import { extensionCatalog, sessionPreferences } from './capabilities.ts'
 import { extensionDialogs, mountDialogs } from './extension-dialogs.ts'
 import { extensionTerminal } from './extension-terminal.ts'
 import { appendHistory, commandHistory, mailBranch } from './extension-history.ts'
-import { commandModels, registerModels } from './extensions.ts'
+import { commandModels, registerModels, restrictModelRegistry, restrictProviderTransports } from './extensions.ts'
 import { extensionControls, extensionState, type FlagChange } from './extension-controls.ts'
 import { codexFastPath, codexFastProviders, fastSwitch, rootTask } from './codex-fast.ts'
 import type { Options } from './choices.ts'
@@ -107,6 +107,7 @@ export function extensionHost(db: DatabaseSync, dir: string, target: { provider:
       // Pi loads inline observers last. Refresh flags before any plugin reads the next payload.
       const index = loaded.extensions.findIndex(e => e.path === '<inline:switchboard-flags>')
       loaded.extensions.unshift(...loaded.extensions.splice(index, 1))
+      restrictProviderTransports(models)
     }
     registerModels(loaded.runtime, models, report)
     controls = extensionControls(db, () => key, loaded, names)
@@ -142,9 +143,11 @@ export function extensionHost(db: DatabaseSync, dir: string, target: { provider:
       for (const entry of entries.slice(offset)) manager.appendCustomEntry(entry.customType, entry.data)
       if (!local && offset < entries.length) manager.appendCustomEntry('switchboard.extensions', entries.length)
     }
+    const reason = local ? '插件命令不能在此启动模型对话' : '插件注册表未接入受管出口，不能直接调用模型'
+    restrictModelRegistry(runner.getModelRegistry(), reason)
     if (local) {
       const { runtime } = session.resourceLoader.getExtensions()
-      const noTurn = () => { throw Error('插件命令不能在此启动模型对话') }
+      const noTurn = () => { throw Error(reason) }
       session.compact = async () => noTurn()
       runtime.sendUserMessage = noTurn
       runtime.sendMessage = (message, options) => {
