@@ -478,8 +478,10 @@ function ReadingPane({ current, positions, newReceipt, target, children }: {
       setAway(distance > 80)
     }
     function onScroll() {
-      // 贴底的 scroll 可能在内容增高后、ResizeObserver 之前送达。位置没变就不是上翻。
-      if (scroll.scrollTop !== positions.get(id)?.top) track()
+      // 重排时 scroll 可能早于 ResizeObserver。贴底后只有上翻才退出跟随。
+      const last = positions.get(id)
+      if (last?.following && scroll.scrollTop >= last.top) return
+      track()
     }
     function layout() {
       if (!scroll.clientHeight) return
