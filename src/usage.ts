@@ -92,7 +92,7 @@ export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kin
   const save = usageWriter(db, kind, id, initial.sessionId)
   const totals = counters()
   save(totals, initial.contextUsage)
-  let partial: Usage | undefined
+  let pending: { usage?: Usage } | undefined
   let refresh: Promise<void> | undefined
   return {
     onEvent(event: JsonAgentSessionEvent) {
@@ -102,14 +102,16 @@ export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kin
         }, () => {})
         refresh = task
       }
+      if (event.type === 'turn_start' || event.type === 'compaction_start') pending = {}
       if (event.type === 'message_update') {
-        partial = event.usage
+        pending = { usage: event.usage }
         return
       }
       if (event.type === 'message_end' && (event.message.role === 'assistant' || event.message.role === 'toolResult')) {
-        if (event.message.role === 'assistant') partial = undefined
+        if (event.message.role === 'assistant') pending = undefined
         count(totals, { type: 'message', message: event.message })
       } else if (event.type === 'compaction_end' && event.result) {
+        pending = undefined
         count(totals, { type: 'compaction', usage: event.result.usage })
       } else if (event.type === 'entry_appended' && event.entry.type === 'usage') count(totals, event.entry)
       else return
@@ -126,7 +128,7 @@ export async function trackPiUsage(db: DatabaseSync, execution: UsageSource, kin
         save(final, contextUsage, true)
       } catch {
         // Abort shuts down RPC before message_end. Each delta reports cumulative usage.
-        if (partial || !totals.reported) countUsage(totals, partial)
+        if (pending) countUsage(totals, pending.usage)
         save(totals, undefined, true)
       }
     },

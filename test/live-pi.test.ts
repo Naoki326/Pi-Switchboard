@@ -129,6 +129,25 @@ test('流式回复中停止，保留已报告消耗，未送达的补充和远�
   assert.equal(single.cost, 0.001)
 })
 
+test('下一轮请求到达但输出前停止，不把前一轮的已知数字标为全量', darwin, async t => {
+  const received = Promise.withResolvers<void>()
+  const { live, pi, stop, usage } = await board(t, (res, n) => {
+    if (n === 1) reply(res, '含税')
+    else received.resolve()
+  })
+  await live.bind(pi)
+  await pi.prompt({ text: '含税吗' })
+  const result = assert.rejects(pi.prompt({ text: '运费呢' }))
+  await received.promise
+  stop.abort()
+  await result
+  await live.close()
+  const { single } = await usage()
+  assert.equal(single.replies, 1)
+  assert.equal(single.total, 107)
+  assert.equal(single.partial, true)
+})
+
 test('原生首段后先排队再纠偏，同号补充只发一次，重连看到实际顺序和用量', darwin, async t => {
   let first: Response
   const { live, pi, view, usage, send, url, inputs } = await board(t, (res, n) => {
