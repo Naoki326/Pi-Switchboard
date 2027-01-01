@@ -20,6 +20,8 @@ import { Body, type BodyHandle } from './reader/Body.tsx'
 import { useArtifact } from './reader/useArtifact.ts'
 import { Summary as WorkSummary } from './reader/Summary.tsx'
 import { useProject } from './views/ProjectTabs.tsx'
+import { ReferencedPassage } from './DeliveryReference.tsx'
+import { deliveryOutput } from './delivery-selection.ts'
 import './artifact.css'
 
 type Source = { run: RunSummary; data: ReportData }
@@ -68,7 +70,7 @@ function Summary({ artifact, text, run, compact, go, files }: {
   if (artifact.kind === 'visual') return <ArtifactVisual visual={artifact.visual}/>
   if (tree) return compact ? <p className="art-lead">{clip(tree.name)} · {tree.children.length} 个主分支</p> : <MindMapView root={tree} runId={run.id}/>
   if (artifact.kind === 'markdown') {
-    if (artifact.short) return <div className="report"><Formatted text={text} runId={live ? undefined : run.id} files={files}/></div>
+    if (artifact.short) return <div className="report"><Formatted selectable text={text} runId={live ? undefined : run.id} files={files}/></div>
     if (artifact.excerpts.length) return <div className="art-excerpts report">
       {artifact.excerpts.map((item, i, all) => <button key={item.line} disabled={live} data-context-line={item.line}
         aria-label={item.cells ? `${item.label} · ${item.text} · 原文 L${item.line}` : undefined}
@@ -136,7 +138,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
     : run.feedback?.response?.kind === 'report' ? '修订报告'
     : run.assignment ? '调查回报' : run.parentRunId ? '复核意见'
     : run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
-  return <section className="delivery art-site" data-context-section={task ? 'delivery' : undefined} data-context-label={task ? '交付正文' : undefined}>
+  return <section className="delivery art-site" ref={deliveryOutput(data.output)} data-context-section={task ? 'delivery' : undefined} data-context-label={task ? '交付正文' : undefined}>
     <div className="art-entry" data-review={!!reviewActions}>
       <h3>{artifact.kind === 'team' ? `团队分工 · ${artifact.proposal.members.length} 人` : title}</h3>
       {!live && <div className="line">
@@ -145,6 +147,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
         {reviewActions}
       </div>}
     </div>
+    {task && <ReferencedPassage runId={run.id} data={data}/>}
     {data.hasArtifact ? <p>本版已封存作品。<button onClick={e => open('body', e.currentTarget)}>阅读全文</button></p>
       : <Summary artifact={artifact} text={text} run={run} compact go={open} files={data.changes?.files}/>}
     {!data.hasArtifact && artifact.kind === 'markdown' && !artifact.short && data.changes && <div className="report report-pictures">

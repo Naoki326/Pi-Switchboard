@@ -5,7 +5,7 @@ import type { MailContext, MailSelection } from '../src/mail.ts'
 import type { Desk } from '../src/model.ts'
 import { Modal } from './forms.tsx'
 import { deliveries } from './work.ts'
-import { quoteText } from './quote-text.ts'
+import { quoteText } from '../src/quote-text.ts'
 import './project-quote.css'
 
 type Props = { desk: Desk; insert: (context: MailContext) => void }

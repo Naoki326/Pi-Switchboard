@@ -165,7 +165,7 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
     const titles = named(question, tasks)
     if (titles.length) return resolve(titles, prior ? 'branch' : 'title', prior)
     if (!prior && !inquiry && !bound) return none
-    const referenced = new Set(m.context?.references?.flatMap(ref => ref.kind === 'work' ? [ref.taskId] : []))
+    const referenced = new Set(m.context?.references?.flatMap(ref => ref.kind === 'work' || ref.kind === 'evidence' ? [ref.taskId] : []))
     if (referenced.size) {
       const selected = tasks.filter(t => referenced.has(t.taskId) && t.active)
       if (selected.length !== referenced.size) return stale

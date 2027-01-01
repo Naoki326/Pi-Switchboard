@@ -15,6 +15,7 @@ import { api, EditorDialog, Modal, type Editor } from './forms.tsx'
 import { Conversations, type Chat, useMail } from './mail.tsx'
 import { attentionCount, Today } from './today.tsx'
 import { OpenSharedWork } from './share.tsx'
+import { DeliveryReference } from './DeliveryReference.tsx'
 import { Workspace } from './Workspace.tsx'
 import { Team, type TeamMemory } from './team.tsx'
 import type { Envelope } from './guild.ts'
@@ -237,6 +238,9 @@ function App() {
     ? shelfLink(current.archivedAt ? 'archive' : 'work', current.projectId)
     : listOrigin
   const version = scoped ? detail : sub
+  const source = current && view === 'desk' && route[3] === 'source'
+    ? mail.letters?.find(m => m.id === Number(route[4]))?.context?.references?.[Number(route[5])] : undefined
+  const evidence = source?.kind === 'evidence' && source.taskId === current?.id && source.runId === version ? source : undefined
   const inquiry = current && view === 'desk' && route[3] === 'inquiry' ? mail.letters?.find(m =>
     m.id === Number(route[4]) && m.taskId === current.id && m.runId === version && m.anchor?.runId === version) : undefined
   useEffect(() => {
@@ -422,7 +426,7 @@ function App() {
               openChat={openChat}
             />
           ) : current ? (
-            <Workspace
+            <DeliveryReference value={evidence}><Workspace
               narrow={narrow}
               scoped={scoped}
               letters={shown ? [] : mail.letters ?? []}
@@ -439,7 +443,7 @@ function App() {
               back={back}
               openChat={openChat}
               next={next}
-            />
+            /></DeliveryReference>
           ) : (
             <section className="welcome panel">
               <h1>{index ? '找不到这个项目' : '找不到这项工作'}</h1>

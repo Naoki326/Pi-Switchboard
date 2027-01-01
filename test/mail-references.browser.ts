@@ -380,6 +380,63 @@ test('文稿行末跨过 600 个 UTF-16 单元时只发原文，不制造替换�
   }
 })
 
+test('工作目标在第 600 个 UTF-16 单元截到高代理项，原文前缀仍可发送', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const prefix = 'a'.repeat(599)
+  const { id } = await app.request('/tasks', { goal: prefix + '🌿尾句' })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto(`${app.url}/#mail/new/${agentId}`)
+  await page.getByText('引用所见', { exact: true }).click()
+  await page.getByLabel('材料来源').selectOption('工作')
+  await page.getByRole('button', { name: prefix, exact: true }).click()
+  await page.getByLabel('对话内容', { exact: true }).fill('核对目标')
+  const sent = page.waitForResponse(r => r.url().endsWith('/api/mail') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  assert.equal((await sent).status(), 200)
+  await page.locator('.mail-answer').waitFor()
+  const [mail] = await app.request('/mail')
+  assert.deepEqual(mail.context.references, [{ kind: 'work', taskId: id, excerpt: prefix }])
+})
+
+for (const width of [1440, 390]) test(`工作页直接划选后混引成员，保留旧交付中重复文字的原位置 · ${width}`, { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  const output = width === 390 ? '前言🌿\r\n\r\n**重复**与**重复** 后文' : '前言🌿\r\n\r\n重复  重复  后文'
+  try { db.prepare("UPDATE runs SET output=? WHERE id='report'").run(output) } finally { db.close() }
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width, height: 844 } })
+  page.setDefaultTimeout(5000)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto(`${app.url}/#desk/1/report`)
+  const paragraph = page.locator('.delivery p').filter({ hasText: '后文' })
+  await paragraph.scrollIntoViewIfNeeded()
+  await paragraph.evaluate(p => {
+    const bold = p.querySelectorAll('strong')[1]
+    const text = (bold ?? p).firstChild!
+    window.getSelection()!.setBaseAndExtent(text, bold ? 0 : 3, text, bold ? 2 : 7)
+  })
+  await button('带入私聊').click()
+  await page.locator('.mail-panel').getByRole('button', { name: '找方乔聊聊' }).click()
+  await page.getByText('引用所见', { exact: true }).click()
+  await page.locator('.ref-picker').getByRole('button', { name: '方乔', exact: true }).click()
+  await page.locator('.ref-item').nth(1).waitFor()
+  if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `selection-${width}.png`) })
+  await page.getByLabel('对话内容', { exact: true }).fill('看第二处')
+  await button('发送').click()
+  await page.locator('.mail-answer').waitFor()
+  const [mail] = await app.request('/mail')
+  assert.deepEqual(mail.context.references[0], { kind: 'evidence', part: 'output', taskId: 1, runId: 'report', start: width === 390 ? 17 : 12, excerpt: '重复' })
+  assert.equal(mail.context.references[1].kind, 'member')
+})
+
 test('按行引用交付后追加成员，仍定位到重复正文的第二处', { timeout: 25000 }, async t => {
   const app = await launch()
   t.after(app.close)
@@ -407,7 +464,39 @@ test('按行引用交付后追加成员，仍定位到重复正文的第二处',
   const [mail] = await app.request('/mail')
   assert.deepEqual(mail.context.references[0], { kind: 'evidence', part: 'output', taskId: 1, runId: 'report', start: 4, excerpt: '重复' })
   assert.equal(mail.context.references[1].kind, 'member')
-  await page.locator('.cite-plate[href="#desk/1/report"]').first().waitFor()
+  await page.locator('.cite-plate').filter({ hasText: '交付正文' }).click()
+  const mark = page.locator('.delivery mark')
+  assert.equal(await mark.textContent(), '重复')
+  assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), '重复\r\n')
+})
+
+for (const width of [1440, 390]) test(`新浏览器从同一封信分别回到交付正文和核验记录的第二处 · ${width}`, { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try {
+    db.prepare("UPDATE runs SET output=?, evidence=? WHERE id='report'").run('重复\n正文重复！', '重复\n核验🌿重复。')
+  } finally { db.close() }
+  const source = { kind: 'evidence', taskId: 1, runId: 'report', excerpt: '重复' }
+  const mail = await app.request('/mail', { agentId: 1, question: '两处比较', requestId: 'both', context: { references: [
+    { ...source, part: 'output', start: 5 }, { ...source, part: 'evidence', start: 7 },
+  ] } })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width, height: 844 } })
+  page.setDefaultTimeout(4000)
+  for (const [label, prefix] of [['核验记录', '重复\n核验🌿'], ['交付正文', '重复\n正文']]) {
+    await page.goto(`${app.url}/#mail/${mail.id}`)
+    await page.locator('.cite-plate').filter({ hasText: label }).click()
+    await page.locator('.delivery').waitFor()
+    if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${label}-${width}.png`) })
+    const mark = page.locator('.delivery mark')
+    assert.equal(await mark.textContent(), '重复')
+    assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), prefix)
+    await page.reload()
+    assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), prefix)
+  }
 })
 
 for (const method of ['键盘', '触屏', '拖放']) test(`混合引用成员、工作、核验和旧信 · ${method}`, { timeout: 30000 }, async t => {

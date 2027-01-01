@@ -4,7 +4,8 @@ import type { Desk, Task } from '../src/model.ts'
 import { InquiryForm } from './Overall.tsx'
 import { deliveries, taskLink } from './work.ts'
 import { beginReferenceDrag, dragSource, ReferenceDraft, selectedDocument } from './References.tsx'
-import { quoteText } from './quote-text.ts'
+import { quoteText } from '../src/quote-text.ts'
+import { deliveryStart } from './delivery-selection.ts'
 import './context.css'
 
 type Anchor = { desk: Desk; context: MailContext }
@@ -102,8 +103,10 @@ function readSelection(taskId?: number) {
   const selectedVersion: MailContext | undefined = selectedDocument(node, range)
   if (selectedVersion) return { context: selectedVersion, range }
   const { section, sourceLabel } = sourceOf(node, range)
-  const selection = { section, sourceLabel: sourceLabel.slice(0, 120).toWellFormed(), excerpt }
-  const context: MailContext = taskId === undefined ? { selection } : { taskId, runId: readingId(taskId), selection }
+  const runId = readingId(taskId)
+  const start = runId && section === 'delivery' ? deliveryStart(node, range, excerpt) : undefined
+  const selection = { section, sourceLabel: sourceLabel.slice(0, 120).toWellFormed(), excerpt, start }
+  const context: MailContext = taskId === undefined ? { selection } : { taskId, runId, selection }
   return { context, range }
 }
 

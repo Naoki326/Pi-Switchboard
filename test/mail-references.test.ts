@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { calls, launch, prepare } from './fixture.ts'
@@ -50,6 +51,19 @@ test('同一负责人按新引用切换工作，只读核对原件并回指另�
     }, { timeout: 9000 })
   }
   const prior = await ask('进度呢？', { taskId: 1 })
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try {
+    const now = new Date().toISOString()
+    db.prepare(`INSERT INTO runs(id, requestId, taskId, executor, agentId, startedAt, endedAt, status, output, evidence)
+      VALUES ('proof','proof',2,'北辰',?,?,?,'succeeded','交付','复算通过')`).run(agentId, now, now)
+  } finally { db.close() }
+  const proof = { kind: 'evidence', taskId: 2, runId: 'proof', part: 'evidence', start: 0, excerpt: '复算通过' }
+  await ask('进度呢？', { references: [proof] }, prior.id)
+  const facts = JSON.stringify(calls(app.dir).at(-1)!.messages[0])
+  assert.match(facts, /本轮工作事实：.*乙的进度/)
+  assert.doesNotMatch(facts, /甲的旧进度/)
+  const both = await ask('进度呢？', { references: [proof, { kind: 'work', taskId: 1, excerpt: '甲的旧进度' }] }, prior.id)
+  assert.match(both.answer, /哪一项/)
   const { artifactId, versionId } = await app.request('/artifacts', { title: '条款', text: '月付\n退出期为九天', requestId: 'terms' })
   const doc = { kind: 'document', artifactId, versionId, sectionId: 'body', blockId: 'text', start: 0, excerpt: '月付' }
   const work = { kind: 'work', taskId: 2, excerpt: '乙的进度' }

@@ -8,7 +8,8 @@
 .ref-picker > div { display: grid; gap: 5px; grid-template-columns: minmax(0, 1fr); padding: 6px; background: var(--soft); max-height: 24dvh; overflow: auto; }
 .ref-picker :is(button, select) { text-align: left; justify-content: flex-start; overflow-wrap: anywhere; min-width: 0; white-space: pre-wrap; min-height: 36px; }
 .ref-picker button { cursor: grab; }
-.version-spread mark { background: var(--amber-bg); color: var(--ink); box-shadow: 0 2px var(--amber); }
+.ref-passage pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32dvh; overflow: auto; }
+.ref-passage mark, .version-spread mark { background: var(--amber-bg); color: var(--ink); box-shadow: 0 2px var(--amber); }
 @media (pointer: coarse) {
   .ref-picker :is(button, summary) { min-height: 40px; }
   .ref-item button { min-height: 36px; }
