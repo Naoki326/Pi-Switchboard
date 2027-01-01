@@ -26,12 +26,15 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
   const agentDir = join(dir, 'lab')
   mkdirSync(agentDir)
-  const events: { name: string; time: number }[] = []
+  const events: { name: string; model: string; time: number }[] = []
   let untilA = 0
   async function provider(name: string) {
-    const server = createServer((req, res) => {
-      req.resume()
-      events.push({ name, time: Date.now() })
+    const server = createServer(async (req, res) => {
+      const time = Date.now()
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const { model } = JSON.parse(body)
+      events.push({ name, model, time })
       if (name === 'A' && !untilA) {
         untilA = Date.now() + 2000
         res.writeHead(429, { 'retry-after': '2', 'content-type': 'application/json' }).end('{"error":{"message":"busy"}}')
@@ -39,7 +42,7 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const choices = [{ index: 0, delta: { role: 'assistant', content: name }, finish_reason: 'stop' }]
-      res.end(`data: ${JSON.stringify({ object: 'chat.completion.chunk', model: 'scout', choices })}\n\ndata: [DONE]\n\n`)
+      res.end(`data: ${JSON.stringify({ object: 'chat.completion.chunk', model, choices })}\n\ndata: [DONE]\n\n`)
     }).listen(0, '127.0.0.1')
     await once(server, 'listening')
     t.after(() => { server.closeAllConnections(); server.close() })
@@ -64,13 +67,16 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   await until(async () => (await request('/desk')).tasks[0].runs[0].modelQueued)
   const b = await start(2, '调研乙')
   await waitRun(app, b, r => r.status === 'succeeded')
-  assert.ok(events.find(e => e.name === 'B')!.time < untilA)
+  assert.deepEqual(events.map(e => [e.name, e.model]), [['A', 'scout'], ['B', 'observer']])
+  assert.ok(events[1].time < untilA)
   const waiting = await waitRun(app, a, r => !!r.modelQueued)
   assert.equal(waiting.slot?.busy, 0)
   assert.equal(waiting.slot?.queued, true)
   assert.deepEqual((await request(`/usage/run/${a}`)).requests, [])
   await waitRun(app, a, r => r.status === 'succeeded')
-  assert.ok(events.filter(e => e.name === 'A').slice(1).every(e => e.time >= untilA))
+  t.diagnostic(JSON.stringify(events.map(e => [e.name, e.model, e.time - untilA])))
+  assert.ok(events.length >= 3)
+  assert.ok(events.slice(2).every(e => e.name === 'A' && e.model === 'scout' && e.time >= untilA))
 })
 
 test('同一出口满时工作和咨询显示排队；首封私信先到，承诺不被持续咨询挤掉', async t => {
