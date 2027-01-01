@@ -50,6 +50,20 @@ async function lab(t: TestContext) {
   return { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider }
 }
 
+test('拿错另一封信的写者或模型时不启动投递', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, db, dir, requests } = await lab(t)
+  db.exec(`INSERT INTO mail(id,question) VALUES(2,'其他私信')`)
+  const other = db.prepare('SELECT * FROM mail WHERE id=2').get() as unknown as Mail
+  const business = await preparePiBusiness(input)
+  try {
+    const opened = openMailSession(db, dir, dir, other, [], business.pin)
+    await assert.rejects(business.run(opened, [], async pi => pi.prompt({ text: other.question })), /本次派发与会话不符/)
+    assert.equal(requests.length, 0)
+    db.exec(`UPDATE mail SET model='other' WHERE id=1`)
+    await assert.rejects(preparePiBusiness(input), /派发模型/)
+  } finally { await business.close() }
+})
+
 test('私聊原文单投，原生标记写回后才返回叶和结果', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
   const events: string[] = []

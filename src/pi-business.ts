@@ -43,6 +43,10 @@ export async function preparePiBusiness(input: BusinessOptions) {
     input.check()
   }
   check()
+  const dispatch = db.prepare(owner.kind === 'run'
+    ? `SELECT provider,model FROM runs WHERE id=? AND status='running'`
+    : `SELECT provider,model FROM mail WHERE id=? AND status='running'`).get(owner.id)
+  if (dispatch?.provider !== provider || dispatch.model !== model) throw Error('本次派发模型与选定来源不符')
   const target = await selectedModel(provider, model)
   const prefs = sessionPreferences(dir, options)
   const settings = prefs.settingsManager
@@ -63,6 +67,9 @@ export async function preparePiBusiness(input: BusinessOptions) {
     if (closed) throw Error('本次执行已结束')
     closed = true
     check()
+    const claim = db.prepare(`SELECT 1 FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND receipt IS NULL`)
+      .get(owner.kind, String(owner.id), opened.manager.getSessionId())
+    if (!claim || opened.manager.getCwd() !== input.cwd) throw Error('本次派发与会话不符')
     const selected = tools.filter(t => !disabled.has(t.name) && !(t.name === 'check_artifact_view' && disabled.has('read')))
     const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
       .openTools(signal, selected.map(t => t.name)) : undefined
