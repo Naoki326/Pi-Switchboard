@@ -120,7 +120,7 @@ function aggregate(db: DatabaseSync, rows: Row[], scope: 'single' | 'session' | 
   const partial = recorded < rows.length || interrupted > 0 || sum.missing > 0
   return {
     count: rows.length, recorded, interrupted, running, partial, elapsed: recorded ? elapsed : null,
-    replies: sum.replies, compactions: sum.compactions,
+    replies: recorded ? sum.replies : null, compactions: sum.compactions,
     context: latest?.tokens ?? null, window: latest?.window ?? null,
     total: sum.reported ? input + sum.output : null,
     input: sum.input || null, output: sum.output || null,
