@@ -11,7 +11,8 @@ import { piArgs } from './pi-launch.ts'
 // Only Pi keeps the bridge. Only the reaper and its waiter keep the control pipe.
 const supervise = `
 echo ready >&3
-read -r start <&3 && [[ $start == start ]] || exit 93
+read -r start <&3 || exit 0
+[[ $start == start ]] || exit 93
 exec 4<&0
 (
   "$@" <&4 3<&- 4<&- &
@@ -159,5 +160,5 @@ try {
   process.exitCode = 1
   notify(`Pi 隔离不可用：${error instanceof Error ? error.message : error}`)
 } finally {
-  if (process.connected) process.disconnect()
+  if (process.connected) process.disconnect?.()
 }
