@@ -358,6 +358,7 @@ function App() {
               if (shown) return hideChat()
               const reference = pageContext(current)
               if (reference) openSelection(reference)
+              else if (view === 'artifacts') showChat(chat, undefined)
               else location.hash = mailLink(chat)
             }}>
               <MessageCircle />
@@ -385,7 +386,7 @@ function App() {
       <PageSelection task={current} onChat={openSelection} onInquiry={id => openChat({ kind: 'thread', id })} />
       <div className="wrap office" data-settings={active === 'capabilities'} data-side={shown} data-team={inTeam} data-task={!!current} data-mailbox={mailbox}>
         <main hidden={mailbox} inert={modalChat}>
-          {returning && inTeam && !selectedMember && <button className="quiet chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button>}
+          {returning && (view === 'artifacts' || inTeam && !selectedMember) && <button className="quiet chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button>}
           {error && <div role="alert">{error}</div>}
           {desk.approvals?.map(item => shown && chat.kind === 'thread' && item.mailId === chat.id
             ? null : <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
@@ -394,7 +395,7 @@ function App() {
             <CapabilitiesPage desk={desk} refresh={refresh} tab={capRoute[1]} focus={capRoute[2]} origin={capOriginRef.current}/>
           </Activity>}
           {mailbox ? null : view === 'artifacts' ? (
-            <ArtifactLibrary key={route.join('/')} projects={desk.projects} route={route} />
+            <ArtifactLibrary key={route.join('/')} projects={desk.projects} route={route} add={openSelection} mail={mail.letters} />
           ) : active === 'home' ? (
             <Today desk={desk} refresh={refresh} letters={mail.letters ?? []} openChat={openChat} create={newTask}
               findWork={query => { search(query); location.hash = 'desk' }} />
@@ -462,7 +463,7 @@ function App() {
           onClick={(e) => {
             const link = (e.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
             if (!link || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
-            if (/^#(desk|agents)\//.test(link.hash)) {
+            if (/^#(desk|agents|artifacts)\//.test(link.hash)) {
               e.preventDefault()
               // 同一引用不会触发 hashchange，仍按一次新的导航处理。
               if (inquiry && link.hash === location.hash) navigate(readRoute())

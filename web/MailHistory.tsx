@@ -49,8 +49,18 @@ function author({ mail, part }: Message) {
   return part === 'question' ? mail.fromName : mail.toName
 }
 
-function reference(message: Message, excerpt: string, side: boolean): MailContext {
-  const source = `${side ? '侧聊来自' : '私聊'} #${message.mail.id} · ${author(message)} · ${message.part === 'question' ? '问题' : '回复'}`
+function reference(message: Message, start: number, excerpt: string, side: boolean): MailContext {
+  const { mail, part } = message
+  if (!side) {
+    // A rendered Markdown selection may not correspond to a unique range in the raw reply.
+    if (message.excerpt) {
+      const offset = mail[part]!.indexOf(message.excerpt)
+      if (offset < 0 || offset !== mail[part]!.lastIndexOf(message.excerpt)) return { references: [{ kind: 'clip', excerpt }] }
+      start += offset
+    }
+    return { references: [{ kind: 'message', mailId: mail.id, part, start, excerpt }] }
+  }
+  const source = `侧聊来自 #${mail.id} · ${author(message)} · ${part === 'question' ? '问题' : '回复'}`
   return { selection: { section: 'overview', sourceLabel: source.slice(0, 120).toWellFormed(), excerpt } }
 }
 
@@ -106,15 +116,17 @@ function Results({ letters, pick }: { letters: Mail[]; pick: (message: Message, 
   </>
 }
 
-function Excerpt({ message, choose }: { message: Message; choose: (text: string) => void }) {
+function Excerpt({ message, choose }: { message: Message; choose: (start: number, text: string) => void }) {
   const text = message.excerpt ?? message.mail[message.part]!
-  const [excerpt, setExcerpt] = useState(text.trim())
+  const [{ start, excerpt }, setExcerpt] = useState({ start: text.length - text.trimStart().length, excerpt: text.trim() })
   const field = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     const input = field.current!
     function select() {
       const { selectionStart, selectionEnd } = input
-      setExcerpt((selectionStart === selectionEnd ? text : text.slice(selectionStart, selectionEnd)).trim())
+      const from = selectionStart === selectionEnd ? 0 : selectionStart
+      const selected = selectionStart === selectionEnd ? text : text.slice(from, selectionEnd)
+      setExcerpt({ start: from + selected.length - selected.trimStart().length, excerpt: selected.trim() })
     }
     input.addEventListener('select', select)
     input.addEventListener('selectionchange', select)
@@ -126,7 +138,7 @@ function Excerpt({ message, choose }: { message: Message; choose: (text: string)
   return <>
     <small>#{message.mail.id} · {author(message)}。选取要引用的文字，未选时引用全文。</small>
     <textarea ref={field} aria-label="选择引用片段" rows={5} readOnly value={text} />
-    <button type="button" disabled={!excerpt || excerpt.length > 600} onPointerDown={e => e.preventDefault()} onClick={() => choose(excerpt)}>
+    <button type="button" disabled={!excerpt || excerpt.length > 600} onPointerDown={e => e.preventDefault()} onClick={() => choose(start, excerpt)}>
       {excerpt.length > 600 ? '请缩短选段' : '使用这段引用'} · {excerpt.length}/600
     </button>
   </>
@@ -194,8 +206,8 @@ export function MailHistory({ start, turns, others, lab, canQuote, quote, locate
     if (screen.kind === 'quote' || screen.kind === 'side' && !context) {
       const side = screen.kind === 'side'
       const message = screen.message
-      return <Excerpt message={message} choose={excerpt => {
-        const ref = reference(message, excerpt, side)
+      return <Excerpt message={message} choose={(start, excerpt) => {
+        const ref = reference(message, start, excerpt, side)
         if (side) setContext(ref)
         else quote(ref)
       }} />
@@ -206,7 +218,7 @@ export function MailHistory({ start, turns, others, lab, canQuote, quote, locate
     return <form onSubmit={e => { e.preventDefault(); void submit(mail, text, side) }}>
       <small>{side ? '与同一成员另开话题，只带以下引文。' : mail.replyTo ? '从原问题的上一轮另开分支，原记录不变。' : '另起话题，原记录不变。'}
         {!side && !!mail.attachments?.length && '不重发附件。'}{lab ? '模拟演练。' : '可能产生费用。'}</small>
-      {ref && <blockquote>{ref.taskId && `工作 #${ref.taskId} `}{ref.selection?.excerpt}</blockquote>}
+      {ref && <blockquote>{ref.taskId && `工作 #${ref.taskId} `}{ref.selection?.excerpt ?? ref.references?.map(r => r.excerpt).join('\n')}</blockquote>}
       <textarea aria-label={side ? '侧聊内容' : '编辑原问题'} rows={5} value={text} disabled={busy}
         onChange={e => { request.current = undefined; change(e.target.value); fail('') }} />
       {command(text) && <small role="alert">上线或交办指令请在原对话中单独发送。</small>}

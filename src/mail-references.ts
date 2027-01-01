@@ -10,6 +10,7 @@ const excerpt = Type.String({ pattern: '\\S', maxLength: 600 })
 const start = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
 const document = Type.Object({
   kind: Type.Literal('document'), artifactId: key, versionId: key, sectionId: key, blockId: key, start, excerpt,
+  order: Type.Optional(Type.Union([Type.Literal('oldest'), Type.Literal('newest')])),
 }, closed)
 export const references = Type.Array(Type.Union([
   document,

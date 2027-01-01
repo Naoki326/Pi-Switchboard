@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import type { Mail, MailContext } from '../../src/mail.ts'
+import { DocumentChoices } from '../References.tsx'
 import { Plus } from 'lucide-react'
 import type { ArtifactDraft } from '../../src/artifacts/contract.ts'
 import type { ArtifactVersion, VersionRef } from '../../src/artifacts/versions.ts'
@@ -42,8 +44,15 @@ function DocumentEditor({ from, projectId, close }: { from?: OpenVersion; projec
   </form>
 }
 
-export function ArtifactLibrary({ projects, route }: { projects: Desk['projects']; route: string[] }) {
-  const [, key, sub] = route
+export function ArtifactLibrary({ projects, route, add, mail }: {
+  projects: Desk['projects']; route: string[]; add: (context: MailContext) => void; mail?: Mail[]
+}) {
+  const [, key, sub, side, mailId, index] = route
+  const letter = side && mail?.find(m => m.id === Number(mailId))
+  const target = letter && (side === 'reply' ? letter.citations : letter.context?.references)?.[Number(index)]
+  const ref = target && target.kind === 'document' && target.artifactId === key && target.versionId === sub ? target : undefined
+  const [sorted, sort] = useState<'oldest' | 'newest'>()
+  const order = sorted ?? ref?.order ?? 'newest'
   const scoped = key === 'project'
   const scope = scoped ? sub === 'none' ? null : Number(sub) : undefined
   const project = (id: number | null) => id === null ? '独立作品' : projects.find(p => p.id === id)?.name ?? `项目 #${id}`
@@ -62,6 +71,11 @@ export function ArtifactLibrary({ projects, route }: { projects: Desk['projects'
   const items = versions?.filter(v => key && !scoped ? v.artifactId === key : scope === undefined || v.projectId === scope)
   const reading = key && !scoped
   const source = current && items?.find(v => v.versionId === current.parentVersionId)
+  const block = ref && current?.draft.sections.find(s => s.id === ref.sectionId)?.blocks.find(b => b.id === ref.blockId)
+  const matched = block && 'text' in block && ref && block.text.startsWith(ref.excerpt, ref.start)
+  useEffect(() => {
+    if (matched) document.querySelector('.version-spread mark')?.scrollIntoView({ block: 'center' })
+  }, [matched])
   return <section className="version-library">
     <header>
       <div>
@@ -77,9 +91,13 @@ export function ArtifactLibrary({ projects, route }: { projects: Desk['projects'
         <button className="primary" onClick={() => edit(true)}><Plus/>{reading ? '从这版另存' : '新建文稿'}</button>}
     </header>
     {error && <p role="alert">{error}</p>}
+    {side && mail && !ref && <p role="alert">这份引用与当前版本没有可核对的对应位置。</p>}
+    {ref && (error || current && !matched) && <div role="alert">
+      {error || current?.gaps.length ? '原件不可用' : '此版找不到对应位置'}，仅显示保存的片段：<blockquote>{ref.excerpt}</blockquote>
+    </div>}
     {editing ? <DocumentEditor from={current} projectId={current ? current.projectId : scope ?? null} close={() => edit(false)}/>
       : reading ? <div className="version-spread">
-        {current && <article data-artifact-id={current.artifactId} data-version-id={current.versionId}>
+        {current && <article data-artifact-id={current.artifactId} data-version-id={current.versionId} data-order={order}>
           <div className="version-info">
             <b>{label(current)}</b> · {current.author} · {time(current.createdAt)} · {project(current.projectId)}
             {source && <> · 来自 <a href={link(source)}>{label(source)}</a></>}
@@ -88,11 +106,20 @@ export function ArtifactLibrary({ projects, route }: { projects: Desk['projects'
           {current.gaps.map(gap => <p role="alert" key={gap}>{gap}</p>)}
           {current.draft.sections.map(section => <section key={section.id} data-section={section.id}>
             <h2>{section.title}</h2>
-            {section.blocks.map(block => <div key={block.id} data-block={block.id}>{'text' in block ? block.text : block.name}</div>)}
+            {section.blocks.map(b => <Fragment key={b.id}>
+              {'text' in b && <DocumentChoices add={add} text={b.text} block={{ kind: 'document',
+                artifactId: current.artifactId, versionId: current.versionId, sectionId: section.id, blockId: b.id, order }}/>}
+              <div data-block={b.id} data-readable={'text' in b ? '' : undefined}>
+                {!('text' in b) ? b.name : matched && block === b && ref ? <>{b.text.slice(0, ref.start)}<mark>{ref.excerpt}</mark>{b.text.slice(ref.start + ref.excerpt.length)}</> : b.text}
+              </div>
+            </Fragment>)}
           </section>)}
         </article>}
         <nav aria-label="版本记录"><h2>版本记录</h2>
-          {items?.map(v => <a key={v.versionId} href={link(v)} aria-current={v.versionId === sub ? 'page' : undefined}>
+          <select aria-label="版本顺序" value={order} onChange={e => sort(e.target.value === 'oldest' ? 'oldest' : 'newest')}>
+            <option value="newest">新版本在前</option><option value="oldest">旧版本在前</option>
+          </select>
+          {(order === 'oldest' ? items?.toReversed() : items)?.map(v => <a key={v.versionId} href={link(v)} aria-current={v.versionId === sub ? 'page' : undefined}>
             <b>{label(v)}</b><span>{v.title}</span><small>{v.author} · {time(v.createdAt)}</small>
           </a>)}
         </nav>
