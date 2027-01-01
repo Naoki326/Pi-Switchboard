@@ -96,9 +96,13 @@ function storeProfile(db: DatabaseSync, agentId: number, config: { base: Options
   db.prepare(`INSERT INTO agent_profiles(agentId,data) VALUES (?,?) ON CONFLICT(agentId) DO UPDATE SET data=excluded.data`)
     .run(agentId, JSON.stringify(config))
 }
+// Only host-authored blockers may be included in a successful creation receipt.
+export class TrialBlocked extends Error {}
+
 async function trial(ctx: ControlSession, agentId: number, question: string) {
   const agent = ctx.teams.member(agentId)
   const answer = await ctx.trial(agent, question, ctx.signal)
+  ctx.signal.throwIfAborted()
   return { agentId, name: agent.name, answer, simulation: true }
 }
 function automation(db: DatabaseSync, table: 'workflows' | 'event_sources') {
@@ -145,7 +149,10 @@ export const commands = [
     })
     if (!a.trial) return created
     try { return { ...created, trial: await trial(ctx, created.id, a.trial) } }
-    catch { return { ...created, trialError: '成员已创建，模拟接单未通过。请核对配置后使用 agent_trial，不要重复创建。' } }
+    catch (error) {
+      const reason = error instanceof TrialBlocked ? error.message : '模拟接单未通过'
+      return { ...created, trialError: `成员已创建，${reason}。请核对配置后使用 agent_trial，不要重复创建。` }
+    }
   }),
   command('agent_trial', '让指定在职成员用实际模型和个人指令回答一条模拟任务。无工具、无外部操作，会调用模型。', 'manage',
     { ...version, question: text }, (ctx, a) => {

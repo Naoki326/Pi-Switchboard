@@ -45,6 +45,16 @@ export function imageRoute(dispatcher: Dispatcher, expires: number) {
   })
 }
 
+// Fetch can replay a POST on redirect. Check before every dispatch, not after receiving the final answer.
+function trialRoute(dispatcher: Dispatcher, baseUrl: string) {
+  const target = new URL(baseUrl)
+  return dispatcher.compose(next => (options, handler) => {
+    if (options.method !== 'POST' || String(options.origin) !== target.origin || options.path !== `${target.pathname}/chat/completions`)
+      throw Error('试单请求与派发的模型地址不符')
+    return next(options, handler)
+  })
+}
+
 function connection(config: Network) {
   if (config.mode === 'direct') return new Agent()
   if (config.mode === 'system') return new EnvHttpProxyAgent()
@@ -74,12 +84,14 @@ export async function sessionRuntime(config: Network, db: DatabaseSync, owner: R
   runtime.getAuth = (target, options) => route.run(dispatcher, () =>
     typeof target === 'string' ? auth(target, options) : auth(target, options))
   const stream = runtime.streamSimple.bind(runtime)
-  runtime.streamSimple = (model, context, options) => route.run(managed(options?.signal), () => {
+  runtime.streamSimple = (model, context, options) => {
+    const target = managed(options?.signal)
     // Codex 的自动 WebSocket 连接不使用 HTTP 请求选项。固定走同一条 SSE 通道。
     const env = config.mode === 'system' || model.api !== 'bedrock-converse-stream' ? options?.env : { ...options?.env, ...(config.mode === 'direct'
       ? { NO_PROXY: '*' } : { HTTP_PROXY: config.url, HTTPS_PROXY: config.url, NO_PROXY: config.noProxy }) }
-    return stream(model, context, { ...options, env, transport: 'sse' })
-  })
+    return route.run(owner.kind === 'trial' ? trialRoute(target, model.baseUrl) : target,
+      () => stream(model, context, { ...options, env, transport: 'sse' }))
+  }
   const raw = runtime.stream.bind(runtime)
   runtime.stream = (model, context, options) => route.run(managed(options?.signal), () =>
     raw(model, context, Object.assign({}, options, { transport: 'sse' as const })))

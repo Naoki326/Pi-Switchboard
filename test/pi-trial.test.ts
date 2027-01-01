@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
 
 const agent = { id: 7, name: '编校', role: '核对选段', provider: 'lab', model: 'base' }
 const question = '/skill:literal\n试单\u2028引文'
@@ -25,13 +26,17 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
-  db.exec('CREATE TABLE agent_profiles(agentId INTEGER,data TEXT); CREATE TABLE active_agents(id INTEGER); INSERT INTO active_agents VALUES(7)')
+  db.exec(`CREATE TABLE tasks(id INTEGER PRIMARY KEY);
+    CREATE TABLE agent_profiles(agentId INTEGER PRIMARY KEY,data TEXT);
+    CREATE TABLE agents(id INTEGER PRIMARY KEY,name,role,provider,model)`)
+  db.prepare('INSERT INTO agents VALUES(:id,:name,:role,:provider,:model)').run(agent)
   db.prepare('INSERT INTO agent_profiles VALUES(7,?)').run(JSON.stringify({ base: { instructions: '使用原文' }, defaultPresetId: 'edit',
     presets: [{ id: 'edit', name: '校对', model: { provider: 'lab', model: 'selected' }, options: {} }] }))
-  const requests: any[] = []
+  const requests: { model: string; tools?: unknown[]; messages: { content: string }[] }[] = []
+  let respond: (res: ServerResponse) => void = reply
   const server = createServer(async (req, res) => {
-    requests.push(await json(req))
-    reply(res)
+    requests.push(await json(req) as typeof requests[number])
+    respond(res)
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -42,10 +47,22 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     models: [{ id: 'base' }, { id: 'selected' }] }
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } }))
   const env = process.env
-  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
   t.after(() => { process.env = env })
-  const { runTrial } = await import('../src/pi-trial.ts')
-  const run = () => runTrial(db, dir, agent, question, AbortSignal.timeout(7000))
+  const { controlHost } = await import('../src/control-host.ts')
+  const { commands } = await import('../src/management.ts')
+  const { taskTeam } = await import('../src/team.ts')
+  const unused = () => assert.fail('试单不操作项目或工作')
+  const host = controlHost(db, dir, taskTeam(db), write => write(), { create: unused, repair: unused,
+    workInfo: { read: unused, brief: unused, search: unused, detail: unused } }, unused)
+  function command(name: string, args: object, signal = AbortSignal.timeout(7000)) {
+    return commands.find(c => c.name === name)!.run({ ...host, kind: 'chat', actor: agent.id, signal, taskIds: new Set() }, args)
+  }
+  const { revision } = await command('agent_get', { agentId: agent.id }) as { revision: string }
+  const run = async (signal?: AbortSignal) => {
+    const result = await command('agent_trial', { agentId: agent.id, revision, question }, signal) as { answer: string }
+    return result.answer
+  }
   if (process.platform !== 'darwin') {
     await assert.rejects(run(), /Pi 隔离不可用/)
     assert.equal(requests.length, 0)
@@ -56,9 +73,90 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
   assert.equal(requests[0].model, 'selected')
   assert.equal(requests[0].tools?.length ?? 0, 0)
   assert.match(requests[0].messages[0].content, /使用原文/)
-  assert.equal(requests[0].messages.at(-1).content, question)
+  assert.equal(requests[0].messages.at(-1)?.content, question)
   const attempt = db.prepare('SELECT kind,owner,state FROM outbound_attempts').get()!
   assert.equal(attempt.kind, 'trial')
   assert.match(String(attempt.owner), /^[a-f0-9-]{36}$/)
   assert.equal(attempt.state, 'finished')
+  const ledger = () => db.prepare("SELECT owner,state FROM outbound_attempts WHERE kind='trial' ORDER BY rowid").all()
+
+  await t.test('未验证入口具名阻断，建员结果保留且不补发', async () => {
+    process.env.SWITCHBOARD_LAB = ''
+    try {
+      const created = await command('agent_create', { name: '助手', role: '对照', instructions: '查重', trial: question }) as
+        { id: number; trialError: string }
+      assert.equal(host.teams.member(created.id).name, '助手')
+      assert.match(created.trialError, /隔离试单仅开放本地回环/)
+      assert.equal(requests.length, 1)
+    } finally { process.env.SWITCHBOARD_LAB = '1' }
+  })
+
+  await t.test('不绕过工作台网络设置，配置无效时不发请求', async () => {
+    writeFileSync(join(dir, 'network.json'), '{')
+    try { await assert.rejects(run(), /network.json/) }
+    finally { writeFileSync(join(dir, 'network.json'), JSON.stringify({ mode: 'direct' })) }
+    assert.equal(requests.length, 1)
+  })
+
+  await t.test('本地凭据缺失不发起请求，不回退其他提供方', async () => {
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: { ...lab, apiKey: undefined } } }))
+    try { await assert.rejects(run(), /凭据/) }
+    finally { writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } })) }
+    assert.equal(ledger().length, 1)
+    assert.equal(requests.length, 1)
+  })
+
+  await t.test('已绑定的试单不把正文转给另一个回环来源', async t => {
+    let arrivals = 0
+    const other = createServer((_, res) => { ++arrivals; reply(res) })
+    other.listen(0, '127.0.0.1')
+    await once(other, 'listening')
+    t.after(() => { other.closeAllConnections(); other.close() })
+    const target = other.address()
+    assert.ok(target && typeof target !== 'string')
+    respond = res => { res.writeHead(307, { Location: `http://127.0.0.1:${target.port}/v1/chat/completions` }).end() }
+    await assert.rejects(run())
+    assert.equal(arrivals, 0)
+  })
+
+  await t.test('供应商只交半段然后关闭，不返回半截回答', async () => {
+    const before = requests.length
+    respond = res => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end('data: {"choices":[{"index":0,"delta":{"content":"半截"}}]}\n\n')
+    }
+    await assert.rejects(run(), /未完成|完整回答/)
+    assert.equal(requests.length, before + 1)
+    assert.notEqual(ledger().at(-1)?.owner, attempt.owner)
+  })
+
+  await t.test('在途取消断开实际连接，已发送但未确认结束的试单仍占用额度', async () => {
+    const before = requests.length
+    const stop = new AbortController()
+    const seen = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>()
+    respond = res => {
+      res.once('close', () => closed.resolve())
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write('data: {"choices":[{"index":0,"delta":{"content":"在途"}}]}\n\n')
+      seen.resolve()
+    }
+    const result = run(stop.signal)
+    await seen.promise
+    assert.equal(ledger().at(-1)?.state, 'sent')
+    stop.abort()
+    await assert.rejects(result, { name: 'AbortError' })
+    await closed.promise
+    assert.equal(ledger().at(-1)?.state, 'unknown')
+    assert.equal(requests.length, before + 1)
+    assert.equal(new Set(ledger().map(a => a.owner)).size, requests.length)
+
+    const waiting = new AbortController()
+    const queued = run(waiting.signal)
+    for (let i = 0; i < 150 && ledger().at(-1)?.state !== 'waiting'; ++i) await wait(20)
+    assert.equal(ledger().at(-1)?.state, 'waiting')
+    waiting.abort()
+    await assert.rejects(queued, { name: 'AbortError' })
+    assert.equal(ledger().at(-1)?.state, 'cancelled')
+    assert.equal(requests.length, before + 1)
+  })
 })
