@@ -151,47 +151,47 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
       throw error
     }
   }
-  // Pi emits these hooks for nested calls (including codemode) as well.
   // ask_human and dispatch_team only take effect in the final Run transaction.
+  const skip = ['codemode', 'post_board', 'record_documentation', 'consult', 'request_review', 'mcp_call', 'mcp_list', 'load_skill', 'read_board', 'read', 'ls', 'grep', 'ask_human', 'dispatch_team',
+    'complete_task', 'submit_delivery', 'artifact_help', 'prepare_artifact', 'check_artifact_view', 'read_plan', 'read_children', 'deliver_feedback', 'verify_feedback', 'conclude_overall', 'revise_child', 'integrate_candidate']
+  const transactional = ['plan_work', 'manage_work', 'verify_requirement', 'review_child', 'task_dependencies']
+  function startTool(name: string, input: Record<string, unknown>, checkpoint?: () => Promise<void>) {
+    assertCurrent?.(id, privateMail, name === 'post_board')
+    if (name === 'image_gen') return async (failed: boolean) => { if (!failed) await checkpoint?.() }
+    if (skip.includes(name)) return
+    if (name === 'task_dependencies' && input.op === 'list') return
+    if (name === 'manage_work' && ['file', 'start'].includes(String(input.action))) return
+    const isolated = local.includes(name)
+    // Inspection edits are disposable. Only a saved tree can prove an edit survived.
+    if (isolated && !checkpoint) return
+    const key = isolated ? fingerprint([name, input, tree()]) : fingerprint([name, input])
+    if (keys.has(key)) throw Error('原动作已登记，未重复执行。')
+    const finish = begin(name, key)
+    return async (failed: boolean) => {
+      if (isolated) {
+        await checkpoint?.()
+        finish(failed ? 'failed' : 'completed', fingerprint([name, input, tree()]))
+      } else if (!failed) finish()
+      // A rejected transaction has no effect. Other failures need reconciliation.
+      else if (transactional.includes(name)) finish('failed')
+    }
+  }
   function observe(checkpoint?: () => Promise<void>): ExtensionFactory {
-    const pending = new Map<string, ReturnType<typeof begin>>()
-    const skip = ['codemode', 'image_gen', 'post_board', 'record_documentation', 'consult', 'request_review', 'mcp_call', 'mcp_list', 'load_skill', 'read_board', 'read', 'ls', 'grep', 'ask_human', 'dispatch_team',
-      'complete_task', 'submit_delivery', 'artifact_help', 'prepare_artifact', 'check_artifact_view', 'read_plan', 'read_children', 'deliver_feedback', 'verify_feedback', 'conclude_overall', 'revise_child', 'integrate_candidate']
-    // A rejected local transaction has no side effect. Unknown external actions still require reconciliation.
-    const transactional = ['plan_work', 'manage_work', 'verify_requirement', 'review_child', 'task_dependencies']
+    const pending = new Map<string, ReturnType<typeof startTool>>()
     return pi => {
       pi.on('tool_call', event => {
-        try { assertCurrent?.(id, privateMail, event.toolName === 'post_board') }
-        catch (error) { return { block: true, reason: String(error) } }
-        if (skip.includes(event.toolName)) return
-        if (event.toolName === 'task_dependencies' && event.input.op === 'list') return
-        // Filing and starting already return the saved task/run for this plan revision.
-        if (event.toolName === 'manage_work' && ['file', 'start'].includes(String(event.input.action))) return
-        const isolated = local.includes(event.toolName)
-        // Inspection edits are deliberately discarded. The pinned input tree
-        // does not represent that disposable copy after an experiment.
-        if (isolated && !checkpoint) return
-        const key = isolated ? fingerprint([event.toolName, event.input, tree()]) : fingerprint([event.toolName, event.input])
-        if (keys.has(key)) return { block: true, reason: '原动作已登记，未重复执行。' }
-        pending.set(event.toolCallId, begin(event.toolName, key))
+        try {
+          const finish = startTool(event.toolName, event.input, checkpoint)
+          if (finish) pending.set(event.toolCallId, finish)
+        } catch (error) { return { block: true, reason: String(error) } }
       })
       pi.on('tool_result', async event => {
-        if (event.toolName === 'image_gen' && !event.isError) await checkpoint?.()
         const finish = pending.get(event.toolCallId)
-        if (!finish) return
         pending.delete(event.toolCallId)
-        if (local.includes(event.toolName)) {
-          await checkpoint?.()
-          // These operations only affect the disposable copy. A successful
-          // result applies to its saved tree, not to later edits.
-          finish(event.isError ? 'failed' : 'completed', fingerprint([event.toolName, event.input, tree()]))
-        } else {
-          if (!event.isError) finish()
-          else if (transactional.includes(event.toolName)) finish('failed')
-        }
+        await finish?.(event.isError)
       })
     }
   }
-  return { check, begin, reserveExternal, dispatch, reconcile, observe }
+  return { check, begin, reserveExternal, dispatch, reconcile, startTool, observe }
 }
 export type ActionJournal = ReturnType<typeof actionJournal>
