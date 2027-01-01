@@ -21,15 +21,21 @@ const parameters = Type.Object({
   referenced_image_paths: Type.Optional(Type.Array(Type.String(), { maxItems: 5 })),
 })
 
+export function localImageProvider(runtime: Runtime) {
+  const provider = runtime.getProvider('openai-codex')
+  if (process.env.SWITCHBOARD_LAB !== '1' || !/^http:\/\/127\.0\.0\.1:\d+(?:\/codex)?$/.test(provider?.baseUrl ?? '')) return
+  const auth = runtime.getProviderAuthStatus('openai-codex')
+  if (auth.configured && auth.source === 'models_json_key') return provider
+}
+
 // The runner's registry is shared with extensions. Never send the host login to an extension's endpoint.
 function imageRegistry(network: Network, signal?: AbortSignal, lab = false) {
   if (!('getAuth' in network)) throw Error('生图需要受管模型运行时')
   const codex = 'openai-codex'
   const overridden = () => network.getRegisteredProviderIds().includes(codex)
   if (overridden()) throw Error('受管生图不能使用扩展注册的 openai-codex 提供方')
-  const provider = network.getProvider(codex)
-  if (lab && (process.env.SWITCHBOARD_LAB !== '1' || !/^http:\/\/127\.0\.0\.1:\d+(?:\/codex)?$/.test(provider?.baseUrl ?? '') ||
-      network.getProviderAuthStatus(codex).source !== 'models_json_key')) throw Error('Pi 生图仅开放本地回环验证')
+  const provider = lab ? localImageProvider(network) : network.getProvider(codex)
+  if (lab && !provider) throw Error('Pi 生图仅开放本地回环验证')
   return {
     async getProviderAuth(name: string) {
       if (name !== codex || overridden()) return
