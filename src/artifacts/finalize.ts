@@ -4,6 +4,7 @@ import { isStage } from '../delivery-facts.ts'
 import { collectAssets, readAsset } from './assets.ts'
 import { readArtifactDraft } from './contract.ts'
 import { checkBasis, contentDigest } from './store.ts'
+import { indexRecord } from './versions.ts'
 
 export async function prepareArtifact(db: DatabaseSync, dir: string, runId: string,
   workspace: Workspace | undefined, value: unknown, paths: Record<string, string> = {}) {
@@ -47,8 +48,8 @@ export async function verifyDraft(db: DatabaseSync, dir: string, runId: string) 
 }
 
 export function finalizeArtifact(db: DatabaseSync, runId: string, verified: Awaited<ReturnType<typeof verifyDraft>>) {
-  if (!verified) return
   if (!db.isTransaction) throw Error('作品必须随交付事务保存')
+  if (!verified) return indexRecord(db, runId)
   const earlier = db.prepare('SELECT digest FROM artifacts WHERE runId=?').get(runId)
   if (earlier) {
     if (earlier.digest !== verified.digest) throw Error('该交付已经封存另一份作品')
@@ -73,4 +74,5 @@ export function finalizeArtifact(db: DatabaseSync, runId: string, verified: Awai
   const insert = db.prepare('INSERT INTO artifact_assets VALUES (?,?,?)')
   for (const asset of verified.draft.assets) insert.run(runId,asset.id,asset.digest)
   db.prepare('DELETE FROM artifact_drafts WHERE runId=?').run(runId)
+  indexRecord(db, runId)
 }

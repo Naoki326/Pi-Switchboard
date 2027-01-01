@@ -23,6 +23,8 @@
   border-bottom: 1px solid var(--line);
   font-size: 14px;
 }
+.version-list h2 { padding: 18px 16px 8px; color: var(--green); }
+.version-list [role=group]:has(h2) { margin: 16px 0; background: var(--surface); border-left: 3px solid var(--green); }
 .version-list a { grid-template-columns: minmax(0, 2fr) 140px 1fr auto; align-items: baseline; }
 .version-library :is(nav, .version-list) a:hover { background: var(--surface); text-decoration: none; }
 .version-library :is(nav, .version-list) a b { color: var(--ink); font-size: 16px; }
@@ -36,6 +38,8 @@
 }
 .version-info { font-size: 14px; color: var(--muted); }
 .version-info b { color: var(--green); }
+.version-files { margin-top: 12px; flex-wrap: wrap; }
+.version-library [role=alert] { margin: 16px 0; background: var(--red-bg); padding: 12px; color: var(--red); }
 .version-spread article h2 { margin: 24px 0 12px; }
 .version-spread [data-block] { font-size: 16px; line-height: 1.85; white-space: pre-wrap; margin-bottom: 12px; }
 .version-spread nav h2 { padding: 8px 16px 12px; border-bottom: 1px solid var(--line); }
@@ -43,6 +47,6 @@
 .document-editor label { display: grid; gap: 6px; }
 .document-editor :is(input, textarea) { width: 100%; padding: 10px; font-size: 16px; }
 @container (width < 720px) {
-  .version-list a { grid-template-columns: 1fr auto; padding-inline: 4px; }
+  .version-list a { grid-template-columns: 1fr auto; padding-inline: 10px; }
   .version-spread { grid-template-columns: minmax(0, 1fr); }
 }

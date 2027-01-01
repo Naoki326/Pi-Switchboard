@@ -406,6 +406,7 @@ app.use((req, res, next) => {
 })
 mountOutcomeReceipts(app, db, dir, transaction)
 app.use('/api/tasks/:id/internal-runs', express.json({limit:'48mb',inflate:false}))
+app.post('/api/artifacts', express.json({ limit: '2mb', inflate: false }))
 app.use(express.json())
 const board = mountBoard(app, db)
 const teams = taskTeam(db)
