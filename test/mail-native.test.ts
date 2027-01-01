@@ -75,6 +75,25 @@ test('私信按需读取启用的单文件，不预置正文，也不把扫描�
   assert.match(result.content, /核实币种和有效期/)
 })
 
+test('单文件同名同版本换正文，追问重建会话并读取新修订', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { id } = await app.request('/agents', recipient)
+  const save = async (action: string, body: string) => app.request('/capabilities', {
+    revision: (await app.request('/capabilities')).revision, section: 'skills', action, name: 'verify', enabled: true,
+    markdown: `---\nname: verify\ndescription: 核价\nversion: 1\n---\n${body}`,
+  })
+  await save('add', '核对币种')
+  const first = await ask(app, id, '调用技能测试')
+  assert.match(first.answer!, /核对币种/)
+  await save('edit', '核对税率')
+  const next = await ask(app, id, '调用技能测试', first.id)
+  assert.equal(next.status, 'succeeded', next.error ?? undefined)
+  assert.notEqual(next.sessionId, first.sessionId)
+  assert.match(next.recovery!, /方法、环境/)
+  assert.match(next.answer!, /核对税率/)
+})
+
 test('重启工作台但保留同一模型来源，续写和从旧位置分叉都只含选定父链', { timeout: 30000 }, async t => {
   const dir = temporaryRoot('mail-reopen-')
   const lab = await simulator(dir)
