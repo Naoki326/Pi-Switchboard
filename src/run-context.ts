@@ -38,7 +38,10 @@ export function boardResult(text: string, entries: BoardEntry[]) {
   return { content: [{ type: 'text' as const, text }], details: { hash: digest(text), changes } }
 }
 
-export function workReader(db: DatabaseSync, id: string, work: WorkContext) {
+export function workReader(db: DatabaseSync, id: string, work: WorkContext, branch?: readonly SessionEntry[]) {
+  const history = (entries: readonly SessionEntry[]) => entries.flatMap(e =>
+    e.type === 'custom' && e.customType === 'switchboard.run' ? [String(e.data)] : [])
+  const selected = branch && history(branch)
   return defineTool({
     name: 'read_board', label: '查看黑板',
     description: '按需核实工作记录，压缩摘要不是原始依据。board（默认）：共享发言、决定、问题和答复，按 beforeId 向前翻页或用 entryId 查单条；work：目标、要求、交接和所选成果；patch：接续版本差异；history：本分支执行清单，按 beforeRunId 向前翻页，指定 runId 核对原意见与结果。',
@@ -66,9 +69,7 @@ export function workReader(db: DatabaseSync, id: string, work: WorkContext) {
       if (section === 'patch') return result(work.patch ?? '没有接续差异')
       if (section === 'work') return result([work.brief, work.team, work.handovers, work.materials, work.version,
         work.selected && '所选执行：' + work.selected, work.delivery, work.priorRequest].filter(Boolean).join('\n'))
-      const ids = ctx.sessionManager.getBranch().flatMap(e =>
-        e.type === 'custom' && e.customType === 'switchboard.run' ? [String(e.data)] : [])
-      ids.push(id)
+      const ids = [...(selected ?? history(ctx.sessionManager.getBranch())), id]
       const fields = runId ? ',question,assignment,output,error' : ''
       const read = db.prepare(`SELECT id,sourceRunId,revision,replyTo,status${fields} FROM runs
         WHERE id=? AND taskId=(SELECT taskId FROM runs WHERE id=?)`)
