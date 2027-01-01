@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { json } from 'node:stream/consumers'
+import type { TestContext } from 'node:test'
+import { serve } from './fixture.ts'
 
 interface Message {
   role: string
@@ -27,11 +29,14 @@ export function toolResults(dir: string) {
   })
 }
 
-function reply({ model, messages }: Request): string | [string, object] {
+function currentTurn({ model, messages }: Request) {
   const turn = messages.slice(messages.findLastIndex(m => m.role === 'user'))
   const input = turn[0].content
   const prompt = typeof input === 'string' ? input : input.map(part => part.text).join('')
-  const results = turn.filter(m => m.role === 'tool')
+  return { model, prompt, results: turn.filter(m => m.role === 'tool') }
+}
+
+function reply({ model, prompt, results }: ReturnType<typeof currentTurn>): string | [string, object] {
   if (model === 'lead') {
     if (results.length) return String(results[0].content)
     if (prompt.includes('本轮回报：')) return ['read', { path: 'stock.ts' }]
@@ -50,14 +55,14 @@ function reply({ model, messages }: Request): string | [string, object] {
 }
 
 // Only answer model requests. The service owns dispatch, execution and recovery.
-export async function methodLab(dir: string) {
+export async function methodLab(t: TestContext, dir: string, respond = reply) {
   const agentDir = join(dir, 'pi-config')
   mkdirSync(agentDir)
   const server = createServer(async (req, res) => {
     if (req.method === 'HEAD') return void res.writeHead(204).end()
     const request = await json(req) as Request
     appendFileSync(join(dir, 'requests.jsonl'), JSON.stringify(request) + '\n')
-    const response = reply(request)
+    const response = respond(currentTurn(request))
     const id = crypto.randomUUID()
     const delta = typeof response === 'string' ? { content: response } : { tool_calls: [{ index: 0, id, type: 'function',
       function: { name: response[0], arguments: JSON.stringify(response[1]) } }] }
@@ -75,5 +80,27 @@ export async function methodLab(dir: string) {
   const lab = { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'local-only',
     models: [{ id: 'lead' }, { id: 'scout' }, { id: 'review' }] }
   writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
-  return { agentDir, close: () => server[Symbol.asyncDispose]() }
+  const crash = join(dir, 'crash-at')
+  let app: Awaited<ReturnType<typeof serve>>
+  async function boot(condition?: string) {
+    if (condition) writeFileSync(crash, JSON.stringify({ when: 'after', condition }))
+    else rmSync(crash, { force: true })
+    app = await serve(dir, agentDir, true, false, undefined, new URL('./team-method-process.mjs', import.meta.url))
+    return app
+  }
+  async function waitForCrash() {
+    await t.waitFor(() => assert.rejects(app.request('/desk')), { timeout: 18000 })
+    await assert.rejects(app.close(), /SIGKILL/)
+  }
+  t.after(async () => {
+    try { await app?.close().catch(error => assert.match(error.message, /SIGKILL/)) }
+    finally {
+      await server[Symbol.asyncDispose]()
+      for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+        if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
+      }
+      for (const path of [dir, dir + '-project']) rmSync(path, { recursive: true, force: true })
+    }
+  })
+  return { boot, waitForCrash }
 }

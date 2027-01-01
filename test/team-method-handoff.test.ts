@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { parseSkillBlock } from '@earendil-works/pi-coding-agent'
 import { registerMethods } from '../src/method-catalog.ts'
 import type { Task } from '../src/model.ts'
-import { calls, serve, temporaryRoot, waitRun } from './fixture.ts'
+import { calls, temporaryRoot, waitRun } from './fixture.ts'
 import { methodLab, toolResults } from './team-method-lab.ts'
 
 function publish(dir: string, version: string) {
@@ -33,31 +33,8 @@ test('单工位原生分工：重启换版后先读原包，改指定输入，�
   const project = dir + '-project'
   mkdirSync(project)
   writeFileSync(join(project, 'stock.ts'), before)
-  const lab = await methodLab(dir)
-  const crash = join(dir, 'crash-at')
-  async function boot(condition?: string) {
-    if (condition) writeFileSync(crash, JSON.stringify({ when: 'after', condition }))
-    else rmSync(crash, { force: true })
-    return serve(dir, lab.agentDir, true, false, undefined, new URL('./team-method-process.mjs', import.meta.url))
-  }
-  let app = await boot("SELECT 1 FROM continuations WHERE kind='branch' AND state='ready'").catch(async error => {
-    await lab.close()
-    throw error
-  })
-  t.after(async () => {
-    try { await app.close().catch(error => assert.match(error.message, /SIGKILL/)) }
-    finally {
-      await lab.close()
-      for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-        if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
-      }
-      for (const path of [dir, project]) rmSync(path, { recursive: true, force: true })
-    }
-  })
-  async function waitForCrash() {
-    await t.waitFor(() => assert.rejects(app.request('/desk')), { timeout: 18000 })
-    await assert.rejects(app.close(), /SIGKILL/)
-  }
+  const { boot, waitForCrash } = await methodLab(t, dir)
+  let app = await boot("SELECT 1 FROM continuations WHERE kind='branch' AND state='ready'")
 
   publish(dir, 'alpha')
   const [{ name, revision }] = await app.request('/methods')
