@@ -28,6 +28,7 @@ export type PiExecutionOptions = {
   tools?: readonly PiExecutionTool[]
   skill?: { name: string; content: string }
   maxRetries?: number
+  context?(messages: Context['messages']): Context['messages']
   onEvent?(event: JsonAgentSessionEvent): void
 }
 type Delivery = 'steer' | 'followUp'
@@ -153,7 +154,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
       current()
       const active = turn
       if (!active && !(summary && compacting)) throw Error('Pi 未绑定本轮派发')
-      if (active && !summary) verifyInput(context, active)
+      if (active && !summary) {
+        // Project fresh host facts only into this request, never into the private branch or its summary.
+        if (options.context) context.messages = options.context(context.messages)
+        verifyInput(context, active)
+        current()
+      }
       const attempts = outbound(db).history(owner).length
       const stream = runtime.streamSimple(target, context, { signal, maxRetries: options.maxRetries })
       for await (const event of stream) {

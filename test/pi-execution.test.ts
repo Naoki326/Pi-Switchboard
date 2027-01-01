@@ -151,6 +151,23 @@ test('变更派发后不能借原位回执继续工具调用', darwin, async t =
   assert.equal(requests.length, 1)
 })
 
+test('只在当次请求投影最新职责，原生分支不保存动态查证页', darwin, async t => {
+  const { open, options, requests } = await lab(t, res => reply(res, '已核对'))
+  let fact = '报价截至周一'
+  const pi = await open({ ...options, context(messages) {
+    const [system, ...rest] = messages
+    if (system.role !== 'system') throw Error('没有职责段')
+    return [{ ...system, sections: { ...system.sections, 'switchboard.owner': fact } }, ...rest]
+  } })
+  await pi.prompt({ text: '查价' })
+  fact = '报价截至周三'
+  await pi.prompt({ text: '再查' })
+  assert.match(JSON.stringify(requests[0]), /报价截至周一/)
+  assert.match(JSON.stringify(requests[1]), /报价截至周三/)
+  assert.doesNotMatch(JSON.stringify(requests[1]), /报价截至周一/)
+  assert.doesNotMatch(JSON.stringify(await pi.entries()), /报价截至/)
+})
+
 test('原生压缩也走受管出口，摘要留在分支并能继续下一轮', darwin, async t => {
   const { open, options, requests, db } = await lab(t, (res, n) => reply(res, `回环${n}`))
   const pi = await open(options)
