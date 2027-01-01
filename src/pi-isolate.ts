@@ -1,10 +1,10 @@
 import { fork } from 'node:child_process'
 import type { Duplex, Readable, Writable } from 'node:stream'
 import type { MethodPackage } from './method-package.ts'
-import type { MethodSnapshot } from './pi-method-box.ts'
+import type { MethodSnapshot, WorkerFile } from './pi-method-box.ts'
 
 export type PiIsolation = {
-  method?: { root: string; entry: string; worker?: string }
+  method?: { root: string; entry: string } & WorkerFile
   input: Writable
   output: Readable
   bridge: Duplex

@@ -2,9 +2,10 @@ import { lstatSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { openMethodPackage, readMethodResource, type MethodPackage } from './method-package.ts'
 
-export type MethodSnapshot = {
+export type WorkerFile = { worker?: string; workerError?: never } | { worker?: never; workerError: string }
+
+export type MethodSnapshot = WorkerFile & {
   entry: string
-  worker?: string
   files: { path: string; bytes: Buffer; mode: number }[]
   directories: string[]
 }
@@ -21,8 +22,12 @@ export function methodSnapshot(pkg: MethodPackage): MethodSnapshot {
     if (item.isDirectory()) directories.push(path)
     else files.push({ path, mode: lstatSync(full).mode & 0o111, bytes: readMethodResource(pkg, path) })
   }
-  const declared = new Set(Object.values(requirements ?? {}).flatMap(needs => needs.worker ?? []))
-  const candidate = declared.size ? [...declared][0] : join(dirname(entry), 'worker.md')
-  const worker = declared.size <= 1 && files.some(file => file.path === candidate) ? candidate : undefined
-  return { entry, files, directories, worker }
+  const snapshot = { entry, files, directories }
+  const declared = Object.entries(requirements ?? {}).flatMap(([book, { worker }]) => worker ? [{ book, worker }] : [])
+  const paths = new Set(declared.map(d => d.worker))
+  const worker = declared[0]?.worker ?? join(dirname(entry), 'worker.md')
+  if (paths.size <= 1 && files.some(file => file.path === worker)) return { ...snapshot, worker }
+  if (!declared.length) return snapshot
+  const details = declared.map(d => `${d.book} 指定 ${d.worker}`).join('；')
+  return { ...snapshot, workerError: `工作者约定${paths.size > 1 ? '冲突' : '缺失'}：${details}` }
 }

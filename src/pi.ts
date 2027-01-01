@@ -55,6 +55,7 @@ function methodInput(method: ReturnType<typeof runMethod>, box: PiExecution['met
   if (!box) throw Error('未核实本次工作的方法入口')
   if (method.invoke) return { name: method.choice.name, entry: box.entry }
   if (method.worker) {
+    if (box.workerError) throw Error(box.workerError)
     const first = box.worker ? `Read ${box.worker} before anything else.\n` : ''
     return { prefix: `${first}方法入口：${box.entry}\n` }
   }

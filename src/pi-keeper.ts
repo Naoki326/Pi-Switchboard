@@ -72,6 +72,7 @@ function installMethod(root: string, snapshot: MethodSnapshot, locked: string[])
     chmodSync(dir, 0o555)
     locked.push(dir)
   }
+  if (snapshot.workerError) return { root, entry, workerError: snapshot.workerError }
   return { root, entry, worker: snapshot.worker && local(snapshot.worker) }
 }
 
