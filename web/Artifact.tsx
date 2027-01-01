@@ -20,6 +20,7 @@ import { Body, type BodyHandle } from './reader/Body.tsx'
 import { useArtifact } from './reader/useArtifact.ts'
 import { Summary as WorkSummary } from './reader/Summary.tsx'
 import { useProject } from './views/ProjectTabs.tsx'
+import { deliveryOutput } from './delivery-selection.ts'
 import './artifact.css'
 
 type Source = { run: RunSummary; data: ReportData }
@@ -136,7 +137,7 @@ export function Report({ run, data, asked, task, onReview, onInquiry, onRead, on
     : run.feedback?.response?.kind === 'report' ? '修订报告'
     : run.assignment ? '调查回报' : run.parentRunId ? '复核意见'
     : run.access === 'develop' ? '开发成果' : run.access === 'inspect' ? '代码复核' : '调查成果'
-  return <section className="delivery art-site" data-context-section={task ? 'delivery' : undefined} data-context-label={task ? '交付正文' : undefined}>
+  return <section className="delivery art-site" ref={deliveryOutput(data.output)} data-context-section={task ? 'delivery' : undefined} data-context-label={task ? '交付正文' : undefined}>
     <div className="art-entry" data-review={!!reviewActions}>
       <h3>{artifact.kind === 'team' ? `团队分工 · ${artifact.proposal.members.length} 人` : title}</h3>
       {!live && <div className="line">
