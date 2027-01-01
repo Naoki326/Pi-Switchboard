@@ -117,11 +117,15 @@ export function progressOf(task: Task) {
   if (task.workflowStatus === 'approval') lines.push('工作流等待人工确认')
   if (task.workflowStatus === 'paused') lines.push('工作流已暂停，可手动继续')
   if (task.workflowStatus === 'failed') lines.push('工作流执行失败，可查看原因并重试')
-  if (!active.length && (task.workflowStatus === 'ready' || task.workflowStatus === 'running')) lines.push('工作流正在推进')
+  const awaitingDispatch = task.workflowStatus === 'ready' && !active.length && !reviews.length
+  if (awaitingDispatch) lines.push('工作流等待派发')
+  if (!active.length && task.workflowStatus === 'running') lines.push('工作流正在推进')
   if (lines.length) {
     const blocked = task.workflowStatus === 'failed' || task.workflowStatus === 'paused' || steps.some(p => p.cycle || p.error) ||
       (supervised && last.supervision?.state === 'blocked' && !reviews.length)
-    return state(open.length || task.workflowStatus === 'approval' ? '待答复' : blocked && !active.length ? '需跟进' : '进行中', lines.join('；'))
+    const phase = open.length || task.workflowStatus === 'approval' ? '待答复' : blocked && !active.length ? '需跟进'
+      : awaitingDispatch ? '待推进' : '进行中'
+    return state(phase, lines.join('；'))
   }
   if (reopened(task)) return state('进行中', `已重新打开，仍由${task.owner}负责，尚未启动执行，下一步尚未安排`)
   if (last?.rejectedAt) return state('需跟进', '交付已退回，尚未安排补充')

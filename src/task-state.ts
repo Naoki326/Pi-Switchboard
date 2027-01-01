@@ -1,7 +1,8 @@
 import type { RunSummary, Task } from './model.ts'
 
 export function awaitingTeam(task: Task, run: RunSummary) {
-  return !!run.nextStep && run.status === 'succeeded' && !task.runs.some(next => next.resumedFrom === run.id)
+  const siblings = run.parentRunId ? task.reviews : task.runs
+  return !!run.nextStep && run.status === 'succeeded' && !siblings.some(next => next.resumedFrom === run.id)
 }
 
 export function canCancelTask(task: Task) {

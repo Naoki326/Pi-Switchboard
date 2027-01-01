@@ -185,6 +185,7 @@ export interface Task {
   startDetached?: boolean
   presetId?: string | null
   workflowStatus?: string | null
+  workflowRetryRunId?: string | null
   workflowRunId?: string | null
   ownerAgentId: number | null
   participantIds: number[]

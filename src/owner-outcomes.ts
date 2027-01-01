@@ -88,6 +88,8 @@ function readTasks(db: DatabaseSync, facts: OwnerFacts, ids: string, at: string)
   const tasks = new Map<number, Task>()
   for (const row of db.prepare(`SELECT t.id,t.projectId,CASE WHEN t.canceledAt<=:at THEN t.canceledAt END AS canceledAt,
       json_extract(w.state,'$.status') AS workflowStatus,
+      CASE WHEN json_extract(w.state,'$.status')='ready' AND json_extract(w.state,'$.retryAt') IS NOT NULL
+        THEN json_extract(w.state,'$.runId') END AS workflowRetryRunId,
       (SELECT min(a.cycle) FROM board b JOIN acceptances a ON a.id=b.acceptanceId
         WHERE b.taskId=t.id AND b.kind='decision' AND b.createdAt>:at) AS beforeReopen
     FROM tasks t LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE t.id IN (SELECT value FROM json_each(:ids))`).iterate({ ids, at })) {
@@ -96,6 +98,7 @@ function readTasks(db: DatabaseSync, facts: OwnerFacts, ids: string, at: string)
     // Only progressOf's inputs, never a full Task or a page payload.
     tasks.set(id, { id, projectId: row.projectId, ownerAgentId: task.ownerAgentId,
       cycle: row.beforeReopen ?? task.cycle, canceledAt: row.canceledAt, workflowStatus: row.workflowStatus,
+      workflowRetryRunId: row.workflowRetryRunId,
       teamChanges: task.transferId ? [{ id: task.transferId, kind: 'transfer' }] : [],
       runs: [], reviews: [], board: [], consultations: [], dependencies: [] } as unknown as Task)
   }
@@ -131,7 +134,7 @@ function readRuns(db: DatabaseSync, facts: OwnerFacts, tasks: Map<number, Task>,
 }
 
 function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: string) {
-  for (const row of db.prepare(`SELECT b.id,b.taskId,b.runId,
+  for (const row of db.prepare(`SELECT b.id,b.taskId,b.runId,b.author,b.agentId,substr(b.text,1,48) AS text,
       CASE WHEN b.answeredAt<=:at THEN 1 END AS answer,
       CASE WHEN b.environmentResolvedAt<=:at THEN b.environmentResolvedAt END AS environmentResolvedAt,
       c.id AS continuationId FROM board b
@@ -160,7 +163,11 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
     if (task.canceledAt || task.acceptedAt) continue
     const taskId = task.id
     for (const q of waiting(task)) {
-      if (!q.answer) waits.push({ taskId, ref: `board:${q.id}`, text: `问题 #${q.id} 待答复` })
+      if (!q.answer) {
+        const signed = q.agentId && task.runs.some(r => r.id === q.runId && r.agentId === q.agentId)
+        const topic = signed ? `：${q.author} · ${q.text}`.replace(/\s+/g, ' ').trim() : ''
+        waits.push({ taskId, ref: `board:${q.id}`, text: `问题 #${q.id} 待答复${topic}` })
+      }
     }
     for (const plan of pendingSteps(task)) {
       const ref = `dependency:${plan.id}`
@@ -181,6 +188,9 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
       if (awaitingTeam(task, run)) {
         waits.push({ taskId, ref, text: '等待本轮回报' })
         next.push({ taskId, ref, text: `收齐后由${run.executor}接续` })
+      } else if (run.id === task.workflowRetryRunId) {
+        waits.push({ taskId, ref, text: '工作流等待自动重试' })
+        next.push({ taskId, ref, text: '已安排自动重试' })
       } else if (run.supervision?.state === 'retry') {
         waits.push({ taskId, ref, text: '等待自动重试' })
         next.push({ taskId, ref, text: '已安排自动重试' })
