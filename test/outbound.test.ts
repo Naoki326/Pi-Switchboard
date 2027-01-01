@@ -11,6 +11,7 @@ import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { managedFetch, sessionRuntime, withManagedNetwork } from '../src/network.ts'
 import { outbound } from '../src/outbound.ts'
+import { isSqliteBusy } from '../src/sqlite-lock.ts'
 
 const run = { kind: 'run', id: 'job' } as const
 const mail = { kind: 'mail', id: 7 } as const
@@ -105,6 +106,41 @@ async function chat(t: TestContext, db: DatabaseSync, baseUrl: string, network: 
   return (signal: AbortSignal, maxRetries = 0) => runtime.streamSimple(model,
     { messages: [{ role: 'user', content: 'test', timestamp: 1 }] }, { signal, maxRetries }).result()
 }
+
+test('Pi 终态写入遇读锁时报告失败，落账后只放行已排队的下一包', { timeout: 5000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'outbound-lock-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'board.sqlite')
+  const db = studio(t, path)
+  const ledger = outbound(db)
+  const finish = Promise.withResolvers<void>()
+  const received: string[] = []
+  const url = await provider(t, async (req, res) => {
+    req.resume()
+    received.push(req.url!)
+    if (req.url === '/next') return res.end('next')
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.flushHeaders()
+    await finish.promise
+    res.end('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  const call = await chat(t, db, url)
+  const reply = call(AbortSignal.timeout(3000))
+  await t.waitFor(() => assert.equal(ledger.history(run)[0]?.status, 200))
+  const next = managedFetch(db, mail, direct, url + '/next', { signal: AbortSignal.timeout(3000) })
+  const reader = new DatabaseSync(path, { readOnly: true })
+  try {
+    reader.exec('BEGIN; SELECT count(*) FROM outbound_attempts')
+    finish.resolve()
+    await assert.rejects(reply, isSqliteBusy)
+    assert.equal(ledger.history(run)[0].state, 'sent')
+    assert.equal(ledger.history(mail)[0].state, 'waiting')
+    assert.deepEqual(received, ['/chat/completions'])
+  } finally { reader.close() }
+  assert.equal(await (await next).text(), 'next')
+  assert.deepEqual(received, ['/chat/completions', '/next'])
+  assert.equal(ledger.history(run)[0].state, 'finished')
+})
 
 for (const status of [504, 200]) {
   test(`HTTP ${status} 已收完但远端仍忙，不放行${status === 504 ? '自动重试' : '未终止 SSE 后的新调用'}`, { timeout: 5000 }, async t => {
