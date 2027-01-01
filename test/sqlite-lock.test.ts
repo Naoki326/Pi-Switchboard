@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { launch, waitRun } from './fixture.ts'
+import { calls, launch, waitRun } from './fixture.ts'
 
 function readLock(dir: string) {
   const reader = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
@@ -110,9 +110,12 @@ for (const long of [false, true]) {
         assert.equal(run.status, 'succeeded')
         assert.equal(run.output, '已核实可用')
         assert.equal(run.promptDeliveryState, 'received')
+        const report = await app.request(`/runs/${id}/report`)
+        assert.deepEqual(report.events.map((e: { tool: string }) => e.tool), ['submit_delivery'])
       }
       assert.equal((await app.request('/tasks/1/runs', input)).id, id)
-      assert.equal(requests, long ? 2 : 1)
+      assert.equal(calls(app.dir).length, 1)
+      assert.equal(requests, 2)
     } finally {
       release?.()
       await app.close()

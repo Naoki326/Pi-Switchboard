@@ -36,7 +36,7 @@ test('工作台委派：文件工具和命令看到相同的起点及彼此修�
   const requests = await readFile(join(dir, 'requests.jsonl'), 'utf8')
   assert.ok(requests.includes('page.sock') && requests.includes('CHROME'), 'Mac 委派应说明本副本页面与浏览器入口')
   assert.ok(run.deliveryCommit)
-  assert.deepEqual(events.map(e => e.tool), ['read', 'bash', 'edit', 'bash', 'read'])
+  assert.deepEqual(events.map(e => e.tool), ['read', 'bash', 'edit', 'bash', 'read', 'submit_delivery'])
   assert.ok(events.every(e => !e.failed), JSON.stringify(events))
   assert.deepEqual(events.filter(e => e.tool === 'bash').map(e => e.exitCode), [0, 0])
   assert.deepEqual([0, 1, 3, 4].map(i => events[i].result.trim()), ['起点', '起点', '工具修改', '工具修改+shell'])

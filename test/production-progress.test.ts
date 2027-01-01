@@ -69,6 +69,11 @@ test('故障只展示监督摘要，退避与阻塞有别；已接续不覆盖�
   task.runs.unshift({ ...run, id: 'next', status: 'running', retryOf: run.id, supervision: undefined })
   assert.match(progressOf(task).description, /已自动接续.*正在执行/)
   task.runs[0].status = 'succeeded'
+  task.runs[0].submission = {
+    id: 'next-report', kind: 'formal', submitter: '北辰', agentId: 1, ownerChangeId: null,
+    taskRevision: '1:0@0', requirements: [{ key: '1:0', decision: 0, text: task.goal }],
+    versions: { tree: 'a'.repeat(40) }, verification: ['核对联调版本'], gaps: [],
+  }
   assert.equal(progressOf(task).phase, '待复核')
   task.acceptedAt = slot.lastProgressAt
   assert.equal(progressOf(task).phase, '已验收')

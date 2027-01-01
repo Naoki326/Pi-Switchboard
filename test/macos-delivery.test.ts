@@ -83,6 +83,8 @@ test('同一工作并行开发复核、构建并点击交付页面，重启后�
     const run = await waitRun(app, id, r => r.status === 'succeeded', 30000)
     const result = await report(run)
     assert.equal(run.sourceRunId, first.id)
+    assert.equal(run.feedback?.response?.kind, 'revision')
+    assert.equal(run.output, result.output)
     assert.equal(history('rev-parse', run.deliveryCommit + '^'), first.deliveryCommit)
     return { run, ...result }
   }

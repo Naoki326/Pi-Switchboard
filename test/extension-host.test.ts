@@ -88,7 +88,11 @@ test('插件命令在工作和私聊中恢复各自的 Pi 条目，命令不投�
   assert.match(status, /session_shutdown.*关闭异常/)
   assert.match(status, /更新/)
   const bodies = readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(bodies.map(row => row.label), ['工作 A', '', '私聊'])
+  assert.deepEqual(bodies.map(row => [row.label, row.messages.at(-1).role]), [
+    ['工作 A', 'user'], ['工作 A', 'tool'], ['', 'user'], ['', 'tool'], ['私聊', 'user'],
+  ])
+  assert.deepEqual(bodies.filter(row => row.messages.at(-1).role === 'tool')
+    .map(row => row.messages.at(-2).tool_calls[0].function.name), ['submit_delivery', 'submit_delivery'])
   const events = readFileSync(join(dir, 'events'), 'utf8').trim().split('\n')
   assert.equal(events.filter(e => e === 'stop').length, events.filter(e => e.startsWith('start ')).length)
 })

@@ -111,7 +111,9 @@ test('负责人默认开发，复核可改可测但不改变送审版本，答�
   assert.equal(second.access, 'develop')
   const more = await app.request('/runs/' + next.id + '/report')
   assert.deepEqual(more.changes.files, ['src/model.ts', 'src/sample.ts'])
-  assert.equal(more.events.at(-1).exitCode, 0, more.events.at(-1).result)
+  assert.deepEqual(more.events.slice(-2).map((e: Activity) => e.tool), ['bash', 'submit_delivery'])
+  assert.equal(more.events.at(-2).exitCode, 0, more.events.at(-2).result)
+  assert.ok(!more.events.at(-1).failed)
 })
 
 test('默认委派开发，下一轮复核开发者版本，负责人继续修改和验证', target, async t => {
@@ -152,7 +154,9 @@ test('默认委派开发，下一轮复核开发者版本，负责人继续修�
   assert.match(history('show', `${implementation.revision}:src/model.ts`), /DevelopmentSample = number/)
   assert.deepEqual(report.changes.files, ['src/model.ts'])
   assert.match(report.changes.patch, /DevelopmentSample = string/)
-  assert.equal(report.events.at(-1).exitCode, 0)
+  assert.deepEqual(report.events.slice(-2).map((e: Activity) => e.tool), ['bash', 'submit_delivery'])
+  assert.equal(report.events.at(-2).exitCode, 0)
+  assert.ok(!report.events.at(-1).failed)
   await app.request('/tasks/1/accept', { runId: final.id, revision: final.revision })
 })
 
