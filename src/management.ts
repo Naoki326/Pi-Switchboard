@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { answerProject, developmentProject, type Repair } from './environment.ts'
 import type { projectSelection } from './workbench-project.ts'
 import { workFact } from './mail-work.ts'
+import { disposition, type mailScopes } from './mail-disposition.ts'
 import { checkStatus, requirementChecks, requirementVersions } from './requirement-checks.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { revisionFor } from './versions.ts'
@@ -29,7 +30,7 @@ export interface ControlHost {
 export type ControlSession = ControlHost & {
   actor: number; taskIds: Set<number>; signal: AbortSignal
   expectedProjectId?: number | null
-} & ({ kind: 'chat'; onWork?: (ids: number[], search: boolean) => void; repairPlan?: Repair; selection?: ReturnType<typeof projectSelection> } | { kind: 'work'; taskId: number })
+} & ({ kind: 'chat'; scopes?: ReturnType<typeof mailScopes>; onWork?: (ids: number[], search: boolean) => void; repairPlan?: Repair; selection?: ReturnType<typeof projectSelection> } | { kind: 'work'; taskId: number })
 // Server-derived preview, not a project selector in the model's schema. Keep
 // the same expectation through approval and the subsequent local HTTP write.
 export function executionScope(ctx: ControlSession, name: string, args: Record<string, unknown>) {
@@ -234,7 +235,11 @@ export const commands = [
       return { ...row, snapshotMatches, releaseOrigin: origin, releaseMismatches: mismatches,
         releaseRegistration: registration, releaseRegistrationIssue: registrationIssue }
     }),
-  command('task_create', '仅新建工作，不执行。普通私聊交办优先用 prepare_handoff。', 'manage',
+  command('mail_dispose', '逐项处置本封用户原信。scope 逐字摘取一个范围，不能取自引用或历史。discuss 仅答复，create 只为明确的独立结果建档或启动。', 'chat', disposition, (ctx, input) => {
+    if (ctx.kind !== 'chat' || !ctx.scopes) throw Error('只可处置用户独立来信')
+    return ctx.scopes.dispose(input)
+  }),
+  command('task_create', '仅新建工作，不执行。普通私聊交办用 mail_dispose。', 'manage',
     { goal: text, context: Type.String(), criteria: Type.String(), projectId: maybeId }, (ctx, a) => {
       const result = { id: ctx.transaction(() => ctx.create(a)) }
       ctx.taskIds.add(Number(result.id))

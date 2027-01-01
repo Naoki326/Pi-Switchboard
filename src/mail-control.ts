@@ -48,7 +48,7 @@ interface Host {
   run: (task: Task, input: Extract<WorkCommand, { action: 'start' | 'supplement' | 'review' }> |
     ({ action: 'delegate' } & Extract<WorkCommand, { action: 'delegate' }>['assignments'][number]), after: Effect[]) => string
 }
-function digest(value: unknown) {
+export function digest(value: unknown) {
   // A retried JSON request may have gone through a different serializer.
   const data = JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
