@@ -55,6 +55,26 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   return { requests, db, options, events, open }
 }
 
+test('原生标记随已选单枝交还，重开只继承该话题', darwin, async t => {
+  const { open, options, requests } = await lab(t, (res, n) => reply(res, `报价${n}`))
+  const { SessionManager } = await import('@earendil-works/pi-coding-agent')
+  const header = SessionManager.inMemory(process.env.HOME!).getHeader()!
+  const pi = await open({ ...options, session: JSON.stringify(header) + '\n' })
+  const begin = await pi.append('switchboard.mail.begin', 7)
+  await pi.prompt({ text: '核对报价' })
+  const end = await pi.append('switchboard.mail', 7)
+  const { entries, leafId } = await pi.entries()
+  assert.equal(leafId, end)
+  assert.ok(entries.some(e => e.id === begin && e.type === 'custom' && e.data === 7))
+  await pi.close()
+  const session = [header, ...entries].map(e => JSON.stringify(e)).join('\n') + '\n'
+  const next = await open({ ...options, session })
+  assert.deepEqual((await next.entries()).entries.slice(0, entries.length), entries)
+  await next.prompt({ text: '那运费呢' })
+  assert.equal(requests[1].messages.at(-2).content, '报价1')
+  assert.equal((await next.stats()).sessionId, header.id)
+})
+
 const skill = { name: 'quote', content: '---\nname: quote\ndescription: 核对报价\ndisable-model-invocation: true\n---\n核对币种和地区。' }
 
 test('只有本次显式选择展开，引用和重放按原文发送，图片不丢失', darwin, async t => {

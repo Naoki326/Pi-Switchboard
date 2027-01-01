@@ -67,6 +67,14 @@ async function execution(pi) {
     armed = false
     return { systemPrompt }
   })
+  pi.registerCommand('sb-append', {
+    description: '追加本次会话标记',
+    handler(args, ctx) {
+      if (!ctx.isIdle()) throw Error('Pi 会话尚未收束')
+      const { customType, data } = JSON.parse(args)
+      pi.appendEntry(customType, data)
+    },
+  })
   pi.registerCommand('sb-input', {
     description: '发送本次消息原文',
     handler(args, ctx) {

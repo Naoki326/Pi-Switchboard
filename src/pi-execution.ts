@@ -15,6 +15,7 @@ export type PiExecutionOptions = {
   provider: string
   model: string
   systemPrompt: string
+  session?: string
   skill?: { name: string; content: string }
   maxRetries?: number
   onEvent?(event: JsonAgentSessionEvent): void
@@ -66,7 +67,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
     const skill = options.skill && { ...options.skill }
-    const box = await openPiIsolation(signal, { kind: 'execution', skill })
+    const { session } = options
+    const box = await openPiIsolation(signal, { kind: 'execution', session, skill })
     const fail = (error: unknown) => stop.abort(error)
     const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
     let turn: Turn | undefined
@@ -155,6 +157,17 @@ export async function openPiExecution(options: PiExecutionOptions) {
       void relay(frame.context).catch(fail)
     }, fail)
     const entries = async () => (await rpc({ type: 'get_entries' })).data
+    const stats = async () => (await rpc({ type: 'get_session_stats' })).data
+    async function append(customType: string, data: unknown) {
+      if (turn) throw Error('Pi 会话尚未收束')
+      const message = '/sb-append ' + JSON.stringify({ customType, data })
+      const response = await rpc({ type: 'prompt', message })
+      const snapshot = await entries()
+      const last = snapshot.entries.at(-1)
+      if (response.data.disposition !== 'handled' || last?.type !== 'custom' || last.id !== snapshot.leafId ||
+          last.customType !== customType || !isDeepStrictEqual(last.data, data)) throw Error('Pi 会话标记未写入')
+      return last.id
+    }
     async function idle() {
       const { data } = await rpc({ type: 'get_state' })
       if (data.model?.id !== 'execution' || data.model.provider !== 'switchboard' || !data.sessionFile ||
@@ -193,13 +206,20 @@ export async function openPiExecution(options: PiExecutionOptions) {
     try {
       const { input, contextWindow, maxTokens, reasoning, cost } = model
       await write(box.bridge, { type: 'configure', systemPrompt, model: { input, contextWindow, maxTokens, reasoning, cost } })
-      await idle()
+      const state = await idle()
+      if (session !== undefined) {
+        const [header, ...branch] = session.trimEnd().split('\n').map(line => JSON.parse(line))
+        const snapshot = await entries()
+        if (header.id !== state.sessionId || !isDeepStrictEqual(snapshot.entries.slice(0, branch.length), branch) ||
+            snapshot.entries.some((e, i, all) => e.parentId !== (all[i - 1]?.id ?? null)) ||
+            snapshot.leafId !== (snapshot.entries.at(-1)?.id ?? null)) throw Error('Pi 未接续选定的原生分支')
+      }
       let closing: Promise<void> | undefined
       function close() {
         stop.abort()
         return closing ??= Promise.all([box.close(), runtime.dispose()]).then(() => {})
       }
-      return { prompt, send, entries, close }
+      return { prompt, send, entries, append, stats, close }
     } catch (error) {
       fail(error)
       await box.close()
