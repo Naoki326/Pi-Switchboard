@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { sampleNow } from './sqlite-lock.ts'
 import { readInvestment } from './investment.ts'
 import { outbound } from './outbound.ts'
@@ -84,15 +85,21 @@ function usageWriter(db: DatabaseSync, kind: Kind | 'trial', id: string | number
 export function trackTrialUsage(db: DatabaseSync, id: string) {
   const save = usageWriter(db, 'trial', id, id)
   let latest = counters()
+  let closed = false
   countUsage(latest)
+  save(latest, undefined)
   return {
     observe(usage: Usage) {
+      if (closed) return
       // One no-tool turn. Pi reports cumulative values, not increments per event or HTTP retry.
       const sample = counters()
       countUsage(sample, usage)
-      if (sample.reported || sample.priced) latest = sample
+      if ((!sample.reported && !sample.priced) || isDeepStrictEqual(sample, latest)) return
+      latest = sample
+      save(latest, undefined)
     },
     close(answered: boolean) {
+      closed = true
       latest.replies = answered ? 1 : 0
       save(latest, undefined, true)
     },
@@ -256,6 +263,7 @@ function trialReport(db: DatabaseSync, id: string): UsageReport | null {
   const row = db.prepare("SELECT sample FROM usage_samples WHERE kind='trial' AND source=?").get(id)
   if (!row && !requests.length) return null
   const single = aggregate(db, [{ kind: 'trial', source: id, sample: row ? String(row.sample) : null }], 'single')
+  if (!single.replies) single.partial = single.partialCost = true
   return { requests, single, session: null, task: null, mode: null, reused: false }
 }
 
