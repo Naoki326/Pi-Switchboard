@@ -119,6 +119,40 @@ test('自动读取和实际工具使用同一份筛选，领取后改配置不�
   } finally { await business.close() }
 })
 
+test('实际 Pi 清单按 enabled 过滤副本工具，重名工具在投递前指出名称', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const { openWorkspace } = await import('../src/development.ts')
+  const { piTools, piWorkspaceTools } = await import('../src/pi-tools.ts')
+  const project = join(dir, 'project')
+  mkdirSync(project)
+  writeFileSync(join(project, 'price.txt'), '42')
+  const board = join(dir, 'board')
+  mkdirSync(board)
+  const options = { flags: { 'tools:read': false } }
+  const business = await preparePiBusiness({ ...input, options })
+  const workspace = await openWorkspace(board, crypto.randomUUID(), project)
+  try {
+    const tools = piTools(piWorkspaceTools(project, workspace, business.model).filter(t => t.name === 'ls' || t.name === 'read'))
+    const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+    const duplicate = await preparePiBusiness({ ...input, options })
+    try {
+      await assert.rejects(duplicate.run(opened, [...tools, ...tools], async pi => pi.prompt({ text: mail.question })), /重名.*ls/)
+      assert.equal(requests.length, 0)
+    } finally { await duplicate.close() }
+    await business.run(opened, tools, async pi => {
+      await pi.append('switchboard.mail.begin', mail.id)
+      await pi.prompt({ text: mail.question })
+      await pi.append('switchboard.mail', mail.id)
+    })
+    const names = JSON.parse(requests[0]).tools.map((tool: { function: { name: string } }) => tool.function.name)
+    assert.deepEqual(names, ['ls'])
+    assert.deepEqual(tools.map(t => t.name).filter(business.enabled), names)
+  } finally {
+    await business.close()
+    await workspace.close()
+  }
+})
+
 test('同名工具服务换源或变更只读声明不兼容，认证头和查询令牌不参与指纹', isolated, async t => {
   const { preparePiBusiness, input, dir, provider } = await lab(t)
   async function pin(origin: string, token: string, readOnly: string[]) {

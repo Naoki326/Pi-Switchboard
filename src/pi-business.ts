@@ -129,8 +129,13 @@ export async function preparePiBusiness(input: BusinessOptions) {
     if (!claim || opened.manager.getCwd() !== input.cwd) throw Error('本次派发与会话不符')
     if (capabilities.revision !== capabilitySummary(dir).revision) throw Error('Pi 工具或能力配置已变更')
     const selected = tools.filter(t => enabled(t.name))
+    const names = new Set<string>()
+    for (const { name } of selected) {
+      if (names.has(name)) throw Error(`Pi 工具重名：${name}`)
+      names.add(name)
+    }
     const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
-      .openTools(signal, selected.map(t => t.name)) : undefined
+      .openTools(signal, [...names]) : undefined
     try {
       const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
       const lease = opened.handoff(check)
