@@ -23,6 +23,8 @@ type ToolCall = { type: 'tool'; id: string; name: string; params: Record<string,
 type ModelCall = { type: 'model'; context: Context; summary: boolean; reasoning?: ThinkingLevel }
 type Frame = ToolCall | { type: 'cancel'; id: string } | ModelCall
 
+export const piModelRestriction = 'Pi 执行仅开放本地回环验证，当前模型无法接入'
+
 export type PiExecutionOptions = {
   db: DatabaseSync
   owner: RequestOwner
@@ -87,7 +89,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const signal = AbortSignal.any([options.signal, stop.signal])
   signal.throwIfAborted()
   check()
-  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
+  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error(piModelRestriction)
   if (owner.kind !== 'mail' && owner.kind !== 'run') throw Error('Pi 执行未绑定工作或私聊')
   const tools = new Map(options.tools?.map(tool => [tool.name, { ...tool }]))
   const codemode = options.codemode === true
@@ -97,7 +99,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
   try {
     const model = runtime.getModel(provider, modelId)
     if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
-      throw Error('Pi 执行仅开放本地回环验证')
+      throw Error(piModelRestriction)
     verifyModel?.(model)
     const levels = getSupportedThinkingLevels(model)
     if (thinkingLevel !== undefined && !levels.includes(thinkingLevel))

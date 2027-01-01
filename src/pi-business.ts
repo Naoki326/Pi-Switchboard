@@ -11,7 +11,7 @@ import { extensionHost } from './extension-host.ts'
 import { observePiExecution } from './live.ts'
 import { restoreMethod, type MethodChoice } from './method-catalog.ts'
 import type { sessionHandoff, SessionPin } from './native-session.ts'
-import { openPiExecution, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
+import { openPiExecution, piModelRestriction, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
 import { outboundSource } from './outbound-source.ts'
 import { piTools } from './pi-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
@@ -56,7 +56,7 @@ function modelIdentity(target: Model<Api>) {
 }
 
 async function selectedModel(provider: string, id: string, signal: AbortSignal) {
-  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
+  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error(piModelRestriction)
   const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
   try {
     const target = runtime.getModel(provider, id)
