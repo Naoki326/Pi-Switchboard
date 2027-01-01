@@ -36,6 +36,39 @@ function studio(t: TestContext, path = ':memory:', limit = 1) {
   return db
 }
 
+test('一个名额在准备、一个已发送，实际请求结束即可借闲；未派发退出不记出口尝试', { timeout: 6000 }, async t => {
+  const db = studio(t, ':memory:', 2)
+  const ledger = outbound(db)
+  const release = Promise.withResolvers<void>()
+  const arrived = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const source = await provider(t, async (req, res) => {
+    req.resume()
+    requests.push(req.url!)
+    arrived.resolve()
+    if (req.url === '/live') await release.promise
+    res.end('ok')
+  })
+  const signal = AbortSignal.timeout(4500)
+  const live = managedFetch(db, mail, direct, source + '/live', { method: 'POST', signal })
+  await arrived.promise
+  const next = { kind: 'run', id: 'next' } as const
+  ledger.reserve(source, run)
+  const ready = ledger.admit(source, next, signal)
+  assert.ok(ready)
+  assert.deepEqual(ledger.report(next), [])
+  release.resolve()
+  assert.equal(await (await live).text(), 'ok')
+  await ready
+  assert.equal(ledger.admit(source, next, signal), undefined)
+  ledger.reserve(source, next)
+  assert.equal(await (await managedFetch(db, next, direct, source + '/next', { method: 'POST', signal })).text(), 'ok')
+  ledger.cancelAdmission(run)
+  assert.deepEqual(ledger.report(run), [])
+  assert.deepEqual(ledger.history(next).map(r => r.state), ['finished'])
+  assert.deepEqual(requests, ['/live', '/next'])
+})
+
 test('原生 Pi 同次调用内重试；图像与后台分类分别按服务端收到的请求记账', { timeout: 10000 }, async t => {
   const db = studio(t)
   const observed: string[] = []
