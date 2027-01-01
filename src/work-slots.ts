@@ -45,6 +45,7 @@ export class WorkSlots {
   readonly #held = new Set<string>()
   readonly #devices = new Map<string, Turns>()
   readonly #queue = new Map<string, Waiting>()
+  readonly #waking = new Set<Waiting>()
   readonly #turns = new Turns()
   #positions?: Map<string, number>
 
@@ -97,9 +98,13 @@ export class WorkSlots {
     wait.then(() => {
       if (this.#queue.get(w.id) !== w) return
       w.parked = false
-      this.#fill()
-      // A different job may now hold the device. Never keep model capacity while waiting for it.
-      if (this.#queue.has(w.id)) w.sourceGate?.yield()
+      this.#waking.add(w)
+      if (this.#waking.size === 1) queueMicrotask(() => {
+        this.#fill()
+        // A different job may now hold the device. Don't keep a grant while waiting for it.
+        for (const item of this.#waking) if (this.#queue.get(item.id) === item) item.sourceGate?.yield()
+        this.#waking.clear()
+      })
     }, error => {
       if (this.#queue.get(w.id) !== w) return
       w.signal.removeEventListener('abort', w.abort)

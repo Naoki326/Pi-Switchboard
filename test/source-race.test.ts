@@ -5,7 +5,31 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import test from 'node:test'
-import { serve, temporaryRoot, waitRun } from './fixture.ts'
+import { calls, launch, serve, temporaryRoot, waitRun } from './fixture.ts'
+
+test('同一工位释放时，来源解析不改变解阻先行和承诺轮转', { timeout: 18000 }, async t => {
+  const release = Promise.withResolvers<void>()
+  const preload = new URL(`data:text/javascript,process.env.SWITCHBOARD_SLOTS='1';process.env.SWITCHBOARD_MODEL_LIMIT='1'`)
+  const app = await launch(undefined, { preload, beforeReply: () => release.promise })
+  t.after(async () => { release.resolve(); await app.close() })
+  const { request } = app
+  const { id: agentId } = await request('/agents', { name: '甲', role: '核实', provider: 'lab', model: 'scout' })
+  async function start(goal: string, priority: string) {
+    const task = await request('/tasks', { goal, priority })
+    return (await request(`/tasks/${task.id}/runs`, { requestId: goal, agentId })).id
+  }
+  await start('核实占位', '普通')
+  await t.waitFor(() => assert.equal(calls(app.dir).length, 1))
+  const background = await start('核实后台', '低')
+  await start('核实解阻甲', '高')
+  await start('核实承诺', '普通')
+  await start('核实解阻乙', '高')
+  release.resolve()
+  await t.waitFor(() => assert.equal(calls(app.dir).length, 5), { timeout: 12000 })
+  await waitRun(app, background, run => run.status === 'succeeded')
+  const order = calls(app.dir).map(c => c.input.match(/核实(占位|后台|解阻甲|承诺|解阻乙)/)?.[1])
+  assert.deepEqual(order, ['占位', '解阻甲', '承诺', '解阻乙', '后台'])
+})
 
 for (const shared of [false, true]) test(`同源两项在首包前同时派发，另一来源可用${shared ? '等待者的设备' : '第二个工位'}`, { timeout: 20000 }, async t => {
   const dir = temporaryRoot('source-race-')

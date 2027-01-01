@@ -71,19 +71,38 @@ export function backfillInvestments(db: DatabaseSync) {
   }
 }
 
+// Resolve a single scheduling pass against one offline snapshot. Independent
+// runtime startup times must not decide which ready investment gets the slot.
+const lookups = new WeakMap<DatabaseSync, { reads: ((models: ModelRuntime) => void)[]; done: Promise<void> }>()
+
+function lookup(db: DatabaseSync, read: (models: ModelRuntime) => void) {
+  let batch = lookups.get(db)
+  if (!batch) {
+    const reads: ((models: ModelRuntime) => void)[] = []
+    const done = Promise.resolve().then(async () => {
+      lookups.delete(db)
+      const models = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false })
+      try { for (const read of reads) read(models) }
+      finally { await models.dispose() }
+    })
+    batch = { reads, done }
+    lookups.set(db, batch)
+  }
+  batch.reads.push(read)
+  return batch.done
+}
+
 export function sourceGate(db: DatabaseSync, target: { provider: string; model: string }, signal: AbortSignal, owner: RequestOwner) {
   const ledger = outbound(db)
   let source: string | null | undefined
-  async function resolve() {
-    const models = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
-    try {
-      const base = models.getModel(target.provider, target.model)?.baseUrl
-      source = base && URL.canParse(base) ? outboundSource(base) : null
-    } finally { await models.dispose() }
+  function resolve(models: ModelRuntime) {
+    if (signal.aborted) return
+    const base = models.getModel(target.provider, target.model)?.baseUrl
+    source = base && URL.canParse(base) ? outboundSource(base) : null
   }
   function check() {
     if (source === null) return
-    if (source === undefined) return resolve()
+    if (source === undefined) return lookup(db, resolve)
     const row = db.prepare('SELECT max(retryAt) AS until FROM outbound_attempts WHERE source=? AND retryAt IS NOT NULL').get(source)!
     const wait = Number(row.until) - Date.now()
     if (wait > 0) return delay(Math.min(wait, 2_147_483_647), undefined, { signal })
