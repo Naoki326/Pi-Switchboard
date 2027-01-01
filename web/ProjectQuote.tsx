@@ -59,31 +59,31 @@ function Picker({ desk, insert }: Props) {
   </div>
 }
 
-export function useReportOutput(id: string) {
-  const [output, setOutput] = useState<string | null>()
+export function useReport(id: string) {
+  const [report, setReport] = useState<{ output: string; evidence: string } | null>()
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     async function read() {
       try {
         const response = await fetch(`./api/runs/${encodeURIComponent(id)}/report`, { signal })
-        const text = response.ok && (await response.json()).output
-        if (!signal.aborted) setOutput(typeof text === 'string' ? text : null)
+        const data = response.ok && await response.json()
+        if (!signal.aborted) setReport(typeof data.output === 'string' ? data : null)
       } catch {
-        if (!signal.aborted) setOutput(null)
+        if (!signal.aborted) setReport(null)
       }
     }
     void read()
     return () => controller.abort()
   }, [id])
-  return output
+  return report
 }
 
 function Report({ taskId, id, label, insert }: { taskId: number; id: string; label: string; insert: Props['insert'] }) {
-  const output = useReportOutput(id)
-  if (output === undefined) return <small role="status">正在读取交付正文…</small>
-  if (output === null) return <small role="alert">无法读取这份交付，请重新选择。</small>
-  return <Excerpt source={{ label, taskId, runId: id, section: 'delivery', text: output }} insert={insert}/>
+  const report = useReport(id)
+  if (report === undefined) return <small role="status">正在读取交付正文…</small>
+  if (report === null) return <small role="alert">无法读取这份交付，请重新选择。</small>
+  return <Excerpt source={{ label, taskId, runId: id, section: 'delivery', text: report.output }} insert={insert}/>
 }
 
 function LocalFile({ insert }: Pick<Props, 'insert'>) {

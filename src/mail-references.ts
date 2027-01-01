@@ -17,7 +17,8 @@ export const references = Type.Array(Type.Union([
   Type.Object({ kind: Type.Literal('message'), mailId: id, part: Type.Union([Type.Literal('question'), Type.Literal('answer')]), start, excerpt }, closed),
   Type.Object({ kind: Type.Literal('member'), agentId: id, excerpt }, closed),
   Type.Object({ kind: Type.Literal('work'), taskId: id, excerpt }, closed),
-  Type.Object({ kind: Type.Literal('evidence'), taskId: id, runId: key, start, excerpt }, closed),
+  Type.Object({ kind: Type.Literal('evidence'), taskId: id, runId: key, start, excerpt,
+    part: Type.Optional(Type.Union([Type.Literal('output'), Type.Literal('evidence')])) }, closed),
   Type.Object({ kind: Type.Literal('clip'), excerpt }, closed),
 ]), { minItems: 1, maxItems: 24 })
 export type ContextReference = Static<typeof references>[number]
@@ -66,7 +67,7 @@ export function referenceTools(db: DatabaseSync, refs: ContextReference[], citat
 export function matchesReference(db: DatabaseSync, ref: ContextReference, goal?: (id: number) => string) {
   const { excerpt } = ref
   switch (ref.kind) {
-    case 'clip': return true // A plain excerpt has no identity or read access.
+    case 'clip': return true
     case 'member': return db.prepare('SELECT name FROM active_agents WHERE id=?').get(ref.agentId)?.name === excerpt
     case 'work': {
       const task = db.prepare('SELECT goal FROM tasks WHERE id=?').get(ref.taskId)
@@ -78,7 +79,8 @@ export function matchesReference(db: DatabaseSync, ref: ContextReference, goal?:
       return typeof text === 'string' && text.startsWith(excerpt, ref.start)
     }
     case 'evidence': {
-      const text = db.prepare('SELECT output FROM deliveries WHERE taskId=? AND id=?').get(ref.taskId, ref.runId)?.output
+      const row = db.prepare('SELECT output,evidence FROM deliveries WHERE taskId=? AND id=?').get(ref.taskId, ref.runId)
+      const text = row?.[ref.part ?? 'output']
       return typeof text === 'string' && text.startsWith(excerpt, ref.start)
     }
     case 'document': {

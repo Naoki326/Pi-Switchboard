@@ -3,7 +3,7 @@ import type { Mail, MailContext } from '../src/mail.ts'
 import type { ContextReference, DocumentReference } from '../src/mail-references.ts'
 import type { Desk } from '../src/model.ts'
 import { deliveries } from './work.ts'
-import { useReportOutput } from './ProjectQuote.tsx'
+import { useReport } from './ProjectQuote.tsx'
 import './references.css'
 
 export function appendContext(current: MailContext | null | undefined, next: MailContext): MailContext {
@@ -19,7 +19,7 @@ function describe(ref: ContextReference) {
     case 'message': return `旧信 #${ref.mailId} · ${ref.part === 'question' ? '问题' : '回复'}`
     case 'work': return `工作 #${ref.taskId}`
     case 'member': return `成员 #${ref.agentId}`
-    case 'evidence': return `核验材料 · 工作 #${ref.taskId}`
+    case 'evidence': return `${ref.part === 'evidence' ? '核验记录' : '交付正文'} · 工作 #${ref.taskId}`
     case 'clip': return '仅摘录'
   }
 }
@@ -96,10 +96,13 @@ export function DocumentChoices({ block, text, add }: { block: DocumentBlock; te
 type Add = (context: MailContext) => void
 
 function Evidence({ taskId, runId, add }: { taskId: number; runId: string; add: Add }) {
-  const output = useReportOutput(runId)
-  if (output === undefined) return <small>正在读取交付正文…</small>
-  if (!output) return <small role="alert">交付正文不可用。</small>
-  return choices(lines(output).map(line => ({ kind: 'evidence', taskId, runId, ...line })), add)
+  const report = useReport(runId)
+  if (report === undefined) return <small>正在读取核验材料…</small>
+  if (!report?.output && !report?.evidence) return <small role="alert">核验材料不可用。</small>
+  return (['evidence', 'output'] as const).map(part => report[part] && <div key={part}>
+    <small>{part === 'evidence' ? '核验记录' : '交付正文'}</small>
+    {choices(lines(report[part]).map(line => ({ kind: 'evidence', taskId, runId, part, ...line })), add)}
+  </div>)
 }
 
 export function ReferencePicker({ desk, letters, add }: { desk: Desk; letters: Mail[]; add: Add }) {
