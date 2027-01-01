@@ -223,6 +223,25 @@ test('实版退回：跨工作、错版、过期版拒绝，重启重试只记�
   assert.equal((await next.request('/tasks')).at(-1).board.length, 1)
 })
 
+test('多资源项目从私聊独立复核所选交付，原资源移除后拒绝复核', { timeout: 35000 }, async t => {
+  const app = await setup(t)
+  const { request, ask, card, agentId, contact, task } = app
+  await request('/tasks/1/project', { fromProjectId: null, projectId: 1 })
+  const { id } = await request('/tasks/1/runs', { agentId, requestId: key() })
+  const source = await waitRun(app, id, r => r.status === 'succeeded')
+  const route = '/projects/1/resources'
+  const { resources: [original] } = await request(route, { path: app.second })
+  const command = { action: 'review', runId: id, revision: source.revision, text: '独立验证', agentId: contact, presetId: null }
+  const review = await card(await ask('复核 #1'))
+  await review(command)
+  await t.waitFor(async () => assert.equal((await task()).reviews[0].status, 'succeeded'), { timeout: 12000 })
+  assert.equal((await task()).reviews[0].parentRunId, id)
+  await request(route, { id: original.id, revision: original.revision, remove: true })
+  const again = await card(await ask('复核 #1'))
+  await assert.rejects(again(command), /资源已变化|当前项目/)
+  assert.equal((await task()).reviews.length, 1)
+})
+
 test('真实委派、独立复核及停止：停止复核不撤销交付，补充绑定原成果', async t => {
   const app = await setup(t)
   const { request, ask, card, agentId, contact, task } = app
