@@ -3,7 +3,7 @@ import { BookOpen, Check, Cpu, FileText, Plug, Plus, Trash2, Users } from 'lucid
 import type { Capabilities, PiSettings, Skill, Service } from '../src/capabilities.ts'
 import { NetworkPanel, type NetworkDraft } from './network.tsx'
 import { StoragePanel } from './StoragePanel.tsx'
-import { MethodCatalog } from './Methods.tsx'
+import { MethodCatalog, useMethods } from './Methods.tsx'
 import { Workflows } from './workflows.tsx'
 import { Events } from './events.tsx'
 import type { Desk, Model } from '../src/model.ts'
@@ -29,6 +29,7 @@ export function CapabilitiesPage({ desk, tab, focus, origin, refresh }: Props) {
   const [modelError, setModelError] = useState('')
   const [modelAttempt, retry] = useState(0)
   const section = category(tab)
+  const { methods } = useMethods(section === 'skills')
   const [query, search] = useState('')
   const [target, aim] = useState<Destination>()
   const [editor, edit] = useState<Editor>()
@@ -223,7 +224,7 @@ export function CapabilitiesPage({ desk, tab, focus, origin, refresh }: Props) {
     </section>}
     {section === 'tools' && <Builtins data={data} busy={busy} save={save}/>}
     {section === 'extensions' && <Extensions data={data} busy={busy} save={save}/>}
-    {skills && <MethodCatalog/>}
+    {skills && <MethodCatalog methods={methods}/>}
     {(section === 'skills' || section === 'mcp') && <section className="panel cap-list">
       <header><h2>{title} <small>{items.filter(item => item.enabled).length} / {items.length} 已启用</small></h2>
         <button className="primary" disabled={busy || !!editor} onClick={() => open({ section })}><Plus/>{skills ? '添加技能' : '添加 MCP 服务'}</button>
@@ -236,7 +237,11 @@ export function CapabilitiesPage({ desk, tab, focus, origin, refresh }: Props) {
         <div><h3>{item.name}</h3><p>{'description' in item ? item.description : item.transport === 'builtin' ?
           '工作台内置 · 管理成员、能力、工作和自动化。' :
           `${item.transport === 'http' ? 'HTTP' : '本地 stdio'} · ${item.readOnly.length ? '只读工具：' + item.readOnly.join('、') : '未指定只读工具'}`}</p>
-          {'markdown' in item && <small>{item.source} · {item.version}</small>}</div>
+          {'markdown' in item && <>
+            <small>{item.source} · {item.version}</small>
+            {methods?.some(m => m.name === item.name) ? <div className="cap-warning">已有同名专业方法，不加载此正文。</div> :
+              item.source === '本机 Pi' && <div className="cap-warning">仅有扫描正文，不能作为单文件技能加载。</div>}
+          </>}</div>
         <div className="cap-controls">
           <Toggle label={item.name} checked={item.enabled} busy={busy} update={enabled =>
             save({ section, name: item.name, action: 'edit', enabled }, `${item.name} 已${enabled ? '启用' : '停用'}`)} />
@@ -378,7 +383,7 @@ function CapabilityEditor({ editor, latest, busy, close, dismiss, save, error, f
             }}/></label>
             <label>技能内容<textarea data-initial-focus aria-label="技能内容" required rows={10} value={markdown} onChange={e => { setMarkdown(e.target.value); from('工作台') }}
               placeholder={'---\nname: 技能名称\ndescription: 何时使用\n---\n填写 Markdown 正文'}/></label>
-            <small>仅保存文本，不会导入关联目录或脚本。技能正文会发送给调用它的模型。</small>
+            <small>仅保存文本，不导入目录或脚本。调用单文件技能时，正文会发给模型。本机扫描的正文不参与加载。</small>
           </> : <>
             <label>服务名称<input data-initial-focus name="name" required readOnly={!!item} defaultValue={item?.name} placeholder="例如 docs"/></label>
             {item && <><small>连接参数和凭据不回显。不替换时会保留原配置。</small>

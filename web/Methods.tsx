@@ -8,7 +8,10 @@ export function useMethods(active = true) {
   const [methods, setMethods] = useState<Methods | null>()
   const [attempt, retry] = useState(0)
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      setMethods(undefined)
+      return
+    }
     let live = true
     api('/methods').then(rows => {
       if (live) setMethods(rows)
@@ -52,8 +55,7 @@ export function MethodPicker({ methods, selected, change, busy }: {
   </div>
 }
 
-export function MethodCatalog() {
-  const { methods } = useMethods()
+export function MethodCatalog({ methods }: { methods: Methods | null | undefined }) {
   return <section aria-label="专业方法" className="panel cap-list method-catalog">
     <h2>专业方法</h2>
     {methods === undefined ? <p>正在读取方法目录…</p> : methods === null ? <p>无法读取方法目录，仍可正常委派。</p> :

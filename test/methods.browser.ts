@@ -54,6 +54,25 @@ for (const width of [390, 1360]) test(`在技能页核对方法修订和各手�
   await capture(page, 'capabilities-methods')
 })
 
+for (const width of [390, 1360]) test(`技能页指出扫描正文和同名旧技能的缺口 · ${width}`, { timeout: 20000 }, async t => {
+  const { app, page, button } = await open(t, width)
+  catalog(app.dir, 'v1')
+  for (const [name, source] of [['export-guide', '文件'], ['review', '本机 Pi']]) {
+    const { revision } = await app.request('/capabilities')
+    await app.request('/capabilities', { section: 'skills', action: 'add', enabled: true, revision, source,
+      markdown: `---\nname: ${name}\ndescription: 复核\n---\n检查原件。` })
+  }
+  await page.goto(`${app.url}/#capabilities/skills`)
+  await page.getByText(/已有同名专业方法/).waitFor()
+  await page.getByText(/仅有扫描正文/).scrollIntoViewIfNeeded()
+  await capture(page, 'method-legacy')
+  await button('内置工具').click()
+  await page.getByText(/按场景自动装配/).click()
+  await page.getByText('load_skill').waitFor()
+  await page.getByText(/跳过扫描正文/).waitFor()
+  assert.equal(await page.getByText(/2 项技能可加载/).count(), 0)
+})
+
 for (const width of [390, 1360]) test(`委派时引用不代选，有手册受阻仍可选整包 · ${width}`, { timeout: 30000 }, async t => {
   const { app, page, button } = await open(t, width)
   const [guide] = catalog(app.dir, 'v1')
@@ -139,6 +158,7 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   const quote = '/skill:export-guide 只是引用，核对第二行。'
   await dialog.getByLabel('补充要求').pressSequentially(quote, { delay: 20 })
   assert.equal(await picker.count(), 0)
+  await capture(page, 'method-quote')
   const follow = await submit('提交补充')
   assert.ok(!('method' in follow.body))
   assert.equal(follow.body.question, quote)

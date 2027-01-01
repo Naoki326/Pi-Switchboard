@@ -21,7 +21,6 @@ export function Builtins({ data, busy, save }: Props) {
     return <Toggle label={name} checked={!data.disabled.includes(name)} busy={busy} update={enabled =>
       save({ section: 'tools', name, enabled }, `${name} 已${enabled ? '启用' : '停用'}`)} />
   }
-  const skills = data.skills.filter(s => s.enabled).length
   const services = data.services.filter(s => s.enabled).length
   return <div className="cap-runtime">
     <section className="panel cap-list" data-config="codemode">
@@ -38,7 +37,7 @@ export function Builtins({ data, busy, save }: Props) {
     <details className="panel cap-list" data-config="context">
       <summary><Network/> 按场景自动装配 · 无需手动开关</summary>
       {[
-        ['load_skill', skills ? `${skills} 项技能可加载` : '尚未启用技能'],
+        ['load_skill', '只读取已启用的单文件技能，跳过扫描正文和与专业方法同名的技能'],
         ['mcp_list · mcp_call', services ? `${services} 个服务可按需连接` : '尚未启用 MCP 服务'],
         ['read_board · post_board', '在工作中查看和发布黑板消息'],
         ['ask_human', '负责人和直接执行者向你提问'],
