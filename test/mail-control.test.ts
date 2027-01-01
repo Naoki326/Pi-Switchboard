@@ -277,12 +277,13 @@ test('分工范围在按答复继续时保留；并行委派整笔失败无执�
 
 test('实版退回：跨工作、错版、过期版拒绝，重启重试只记一条决定；停止只针对选定执行', async t => {
   const app = await setup(t)
-  const { card, ask, task, agentId } = app
+  const { card, ask, task, agentId, contact } = app
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => { if (db.isOpen) db.close() })
   const runId = key(), revision = 'ab12'.repeat(10)
-  const insert = db.prepare(`INSERT INTO runs(id,taskId,requestId,executor,startedAt,status,agentId,revision) VALUES(?,?,?,'北辰','now',?,?,?)`)
-  insert.run(runId,1,key(),'succeeded',agentId,revision)
+  const insert = db.prepare(`INSERT INTO runs(id,taskId,requestId,executor,startedAt,status,agentId,revision,role,provider,model)
+    SELECT ?,1,?,name,?,'succeeded',id,?,role,provider,model FROM agents WHERE id=?`)
+  insert.run(runId, key(), new Date().toISOString(), revision, agentId)
   historicalDeliveries(db, [runId])
   const letter = await ask('退回 #1')
   const path = `/mail/${letter.id}/work/1`
@@ -295,10 +296,16 @@ test('实版退回：跨工作、错版、过期版拒绝，重启重试只记�
   const stale = await card(await ask('验收 #1'))
   const [a,b] = await Promise.all([reject(cmd),reject(cmd)]); assert.deepEqual(a,b)
   await assert.rejects(stale({ action: 'accept', runId, revision }), /变化/)
-  assert.equal((await task()).board.length, 1)
+  const { board } = await task()
+  assert.equal(board.length, 1)
+  assert.equal(board[0].kind, 'decision')
+  assert.ok(board[0].text.includes(cmd.text))
   const x = key(), y = key()
   for (const id of [x,y]) {
-    insert.run(id,1,key(),'succeeded',agentId,null)
+    const now = new Date().toISOString()
+    insert.run(id, key(), now, null, agentId)
+    db.prepare(`INSERT INTO runs(id,taskId,requestId,executor,startedAt,status,agentId,parentRunId,assignment)
+      SELECT ?,1,?,name,?,'running',id,?,'核对手机验证' FROM agents WHERE id=?`).run(key(), key(), now, id, contact)
     db.prepare("UPDATE runs SET nextStep='等反馈' WHERE id=?").run(id)
   }
   // 让另一项工作收尾，在选停前触发一次接续核对。
@@ -307,13 +314,18 @@ test('实版退回：跨工作、错版、过期版拒绝，重启重试只记�
   const stop = await card(await ask('停止 #1'))
   await assert.rejects(stop({ action: 'stop', runId }))
   await stop({ action: 'stop', runId: y })
-  assert.equal((await task()).runs.find(r => r.id === x)?.status, 'succeeded')
-  assert.equal((await task()).runs.find(r => r.id === y)?.status, 'stopped')
-  db.prepare("UPDATE runs SET status='stopped' WHERE id=?").run(x)
+  const { runs } = await task()
+  assert.equal(runs.find(r => r.id === x)?.status, 'succeeded')
+  assert.equal(runs.find(r => r.id === y)?.status, 'stopped')
+  assert.ok(!runs.some(r => r.resumedFrom))
   db.close(); await app.close()
   const next = await launch(app.dir); t.after(next.close)
   assert.deepEqual(await next.request(path, { agentId: letter.agentId, stamp, command: cmd }), a)
-  assert.equal((await next.request('/tasks')).at(-1).board.length, 1)
+  const restarted: Task = (await next.request('/tasks')).at(-1)
+  const resumed = restarted.runs.filter(r => r.resumedFrom)
+  assert.deepEqual(resumed.map(r => r.resumedFrom), [x])
+  await waitRun(next, resumed[0].id, r => r.status === 'succeeded')
+  assert.deepEqual((await next.request('/tasks')).at(-1).board, board)
 })
 
 test('多资源项目从私聊独立复核所选交付，原资源移除后拒绝复核', { timeout: 35000 }, async t => {
