@@ -77,11 +77,28 @@ async function checkListing(baseUrl: string, models: string[]) {
   } finally { await direct.destroy() }
 }
 
-export async function observe(app: Pick<Awaited<ReturnType<typeof serve>>, 'request'>, taskId: number, runId: string) {
-  const deadline = Date.now() + 600_000
-  while (Date.now() < deadline) {
-    const tasks: Task[] = await app.request('/tasks')
-    const task = tasks.find(item => item.id === taskId)!
+type Reader = Pick<Awaited<ReturnType<typeof serve>>, 'request'>
+
+export async function observe(app: Reader, taskId: number, runId: string, timeout = 600_000) {
+  const deadline = Date.now() + timeout
+  async function get(path: string) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw Error('试用超时')
+    const expiry = Promise.withResolvers<never>()
+    const timer = setTimeout(() => expiry.reject(Error('试用超时')), remaining)
+    try { return await Promise.race([app.request(path), expiry.promise]) }
+    finally { clearTimeout(timer) }
+  }
+  try { return await poll(get, taskId, runId) }
+  catch (error) { return { kind: 'EVIDENCE', taskId, runId, reason: `未核实交付：${error}` } as const }
+}
+
+async function poll(get: Reader['request'], taskId: number, runId: string) {
+  while (true) {
+    const tasks: Task[] = await get('/tasks')
+    const task = tasks.find(item => item.id === taskId)
+    const origin = task?.runs.find(r => r.id === runId)
+    if (!task || !origin) throw Error('找不到本次派发的执行')
     const latest = task.runs[0]
     const { status, submission, revision, error, method } = latest
     const receipt = { taskId, runId, lastRun: latest.id, status, error, method, submission: submission?.id ?? null,
@@ -93,21 +110,22 @@ export async function observe(app: Pick<Awaited<ReturnType<typeof serve>>, 'requ
       continue
     }
     if (submission && isStage(latest)) return { ...receipt, kind: 'STAGE', gaps: submission.gaps } as const
-    const report = await app.request(`/runs/${latest.id}/report`).catch(() => null)
-    if (!report) return { ...receipt, kind: 'EVIDENCE', reason: '无法核实执行报告' } as const
+    let report
+    try { report = await get(`/runs/${latest.id}/report`) }
+    catch (error) { return { ...receipt, kind: 'EVIDENCE', reason: `无法核实执行报告：${error}` } as const }
     const { changes, events }: { changes?: Revision; events: unknown[] } = report
     const record = { ...receipt, events: events.length }
-    const origin = task.runs.find(r => r.id === runId)
     if (status === 'succeeded' && submission?.kind === 'formal' && submission.id && !latest.rejectedAt &&
         revision && submission.versions.tree === revision && changes?.tree === revision && changes.base !== revision &&
-        origin?.inputTree === changes.base && latest.inputTree && task.projectId && latest.sourceProjectId === task.projectId) {
+        origin.inputTree === changes.base && latest.inputTree && task.projectId && latest.sourceProjectId === task.projectId) {
       return { ...record, kind: 'SUBMITTED', projectId: task.projectId, historyRoot: changes.root,
         base: changes.base, inputTree: latest.inputTree, revision, deliveryCommit: latest.deliveryCommit } as const
     }
-    if (submission || revision || events.length || task.reviews.length) return { ...record, kind: 'EVIDENCE' } as const
-    throw Error('未交回代码，不能视为修复 ' + JSON.stringify(record))
+    if (status !== 'succeeded' || submission || revision || events.length || task.reviews.length || task.runs.length > 1) {
+      return { ...record, kind: 'EVIDENCE', reason: '未核实本次正式代码交付' } as const
+    }
+    return { ...record, kind: 'BLOCKED' } as const
   }
-  throw Error('试用超时，未核实交付')
 }
 
 async function trial(args: string[]) {
@@ -133,6 +151,7 @@ async function trial(args: string[]) {
   const temp = mkdtempSync(join(scratch, 'order-trial-'))
   const dir = join(temp, 'workbench')
   const agentDir = join(temp, 'pi')
+  let sent: { taskId: number; requestId: string; runId?: string } | undefined
   let receipt: Awaited<ReturnType<typeof observe>> | undefined
   try {
     mkdirSync(dir)
@@ -164,11 +183,14 @@ async function trial(args: string[]) {
         goal: '修复订单导出，交回可试用的副本。订单列表每页 4 条，按下单时间降序，同一时刻按订单编号升序。导出当前筛选的全部记录，保持原列和顺序，不漏、不重、不替换。空结果只留列名。保留按当前页导出的旧接口。B7 导出宽度 390 的原行，保留表头与顺序。',
         criteria: '只在隔离副本中修复和试用，不改数据，不联网，不合入，不推送，不上线。' })
       const team = await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
+      sent = { taskId: id, requestId: crypto.randomUUID() }
       const run = await app.request(`/tasks/${id}/runs`, { agentId, transferId: team.teamChanges[0].id,
-        requestId: crypto.randomUUID(), method })
+        requestId: sent.requestId, method })
+      sent.runId = run.id
       receipt = await observe(app, id, run.id)
     } finally { await app.close() }
-    const record = { dir, ...receipt, lead, developer, reviewer }
+    if (receipt.kind === 'BLOCKED') throw Error('未交回代码，不能视为修复 ' + JSON.stringify(receipt))
+    const record = { dir, requestId: sent.requestId, ...receipt, lead, developer, reviewer }
     if (receipt.kind === 'SUBMITTED') {
       try {
         const { historyRoot: root, revision: tree, base, lastRun } = receipt
@@ -184,8 +206,12 @@ async function trial(args: string[]) {
       }
     } else console.log(receipt.kind, JSON.stringify(record))
     process.exitCode = 3
+  } catch (error) {
+    if (!sent || receipt?.kind === 'BLOCKED') throw error
+    console.log('EVIDENCE', JSON.stringify({ dir, ...sent, kind: 'EVIDENCE', reason: `派发后未核实结果：${error}` }))
+    process.exitCode = 3
   } finally {
-    if (!receipt) {
+    if (!sent || receipt?.kind === 'BLOCKED') {
       for (const item of readdirSync(temp, { recursive: true, withFileTypes: true })) {
         if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
       }

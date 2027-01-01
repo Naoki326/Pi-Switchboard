@@ -14,6 +14,42 @@ function terminal(board: object[], submission?: object, revision: string | null 
   } }, 1, run.id)
 }
 
+const inProgress = { id: 1, board: [], reviews: [], runs: [{ id: 'first', status: 'succeeded', nextStep: '等回报',
+  submission: { kind: 'stage', id: 'draft', gaps: ['未收齐'] } }] }
+
+test('阶段稿仍在等分工时继续观察，断线保留原执行而非当成拒答', async () => {
+  let polls = 0
+  const result = await observe({ async request() {
+    if (++polls === 1) return [inProgress]
+    throw Error('查询中断')
+  } }, 1, 'first')
+  assert.equal(polls, 2)
+  assert.partialDeepStrictEqual(result, { kind: 'EVIDENCE', taskId: 1, runId: 'first' })
+  assert.match(JSON.stringify(result), /查询中断/)
+})
+
+test('等待分工超时不清理资料，不把中间稿作为最终交付', { timeout: 1500 }, async () => {
+  const result = await observe({ async request() { return [inProgress] } }, 1, 'first', 20)
+  assert.partialDeepStrictEqual(result, { kind: 'EVIDENCE', taskId: 1, runId: 'first' })
+  assert.match(JSON.stringify(result), /超时/)
+})
+
+test('第二次执行没有动作也不能清掉上次阶段稿', async () => {
+  const runs = [{ id: 'second', status: 'succeeded' }, ...inProgress.runs]
+  const result = await observe({ async request(path) {
+    return path === '/tasks' ? [{ ...inProgress, runs }] : { events: [] }
+  } }, 1, 'first')
+  assert.partialDeepStrictEqual(result, { kind: 'EVIDENCE', runId: 'first', lastRun: 'second' })
+})
+
+test('派发后未读到对应执行，不能据其他执行判无动作', async () => {
+  const runs = [{ id: 'other', status: 'succeeded' }]
+  const result = await observe({ async request(path) {
+    return path === '/tasks' ? [{ ...inProgress, runs }] : { events: [] }
+  } }, 1, 'first')
+  assert.partialDeepStrictEqual(result, { kind: 'EVIDENCE', runId: 'first' })
+})
+
 test('有树号但没有提交和可核报告，保留证据不取材', async () => {
   const revision = '778a94fd3d6e3821378d0766788b96b9ee9dce37'
   assert.partialDeepStrictEqual(await terminal([], undefined, revision), { kind: 'EVIDENCE', revision })
