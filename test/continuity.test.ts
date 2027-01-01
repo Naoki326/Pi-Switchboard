@@ -82,7 +82,7 @@ test('同一执行者连续补充，正常重启后仍有首轮私有尝试，�
   }
 })
 
-for (const status of ['stopped', 'failed']) test(`负责人执行 ${status} 后选阶段版本补充，保留私有尝试，旧位置再补充时分叉`, async t => {
+for (const status of ['stopped', 'failed']) test(`负责人执行 ${status} 后两次选阶段版本补充，各自从共享材料重建，不重放私有尝试`, async t => {
   let turns = 0
   const app = await launch(undefined, { async beforeReply() {
     if (++turns !== 4) return
@@ -100,17 +100,26 @@ for (const status of ['stopped', 'failed']) test(`负责人执行 ${status} 后�
   const stage = await waitRun(app, id, r => r.status === status)
   assert.ok(stage.revision)
   assert.equal(stage.promptDeliveryState, 'received')
+  assert.equal((await report(app, id)).events[0].result, '私有尝试-A')
+  await app.request('/tasks/1/board', { requestId: 'decision', kind: 'decision', text: '沿用阶段版本' })
   const b = await deliver(app, 'B', id)
-  assert.equal(b.sessionMode, 'resume')
-  assert.equal(b.sessionId, stage.sessionId)
-  assert.match(JSON.stringify(calls(app.dir).at(-1)!.messages), /私有尝试-A/)
   const x = await deliver(app, 'X', id)
-  assert.equal(x.sessionMode, 'fork')
-  assert.notEqual(x.sessionId, stage.sessionId)
-  const history = JSON.stringify(calls(app.dir).at(-1)!.messages)
-  assert.match(history, /私有尝试-A/)
-  assert.doesNotMatch(history, /私有尝试-B/)
-  assert.equal((await report(app, x.id)).events[1].result, 'A')
+  assert.notEqual(b.sessionId, x.sessionId)
+  const requests = calls(app.dir)
+  assert.equal(requests.length, 3)
+  for (const [run, tag, call] of [[b, 'B', requests[1]], [x, 'X', requests[2]]] as const) {
+    assert.equal(run.sessionFrom, id)
+    assert.equal(run.sessionMode, 'rebuild')
+    assert.notEqual(run.sessionId, stage.sessionId)
+    assert.match(run.recovery!, /会话位置.*重建.*私有/)
+    assert.ok(call.input.includes(`接续版本：${stage.revision}`))
+    assert.match(call.input, /工作目标：接续私有尝试.*沿用阶段版本/s)
+    assert.ok(call.input.includes(`所选成果：${id}\n补充要求：${tag}`))
+    assert.doesNotMatch(JSON.stringify(call.messages), /私有尝试-[AB]|交付说明 B/)
+    const { events } = await report(app, run.id)
+    assert.equal(events[0].result, `私有尝试-${tag}`)
+    assert.equal(events[1].result, 'A')
+  }
 })
 
 test('接续只追加未收到的工作材料；重启和分叉按各自结束位置同步', async t => {
