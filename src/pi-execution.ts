@@ -2,10 +2,21 @@ import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
 import type { AssistantMessage, Context, ImageContent } from '@earendil-works/pi-ai'
-import { parseSkillBlock, stripFrontmatter, type JsonAgentSessionEvent, type RpcCommand, type RpcResponse } from '@earendil-works/pi-coding-agent'
+import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentToolUpdateCallback,
+  type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
+import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
+import { imageType } from './report-image.ts'
+
+export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'description' | 'parameters' | 'outputSchema' |
+  'executionMode' | 'promptSnippet' | 'promptGuidelines'> & {
+  execute(toolCallId: string, params: any, signal: AbortSignal, onUpdate: AgentToolUpdateCallback<unknown>): Promise<AgentToolResult<unknown>>
+}
+
+type ToolCall = { type: 'tool'; id: string; name: string; params: Record<string, unknown> }
+type Frame = ToolCall | { type: 'cancel'; id: string } | { type: 'model'; context: Context; summary: boolean }
 
 export type PiExecutionOptions = {
   db: DatabaseSync
@@ -16,8 +27,10 @@ export type PiExecutionOptions = {
   model: string
   systemPrompt: string
   session?: string
+  tools?: readonly PiExecutionTool[]
   skill?: { name: string; content: string }
   maxRetries?: number
+  context?(messages: Context['messages']): Context['messages']
   onEvent?(event: JsonAgentSessionEvent): void
 }
 type Delivery = 'steer' | 'followUp'
@@ -52,26 +65,34 @@ function write(pipe: Writable, value: unknown) {
 }
 
 export async function openPiExecution(options: PiExecutionOptions) {
-  const { db, owner, provider, systemPrompt, check } = options
+  const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId } = options
+  const owner = { ...options.owner }
+  const skill = options.skill && { ...options.skill }
   const stop = new AbortController()
   const signal = AbortSignal.any([options.signal, stop.signal])
   signal.throwIfAborted()
   check()
   if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
+  if (owner.kind !== 'mail' && owner.kind !== 'run') throw Error('Pi 执行未绑定工作或私聊')
+  const tools = new Map(options.tools?.map(tool => [tool.name, { ...tool }]))
+  if (tools.size !== (options.tools?.length ?? 0)) throw Error('Pi 工具名称重复')
   const runtime = await sessionRuntime({ mode: 'direct' }, db, owner, signal)
   try {
-    const model = runtime.getModel(provider, options.model)
+    const model = runtime.getModel(provider, modelId)
     if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
       throw Error('Pi 执行仅开放本地回环验证')
     const auth = await runtime.getAuth(model, { signal })
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
-    const skill = options.skill && { ...options.skill }
-    const { session } = options
+    const source = outboundSource(target.baseUrl)
     const box = await openPiIsolation(signal, { kind: 'execution', session, skill })
     const fail = (error: unknown) => stop.abort(error)
     const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
+    const calls = new Map<string, AbortController>()
+    const invoked = new Set<string>()
+    const jobs = new Set<Promise<void>>()
     let turn: Turn | undefined
+    let compacting = false
     function current() {
       signal.throwIfAborted()
       check()
@@ -102,18 +123,18 @@ export async function openPiExecution(options: PiExecutionOptions) {
         return
       }
       if (event.type === 'extension_error') throw Error('Pi 受管扩展执行失败')
+      if (event.type === 'compaction_end' && event.errorMessage && event.reason !== 'manual')
+        void rpc({ type: 'set_auto_compaction', enabled: false }).catch(fail)
       if (turn && event.type === 'agent_start') turn.streaming = true
       if (event.type === 'agent_settled') {
-        if (!turn || event.aborted !== false || turn.queued.steer.length || turn.queued.followUp.length)
+        if (!turn || event.aborted !== false || calls.size || turn.queued.steer.length || turn.queued.followUp.length)
           throw Error('Pi 会话未正常收束')
         turn.streaming = false
         turn.settled.resolve()
       }
-      options.onEvent?.(event)
+      onEvent?.(event)
     }, fail)
-    async function relay(context: Context) {
-      current()
-      if (!turn) throw Error('Pi 未绑定本轮派发')
+    function verifyInput(context: Context, turn: Turn) {
       const users = context.messages.slice(context.messages.findLastIndex(m => m.role === 'assistant') + 1)
         .filter(m => m.role === 'user')
       if (!turn.answer && users.length !== 1) throw Error('Pi 首条输入不符')
@@ -132,8 +153,19 @@ export async function openPiExecution(options: PiExecutionOptions) {
         if (!isDeepStrictEqual(user.content, [{ type: 'text', text }, ...expected.images ?? []]))
           throw Error('Pi 待发送内容或附件不符')
       }
+    }
+    async function relay(context: Context, summary: boolean) {
+      current()
+      const active = turn
+      if (!active && !(summary && compacting)) throw Error('Pi 未绑定本轮派发')
+      if (active && !summary) {
+        // Project fresh host facts only into this request, never into the private branch or its summary.
+        if (project) context.messages = project(context.messages)
+        verifyInput(context, active)
+        current()
+      }
       const attempts = outbound(db).history(owner).length
-      const stream = runtime.streamSimple(target, context, { signal, maxRetries: options.maxRetries })
+      const stream = runtime.streamSimple(target, context, { signal, maxRetries })
       for await (const event of stream) {
         signal.throwIfAborted()
         if (event.type === 'error') throw Error('Pi 回环模型流中断')
@@ -142,24 +174,62 @@ export async function openPiExecution(options: PiExecutionOptions) {
           const history = outbound(db).history(owner).slice(attempts)
           const last = history.at(-1)
           if (result.stopReason !== event.reason || last?.status !== 200 || history.some(attempt =>
-            attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== new URL(target.baseUrl).origin))
+            attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== source))
             throw Error('Pi 模型请求缺少受管出口回执')
           current()
-          turn.answer = event.message
+          if (active && !summary) active.answer = event.message
         }
         await write(box.bridge, { type: 'model', event })
         if (event.type === 'done') return
       }
       throw Error('Pi 模型缺少终态')
     }
-    observe(box.bridge, (frame: { type: 'model'; context: Context }) => {
-      if (frame.type !== 'model') throw Error('Pi 执行桥协议不符')
-      void relay(frame.context).catch(fail)
+    async function execute({ name, params, id }: ToolCall) {
+      current()
+      const tool = tools.get(name)
+      const requested = turn?.answer?.content.some(p => p.type === 'toolCall' && p.name === name && p.id === id)
+      if (!requested || !tool || invoked.has(id)) throw Error('Pi 工具调用不属于本次派发')
+      invoked.add(id)
+      const cancel = new AbortController()
+      calls.set(id, cancel)
+      const child = AbortSignal.any([signal, cancel.signal])
+      const update: AgentToolUpdateCallback<unknown> = result => {
+        if (!child.aborted && calls.has(id)) void write(box.bridge, { type: 'update', id, result }).catch(fail)
+      }
+      let response
+      try {
+        const result = await tool.execute(id, params, child, update)
+        response = { type: 'result', id, result }
+      } catch (error) {
+        response = { type: 'failure', id, error: error instanceof Error ? error.message : '工具执行失败' }
+      } finally { calls.delete(id) }
+      current()
+      child.throwIfAborted()
+      await write(box.bridge, response)
+    }
+    observe(box.bridge, (frame: Frame) => {
+      if (frame.type === 'cancel') return calls.get(frame.id)?.abort()
+      if (frame.type !== 'model' && frame.type !== 'tool') throw Error('Pi 执行桥协议不符')
+      const job = (frame.type === 'model' ? relay(frame.context, frame.summary) : execute(frame)).catch(fail)
+      jobs.add(job)
+      void job.then(() => jobs.delete(job))
     }, fail)
     const entries = async () => (await rpc({ type: 'get_entries' })).data
     const stats = async () => (await rpc({ type: 'get_session_stats' })).data
+    async function compact() {
+      if (turn || compacting) throw Error('Pi 会话尚未收束')
+      compacting = true
+      try {
+        const { data } = await rpc({ type: 'compact' })
+        const last = (await entries()).entries.at(-1)
+        if (last?.type !== 'compaction' || data.summary !== last.summary) throw Error('Pi 压缩回执不符')
+      } catch (error) {
+        if (!signal.aborted) await rpc({ type: 'set_auto_compaction', enabled: false })
+        throw error
+      } finally { compacting = false }
+    }
     async function append(customType: string, data: unknown) {
-      if (turn) throw Error('Pi 会话尚未收束')
+      if (turn || compacting) throw Error('Pi 会话尚未收束')
       const message = '/sb-append ' + JSON.stringify({ customType, data })
       const response = await rpc({ type: 'prompt', message })
       const snapshot = await entries()
@@ -174,8 +244,16 @@ export async function openPiExecution(options: PiExecutionOptions) {
           data.isStreaming || data.isCompacting || data.pendingMessageCount) throw Error('Pi 执行会话状态不符')
       return data
     }
+    function checkImages({ images }: Input) {
+      for (const { data, mimeType } of images ?? []) {
+        const bytes = Buffer.from(data, 'base64')
+        if (!target.input.includes('image') || imageType(bytes) !== mimeType || bytes.toString('base64') !== data)
+          throw Error('Pi 无法接收本条图片，请核对模型与附件格式')
+      }
+    }
     async function send(input: Input, deliverAs: Delivery) {
       current()
+      checkImages(input)
       if (!turn?.streaming) throw Error('当前无法追加消息')
       turn.queued[deliverAs].push(input)
       const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
@@ -183,8 +261,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
     }
     async function prompt(input: Input & { skill?: string }) {
       current()
+      checkImages(input)
       if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
-      if (turn) throw Error('Pi 正在处理上一条消息')
+      if (turn || compacting) throw Error('Pi 正在处理上一条消息')
       const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {
@@ -205,7 +284,11 @@ export async function openPiExecution(options: PiExecutionOptions) {
     }
     try {
       const { input, contextWindow, maxTokens, reasoning, cost } = model
-      await write(box.bridge, { type: 'configure', systemPrompt, model: { input, contextWindow, maxTokens, reasoning, cost } })
+      const declarations = [...tools.values()].map(({ name, label, description, parameters, outputSchema, executionMode,
+        promptSnippet, promptGuidelines }) => ({ name, label, description, parameters, outputSchema, executionMode,
+        promptSnippet, promptGuidelines }))
+      await write(box.bridge, { type: 'configure', systemPrompt, tools: declarations,
+        model: { input, contextWindow, maxTokens, reasoning, cost } })
       const state = await idle()
       if (session !== undefined) {
         const [header, ...branch] = session.trimEnd().split('\n').map(line => JSON.parse(line))
@@ -217,9 +300,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
       let closing: Promise<void> | undefined
       function close() {
         stop.abort()
-        return closing ??= Promise.all([box.close(), runtime.dispose()]).then(() => {})
+        return closing ??= Promise.all([box.close(), runtime.dispose(), ...jobs]).then(() => {})
       }
-      return { prompt, send, entries, append, stats, close }
+      return { prompt, send, entries, append, stats, compact, close }
     } catch (error) {
       fail(error)
       await box.close()
