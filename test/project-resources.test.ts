@@ -44,6 +44,26 @@ test('旧库中断回滚，重复升级不重放执行，能检出原始指定�
   }
 })
 
+test('升级前目录已被替换，不能用同名新根发布或接续历史交付', { timeout: 30000 }, async t => {
+  const first = await launch()
+  const { taskId, projectId, selected } = await historyFixture(first).finally(first.close)
+  const file = join(first.dir, 'board.sqlite')
+  legacyProjects(file)
+  renameSync(first.project, first.project + '-original')
+  mkdirSync(first.project)
+  const app = await launch(first.dir)
+  t.after(app.close)
+  const db = new DatabaseSync(file)
+  t.after(() => db.close())
+  const store = releaseStore(db, app.project)
+  assert.deepEqual(store.versions(taskId), [])
+  assert.throws(() => store.enqueue(taskId, selected.runId, selected.tree, 'replaced'))
+  assert.equal(store.next(), undefined)
+  await assert.rejects(app.request('/tasks', { projectId, goal: '不能换根', startFrom: selected }))
+  assert.equal((await app.request(`/runs/${selected.runId}/report`)).changes.tree, selected.tree)
+  assert.deepEqual(calls(app.dir), [])
+})
+
 test('执行只挂载本次选择的资源，输入树与真实副本相符，同请求不能换资源', { timeout: 60000 }, async t => {
   const app = await launch()
   t.after(app.close)
