@@ -8,6 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import express from 'express'
+import type { UsageReport } from '../src/usage.ts'
 
 const agent = { id: 7, name: '编校', role: '核对选段', provider: 'lab', model: 'base' }
 const question = '/skill:literal\n试单\u2028引文'
@@ -15,8 +17,9 @@ const answer = '这是\u2029拟稿'
 
 function reply(res: ServerResponse) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-  for (const content of ['这是', '\u2029拟稿']) {
-    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content } }] }) + '\n\n')
+  for (const [content, output] of [['这是', 3], ['\u2029拟稿', 7]] as const) {
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content } }],
+      usage: { prompt_tokens: 100, completion_tokens: output, total_tokens: 100 + output } }) + '\n\n')
   }
   res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
 }
@@ -44,7 +47,7 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const lab = { baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'lab-test-key',
-    models: [{ id: 'base' }, { id: 'selected' }] }
+    models: [{ id: 'base' }, { id: 'selected', cost: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0 } }] }
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } }))
   const env = process.env
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
@@ -52,6 +55,23 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
   const { controlHost } = await import('../src/control-host.ts')
   const { commands } = await import('../src/management.ts')
   const { taskTeam } = await import('../src/team.ts')
+  const { mountUsage } = await import('../src/usage.ts')
+  const app = express()
+  mountUsage(app, db)
+  const api = app.listen(0, '127.0.0.1')
+  await once(api, 'listening')
+  t.after(() => { api.closeAllConnections(); api.close() })
+  const bound = api.address()
+  assert.ok(bound && typeof bound !== 'string')
+  const base = `http://127.0.0.1:${bound.port}`
+  async function usage(path: string): Promise<UsageReport> {
+    const response = await fetch(base + path)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    const data = await response.text()
+    assert.doesNotMatch(data, /试单|拟稿|lab-test-key|127\.0\.0\.1|使用原文/)
+    return JSON.parse(data)
+  }
   const unused = () => assert.fail('试单不操作项目或工作')
   const host = controlHost(db, dir, taskTeam(db), write => write(), { create: unused, repair: unused,
     workInfo: { read: unused, brief: unused, search: unused, detail: unused } }, unused)
@@ -59,16 +79,16 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     return commands.find(c => c.name === name)!.run({ ...host, kind: 'chat', actor: agent.id, signal, taskIds: new Set() }, args)
   }
   const { revision } = await command('agent_get', { agentId: agent.id }) as { revision: string }
-  const run = async (signal?: AbortSignal) => {
-    const result = await command('agent_trial', { agentId: agent.id, revision, question }, signal) as { answer: string }
-    return result.answer
-  }
+  type Receipt = { answer: string; simulation: boolean; trialId: string; usagePath: string }
+  const run = (signal?: AbortSignal) => command('agent_trial', { agentId: agent.id, revision, question }, signal) as Promise<Receipt>
   if (process.platform !== 'darwin') {
     await assert.rejects(run(), /Pi 隔离不可用/)
     assert.equal(requests.length, 0)
     return
   }
-  assert.equal(await run(), answer)
+  const first = await run()
+  assert.equal(first.answer, answer)
+  assert.equal(first.simulation, true)
   assert.equal(requests.length, 1)
   assert.equal(requests[0].model, 'selected')
   assert.equal(requests[0].tools?.length ?? 0, 0)
@@ -79,6 +99,26 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
   assert.match(String(attempt.owner), /^[a-f0-9-]{36}$/)
   assert.equal(attempt.state, 'finished')
   const ledger = () => db.prepare("SELECT owner,state FROM outbound_attempts WHERE kind='trial' ORDER BY rowid").all()
+
+  await t.test('按本次试单核对累计用量，不并入工作、私聊或会话', async () => {
+    const path = `/api/usage/trial/${attempt.owner}`
+    const report = await usage(path)
+    assert.equal(first.trialId, attempt.owner)
+    assert.equal(first.usagePath, path)
+    assert.equal(report.requests.length, 1)
+    assert.equal(report.requests[0].state, 'finished')
+    assert.equal(report.single.total, 107)
+    assert.equal(report.single.input, 100)
+    assert.equal(report.single.output, 7)
+    assert.equal(report.single.cost, 0.001)
+    assert.equal(report.single.estimated, true)
+    assert.equal(report.single.replies, 1)
+    assert.equal(report.single.partial, false)
+    assert.equal(report.session, null)
+    assert.equal(report.task, null)
+    for (const key of [`trial/${crypto.randomUUID()}`, `mail/${first.trialId}`, `run/${first.trialId}`])
+      assert.equal((await fetch(`${base}/api/usage/${key}`)).status, 404)
+  })
 
   await t.test('未验证入口具名阻断，建员结果保留且不补发', async () => {
     process.env.SWITCHBOARD_LAB = ''
