@@ -26,6 +26,7 @@ type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 
   options?: Options
   methodChoice?: MethodChoice
   method?: { kind: 'single-file'; name: string; source: '工作台' | '文件'; revision: string }
+  consultationRunId?: string
   plugins?: boolean
   journal?: ActionJournal
   interactive?: boolean
@@ -80,6 +81,15 @@ function selectedMethod({ dir, options, method }: BusinessOptions) {
   return { name: method.name, content: skill.markdown }
 }
 
+function consultationScope({ db, owner, scope, consultationRunId, cwd, dir }: BusinessOptions) {
+  if (owner.kind !== 'mail' || scope.kind !== 'task' || !consultationRunId) return false
+  // The task may have acquired a project since the sender asked the question.
+  return !!db.prepare(`SELECT 1 FROM mail m JOIN runs r ON r.id=m.runId AND r.taskId=m.taskId AND r.agentId=m.fromId
+    WHERE m.id=? AND m.taskId=? AND r.id=? AND r.parentRunId IS NULL
+      AND ((r.access IS NULL AND r.cwd IS NULL AND ?=?) OR (r.access='develop' AND r.cwd=?))`)
+    .get(owner.id, scope.id, consultationRunId, cwd, dir, cwd)
+}
+
 function pluginScope({ db, owner, scope, structured }: BusinessOptions) {
   if (structured) return false
   if (owner.kind === 'run') return scope.kind === 'task' &&
@@ -115,8 +125,9 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (!explicitMethod && prefs.tools.length && input.plugins === undefined) throw Error('未声明普通工具范围，未核实完整方法包，不能调用')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
+  const scriptScope = input.consultationRunId ? consultationScope(input) : plugins && interactive !== false
+  if (!scriptScope || structured || dispatch.access === 'inspect') disabled.add('codemode')
   const ordinary = plugins && !structured && interactive !== false && dispatch.access !== 'inspect'
-  if (!ordinary) disabled.add('codemode')
   if (!ordinary || explicitMethod || !prefs.tools.length || options?.flags?.['tools:load_skill'] === false) disabled.add('load_skill')
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
   if (input.methodChoice && (skill || owner.kind !== 'run')) throw Error('本次工作只能选择一个方法入口')
