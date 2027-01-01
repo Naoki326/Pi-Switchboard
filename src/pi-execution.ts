@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
-import type { AssistantMessage, Context, ImageContent, Usage } from '@earendil-works/pi-ai'
+import type { Api, AssistantMessage, Context, ImageContent, Model, Usage } from '@earendil-works/pi-ai'
 import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentToolUpdateCallback,
   type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
@@ -25,6 +25,7 @@ export type PiExecutionOptions = {
   check(): void
   provider: string
   model: string
+  verifyModel?(target: Model<Api>): void
   systemPrompt: string
   session?: string
   tools?: readonly PiExecutionTool[]
@@ -67,7 +68,7 @@ function write(pipe: Writable, value: unknown) {
 }
 
 export async function openPiExecution(options: PiExecutionOptions) {
-  const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId } = options
+  const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId, verifyModel } = options
   const owner = { ...options.owner }
   const skill = options.skill && { ...options.skill }
   const stop = new AbortController()
@@ -83,6 +84,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const model = runtime.getModel(provider, modelId)
     if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
       throw Error('Pi 执行仅开放本地回环验证')
+    verifyModel?.(model)
     const auth = await runtime.getAuth(model, { signal })
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
