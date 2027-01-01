@@ -26,8 +26,10 @@ export function methodSnapshot(pkg: MethodPackage): MethodSnapshot {
   const declared = Object.entries(requirements ?? {}).flatMap(([book, { worker }]) => worker ? [{ book, worker }] : [])
   const paths = new Set(declared.map(d => d.worker))
   const worker = declared[0]?.worker ?? join(dirname(entry), 'worker.md')
-  if (paths.size <= 1 && files.some(file => file.path === worker)) return { ...snapshot, worker }
+  const multiline = /[\r\n\u2028\u2029]/.test(worker)
+  if (paths.size <= 1 && !multiline && files.some(file => file.path === worker)) return { ...snapshot, worker }
   if (!declared.length) return snapshot
-  const details = declared.map(d => `${d.book} 指定 ${d.worker}`).join('；')
-  return { ...snapshot, workerError: `工作者约定${paths.size > 1 ? '冲突' : '缺失'}：${details}` }
+  const problem = paths.size > 1 ? '冲突' : multiline ? '路径跨行' : '缺失'
+  const details = declared.map(d => `${JSON.stringify(d.book)} 指定 ${JSON.stringify(d.worker)}`).join('；')
+  return { ...snapshot, workerError: `工作者约定${problem}：${details}` }
 }
