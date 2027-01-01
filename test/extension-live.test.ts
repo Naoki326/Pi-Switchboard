@@ -181,6 +181,41 @@ test('执行中问题在桌面回答，命令只读工作消息，私聊保留�
   assert.equal(calls(app.dir).length, 4)
 })
 
+test('私聊的执行条目和命令条目只沿所选回信链传递，切回原信不带旁支', async t => {
+  const app = await setup(`export default pi => {
+    const notes = ctx => ctx.sessionManager.getBranch().filter(e => e.customType === 'note').map(e => e.data)
+    pi.on('before_agent_start', (event, ctx) => {
+      const tag = event.prompt.includes('乙问题') ? '乙' : event.prompt.includes('甲问题') ? '甲' : '原'
+      pi.appendEntry('note', tag + ':' + notes(ctx).join(','))
+    })
+    pi.registerCommand('notes', { handler: (args, ctx) => {
+      if (args) pi.appendEntry('note', args)
+      ctx.ui.notify(JSON.stringify(notes(ctx)))
+    } })
+  }`)
+  t.after(app.close)
+  async function send(question: string, replyTo?: number) {
+    const { id } = await app.request('/mail', { agentId: app.agentId, requestId: crypto.randomUUID(), question, replyTo })
+    await app.request(`/mail/${id}/wake`, {})
+    for (let n = 0; n < 200; n++) {
+      const current = (await app.request('/mail')).find((m: { id: number }) => m.id === id)
+      if (current.status === 'succeeded') return id
+      if (current.status === 'failed') throw Error(current.error)
+      await delay(50)
+    }
+    throw Error('私聊未完成')
+  }
+  const notes = async (id: number, arg = '') => JSON.parse((await app.request(`/mail/${id}/extensions`,
+    { interactive: true, command: '/notes ' + arg })).notices[0])
+  const root = await send('原问题')
+  const a = await send('甲问题', root)
+  assert.deepEqual(await notes(a, '甲私有'), ['原:', '甲:原:', '甲私有'])
+  const b = await send('乙问题', root)
+  assert.deepEqual(await notes(b), ['原:', '乙:原:'])
+  assert.deepEqual(await notes(root), ['原:'])
+  assert.deepEqual(await notes(a), ['原:', '甲:原:', '甲私有'])
+})
+
 test('插件命令可查模型目录，但不能取得提供方凭据或直接发起模型请求', async t => {
   const app = await setup(`export default pi => {
     pi.registerCommand('probe', { handler: async (_, ctx) => {
