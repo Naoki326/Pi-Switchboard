@@ -16,7 +16,7 @@ export function installMailSessions(db: DatabaseSync) {
 
 // The saved leaf belongs to a successful letter, not to the latest writer of a topic.
 // Check and reserve synchronously under the service's single database writer.
-export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail: Mail, branch: Mail[], pin?: SessionPin) {
+export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail: Mail, branch: Mail[], pin?: SessionPin, fresh?: SessionManager) {
   const owner = { kind: 'mail' as const, id: mail.id }
   const folder = join(dir, 'sessions')
   function reserve(manager: SessionManager, mode: Mail['sessionMode'], inherited?: Mail, reason?: string) {
@@ -39,6 +39,13 @@ export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail
   }
   if (prior.replyTo !== null) throw Error('原对话分支不完整')
   const parent = branch.find(m => m.sessionId)
+  if (fresh) {
+    if (!pin || branch.length || mail.fromId !== null || mail.taskId !== null || mail.runId !== null || cwd !== dir ||
+        fresh.getCwd() !== dir || fresh.getLeafId() || fresh.getEntries().length || fresh.getHeader()?.parentSession) {
+      throw Error('Pi 备用会话只适用于新私信')
+    }
+    return reserve(fresh, null)
+  }
   if (!parent || mail.fromId !== null) return reserve(SessionManager.create(cwd, folder), null)
   const source = db.prepare(`SELECT sessionFile,sessionLeaf,status FROM mail WHERE id=? AND sessionId=?
     AND status IN ('succeeded','failed','interrupted','stopped') AND agentId=? AND taskId IS ? AND runId IS ? AND fromId IS NULL`)

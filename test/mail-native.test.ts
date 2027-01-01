@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -23,6 +23,49 @@ async function ask(app: App, agentId: number, question: string, replyTo?: number
   await app.request(`/mail/${id}/wake`, {})
   return finished(app, id)
 }
+
+// Keep only this workbench's sandbox directories under its private test root.
+const localBoxes = new URL('data:text/javascript,' + encodeURIComponent(`
+  import child from 'node:child_process'
+  import { syncBuiltinESMExports } from 'node:module'
+  const fork = child.fork
+  child.fork = (url, args, options) => {
+    if (url instanceof URL && url.pathname.endsWith('/pi-keeper.ts')) options.env.TMPDIR = process.env.SWITCHBOARD_DIR
+    return fork(url, args, options)
+  }
+  syncBuiltinESMExports()
+`))
+
+function boxes(dir: string) {
+  return readdirSync(dir).filter(name => name.startsWith('sb-pi-')).map(name => join(dir, name))
+}
+
+test('新私信只领取一次本工作台的新空会话，闲置后不补箱', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+  const app = await launch(undefined, { preload: localBoxes })
+  t.after(app.close)
+  const { id } = await app.request('/agents', recipient)
+  assert.deepEqual(boxes(app.dir), [])
+  const first = await ask(app, id, '第一封')
+  assert.equal(first.status, 'succeeded', first.error ?? undefined)
+  const unused = boxes(app.dir)
+  assert.equal(unused.length, 1)
+  const file = join(unused[0], 'home/session.jsonl')
+  const header = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(header.type, 'session')
+  assert.notEqual(header.id, first.sessionId)
+  assert.deepEqual(readdirSync(join(unused[0], 'work')), [])
+  assert.equal(readdirSync(join(app.dir, 'sessions')).length, 1)
+  const second = await ask(app, id, '另一个话题')
+  assert.equal(second.status, 'succeeded', second.error ?? undefined)
+  assert.equal(second.sessionId, header.id)
+  assert.ok(!existsSync(unused[0]))
+  const saved = readFileSync(sessionFile(app.dir, header.id), 'utf8')
+  assert.match(saved, /另一个话题/)
+  assert.doesNotMatch(saved, /第一封/)
+  assert.ok(boxes(app.dir).length <= 3)
+  await poll(async () => boxes(app.dir).length === 0)
+  assert.equal(calls(app.dir).length, 2)
+})
 
 test('私信同号重取不重投，原生会话交回的叶与受管出口都属于这封信', { timeout: 25000 }, async t => {
   const app = await launch()
