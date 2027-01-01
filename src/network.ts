@@ -89,10 +89,17 @@ export async function sessionRuntime(config: Network, db: DatabaseSync, owner: R
   function modelStream(api: string, options: RequestOptions | undefined, start: () => ReturnType<ModelRuntime['stream']>) {
     const receipt: StreamReceipt = {}
     const events = route.run(modelRoute(api, options, receipt), start)
-    // Observe the same result promise as Pi without consuming its event iterator.
-    void events.result().then(({ stopReason }) => {
+    // Iterator-only callers still need the receipt written. Result readers must see a failed write.
+    const result = events.result().then(message => {
+      const { stopReason } = message
       receipt.onEnd?.(stopReason === 'stop' || stopReason === 'toolUse' || stopReason === 'length')
-    }, () => receipt.onEnd?.(false))
+      return message
+    }, error => {
+      receipt.onEnd?.(false)
+      throw error
+    })
+    events.result = () => result
+    void result.catch(() => console.warn('模型流收尾失败，未确认本次调用'))
     return events
   }
   const auth = runtime.getAuth.bind(runtime)
