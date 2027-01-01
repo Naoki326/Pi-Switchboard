@@ -276,6 +276,11 @@ async function execute(job: Job, parent?: AbortSignal) {
       if (job.program) {
         if (!workspace || !cwd) throw Error('本地程序需要独立项目副本')
         verified = await runProgram(db, dir, id, cwd, workspace, job.program, signal, () => slots.touch(id))
+        if (job.program.step.submit && !work.isolated) {
+          const log = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
+          work.submission = { report: `${job.program.step.submit}\n${log}`, tree: verified.tree, gaps: [],
+            evidence: `程序步骤 ${job.program.step.id} 在独立副本核验通过，版本 ${verified.tree}` }
+        }
         status = 'succeeded'
       } else {
         const { investigate } = await import('./pi.ts')

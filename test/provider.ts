@@ -229,7 +229,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('执行说明：已核对来源。')
   }
   if (brief.startsWith('工作目标：核查输入')) return result ? stop('缺少原始材料') : invoke('ask_human', { question: '原始材料在哪里？' })
-  if (brief.startsWith('工作目标：可独立检查')) return stop('已核实可用')
+  if (brief.startsWith('工作目标：可独立检查')) return submit('已核实可用', '独立检查')
   if (brief.startsWith('工作目标：无人值守合成')) {
     const blocked = brief.includes('受阻分支')
     if (blocked && history.includes('按计划继续：')) return stop('已核对其余成果，原材料待补')
@@ -239,7 +239,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (calls.length % 3 === 0) return invoke('plan_work', { key: 'unit-' + index, ownerAgentId: index + 2,
         ...(brief.includes('程序分工') && index === 1 ? {
           program: { text: brief.includes('撤回') ? 'echo preparing; sleep 8; printf B > part1' : 'test "$SWITCHBOARD_ATTEMPT" = 2 && printf B > part1',
-            verify: 'test "$(cat part1)" = B', timeoutSeconds: 12, retries: 1 }
+            submit: '素材 B', verify: 'test "$(cat part1)" = B', timeoutSeconds: 12, retries: 1 }
         } : {}),
         goal: blocked ? ['核查输入', '可独立检查'][index] : '制作独立素材 ' + index, criteria: '交回可验证文件', requirementKeys: [] })
       return invoke('manage_work', { action: calls.length % 3 === 1 ? 'file' : 'start', planId: index + 1 })
@@ -256,13 +256,13 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     }
     if (calls.length === 4) return invoke('integrate_candidate', { command: 'test "$(cat part0 part1)" = finalB && echo verified' })
     if (calls.length === 5) return invoke('conclude_overall', { candidateId: JSON.parse(outputs[4]).id, checks: [] })
-    return stop(outputs[5])
+    return submit(outputs[5], '核对合成版本的 part0 与 part1')
   }
   if (brief.startsWith('工作目标：制作独立素材 ')) {
     const index = brief.includes('制作独立素材 0') ? 0 : 1
     if (!result && prompt.includes('接续执行')) return invoke('read', { path: 'part' + index })
     if (!result) return invoke('bash', { command: `printf ${index ? 'B' : history.includes('替换样稿') ? 'final' : 'draft'} > part${index} && cat part${index}` })
-    return stop(text(result.content))
+    return submit(text(result.content), '读回素材 part' + index)
   }
   if (history.includes('恢复回环目标')) return !result && !prompt.includes('接续执行')
     ? invoke('post_board', { text: '已保存第一步' }) : stop('已继续')
