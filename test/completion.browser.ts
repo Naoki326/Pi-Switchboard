@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { chromium, type Locator } from 'playwright-core'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { quoteJourney } from './quote-journey.ts'
 
 async function inView(target: Locator) {
   await target.waitFor()
@@ -12,6 +13,42 @@ async function inView(target: Locator) {
       el.contains(document.elementFromPoint((left + right) / 2, y)))
   }), `${await target.innerText()} 未完整露出`)
 }
+
+test('报价 V1 后复算中断，V2 来自第 3 次执行而非第 3 次交付', { timeout: 90000 }, async t => {
+  const { app, v1, v2 } = await quoteJourney(t)
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const before = calls(app.dir).length
+  for (const width of [390, 1360]) {
+    const page = await browser.newPage({ viewport: { width, height: 844 }, hasTouch: width === 390 })
+    page.setDefaultTimeout(6000)
+    await page.goto(app.url)
+    const recent = page.getByRole('link', { name: /已完成.*全年报价报告/ })
+    await inView(recent)
+    if (process.env.COMPLETION_SHOTS) await page.screenshot({ path: join(process.env.COMPLETION_SHOTS, `${width}-quote-today.png`) })
+    assert.match(await recent.innerText(), /第 3 次执行.*不自动上线/)
+    assert.equal(await recent.getAttribute('href'), `#desk/1/${v2.id}`)
+    await recent.click()
+    const done = page.getByRole('region', { name: '工作完成依据' })
+    await done.waitFor()
+    const record = page.getByLabel('切换执行记录')
+    assert.equal(await record.inputValue(), v2.id)
+    assert.match(await done.innerText(), /第 3 次执行的交付.*林深/)
+    assert.match(await done.innerText(), /起点：第 3 次执行的交付/)
+    assert.doesNotMatch(await page.locator('.workspace').innerText(), /第 3 次交付/)
+    if (process.env.COMPLETION_SHOTS) await page.screenshot({ path: join(process.env.COMPLETION_SHOTS, `${width}-quote-done.png`) })
+    await record.selectOption(v1.id)
+    await done.getByText('起点：第 1 次执行的交付').waitFor()
+    assert.equal(await done.getByRole('link').getAttribute('href'), `#desk/1/${v2.id}`)
+    await done.getByRole('button', { name: '从选定版继续' }).click()
+    const source = page.getByRole('dialog').getByLabel('起点')
+    assert.equal(await source.inputValue(), v1.id)
+    assert.deepEqual(await source.locator('option').evaluateAll(options => options.map(o => o.getAttribute('value'))), [v2.id, v1.id])
+    assert.match(await source.innerText(), /第 3 次执行.*林深[\s\S]*第 1 次执行.*顾言/)
+    await page.close()
+  }
+  assert.equal(calls(app.dir).length, before)
+})
 
 for (const width of [1360, 390]) test(`我只为正片选版，负责人核对后可从指定版继续 · ${width}`, { timeout: 60000 }, async t => {
   const app = await launch()
@@ -47,7 +84,7 @@ for (const width of [1360, 390]) test(`我只为正片选版，负责人核对�
     assert.doesNotMatch(await page.locator('body').innerText(), /待复核|待核验交付/)
     await shot('today')
     await link.click()
-    const pick = page.getByRole('button', { name: '选第 1 次用于正片' })
+    const pick = page.getByRole('button', { name: '选第 1 次执行的交付用于正片' })
     await pick.waitFor()
     await shot('pick')
     await inView(pick)
@@ -55,7 +92,7 @@ for (const width of [1360, 390]) test(`我只为正片选版，负责人核对�
     const contents = choices.getByRole('link', { name: /查看内容/ })
     assert.equal(await contents.count(), 2)
     for (const [index, id] of samples.entries()) {
-      const view = contents.filter({ hasText: `第 ${index + 1} 次` })
+      const view = contents.filter({ hasText: `第 ${index + 1} 次执行` })
       await inView(view)
       assert.equal(await view.getAttribute('href'), `#desk/2/${id}`)
     }
@@ -79,12 +116,14 @@ for (const width of [1360, 390]) test(`我只为正片选版，负责人核对�
     assert.match(outcome, /负责人.*北辰.*核对/)
     assert.match(outcome, /不自动上线/)
     assert.match(outcome, /先填.*新要求.*提交后才启动.*保留原完成记录/)
-    assert.match(outcome, /起点：第 1 次交付/)
-    assert.match(await choices.innerText(), /已为「正片」选定第 1 次交付/)
+    assert.match(outcome, /起点：第 1 次执行的交付/)
+    assert.match(await choices.innerText(), /已为「正片」选定第 1 次执行的交付/)
     assert.doesNotMatch(await choices.innerText(), /等我为这一步选版/)
     const requirements = page.getByRole('region', { name: '现行要求', exact: true })
-    await requirements.getByRole('button', { name: '证据待核对' }).click()
-    assert.match(await requirements.innerText(), /尚无复核证据/)
+    assert.match(await requirements.innerText(), /单项证据供查阅，无需你逐项验收/)
+    await requirements.getByRole('button', { name: '暂无单项复核证据' }).click()
+    assert.match(await requirements.innerText(), /本次执行已收到要求，尚无复核证据/)
+    assert.doesNotMatch(await requirements.innerText(), /待核对|成果已证明/)
     await shot('proof')
     const before = calls(app.dir).length
     await more.click()
@@ -108,17 +147,17 @@ for (const width of [1360, 390]) test(`我只为正片选版，负责人核对�
     const recent = page.getByRole('link', { name: /已完成.*制作正片/ })
     await inView(recent)
     assert.match(await recent.innerText(), /查看交付/)
-    assert.match(await recent.innerText(), /第 2 次交付.*不自动上线/)
+    assert.match(await recent.innerText(), /第 2 次执行.*不自动上线/)
     assert.equal(await recent.getAttribute('href'), `#desk/3/${state.runs[0].id}`)
     const family = await page.getByRole('link', { name: /春日短片/ }).innerText()
-    assert.match(family, /已完成.*第 2 次交付/)
+    assert.match(family, /已完成.*第 2 次执行的交付/)
     assert.doesNotMatch(family, /[\da-f]{8}-[\da-f]{4}-/)
     const after = calls(app.dir).length
     await recent.click()
     await inView(more)
     assert.equal(await page.getByLabel('切换执行记录').inputValue(), state.runs[0].id)
     await page.getByLabel('切换执行记录').selectOption(original)
-    await completed.getByText('起点：第 1 次交付').waitFor()
+    await completed.getByText('起点：第 1 次执行的交付').waitFor()
     assert.equal(await completed.getByRole('link').getAttribute('href'), `#desk/3/${state.runs[0].id}`)
     await shot('earlier')
     await more.click()

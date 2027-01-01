@@ -18,7 +18,7 @@ import { hasActiveStation, historyProjects, internalProgress } from './internal.
 import { CancelTask } from './CancelTask.tsx'
 import { Question } from './board.tsx'
 import type { Chat } from './mail.tsx'
-import { activeRuns, attempt, deliveries, familyProgress, pendingSelections, reopened, statuses, taskLink, time, waiting } from './work.ts'
+import { acceptanceRequested, activeRuns, attempt, deliveries, familyProgress, pendingSelections, reopened, statuses, taskLink, time, waiting } from './work.ts'
 import './today.css'
 
 type Props = {
@@ -72,9 +72,7 @@ export function brief(tasks: Task[]) {
     // 只从原黑板收集请求。父任务的进展引用不是另一份待办。
     const pending = waiting(task)
     for (const entry of pending) questions.push({ task, entry, live: active.length > 0 })
-    const selected = deliveries(task).find(r => r.workRevision === task.workRevision && !isStage(r) && !r.rejectedAt &&
-      (task.separateAcceptance || task.dependencies?.some(p => !p.withdrawn && !p.runId && !p.error &&
-        p.inputs.some(i => i.kind === 'acceptance' && i.source === task.id && (!i.runId || i.runId === r.id)))))
+    const selected = deliveries(task).find(r => acceptanceRequested(task, r))
     if (selected) review.push({ task, run: selected })
     if (task.workflowStatus === 'approval' || task.workflowStatus === 'failed' || task.workflowStatus === 'paused') {
       workflows.push(task)
@@ -377,7 +375,7 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
         {completed.map(task => <a className="today-entry today-completed" key={task.id} href={taskLink(task, task.completion!.runId)}>
           <strong>已完成 · {task.goal}</strong>
           <span className="today-preview">{task.completion!.conclusion}</span>
-          <span className="line">{attempt(task, task.completion!.runId)}交付 · 不自动上线
+          <span className="line">{attempt(task, task.completion!.runId)}执行 · 不自动上线
             <span className="end">查看交付 <ArrowUpRight /></span>
           </span>
         </a>)}

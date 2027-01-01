@@ -3,7 +3,7 @@ import type { Task } from '../src/model.ts'
 import { requirementVersions } from '../src/requirement-checks.ts'
 import { deliveries, isStage } from '../src/delivery-facts.ts'
 import { api, Modal } from './forms.tsx'
-import { attempt, taskLink, time, transferFor } from './work.ts'
+import { attempt, deliveryLabel, taskLink, time, transferFor } from './work.ts'
 
 export function Completion({ task, reading, refresh }: { task: Task; reading?: string; refresh: () => Promise<void> }) {
   const [open, show] = useState(false)
@@ -12,12 +12,12 @@ export function Completion({ task, reading, refresh }: { task: Task; reading?: s
   const selected = deliveries(task).find(r => r.id === reading && !isStage(r) && !r.rejectedAt)?.id ?? done.runId
   return <section className="sb-origin" aria-label="工作完成依据">
     <div><strong>已完成 · {time(done.completedAt)}</strong> · 不自动上线</div>
-    <a href={taskLink(task, done.runId)}>{attempt(task, done.runId)}交付 ↗</a>
+    <a href={taskLink(task, done.runId)}>{deliveryLabel(task, done.runId)} ↗</a>
     {' · '}负责人{task.runs.find(r => r.id === done.runId)?.executor}已核对整体结果
     <p>{done.conclusion}</p>
     {task.ownerAgentId && <>
       <div className="line">
-        <span>起点：{attempt(task, selected)}交付</span>
+        <span>起点：{deliveryLabel(task, selected)}</span>
         <button onClick={() => show(true)}>从选定版继续</button>
       </div>
       <p>先填写新要求，提交后才启动执行。保留原完成记录。</p>
@@ -47,7 +47,7 @@ function Continue({ task, selected, close, refresh }: { task: Task; selected: st
     <form className="sb-editor" onSubmit={e => { e.preventDefault(); void send(String(new FormData(e.currentTarget).get('text'))) }}>
       <label>起点<select value={source} onChange={e => select(e.target.value)}>
         {deliveries(snapshot).filter(r => !isStage(r) && !r.rejectedAt).map(r => <option key={r.id} value={r.id}>
-          {attempt(snapshot, r.id)} · {r.executor} · {r.submission!.id.slice(0, 8)}</option>)}
+          {attempt(snapshot, r.id)}执行 · {r.executor} · {r.submission!.id.slice(0, 8)}</option>)}
       </select></label>
       <label>新要求<textarea required name="text" /></label>
       <p>提交后，{snapshot.owner}从所选交付继续执行。保留原完成记录，不恢复已撤销的安排，也不自动上线。</p>

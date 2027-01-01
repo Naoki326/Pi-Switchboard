@@ -47,6 +47,7 @@ import { DeliveryFacts } from './DeliveryFacts.tsx'
 import { isStage } from '../src/delivery-facts.ts'
 import { Avatar } from './avatar.tsx'
 import {
+  acceptanceRequested,
   activeRuns,
   advanceFrom,
   reopened,
@@ -246,9 +247,7 @@ export function Board({
   </span>
   const cancel = <CancelTask key={task.id} task={task} refresh={refresh} />
   const accept = (run: RunSummary, accepted?: () => void) => show({ action: 'accept', run, accepted })
-  const requested = task.separateAcceptance || task.dependencies?.some(p => !p.withdrawn && !p.runId && !p.error &&
-    p.inputs.some(i => i.kind === 'acceptance' && i.source === task.id && (!i.runId || i.runId === run?.id)))
-  const reviewActions = requested && canReview && run.workRevision === task.workRevision && !run.rejectedAt && <>
+  const reviewActions = canReview && acceptanceRequested(task, run) && <>
     <button className="art-accept" onClick={() => accept(run)}><Check />验收任务</button>
     {cancel}
   </>
@@ -481,7 +480,7 @@ export function Board({
                 <Report key={returnTo ? `inquiry:${returnTo.id}` : run.id} returnTo={returnTo} run={run} data={report.data} asked={!!asked} task={delivery ? task : undefined}
                   onStart={startFrom ? () => edit({ kind: 'task', startFrom }) : undefined}
                   reviewActions={reviewActions}
-                  onAccept={reviewActions ? accept : undefined}
+                  onAccept={canAct ? accept : undefined}
                   onRead={(open, primary) => {
                     if (delivery && primary) rememberReading?.(primary)
                     if (!runId && (open || run.id === defaultRunId)) pin(open ? run.id : undefined)

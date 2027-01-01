@@ -184,5 +184,17 @@
   .workspace .question { margin-top: 4px; }
   .workspace .runhead { margin-bottom: 4px; }
   .workspace .art-entry[data-review=true] { margin-bottom: 4px; }
+  .workspace[data-layout=focus] .paper:has(.art-entry[data-review=true]) {
+    padding-top: 4px;
+    .work-meta, .runhead, .delivery-facts { margin-bottom: 0; }
+    .brief.focused h1 { margin-block: 2px 0; }
+    .archive-work, .brief-links > button { min-height: 40px; }
+    .delivery-facts { row-gap: 0; }
+    .submission-proof:not([open]) { flex-basis: auto; }
+    .delivery-facts a, .submission-proof summary { padding-block: 2px; }
+    .sb-execution { margin-block: 0; }
+    .art-entry { gap: 2px; margin-bottom: 0; }
+    .art-excerpts button:first-child { padding-block: 4px; line-height: 1.4; min-height: 40px; }
+  }
   .reading-mode button { padding-inline: 7px; }
 }

@@ -524,7 +524,14 @@ for (const width of [1360, 390, 320]) test(`长材料首屏复核、取消、验
     await page.screenshot({ path: `.scratch/screens/work-${width}-${stage}.png` })
   }
   await page.goto(app.url + '/#desk/1')
-  await desk.locator('.phase').getByText('待复核').waitFor()
+  await desk.locator('.phase').getByText('已交回').waitFor()
+  await button('打开阅览器').waitFor()
+  assert.equal(await button('验收任务').count(), 0)
+  const { id: target } = await app.request('/tasks/1/children', { goal: '核对导出规格', ownerAgentId: 1 })
+  await app.request('/tasks/1/dependencies', { target, requestId: 'review-export', step: '核对规格', action: '按验收版本核对格式',
+    inputs: [{ source: 1, kind: 'acceptance', runId: 'final' }] })
+  await page.reload()
+  await button('验收任务').waitFor()
   const conclusion = desk.locator('.art-site .art-excerpts').getByText('两种导出格式不兼容。')
   await conclusion.waitFor()
   await page.evaluate(() => document.fonts.ready)
