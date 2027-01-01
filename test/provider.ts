@@ -737,6 +737,18 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop(text(result.content))
   }
 
+  if (prompt.endsWith('本次问题：查原稿的退出期') || prompt.endsWith('本次问题：越界回指')) {
+    const versionId = prompt.match(/"versionId":"([^"]+)"/)?.[1]
+    if (!versionId || !available.has('read_reference')) return stop('没有可读版本')
+    if (!result) return invoke('read_reference', { versionId })
+    if (lastTool !== 'read_reference') return stop(text(result.content))
+    const original = JSON.parse(text(result.content))
+    const found = /退出期为[^\n]+/.exec(original.text)
+    if (!found) return stop('未找到退出期')
+    return invoke('cite_reference', { versionId, sectionId: original.sectionId, blockId: original.blockId,
+      start: prompt.endsWith('越界回指') ? original.text.length : found.index, excerpt: found[0] })
+  }
+
   // Echo the actual work material received by a direct conversation, not a canned status.
   const status = prompt.endsWith('本次问题：现在呢？')
     ? history.match(/本次问题：#(\d+) 已经上线了吗\n/)
