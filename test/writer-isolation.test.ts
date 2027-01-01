@@ -42,6 +42,7 @@ test('宿主退出后旧工具仍能写旧目录，不能打开新副本、会�
   t.after(() => tool.catch(() => {}))
   await t.waitFor(() => assert.ok(existsSync(join(old, 'ready'))))
   await app.close()
+  const disconnected = performance.now()
   let resume!: () => void
   const next = await launch(app.dir, { async beforeReply() {
     if (!resume) await new Promise<void>(resolve => { resume = resolve })
@@ -60,8 +61,10 @@ test('宿主退出后旧工具仍能写旧目录，不能打开新副本、会�
   for (const attempt of attempts) assert.match(attempt, /^(EPERM|EACCES)$/)
   assert.equal(readFileSync(join(old, 'version.txt'), 'utf8'), '迟到的旧改动')
   for (const dir of fresh) assert.equal(readFileSync(join(dir, 'version.txt'), 'utf8'), '阶段甲')
+  const released = performance.now()
   writeFileSync(release, '')
-  await t.waitFor(() => assert.ok(!existsSync(old)), { timeout: 5000 })
+  await t.waitFor(() => assert.ok(!existsSync(old)), { timeout: 5000, interval: 10 })
+  t.diagnostic(JSON.stringify({ heldAfterExitMs: released - disconnected, releaseToCopyRemovalMs: performance.now() - released, deniedOpens: attempts }))
   assert.notEqual(active.sessionId, before.sessionId)
   resume()
   const done = await waitRun(next, retry.id, r => r.status === 'succeeded')
