@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Mail } from '../src/mail.ts'
 import { calls, launch, serve, sessionFile, temporaryRoot } from './fixture.ts'
@@ -25,18 +26,26 @@ async function ask(app: App, agentId: number, question: string, replyTo?: number
   return finished(app, id)
 }
 
-// Keep only this workbench's sandbox directories under its private test root.
-const localBoxes = new URL('data:text/javascript,' + encodeURIComponent(`
+const GiB = 2 ** 30
+
+function localBoxes({ cores = 4, total = 8 * GiB, available = GiB } = {}) {
+  const preload = `
   import child from 'node:child_process'
+  import os from 'node:os'
   import { existsSync, writeFileSync } from 'node:fs'
   import { syncBuiltinESMExports } from 'node:module'
+  if (!process.send || process.env.SWITCHBOARD_LAB !== '1') throw Error('仅用于合成工作台')
+  os.availableParallelism = () => ${cores}
+  os.totalmem = () => ${total}
+  process.availableMemory = () => ${available}
   const fork = child.fork
   let launches = 0
   child.fork = (url, args, options) => {
     if (url instanceof URL && url.pathname.endsWith('/pi-keeper.ts')) {
       const dir = process.env.SWITCHBOARD_DIR
       options.env.TMPDIR = dir
-      if (++launches === 2 && existsSync(dir + '/fail-spare')) {
+      writeFileSync(dir + '/keeper-count', String(++launches))
+      if (launches === 2 && existsSync(dir + '/fail-spare')) {
         writeFileSync(dir + '/failed-spare', '')
         options.execPath = dir + '/missing-node'
       }
@@ -44,31 +53,43 @@ const localBoxes = new URL('data:text/javascript,' + encodeURIComponent(`
     return fork(url, args, options)
   }
   syncBuiltinESMExports()
-`))
+`
+  return new URL('data:text/javascript,' + encodeURIComponent(preload))
+}
+
+const withSpare = localBoxes()
 
 function boxes(dir: string) {
   return readdirSync(dir).filter(name => name.startsWith('sb-pi-')).map(name => join(dir, name))
 }
 
+function spare(t: TestContext, dir: string) {
+  return t.waitFor(() => {
+    const unused = boxes(dir)
+    assert.equal(unused.length, 1)
+    const file = join(unused[0], 'home/session.jsonl')
+    const line = readFileSync(file, 'utf8')
+    assert.ok(line.endsWith('\n'))
+    return { box: unused[0], file, header: JSON.parse(line) }
+  })
+}
+
 test('新私信只领取一次本工作台的新空会话，闲置后不补箱', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
-  const app = await launch(undefined, { preload: localBoxes })
+  const app = await launch(undefined, { preload: withSpare })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
   assert.deepEqual(boxes(app.dir), [])
   const first = await ask(app, id, '第一封')
   assert.equal(first.status, 'succeeded', first.error ?? undefined)
-  const unused = boxes(app.dir)
-  assert.equal(unused.length, 1)
-  const file = join(unused[0], 'home/session.jsonl')
-  const header = JSON.parse(readFileSync(file, 'utf8'))
+  const { box, header } = await spare(t, app.dir)
   assert.equal(header.type, 'session')
   assert.notEqual(header.id, first.sessionId)
-  assert.deepEqual(readdirSync(join(unused[0], 'work')), [])
+  assert.deepEqual(readdirSync(join(box, 'work')), [])
   assert.equal(readdirSync(join(app.dir, 'sessions')).length, 1)
   const second = await ask(app, id, '另一个话题')
   assert.equal(second.status, 'succeeded', second.error ?? undefined)
   assert.equal(second.sessionId, header.id)
-  assert.ok(!existsSync(unused[0]))
+  assert.ok(!existsSync(box))
   const saved = readFileSync(sessionFile(app.dir, header.id), 'utf8')
   assert.match(saved, /另一个话题/)
   assert.doesNotMatch(saved, /第一封/)
@@ -78,12 +99,11 @@ test('新私信只领取一次本工作台的新空会话，闲置后不补箱',
 })
 
 test('领取后同步凭据命令卡住，空箱独立过期，迟到的凭据不能补投', { skip: process.platform !== 'darwin', timeout: 14000 }, async t => {
-  const app = await launch(undefined, { preload: localBoxes })
+  const app = await launch(undefined, { preload: withSpare })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
   assert.equal((await ask(app, id, '首封')).status, 'succeeded')
-  const [box] = boxes(app.dir)
-  const { id: session } = JSON.parse(readFileSync(join(box, 'home/session.jsonl'), 'utf8'))
+  const { box, header: { id: session } } = await spare(t, app.dir)
   const path = join(app.dir, 'pi-config/models.json')
   const config = JSON.parse(readFileSync(path, 'utf8'))
   config.providers.lab.apiKey = '!touch "$HOME/pending"; /bin/sleep 3; echo lab-test-key'
@@ -107,14 +127,13 @@ test('领取后同步凭据命令卡住，空箱独立过期，迟到的凭据�
 
 test('已绑定的长回信不受未领取空箱到期影响', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
   let count = 0
-  const app = await launch(undefined, { preload: localBoxes, async beforeReply() {
+  const app = await launch(undefined, { preload: withSpare, async beforeReply() {
     if (++count === 2) await delay(2000)
   } })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
   assert.equal((await ask(app, id, '首封')).status, 'succeeded')
-  const [box] = boxes(app.dir)
-  const header = JSON.parse(readFileSync(join(box, 'home/session.jsonl'), 'utf8'))
+  const { header } = await spare(t, app.dir)
   const second = await ask(app, id, '长回信')
   assert.equal(second.sessionId, header.id)
   assert.equal(second.status, 'succeeded', second.error ?? undefined)
@@ -123,7 +142,7 @@ test('已绑定的长回信不受未领取空箱到期影响', { skip: process.p
 })
 
 test('未领取箱的守护无法启动，不中断当前回信或下一次冷启动', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
-  const app = await launch(undefined, { preload: localBoxes })
+  const app = await launch(undefined, { preload: withSpare })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
   writeFileSync(join(app.dir, 'fail-spare'), '')
@@ -138,13 +157,11 @@ test('未领取箱的守护无法启动，不中断当前回信或下一次冷�
 })
 
 test('备用箱文件被换成同号的其他会话头，拒绝绑定且不补投', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
-  const app = await launch(undefined, { preload: localBoxes })
+  const app = await launch(undefined, { preload: withSpare })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
   assert.equal((await ask(app, id, '首封')).status, 'succeeded')
-  const [box] = boxes(app.dir)
-  const file = join(box, 'home/session.jsonl')
-  const header = JSON.parse(readFileSync(file, 'utf8'))
+  const { file, header } = await spare(t, app.dir)
   writeFileSync(file, JSON.stringify({ ...header, timestamp: '2001-01-01T00:00:00.000Z' }) + '\n')
   const next = await ask(app, id, '另一个话题')
   assert.equal(next.sessionId, header.id)
@@ -152,6 +169,48 @@ test('备用箱文件被换成同号的其他会话头，拒绝绑定且不补�
   assert.equal(calls(app.dir).length, 1)
   assert.deepEqual(boxes(app.dir), [])
 })
+
+for (const [limit, resources] of [
+  ['可用核心不足四个', { cores: 3 }],
+  ['总内存不足 8 GiB', { total: 8 * GiB - 1 }],
+  ['可用内存不足 1 GiB', { available: GiB - 1 }],
+] as const) {
+  test(`${limit}，两封新私信各冷开一次，不启动备用箱`, { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+    const app = await launch(undefined, { preload: localBoxes(resources) })
+    t.after(app.close)
+    const { id } = await app.request('/agents', recipient)
+    const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+    t.after(() => db.close())
+    const receipt = db.prepare(`SELECT m.sessionLeaf,h.file,h.receipt FROM mail m JOIN session_handoffs h
+      ON h.kind='mail' AND h.owner=CAST(m.id AS TEXT) AND h.sessionId=m.sessionId AND h.file=m.sessionFile
+      WHERE m.id=? AND h.receipt IS NOT NULL`)
+    const sessions = new Set<string>()
+    const owners: string[] = []
+    for (const question of ['第一封', '第二封']) {
+      const mail = await ask(app, id, question)
+      assert.equal(mail.status, 'succeeded', mail.error ?? undefined)
+      assert.ok(mail.sessionId)
+      sessions.add(mail.sessionId)
+      owners.push(String(mail.id))
+      assert.equal(Number(readFileSync(join(app.dir, 'keeper-count'), 'utf8')), owners.length)
+      assert.deepEqual(boxes(app.dir), [])
+      const saved = receipt.get(mail.id)
+      assert.ok(saved)
+      const file = sessionFile(app.dir, mail.sessionId)
+      assert.equal(saved.file, file)
+      const [header, ...entries] = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      assert.equal(header.id, mail.sessionId)
+      assert.equal(saved.receipt, createHash('sha256').update(JSON.stringify(entries)).digest('hex'))
+      const leaf = entries.at(-1)
+      assert.deepEqual([leaf.id, leaf.customType, leaf.data], [saved.sessionLeaf, 'switchboard.mail', mail.id])
+    }
+    assert.equal(sessions.size, 2)
+    const attempts = db.prepare('SELECT kind,owner,state FROM outbound_attempts ORDER BY owner').all()
+    assert.deepEqual(attempts.map(row => [row.kind, row.owner, row.state]), owners.map(owner => ['mail', owner, 'finished']))
+    assert.equal(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').length, 2)
+    assert.deepEqual(calls(app.dir).map(c => c.input), ['本次问题：第一封', '本次问题：第二封'])
+  })
+}
 
 test('私信同号重取不重投，原生会话交回的叶与受管出口都属于这封信', { timeout: 25000 }, async t => {
   const app = await launch()
