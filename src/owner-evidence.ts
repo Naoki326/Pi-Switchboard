@@ -43,6 +43,8 @@ function select(view: OwnerView, { category, kind, status }: EvidenceQuery, offs
       return page(view.native.deliveries.filter(d => matches('delivery', d.status)), d => ({
         taskId: d.taskId, ref: d.ref, kind: 'delivery', status: d.status, cycle: d.cycle,
         currentCycle: d.currentCycle, hasEvidence: d.hasEvidence, agentId: d.agentId, revision: revision(d.revision), at: d.at,
+        adoptedByParent: d.taskId === view.facts.taskId ? undefined :
+          view.native.adoptions.some(a => a.childTaskId === d.taskId && a.runId === d.runId),
       }))
     case 'waiting':
       return page(view.native.waiting.filter(w => matches(w.ref.split(':', 1)[0], 'waiting')), w => ({

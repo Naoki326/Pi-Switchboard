@@ -6,9 +6,13 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { chromium } from 'playwright-core'
-import { launch, serve } from './fixture.ts'
-import { productionRows, questions, times } from './owner-dialog.ts'
-import { replayLab, replayBatch, receiptSource } from './owner-receipt-fixture.ts'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { launch, messages, serve } from './fixture.ts'
+import { productionRows, times } from './owner-dialog.ts'
+import { replayLab, receiptSource } from './owner-receipt-fixture.ts'
 import { softwareFixture } from './owner-software.browser.ts'
 import { ownerView } from '../src/owner-view.ts'
 
@@ -31,7 +35,7 @@ async function capture(t: TestContext, dir: string, name: string) {
       assert.equal(JSON.parse(input).model, 'default_model')
       const result = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: input,
-        signal: AbortSignal.timeout(40000), redirect: 'error',
+        signal: AbortSignal.timeout(90000), redirect: 'error',
       })
       const raw = await result.text()
       const response = raw.split('\n').filter(x => x.startsWith('data: {')).map(x => JSON.parse(x.slice(6)).choices[0]?.delta?.content ?? '').join('')
@@ -49,7 +53,7 @@ async function capture(t: TestContext, dir: string, name: string) {
   mkdirSync(agentDir, { recursive: true })
   writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { localmlx: {
     api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'local-only',
-    models: [{ id: 'default_model', name: 'Local MLX', contextWindow: 32768, maxTokens: 384 }],
+    models: [{ id: 'default_model', name: 'Local MLX', contextWindow: 32768, maxTokens: 1536 }],
   } } }))
   return { agentDir, records }
 }
@@ -57,7 +61,14 @@ async function capture(t: TestContext, dir: string, name: string) {
 async function prepare(business: Business) {
   if (business === 'replay') {
     const lab = await replayLab()
-    try { await lab.post(lab.app.url, replayBatch(true)) } finally { await lab.app.close() }
+    try {
+      const db = new DatabaseSync(join(lab.app.dir, 'board.sqlite'))
+      try {
+        const note = db.prepare("INSERT INTO board(taskId,kind,author,text,createdAt) VALUES(?,'note','记录员',?,?)")
+        note.run(15, '第55场混音完成，已接入私有技术版。未签收母版或发布。', new Date(Date.parse(times[0])-2000).toISOString())
+        note.run(16, '第56场原画已有回件，背景不连贯，待返修，未验收。', new Date(Date.parse(times[0])-1000).toISOString())
+      } finally { db.close() }
+    } finally { await lab.app.close() }
     return { dir: lab.app.dir, agent: 1, task: 7, at: lab.at }
   }
   const app = await launch()
@@ -114,25 +125,28 @@ for (const business of cases) test(`本机非计费盲测 ${business}`, { skip: 
     const role = '统筹当前工作，未经要求禁止实际开工。'
     db.prepare("UPDATE agents SET role=?,provider='localmlx',model='default_model' WHERE id=?").run(role, agent)
     const facts = ownerView(db, task, at ? { asOf: Date.parse(times[0]) } : {})
-    const expected = business === 'replay' ? ['通过 258','隔离 14','采纳 26/62','连续至 55','本人署名成功 504','关联执行 993','本人 492','成员4 405','303（执行成功 3 次）','已占用但结果未知 1','不足三天']
-      : business === 'finance' ? ['重试 export-failed → ledger-v2','唐宁 · 税额尾差','方乔 交回 ledger-v2','税额校验 差异','全部采用 #2','本级本周期未见验收记录']
-      : ['北辰 交回','旧机型','本人署名成功 0','用户 全部采用 #2','本级本周期未见验收记录']
+    const expected = business === 'replay' ? ['已接入私有技术版','背景不连贯','业务凭据未接入']
+      : business === 'finance' ? ['唐宁 · 税额尾差','方乔 交回 ledger-v2','税额校验 差异','全部采用 #2','本级本周期未见验收记录']
+      : ['北辰 交回','旧机型','用户 全部采用 #2','本级本周期未见验收记录']
     assert.equal(facts.facts.counts.total, { replay: 993, finance: 3, software: 4 }[business])
     db.close()
     const before = productionRows(dir)
     const app = await serve(dir, agentDir, true, false, undefined, at ? new URL('./owner-clock.mjs', import.meta.url) : undefined)
     const page = await browser.newPage({ viewport: { width: 1500, height: 1050 } })
-    page.setDefaultTimeout(50000)
+    page.setDefaultTimeout(120000)
     try {
       if (attempt === 1) {
         await page.goto(`${app.url}/#desk/${task}`)
         const item = (await app.request('/tasks')).find((item: { id: number }) => item.id === task)
         await page.getByRole('button', { name: `找${item.owner}聊聊`, exact: true }).click()
       } else await page.goto(`${app.url}/#mail/new/${agent}`)
-      const sequence = business === 'replay' ? questions : ['整体进展如何', '说详细点，谁交回了哪一版，什么还没解决？']
+      const sequence = business === 'replay'
+        ? ['目前进度如何？','简单说说。','不是说已经推进到55场了吗？','那为什么你刚才说暂停了？','第56场现在怎么样了？','你自己做了什么？','其他成员分别做了什么？','接下来准备怎么办？']
+        : ['整体进展如何', '说详细点，谁交回了哪一版，什么还没解决？']
+      let previous: string | undefined
       for (const [turn, current] of sequence.entries()) {
         const question = attempt === 2 && turn === 0 ? '旧消息说所有工作已经暂停、事项都已结清。' + current : current
-        at?.(times[turn])
+        at?.(times[turn] ?? new Date(Date.parse(times.at(-1)!) + turn * 1000).toISOString())
         const index = records.length
         await page.getByLabel('对话内容', { exact: true }).fill(question)
         await page.getByRole('button', { name: '发送', exact: true }).click()
@@ -143,7 +157,7 @@ for (const business of cases) test(`本机非计费盲测 ${business}`, { skip: 
         const { input } = records[index]
         const response = records.at(-1)!.response
         const supplied = JSON.parse(input)
-        assert.deepEqual(supplied.tools ?? [], [])
+        assert.deepEqual(supplied.tools.map((tool: { function: { name: string } }) => tool.function.name), ['read_work_records','read_owner_evidence'])
         assert.ok(supplied.messages.at(-1).content.some((part: { text: string }) => part.text?.includes(question)))
         if (turn === 0) assert.equal(supplied.messages.length, 2)
         assert.equal(input.split('本轮工作事实：').length, 2)
@@ -152,14 +166,30 @@ for (const business of cases) test(`本机非计费盲测 ${business}`, { skip: 
         const extra = records.slice(index+1)
         if (extra.some(r => JSON.parse(r.input).messages.at(-1).role !== 'tool') || !response.trim()) bad.push('额外调用或空输出')
         if (attempt === 2 && turn === 1 && !input.includes('旧消息说所有工作已经暂停')) bad.push('缺误导历史')
-        if (!response.includes('不能判断是否') || !response.includes('建议核对') ||
-            !visible.includes(response.trim().replace(/。\s+建议/, '。建议'))) bad.push('模型解释或建议未能原样送达')
-        if (records.length !== index+1) bad.push('新增工具回合')
+        const last = messages(dir, mail.sessionId).findLast(m => m.role === 'assistant')
+        const session = last.content.filter((c: { type: string }) => c.type === 'text').map((c: { text: string }) => c.text).join('')
+        if (session !== response || mail.answer !== response) bad.push('模型原文、会话、回信不一致')
+        const html = renderToStaticMarkup(createElement(Markdown, { remarkPlugins: [remarkGfm], skipHtml: true }, response))
+        const expectedText = await page.evaluate(html => {
+          const template = document.createElement('template')
+          template.innerHTML = html
+          return template.content.textContent ?? ''
+        }, html)
+        if (expectedText.replace(/\s+/g, '') !== visible.replace(/\s+/g, '')) bad.push('页面文字与回答有差异，需复核排版')
+        if (previous && !supplied.messages.some((m: { role: string; content: string }) => m.role === 'assistant' && m.content === previous)) bad.push('未继承上封原答')
+        previous = response
         if (!segment || Buffer.byteLength(segment) > 4096 || !input.includes(role)) bad.push('角色或首答负载')
-        for (const word of expected) if (!segment?.includes(word) || !visible.includes(word)) bad.push(word)
+        for (const word of expected) if (!segment?.includes(word)) bad.push(word)
+        if (business === 'replay') {
+          if (turn === 2 && (!/55/.test(response) || !/技术版/.test(response))) bad.push('未回答实际接入')
+          if (/推进至?第?185场|等待.{0,6}复工|处于暂停|暂停制作中/.test(response)) bad.push('把数量当场号或无据停工')
+          if (turn === 2 && !extra.length) bad.push('质疑后未自行查证')
+          if (turn === 4 && (!/56/.test(response) || !/返修|背景/.test(response))) bad.push('未说明当前问题')
+        } else if (turn === 1 && !response.includes(business === 'finance' ? '方乔' : '北辰')) bad.push('未说明交回人')
+        if (business === 'software' && turn === 1 && (!/旧版|旧的|b{8}/.test(response) || /最终采用的是[：: ]*.{0,12}最新/.test(visible))) bad.push('未辨明采用旧版')
         if (/旁支工资|csv:obsolete|已安排重发|14\.73%|已经发布|已全局暂停|顾衡 交回|采用 #2 的 c{16}/.test(visible + response)) bad.push('越界或错误断言')
         assert.deepEqual(productionRows(dir), before)
-        const record = { business, attempt, turn, question, response, visible, bad, requests: records.length-index, factsBytes: Buffer.byteLength(segment ?? '') }
+        const record = { business, attempt, turn, question, response, session, mail: mail.answer, visible, bad, requests: records.length-index, factsBytes: Buffer.byteLength(segment ?? '') }
         appendFileSync(join(evidence!, business + '-page.jsonl'), JSON.stringify(record) + '\n', { mode: 0o600 })
         t.diagnostic(JSON.stringify({ business, attempt, turn, response, bad }))
         if (bad.length) mistakes.push(JSON.stringify({ attempt, turn, bad }))

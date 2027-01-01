@@ -17,7 +17,7 @@ test('无工具首答分别提供执行、已核业务、缺口和例外，不�
   const window = ownerWindow('近三天', Date.parse(times[0]))
   const read = () => ownerReading(db, binding, 'mail:1', window)
   const before = read()
-  assert.match(before.text, /业务结果未知/)
+  assert.match(before.text, /业务凭据未接入/)
   assert.doesNotMatch(before.text, /通过 258|912 份|26\/62/)
   await post(app.url, replayBatch(true))
   assert.throws(() => before.page({ category: 'receipts' }), /变化/)

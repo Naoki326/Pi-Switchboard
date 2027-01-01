@@ -65,14 +65,12 @@ test('父负责人按标题或编号只读指定子项，追问不混入兄弟�
     await t.test(question, async () => {
       const first = await ask(question)
       for (const mail of [first, await ask('详细点', first.id)]) {
-        assert.match(mail.answer!, /#2 核实汇总表 · 负责人 成员 #2/)
-        assert.match(mail.answer!, /关联执行 3 次/)
-        assert.match(mail.answer!, /本人署名成功 1 次/)
-        assert.match(mail.answer!, /成功 3（本人 1）/)
+        assert.equal(mail.answer, '仅模拟接收，不代作判断。')
         assert.doesNotMatch(mail.answer!, /唐宁|税额|tax|财务导出|已变化/)
       }
       const prompt = JSON.stringify(calls(app.dir).at(-1)!.messages)
-      assert.match(prompt, /本人署名成功 1 次/)
+      assert.match(prompt, /#2 核实汇总表 · 负责人 成员 #2/)
+      assert.match(prompt, /林深（本人） 执行过 #2/)
       assert.doesNotMatch(prompt, /唐宁|税额|财务导出/)
     })
   }
@@ -81,7 +79,7 @@ test('父负责人按标题或编号只读指定子项，追问不混入兄弟�
     for (const question of ['只问子任务 #2 的整体进展', '只问子任务『核实汇总表』的进展如何？']) {
       const { id } = await request('/mail', { agentId: 1, requestId: crypto.randomUUID(), question, context: { taskId: 1, runId: 'overall' } })
       const answer = (await finish(id)).answer!
-      assert.match(answer, /#2 核实汇总表/)
+      assert.match(JSON.stringify(calls(app.dir).at(-1)!.messages), /#2 核实汇总表/)
       assert.doesNotMatch(answer, /唐宁|税额|tax|财务导出|已变化/)
       assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /唐宁|税额|tax/)
     }

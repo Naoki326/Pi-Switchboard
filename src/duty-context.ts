@@ -23,6 +23,8 @@ export function memberSummary(view: OwnerView, agentId: number, includeOwnedChil
     (e.runId ? byId.has(e.runId) || reported.has(e.runId) : e.actorId === agentId)))
   const deliveries = native.deliveries.filter(d => (byId.has(d.runId) || children.has(d.taskId)) && d.hasEvidence)
   const waiting = native.waiting.filter(w => children.has(w.taskId))
+  const records = native.records.filter(r => children.has(r.taskId) ||
+    (r.taskId === facts.taskId && r.ref.startsWith('run:') && (reported.has(r.ref.slice(4)) || byId.has(r.ref.slice(4)))))
   const counts = Object.fromEntries([...Map.groupBy(runs, r => r.status)].map(([status, group]) => [status, group.length]))
   const lines: object[] = []
   const result = { taskId: facts.taskId, agentId, asOf: view.window.asOf, version: view.version.slice(0, 12),
@@ -44,13 +46,14 @@ export function memberSummary(view: OwnerView, agentId: number, includeOwnedChil
     add({ taskId, runId, kind, objectId, revision, status, ref, source, exception, 关联: relation })
   }
   for (const wait of waiting.slice(0, 3)) add(wait)
+  for (const row of records.slice(0, 4)) add({ 工作材料: row })
   for (const { taskId, runId, agentId: author, status, currentCycle, revision } of deliveries.slice(0, 3)) {
     add({ taskId, runId, author, status, currentCycle, revision })
   }
   for (const { taskId, runId, status, mode, cycle, retryOf, resumedFrom, handback } of runs.slice(-6).reverse()) {
     add({ taskId, runId, status, mode, cycle, retryOf, resumedFrom, handback })
   }
-  result.省略 = waiting.length + reports.length + outcomes.length + deliveries.length + runs.length - lines.length
+  result.省略 = records.length + waiting.length + reports.length + outcomes.length + deliveries.length + runs.length - lines.length
   return JSON.stringify(result)
 }
 

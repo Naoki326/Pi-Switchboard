@@ -39,7 +39,7 @@ async function member(t: TestContext, app: App, taskId: number, agentId: number,
     assert.doesNotMatch(rows[0], /旁支工资|payroll-private/)
     assert.equal(rows[0].split('本轮工作事实：').length, 2)
     const { messages, tools } = JSON.parse(rows[0])
-    assert.deepEqual(tools ?? [], [], '摘要首答不应要求查证或开放行动工具')
+    assert.deepEqual(tools.map((t: { function: { name: string } }) => t.function.name), ['read_work_records','read_owner_evidence'])
     assert.equal(messages.at(-1).role, 'user')
     assert.ok(JSON.stringify(messages.at(-1).content).includes(question))
     assert.equal(messages[0].role, 'system')
@@ -47,17 +47,17 @@ async function member(t: TestContext, app: App, taskId: number, agentId: number,
     assert.ok(raw && Buffer.byteLength(raw) <= 4096)
     const { sections, footer }: { sections: [string, string][]; footer: string } = JSON.parse(raw)
     const facts = sections.map(([, text]) => text).join('\n')
-    for (const [source, text] of [['requests.jsonl', facts], ['.mail-answer', visible]]) {
-      for (const value of expected.present) assert.ok(text.includes(value), `${source} 缺少 ${value}\n${text}`)
-      assert.doesNotMatch(text, expected.absent)
-      assert.doesNotMatch(text, /模拟邮件回复|仅模拟接收|已安排重发|已经发布|已上线|编审|配音|第56项布局|旁支工资|payroll-private/)
-    }
+    assert.equal(visible, '仅模拟接收，不代作判断。')
+    assert.equal(visible, letter.answer)
+    for (const value of expected.present) assert.ok(facts.includes(value), `请求缺少 ${value}\n${facts}`)
+    assert.doesNotMatch(facts, expected.absent)
+    assert.doesNotMatch(facts, /模拟邮件回复|仅模拟接收|已安排重发|已经发布|已上线|编审|配音|第56项布局|旁支工资|payroll-private/)
     const stored = db.prepare('SELECT taskId,reading FROM owner_answers WHERE mailId=?').get(letter.id)
     assert.equal(stored?.taskId, taskId)
     const { version } = JSON.parse(String(stored.reading))
     assert.ok(footer.includes(version.slice(0, 12)))
-    assert.ok(visible.includes(footer), '回信应指向本轮送达的读取版本')
-    return { facts, visible }
+    assert.ok(!visible.includes(footer))
+    return facts
   }
 }
 
@@ -88,11 +88,11 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   await request('/tasks/2/separate-acceptance', { cycle: 0, required: true })
   await request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
   const ask = await member(t, app, 1, 1)
-  const adopted = ['财务导出', '负责人 成员 #1', '本人署名成功 0 次', '#2 方乔 交回 ledger-v2',
+  const adopted = ['财务导出', '负责人 成员 #1', '#2 方乔 交回 ledger-v2',
     `全部采用 #2 的 ledger-v2（review:${review.id}）`, '本级未见上线凭据']
-  const waiting = [...adopted, '关联执行 3 次', '成功 2，失败 1', '有交件依据 1 份', '本级本周期未见验收记录',
+  const waiting = [...adopted, '本级本周期未见验收记录',
     `#3 问题 #${question} 待答复`, '工作台等待 1 项', '尚无已登记安排']
-  await ask('整体进展如何', { present: [...waiting, '业务凭据未接入，业务结果未知', '当前例外 未知'],
+  await ask('整体进展如何', { present: [...waiting, '业务凭据未接入', '当前例外 未知'],
     absent: /当前例外 0|本级已验收|执行失败，待跟进|对账文件 交回/ })
 
   const post = receiptSource(app.dir, 1, null)
@@ -110,13 +110,11 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   const current = ['对账文件 交回 1', 'sample v2，末笔 csv:replacement', '总量未核实']
   const before = await ask('说详细点，谁交了文件，失败后怎样了，谁在等什么？', {
     present: [...waiting, ...current, '当前例外 1', '税额校验 差异 1 项：票据031'],
-    absent: /业务结果未知|本级已验收|sample v1|csv:obsolete|执行失败，待跟进|已安排自动重试/ })
-  for (const [source, text] of Object.entries(before)) {
-    assert.match(text, /唐宁 · 税额尾差/, source)
-    assert.match(text, /重试 export-failed → ledger-v2/, source)
-  }
+    absent: /业务凭据未接入|本级已验收|sample v1|csv:obsolete|执行失败，待跟进|已安排自动重试/ })
+  assert.match(before, /唐宁 · 税额尾差/)
+  assert.match(before, /方乔 交回 ledger-v2/)
   const child = await member(t, app, 2, 2)
-  const submitted = ['负责人 成员 #2', '#2 方乔 交回 ledger-v2', '本人署名成功 1 次', ...current]
+  const submitted = ['负责人 成员 #2', '#2 方乔 交回 ledger-v2', '方乔（本人） 执行过', ...current]
   await child('导出对账文件进展如何，验收了吗？', {
     present: [...submitted, '本级本周期未见验收记录'], absent: /税额校验|sample v1|csv:obsolete|本级已验收/ })
 
@@ -132,7 +130,7 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
     absent: /本级已验收|税额校验 差异|待答复|sample v1|csv:obsolete/ })
   run.run({ id: 'summary-v2', at: new Date().toISOString(), task: 1, name: '林深', agent: 1, status: 'succeeded', output: '财务汇总', retry: null })
   await request('/tasks/1/accept', { runId: 'summary-v2' })
-  await ask('整体交付验收了吗？', { present: ['本级已验收 summary-v2', '#1 林深 交回 summary-v2', '本人署名成功 1 次',
+  await ask('整体交付验收了吗？', { present: ['本级已验收 summary-v2', '#1 林深 交回 summary-v2', '林深（本人） 执行过',
     '#2 方乔 交回 ledger-v2', '全部采用 #2 的 ledger-v2', ...current, '当前例外 0'],
     absent: /本级本周期未见验收记录|本级已验收 ledger-v2|税额校验 差异|待答复|sample v1|csv:obsolete/ })
 })
@@ -146,18 +144,18 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   page.setDefaultTimeout(8000)
   const { ownerAgentId, reviewId, question, latestTree, overall, desk } = await softwareFixture(app, page)
   const old = revision.tree.slice(0, 16), latest = latestTree.slice(0, 16)
-  const common = ['修复冷启动兼容性', `负责人 成员 #${ownerAgentId}`, '本人署名成功 0 次', '关联执行 4 次',
-    `#2 北辰 交回 ${old}`, `#2 北辰 交回 ${latest}`, '业务凭据未接入，业务结果未知', '本级未见上线凭据']
+  const common = ['修复冷启动兼容性', `负责人 成员 #${ownerAgentId}`,
+    `#2 北辰 交回 ${old}`, `#2 北辰 交回 ${latest}`, '业务凭据未接入', '本级未见上线凭据']
   const original = [...common, '周期 1', '本级待复核', '本级本周期未见验收记录', `#1 北辰 交回 ${old}`,
     `全部采用 #2 的 ${old}…（review:${reviewId}）`, `#3 问题 #${question} 待答复`, '工作台等待 1 项']
   const absent = /顾衡 交回|顾衡 全部采用|采用 #2 的 c{16}|本级已验收|历史上线|当前例外 0/
   const ask = await member(t, app, 1, ownerAgentId, true)
   await ask('整体进展如何', { present: original, absent })
   const detail = await ask('说详细点，谁交回了哪一版？还有哪些阻塞？', { present: original, absent })
-  for (const [source, text] of Object.entries(detail)) {
-    assert.match(text, /旧机型/, source)
-    assert.match(text, /用户 全部采用/, source)
-  }
+  assert.match(detail, /旧机型/)
+  assert.match(detail, /用户 全部采用/)
+  assert.ok(detail.includes(`${old}…（旧版，父项已采用）`))
+  assert.ok(detail.includes(`${latest}…（最新交件，未见父项采用）`))
 
   await app.request(`/board/${question}/answer`, { text: '覆盖旧机型', resume: false })
   await page.goto(`${desk}/${overall}`)

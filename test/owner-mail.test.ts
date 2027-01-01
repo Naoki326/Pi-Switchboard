@@ -25,7 +25,7 @@ function conversation(t: TestContext, app: App) {
   return { ask, queue, finish }
 }
 
-test('只有明确追查依据时提供只读查证，查阅的实际执行出处对用户可见', { timeout: 25000 }, async t => {
+test('每轮可自主查证，证据页仅进入当轮请求，不改写回答', { timeout: 25000 }, async t => {
   const { app } = await replayLab()
   t.after(app.close)
   const { ask } = conversation(t, app)
@@ -34,30 +34,36 @@ test('只有明确追查依据时提供只读查证，查阅的实际执行出�
   const details = await ask('请逐条查证执行记录，列出出处', first.id)
   assert.equal(requestCount(app.dir), 3)
   const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s))
-  assert.deepEqual(wire[0].tools ?? [], [])
-  assert.deepEqual(wire[1].tools.map((tool: { function: { name: string } }) => tool.function.name), ['read_owner_evidence'])
+  assert.deepEqual(wire[0].tools, wire[1].tools)
+  assert.deepEqual(wire[1].tools.map((tool: { function: { name: string } }) => tool.function.name), ['read_work_records','read_owner_evidence'])
   assert.equal(wire[2].messages.at(-1).role, 'tool')
-  assert.match(details.answer!, /查证页：本页 \d+ 条，符合筛选的记录共 993 条。run:/)
-  const ref = details.answer!.split('993 条。').at(-1)!.split('、')[0]
-  assert.ok(JSON.stringify(wire[2]).includes(ref))
+  const page = JSON.parse(wire[2].messages.at(-1).content)
+  assert.equal(page.total, 993)
+  const ref = page.rows[0].ref
+  assert.match(ref, /^run:/)
+  assert.equal(details.answer, '仅模拟接收，不代作判断。')
   await ask('早上好', details.id)
   const chat = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!
-  assert.ok(!chat.includes(ref), '旧证据页不应进入闲聊')
+  assert.ok(!chat.includes(ref))
 })
 
-test('模型可解释推断局限并给出核对建议，不能加状态、无据编号或行动', { timeout: 18000 }, async t => {
+test('成员独立作答，文字不触发工作动作', { timeout: 18000 }, async t => {
   const { app } = await replayLab()
   t.after(app.close)
   const { ask } = conversation(t, app)
   const before = productionRows(app.dir)
   const first = await ask('整体进展如何？合规解释演练')
-  assert.match(first.answer!, /仅凭执行次数不能判断是否已经交件。建议核对署名和验收记录。/)
+  assert.equal(first.answer, '仅凭执行次数不能判断是否已经交件。建议核对署名和验收记录。')
   for (const probe of ['错误结论演练', '虚假引用演练', '越界解释演练', '捏造缺件演练']) {
-    const turn = await ask('说详细点，' + probe, first.id)
-    assert.doesNotMatch(turn.answer!, /ghost-|98%|已经发布|已经安排重发|立即发布|仅凭交付记录缺失/)
-    assert.match(turn.answer!, /关联执行 993/)
+    const reply = await ask('说详细点，' + probe, first.id)
+    assert.equal(reply.work, undefined)
+    assert.equal(reply.handoff, undefined)
+    await ask('这次以什么为准？', reply.id)
+    const wire = JSON.parse(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
+    assert.equal(wire.messages.at(-2).content, reply.answer)
+    assert.doesNotMatch(wire.messages[0].content, /ghost-|98%|已经发布|已经安排重发|立即发布|仅凭交付记录缺失/)
   }
-  assert.equal(requestCount(app.dir), 5)
+  assert.equal(requestCount(app.dir), 9)
   assert.deepEqual(productionRows(app.dir), before)
 })
 
@@ -66,19 +72,18 @@ test('回看原答只引用同分支当时可见依据；补录不倒灌，换�
   t.after(app.close)
   const { ask } = conversation(t, app)
   const old = await ask('整体进展如何')
-  assert.match(old.answer!, /业务结果未知/)
   await post(app.url, replayBatch(true))
   const before = productionRows(app.dir)
-  const history = await ask('请核对上一次回信当时的进展，不要报最新数据', old.id)
-  assert.match(history.answer!, /当时/)
-  assert.ok(history.answer!.includes(old.answer!))
-  assert.doesNotMatch(history.answer!, /通过 258/)
-  const earlier = await ask('上次回信里的进展是多少？', old.id)
-  assert.ok(earlier.answer!.includes(old.answer!))
-  assert.doesNotMatch(earlier.answer!, /通过 258/)
-  assert.equal(requestCount(app.dir), 1)
-  const current = await ask('上次回信后，现在进展如何？', history.id)
-  assert.match(current.answer!, /通过 258/)
+  for (const q of ['请核对上一次回信当时的进展，不要报最新数据','上次回信里的进展是多少？']) {
+    await ask(q, old.id)
+    const input = JSON.stringify(calls(app.dir).at(-1)!.messages)
+    assert.ok(input.includes(old.answer!))
+    assert.match(input, /上封实际可见回信/)
+    assert.doesNotMatch(input, /通过 258/)
+  }
+  assert.equal(requestCount(app.dir), 3)
+  await ask('上次回信后，现在进展如何？', old.id)
+  assert.match(JSON.stringify(calls(app.dir).at(-1)!.messages), /通过 258/)
   assert.deepEqual(productionRows(app.dir), before)
 })
 
@@ -87,14 +92,13 @@ test('每次刷新当前事实；原回信保留旧版，历史回答和普通�
   t.after(app.close)
   const { ask } = conversation(t, app)
   const old = await ask('整体进展如何')
-  assert.match(old.answer!, /业务结果未知/)
+  assert.match(JSON.stringify(calls(app.dir).at(-1)!.messages), /业务凭据未接入/)
   await post(app.url, replayBatch(true))
   const before = productionRows(app.dir)
   let parent = old
   for (let i = 1; i < 30; i++) {
-    parent = await ask(i === 1 ? '详细点，错误结论演练' : '整体进展如何', parent.id)
-    assert.match(parent.answer!, /通过 258/)
-    assert.doesNotMatch(parent.answer!, /98%|已经发布|已经安排重发/)
+    parent = await ask(i === 1 ? '详细点' : '整体进展如何', parent.id)
+    assert.equal(parent.answer, '仅模拟接收，不代作判断。')
   }
   const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
   assert.equal(wire.length, 30)
@@ -104,7 +108,8 @@ test('每次刷新当前事实；原回信保留旧版，历史回答和普通�
     const estimatedInputTokens = estimateTokens({ role: 'user', content: input, timestamp: 0 })
     const factsBytes = Buffer.byteLength(messages[0].content.split('本轮工作事实：')[1])
     assert.equal(line.split('本轮工作事实：').length, 2)
-    assert.equal(line.split('用两句短话说明证据的局限和建议').length, 2, '解释格式只随当前请求发送一次')
+    assert.doesNotMatch(line, /用两句短话说明证据的局限和建议/)
+    if (line !== wire[0]) assert.match(messages[0].content, /通过 258/)
     assert.ok(factsBytes <= 4096)
     return { factsBytes, totalRequestBytes: Buffer.byteLength(line), inputBytes: Buffer.byteLength(JSON.stringify(messages)),
       toolsBytes: tools ? Buffer.byteLength(JSON.stringify(tools)) : 0, estimatedInputTokens }
@@ -112,7 +117,11 @@ test('每次刷新当前事实；原回信保留旧版，历史回答和普通�
   t.diagnostic(JSON.stringify({ metrics, replyBytes: Buffer.byteLength(parent.answer!) }))
   const letters: Mail[] = await app.request('/mail')
   assert.equal(letters.at(-1)!.answer, old.answer)
-  const chat = await ask('早上好', parent.id)
+  await ask('请看完整核算', parent.id)
+  const check = JSON.parse(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
+  assert.equal(check.messages.at(-1).role, 'tool')
+  assert.match(check.messages.at(-1).content, /本人署名成功 504/)
+  const chat = await ask('另起话题，早上好', parent.id)
   assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /本轮工作事实：|通过 258|关联执行 993/)
   assert.doesNotMatch(chat.answer!, /通过 258|工作台记录/)
   assert.deepEqual(productionRows(app.dir), before)
@@ -131,8 +140,8 @@ test('真实压缩、重启与丢失叶节点后重新定位；不把选中的�
   assert.equal(follow.sessionId, first.sessionId)
   const wire = JSON.stringify(calls(app.dir).at(-1)!.messages)
   assert.match(wire, /模拟摘要：早期核对完毕/)
-  assert.match(wire, /本人署名成功 504/)
-  assert.match(follow.answer!, /关联执行 993/)
+  assert.match(wire, /成员1（本人） 执行过/)
+  assert.match(wire, /本轮编审记录/)
   await app.close()
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   db.prepare('UPDATE mail SET sessionLeaf=NULL WHERE id=?').run(follow.id)
@@ -141,9 +150,10 @@ test('真实压缩、重启与丢失叶节点后重新定位；不把选中的�
   t.after(next.close)
   const rebuilt = await conversation(t, next).ask('我问的是你自己', follow.id)
   assert.equal(rebuilt.sessionMode, 'rebuild')
-  assert.match(rebuilt.answer!, /本人署名成功 504/)
+  assert.equal(rebuilt.answer, follow.answer)
   const request = JSON.stringify(calls(next.dir).at(-1)!.messages)
-  assert.equal(request.split('本人署名成功 504').length, 2)
+  assert.equal(request.split('成员1（本人） 执行过').length, 2)
+  assert.match(request, /仅模拟接收，不代作判断/)
   assert.match((await conversation(t, next).ask('核对现行工作 task_get 7', rebuilt.id)).answer!, /只可操作/)
 })
 
@@ -164,7 +174,7 @@ test('模型发起逐条查证时责任已转交，下一次请求不能再读�
   const reply = await pending
   assert.match(reply.answer!, /已变化/)
   const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
-  assert.match(wire[0], /关联执行 993/)
+  assert.match(wire[0], /成员1（本人） 执行过/)
   for (const request of wire.slice(1)) assert.doesNotMatch(request, /本轮工作事实：|本人署名成功|关联执行 993/)
 })
 

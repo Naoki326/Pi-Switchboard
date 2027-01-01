@@ -91,19 +91,20 @@ test('外部调度与内部执行按绑定归组，业务差异不触发接续�
     assert.equal(messages[0].role, 'system')
     const parts = messages[0].content.split('本轮工作事实：')
     assert.equal(parts.length, 2)
-    for (const [source, text] of [['模拟提供方请求', parts[1]], ['页面回信', visible]]) {
-      for (const value of [`负责人 成员 #${owner}`, '关联执行 2 次', '内部 2', '成功 2，失败 0', `本人署名成功 ${self} 次`,
-        '不代表成果或亲自派发', '事件 · 订单批次到达', '非原生分工', '工作台等待 0 项', '尚无已登记安排', '有交件依据 0 份', view.version.slice(0, 12), ...expected]) {
-        assert.ok(text.includes(value), `${source}缺少 ${value}\n${text}`)
-      }
-      assert.doesNotMatch(text, /旁支库存|库存明细|本人派发|我已派发|已安排自动重试|已安排重发|本级已验收/)
-      assert.ok(!text.includes(outside.runId))
+    assert.equal(visible, '仅模拟接收，不代作判断。')
+    assert.equal(visible, letter.answer)
+    assert.equal(view.facts.counts.selfSuccess, self)
+    const text = parts[1]
+    for (const value of [`负责人 成员 #${owner}`, '工作台等待 0 项', '尚无已登记安排', view.version.slice(0, 12), ...expected]) {
+      assert.ok(text.includes(value), `请求缺少 ${value}\n${text}`)
     }
+    assert.doesNotMatch(text, /旁支库存|库存明细|本人派发|我已派发|已安排自动重试|已安排重发|本级已验收/)
+    assert.ok(!text.includes(outside.runId))
     assert.deepEqual(productionRows(dir), prior)
     assert.equal(read().version, view.version)
     await page.close()
   }
-  await ask(agentId, 1, '整体进展如何？', ['业务结果未知', '当前例外 未知'])
+  await ask(agentId, 1, '整体进展如何？', ['业务凭据未接入', '当前例外 未知'])
 
   const post = receiptSource(dir, rootId, projectId)
   const common = { taskId, revision: 'v1', sequence: 1, group: '订单线' }
@@ -135,7 +136,7 @@ test('外部调度与内部执行按绑定归组，业务差异不触发接续�
 
   const question = '整体进展如何，有哪些异常，下一步怎么安排？'
   const outcomes = ['当前例外 1', '批次核对 差异 1 项：订单017（执行成功 1 次）', '明细核对 通过 1', success.ref]
-  await ask(agentId, 1, question, [...outcomes, '订单线（1 条线）成功执行：本人 1，林深 1'])
+  await ask(agentId, 1, question, [...outcomes, '北辰（本人） 执行过', '林深 执行过'])
   await transfer(successor, team.teamChanges.at(-1).id)
   const after = read()
   assert.equal(after.facts.ownerAgentId, successor)
@@ -144,7 +145,7 @@ test('外部调度与内部执行按绑定归组，业务差异不触发接续�
   assert.deepEqual(after.receipts.current, current.receipts.current)
   assert.deepEqual(after.native.waiting, [])
   assert.deepEqual(after.native.next, [])
-  await ask(successor, 0, question, [...outcomes, '订单线（1 条线）成功执行：北辰 1，林深 1'])
+  await ask(successor, 0, question, [...outcomes, '北辰 执行过', '林深 执行过'])
   assert.equal(requestCount(dir), requests + 2)
   assert.deepEqual(productionRows(dir), { ...rows, outcome_receipts: 2, team_changes: Number(rows.team_changes) + 1 })
 })

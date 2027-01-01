@@ -66,14 +66,12 @@ const inquiries = [
   /(?:下一步|接下来).{0,6}(?:安排|准备|计划|打算|怎么|做什么|谁来)|下一步[？?]?$/,
 ]
 const progress = (text: string) => inquiries.some(pattern => pattern.test(text))
-export const wantsEvidence = /逐条|逐笔|逐项查证|证据页|原始凭据|列出.{0,8}(?:依据|出处|引用|明细)|有哪些依据/
 export function recallsAnswer(question: string) {
   const text = questionText(question)
   if (!/(?:上一次|上次|上一封|之前的|当时的).{0,5}(?:回信|答复|回答|回复|你说)/.test(text)) return false
   return /当时|原文|回看|不要报最新|原样/.test(text) ||
     !/(?:之后|以来|回信后|答复后|回答后|回复后|变化|现在|目前|当前|最近|最新)/.test(text)
 }
-const continuation = /详细点|具体点|说详细|详细说|展开说|再说说|细说|我问的是你(?:自己|本人|个人)|(?:你自己|你本人|你个人|团队|然后|依据|证据|那现在)呢|哪几[个项次]|有变化吗|查一下啊/
 const operation = /^(?:启动|开工|执行|归档|取消|转交|委派|分派|派发|重试|重开|验收|上线|发布|修改|修复|创建|新建|交办|停止|暂停|推进|恢复|重启|更新|写|做一下)(?!了|到哪|过)/
 function command(text: string) {
   if (/\btask_\w+|^\//i.test(text)) return true
@@ -118,26 +116,21 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   const none = { kind: 'none' } as const
   const stale = { kind: 'stale' } as const
   const text = questionText(mail.question)
-  // Reading a delivery must not supersede an explicitly named child or widen a quoted selection.
-  let attached: Responsibility | undefined
-  if (!direct(mail)) {
-    if (mail.taskId !== null || mail.runId !== null || mail.fromId !== null || mail.anchor || !mail.context?.runId ||
-        mail.context.selection || !/整体|整个工作|整个任务|这项工作|这个任务|子任务|子项/.test(text) || !progress(text) || command(text) || unrelated.test(text)) return none
-    const source = responsibilities(db, mail.agentId).find(t => t.taskId === mail.context?.taskId && t.active)
-    if (!source || !isMailContext(db, mail.context)) return none
-    if (!/子任务|子项/.test(text)) return resolve([source], 'context')
-    attached = source
-  }
-  if (!text || command(text) || unrelated.test(text)) return none
+  if (mail.taskId !== null || mail.runId !== null || mail.fromId !== null || mail.anchor ||
+      !text || command(text) || unrelated.test(text)) return none
   const inquiry = progress(text)
-  const follow = continuation.test(text) || wantsEvidence.test(text) || recallsAnswer(text)
+  const answers = previousAnswers(db, branch)
+  const bound = answers.size > 0 || mail.context?.taskId !== undefined || branch.some(m => m.context?.taskId || progress(m.question))
   const clarification = branch.length > 0 && progress(branch[0].question)
-  if (!inquiry && !follow && !followTitle.test(text) && !clarification) return none
+  if (!bound && !inquiry && !followTitle.test(text)) return none
 
   const tasks = responsibilities(db, mail.agentId)
   if (!tasks.length) return none
   const byId = new Map(tasks.map(t => [t.taskId, t]))
-  if (!attached && mail.context?.taskId && /子任务|子项/.test(text)) {
+  // The desk attaches its displayed delivery even when the user just clicks a person.
+  let attached: Responsibility | undefined
+  if (mail.context?.runId && (mail.context.selection || !byId.get(mail.context.taskId)?.active)) return none
+  if (mail.context?.taskId && /子任务|子项/.test(text)) {
     const source = byId.get(mail.context.taskId)
     if (source && source.parentTaskId === null) {
       if (!source.active || !isMailContext(db, mail.context)) return stale
@@ -171,17 +164,16 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
     }
     const titles = named(question, tasks)
     if (titles.length) return resolve(titles, prior ? 'branch' : 'title', prior)
-    if (!prior && !inquiry && !follow) return none
+    if (!prior && !inquiry && !bound) return none
     if (m.context?.taskId !== undefined) {
       if (!isMailContext(db, m.context)) return stale
       const task = byId.get(m.context.taskId)
-      return task ? resolve([task], prior ? 'branch' : 'context', prior) : stale
+      return task ? resolve([task], prior ? 'branch' : 'context', prior) : inquiry ? stale : none
     }
   }
 
   const current = selection(mail, text)
   if (current) return current
-  const answers = previousAnswers(db, branch)
   for (const [index, prior] of branch.entries()) {
     if (prior.agentId !== mail.agentId) return none
     const question = questionText(prior.question)

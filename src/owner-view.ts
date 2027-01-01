@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { workRecords } from './owner-records.ts'
 import { ownerFacts } from './owner-facts.ts'
 import { ownerOutcomes } from './owner-outcomes.ts'
 import { readOutcomes, type OutcomeReceipt, type OutcomeWatermark } from './outcome-receipts.ts'
@@ -108,7 +109,8 @@ export function ownerView(db: DatabaseSync, taskId: number, options: Partial<Pic
   if (standalone) db.exec('BEGIN')
   try {
     const facts = ownerFacts(db, taskId, window.asOf)
-    const native = ownerOutcomes(db, facts, window.asOf)
+    const outcomes = ownerOutcomes(db, facts, window.asOf)
+    const native = { ...outcomes, records: workRecords(db, facts, outcomes.deliveries, new Date(window.asOf).toISOString()) }
     const receipts = business(db, taskId, window)
     const period = { succeeded: 0, failed: 0, interrupted: 0, stopped: 0, running: 0, selfSuccess: 0, undated: 0 }
     const start = new Date(window.from).toISOString(), end = new Date(window.asOf).toISOString()

@@ -5,6 +5,7 @@ import { performer } from './profiles.ts'
 import { sessionRuntime } from './network.ts'
 import type { ControlHost } from './management.ts'
 import { ownerView, type OwnerWindow } from './owner-view.ts'
+import { workRecords, type RecordQuery } from './owner-records.ts'
 import { ownerSummary } from './owner-summary.ts'
 import { evidencePage, type EvidenceQuery } from './owner-evidence.ts'
 import type { OwnerFocus } from './owner-scope.ts'
@@ -45,11 +46,25 @@ export function ownerReading(db: ControlHost['db'], binding: OwnerBinding, branc
   const view = ownerView(db, target.taskId, window)
   if (view.facts.transferId !== target.transferId || view.facts.cycle !== target.cycle) throw Error('读取时点不属于本次交接')
   const source = binding.focus ? JSON.stringify([branch, binding.taskId, binding.transferId, binding.cycle]) : branch
-  return { ...readingSummary(view, binding.agentId), binding, window, version: view.version,
+  const checked: { query: RecordQuery; value: string }[] = []
+  function verify() {
+    check()
+    const now = ownerView(db, target.taskId, { from: window.from })
+    if (now.version !== view.version) throw Error('工作事实已变化，请重新读取')
+    for (const { query, value } of checked) {
+      const rows = workRecords(db, now.facts, now.native.deliveries, new Date(now.window.asOf).toISOString(), query)
+      if (JSON.stringify(rows) !== value) throw Error('查过的材料已变化，请重新读取')
+    }
+  }
+  return { ...readingSummary(view, binding.agentId), binding, window, version: view.version, verify,
+    records(query: RecordQuery) {
+      verify()
+      const rows = workRecords(db, view.facts, view.native.deliveries, new Date(window.asOf).toISOString(), query)
+      checked.push({ query: { ...query }, value: JSON.stringify(rows) })
+      return rows
+    },
     page(query: EvidenceQuery) {
-      check()
-      const now = ownerView(db, target.taskId, { from: window.from })
-      if (now.version !== view.version) throw Error('工作事实已变化，请重新读取')
+      verify()
       return evidencePage(view, source, query)
     } }
 }

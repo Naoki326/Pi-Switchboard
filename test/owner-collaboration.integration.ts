@@ -111,6 +111,8 @@ test('父项负责人只问一句，子项接手人能核实原交件和异常�
   }
   const a = await deliver('核实汇总表', 3)
   const b = await deliver('核实明细表', 2)
+  await app.request(`/tasks/${a.taskId}/board`, { kind: 'note', requestId: 'mine', text: '汇总差额待核' })
+  await app.request(`/tasks/${b.taskId}/board`, { kind: 'note', requestId: 'other', text: '旁支明细内容' })
   const event = { at: Date.now(), sequence: 1, revision: 'v3', kind: '报表', status: '金额有差异', exception: true }
   await receiptSource(app.dir, 1, null)(app.url, { rootId: 1, source: 'sample', projectId: null, coverage: 'partial', watermark: 1, events: [
     { ...a, ...event, eventId: 'a', objectId: 'a', ref: 'file:overview' },
@@ -128,7 +130,8 @@ test('父项负责人只问一句，子项接手人能核实原交件和异常�
   assert.equal(data.其中例外, 1)
   assert.ok(data.明细.some((r: { runId: string; author: number }) => r.runId === a.runId && r.author === 3))
   assert.ok(!JSON.stringify(inquiry).includes(b.runId))
-  assert.doesNotMatch(JSON.stringify(inquiry), /file:other|核实明细表/)
+  assert.match(JSON.stringify(inquiry), /汇总差额待核/)
+  assert.doesNotMatch(JSON.stringify(inquiry), /file:other|核实明细表|旁支明细内容/)
   const forwarded = wire(app.dir)
   assert.equal(forwarded.length, 5)
   assert.match(forwarded.at(-1)[0].content, /金额有差异 2/)

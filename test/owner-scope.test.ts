@@ -73,12 +73,14 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     assert.deepEqual(ask('工作 #8 进展怎样'), stale)
     assert.deepEqual(ask(overview, [], { agentId: 4 }), none)
   })
-  await t.test('闲聊、操作、独立咨询和成果追问不带入当前工作', () => {
+  await t.test('无来源闲聊不推测工作，已绑定分支保持范围，操作和独立咨询除外', () => {
     for (const question of ['你好', '谢谢！', '这几天天气怎么样？', '你是谁？', '进度条怎么写？', '启动 #7', '请归档工作 #7',
       '你做了什么菜', '你最近读了什么书', '你打算做什么饭', '继续推进财务导出', '帮我更新进度', '把工作 #7 归档', '工作 #7 转交给成员4',
       '工作 #7 核对现行工作 task_get 7', '请把整体进展如何翻译成英语']) {
       assert.deepEqual(ask(question), none, question)
-      assert.deepEqual(ask(question, [source]), none, question)
+      if (['你好', '谢谢！', '你是谁？', '你做了什么菜', '你最近读了什么书', '你打算做什么饭'].includes(question)) {
+        selected(ask(question, [source]), 7)
+      } else assert.deepEqual(ask(question, [source]), none, question)
     }
     assert.deepEqual(ask(follow), none)
     assert.deepEqual(ask(overview, [], { taskId: 7, runId: 'original' }), none)
