@@ -210,7 +210,17 @@ export async function openPiExecution(options: PiExecutionOptions) {
       }
       const attempts = outbound(db).history(owner).length
       inFlightUsage = undefined
-      const stream = runtime.streamSimple(target, context, { signal, maxRetries, reasoning })
+      const stream = runtime.streamSimple(target, context, { signal, maxRetries, reasoning,
+        onPayload(payload) {
+          if (summary || thinkingLevel === undefined) return
+          const effort = target.thinkingLevelMap?.[thinkingLevel] ?? reasoning
+          if ((payload as { reasoning_effort?: string }).reasoning_effort !== effort) {
+            const error = Error(`模型 ${modelId} 的传输不支持思考级别 ${thinkingLevel}`)
+            fail(error)
+            throw error
+          }
+        },
+      })
       for await (const event of stream) {
         signal.throwIfAborted()
         if (event.type !== 'done') {

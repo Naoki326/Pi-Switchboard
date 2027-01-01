@@ -133,6 +133,18 @@ test('不支持思考或指定级别的模型不降档、不发包', darwin, asy
   assert.equal(requests.length, 0)
 })
 
+test('模型声明推理但传输不支持指定强度时，不能静默丢掉高强度请求', darwin, async t => {
+  const { open, options, requests, baseUrl } = await lab(t, res => reply(res, '不应收到'))
+  const provider = { baseUrl, api: 'openai-completions', apiKey: 'local-only',
+    models: [{ id: 'no-effort', reasoning: true, compat: { supportsReasoningEffort: false } }] }
+  writeFileSync(join(process.env.HOME!, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
+  await assert.rejects(async () => {
+    const pi = await open({ ...options, model: 'no-effort', thinkingLevel: 'high' })
+    await pi.prompt({ text: '不能按默认强度投递' })
+  }, /no-effort.*不支持.*high/)
+  assert.equal(requests.length, 0)
+})
+
 test('派发不借用试单身份，启动后修改配置不能把账本转给另一封信', darwin, async t => {
   const { open, options, db, requests } = await lab(t, res => reply(res, '收到'))
   await assert.rejects(open({ ...options, owner: { kind: 'trial', id: 'other' } }))
