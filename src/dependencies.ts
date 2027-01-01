@@ -1,11 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Revision, RunSummary } from './model.ts'
-import { codeDelivery } from './versions.ts'
+import { codeDelivery, revisionFor } from './versions.ts'
 import type { Submission } from './submissions.ts'
 import type { Requirement } from './requirements.ts'
 import { requirementVersions } from './requirement-checks.ts'
-import { boundResource } from './project-resources.ts'
+import { boundResource, selectResource } from './project-resources.ts'
 
 export interface Input {
   source: number
@@ -281,8 +281,25 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     input.selection = { runId: order.runId, submissionId: fact.id, versions: fact.versions, requirements, purpose: plan.step, at: new Date().toISOString() }
     collect(plan, input)
     if (!input.matched) throw Error('指定版本不符合约定的来源步骤')
+    startingPoint(plan)
     save(plan)
     return input.selection
+  }
+  function startingPoint(plan: Plan) {
+    const input = plan.inputs.find(i => i.kind === 'version' || i.selection)
+    if (!input?.matched) return
+    const { id: runId, revision } = input.matched
+    const tree = input.selection?.versions.tree ?? revision
+    if (!tree) return
+    if (!plan.projectId) throw Error('缺少指定版本所属项目')
+    if (revision) return { runId, prior: codeDelivery(db, plan.projectId, { taskId: input.source, runId, tree }) }
+    // A verified unchanged tree is a selection start, not a publishable code change.
+    const resource = boundResource(db, runId, plan.projectId)
+    if (!resource) throw Error('指定版本缺少原项目资源')
+    selectResource(db, plan.projectId, resource)
+    const prior = revisionFor(db, runId, input.source)
+    if (!prior || prior.tree !== tree) throw Error('选定版本与代码快照不匹配')
+    return { runId, prior }
   }
   function collect(plan: Plan, input: Condition) {
     if (input.kind === 'selection') {
@@ -397,9 +414,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
           if (plan.resourceStamp !== resourceStamp(plan.projectId, plan.origin)) throw Error('接续资源已变化，请重新安排')
           for (const input of plan.inputs) collect(plan, input)
           if (plan.inputs.every(input => input.matched)) {
-            const input = plan.inputs.find(i => i.kind === 'version' || (i.selection && i.matched?.revision))
-            const code = input && { taskId: input.source, runId: input.matched!.id, tree: input.matched!.revision! }
-            const start = code && { runId: code.runId, prior: codeDelivery(db, plan.projectId!, code) }
+            const start = startingPoint(plan)
             const evidence = plan.inputs.map(i => ({ source: i.source, ...i.matched, condition: i.condition, check: i.checks?.at(-1),
               selection: i.selection, materials: i.selection ? host.materials(i.source, i.selection.runId) : undefined,
               output: db.prepare('SELECT output FROM deliveries WHERE id=?').get(i.matched!.id)!.output }))
