@@ -11,6 +11,7 @@ import { HandoffCard } from './HandoffCard.tsx'
 import { handoffCommand } from '../src/handoff-command.ts'
 import { addressedRelease } from '../src/release-command.ts'
 import { MailWork } from './MailWork.tsx'
+import { MailDispositions } from './MailDispositions.tsx'
 import type { Agent, Desk, Model } from '../src/model.ts'
 import { PresetPicker } from './selection.tsx'
 import { selected } from '../src/choices.ts'
@@ -356,7 +357,7 @@ function Composer({
   const disabled = !!(draft.sending || draft.extension?.running || (!draft.text.trim() && !files.length) || blocked || separate)
   const confirmationHint = blocked || (confirm === 'cancel' ? '取消交办，未建档。'
     : confirm === 'record' ? '仅建档，不启动。'
-    : `发送即授权${card?.owner}按「${card?.preset}」自主推进，${lab ? '模拟演练，不计费' : '可能多次计费'}。`)
+    : `发送后由${card?.owner}按「${card?.preset}」自主推进，${lab ? '模拟演练，不计费' : '可能多次计费'}。`)
   return (
     <form
       className="mail-composer" data-empty={!hasDraft(draft) && !draft.context && !draft.error} data-pending-handoff={card?.status === 'pending'} data-dragging={dragging}
@@ -408,7 +409,7 @@ function Composer({
           required={!files.length}
           value={draft.text}
           disabled={draft.sending}
-          placeholder={prior ? '在此直接续谈，不建工作、不写黑板…' : `和${agent.name}聊点什么？`}
+          placeholder={prior ? '继续提问、引用所见或交代多件事…' : `和${agent.name}聊点什么？`}
           onKeyDown={e => {
             if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || command) return
             e.preventDefault()
@@ -623,6 +624,7 @@ function Thread({
                 {m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}
               </div>}
               {m.citations && <ReferenceLinks refs={m.citations} reply mailId={m.id}/>}
+              <MailDispositions mail={m} tasks={desk.tasks}/>
               {(m === current ? refs : m.work?.receipts?.map(r => r.taskId) ?? []).map(id => {
                 const work = desk.tasks.find(t => t.id === id)
                 return work && <MailWork key={id} task={work} mail={m} desk={desk} sync={() => { reload(); void refresh() }}
@@ -832,15 +834,13 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
       })
     }
   }
-  async function saveTopic(change: { codexFast: boolean } | { confirmTools: boolean }) {
+  async function saveTopic(change: { codexFast: boolean }) {
     if (!topic) return write({ ...draft, ...change })
     setSavingTopic(true)
     setTopicError(undefined)
     try {
-      const path = 'codexFast' in change ? 'codex-fast' : 'tools'
-      await api(`/mail/${topic.id}/${path}`, change)
+      await api(`/mail/${topic.id}/codex-fast`, change)
       reload()
-      if ('confirmTools' in change) await refresh()
     } catch (err) {
       setTopicError({ topic: topic.id, message: String(err) })
     } finally {
@@ -899,15 +899,6 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
                 话题：{subject(first).slice(0, 32)} · {desk.approvals?.some(a => a.mailId === last.id) ? '等待你确认' : mailStatus[last.status]}
               </option>)}
             </select>}
-            <label className="mail-permission" title="包括工作台管理和外部工具，可写入、调用模型和对外发送；不授予上线权限">
-              <span>本话题 MCP 工具</span>
-              <select aria-label="本话题 MCP 工具" disabled={savingTopic || draft.sending}
-                value={(topic ? topic.confirmTools : draft.confirmTools) ? 'ask' : 'all'}
-                onChange={e => void saveTopic({ confirmTools: e.target.value === 'ask' })}>
-                <option value="all">全部允许</option>
-                <option value="ask">逐次确认</option>
-              </select>
-            </label>
           </div>}
           {current && branches.some(m => m.id !== current.id) && <div className="mail-branches">
             其他追问分支：{branches.map((m, i) => <button key={m.id} className="mail-branch" aria-pressed={m.id === current.id}

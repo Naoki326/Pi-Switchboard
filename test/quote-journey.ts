@@ -21,7 +21,10 @@ export async function reply(app: App, id: number) {
   throw Error('未收到回信')
 }
 
-export async function quoteJourney(t: TestContext, beforeSend?: (app: App, id: number) => Promise<void>) {
+export async function quoteJourney(t: TestContext, browser?: {
+  send: (app: App, replyTo: number, path: string, excerpt: string) => Promise<object>
+  interrupted: (app: App, mailId: number) => Promise<void>
+}) {
   let interrupt = true
   const app = await launch(undefined, { beforeReply: async () => {
     if (!interrupt) return
@@ -55,14 +58,16 @@ export async function quoteJourney(t: TestContext, beforeSend?: (app: App, id: n
   const explanation = await ask('这笔费用为什么这么算？', report.id, [reference])
   assert.match(explanation.answer!, /二选一/)
   assert.equal((await task(app)).runs.length, 1)
-  const input = { agentId, requestId: 'recalculate', replyTo: explanation.id, question: correction, context: { references: [reference] } }
+  const input = browser ? await browser.send(app, explanation.id, `#artifacts/${doc.artifactId}/${doc.versionId}`, excerpt)
+    : { agentId, requestId: 'recalculate', replyTo: explanation.id, question: correction + '。私下备注：预算底线八万。', context: { references: [reference] } }
   const sent = await app.request('/mail', input)
-  await beforeSend?.(app, sent.id)
   const result = await reply(app, sent.id)
   assert.deepEqual(result.dispositions?.map(d => d.kind), ['feedback','create'], result.answer!)
   const [update, exit] = result.dispositions!
   const failed = await waitRun(app, update.runId!, r => r.status === 'failed', 4000)
   assert.equal(failed.sourceRunId, v1.id)
+  assert.doesNotMatch(JSON.stringify(await task(app)), /预算底线|奖学金预算/)
+  assert.match(failed.question!, /不要联系对方/)
   assert.equal(failed.feedback?.anchor?.blockId, block.id)
   const other = await waitRun(app, exit.runId!, r => r.status === 'succeeded')
   assert.equal(other.completion?.runId, other.id)
@@ -72,6 +77,7 @@ export async function quoteJourney(t: TestContext, beforeSend?: (app: App, id: n
     assert.deepEqual((await app.request(`/mail/${retry.id}/wake`, {})).dispositions, result.dispositions)
   }
   assert.equal((await task(app)).runs.length, 2)
+  await browser?.interrupted(app, sent.id)
   await app.close()
   const fresh = await launch(app.dir)
   t.after(fresh.close)
@@ -84,7 +90,7 @@ export async function quoteJourney(t: TestContext, beforeSend?: (app: App, id: n
   assert.equal(v2.completion?.runId, v2.id)
   assert.equal(v2.executor, '林深')
   assert.match(v2.output, /621 × 12 = 7452.*6120.*591 × 12 = 7092.*未知/s)
-  assert.doesNotMatch(JSON.stringify(calls(fresh.dir).at(-1)!.messages), /奖学金预算/)
+  assert.doesNotMatch(JSON.stringify(calls(fresh.dir).at(-1)!.messages), /奖学金预算|预算底线/)
   assert.deepEqual((await fresh.request(versionPath)).draft, draft)
   const tasks: Task[] = await fresh.request('/tasks')
   assert.deepEqual(tasks.map(t => t.runs.length).sort(), [1,3])

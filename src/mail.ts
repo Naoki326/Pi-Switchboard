@@ -1,5 +1,5 @@
 import { attachmentContext, mailAttachments, unpackMail, uploadBody, type Attachment } from './mail-attachments.ts'
-import { installDispositions, mailScopes, type Disposition } from './mail-disposition.ts'
+import { installDispositions, mailScopes, originalLetter, type Disposition } from './mail-disposition.ts'
 import { isMailContext, type MailContext } from './mail-context.ts'
 import { referenceTools, type DocumentReference } from './mail-references.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -133,7 +133,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
     }
   }
   const journal = source && control ? actionJournal(db, source.runId, true, control.assertRunCurrent) : undefined
-  const scopes = !report && host && handoff ? mailScopes(db, host, handoff, mail, branch) : undefined
+  const scopes = !report && host && handoff ? mailScopes(db, host, handoff, handoff.source, branch) : undefined
   const mcp = mcpTools(dir, mail.toName + ' · 邮件 #' + mail.id, signal, saved?.options.flags, scope,
     !report && control && !source && mail.fromId === null && mail.runId === null && mail.taskId === null
       ? { ...control, kind: 'chat', scopes, onWork, repairPlan: plan, selection: handoff?.selection, actor: mail.agentId, taskIds: new Set(workIds), signal } : undefined,
@@ -358,8 +358,9 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
         }
         return [...history, reference(mail) + '本次问题：' + (mail.question || '请查看我发来的附件。')].join('\n\n')
       }
+      const original = originalLetter(db, mail, branch)
       const handoff = host && !source && mail.taskId === null && mail.fromId === null && mail.runId === null
-        ? prepareHandoff(db, mail, branch, workIds) : undefined
+        ? prepareHandoff(db, original, branch.slice(branch.indexOf(original) + 1), workIds) : undefined
       const { answer, work, leaf, report, citations } = await respond(db, dir, mail, prompt, signal, workIds, topicId, branch, host, handoff, source, control,
         slot && slots ? () => slots.touch(slot) : undefined)
       signal.throwIfAborted()
