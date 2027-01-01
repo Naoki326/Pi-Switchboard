@@ -40,7 +40,7 @@ export type PiExecutionOptions = {
   onEvent?(event: JsonAgentSessionEvent): void
 }
 type Delivery = 'steer' | 'followUp'
-type OnInput = (snapshot: Reply<'get_entries'>['data'] & { input: Readonly<{ text: string; skill?: string }> }) => void
+type OnInput = (snapshot: Reply<'get_entries'>['data'] & { input: Readonly<{ text: string; skill?: string }> }) => void | (() => void)
 type Turn = {
   settled: PromiseWithResolvers<void>
   streaming: boolean
@@ -179,6 +179,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     async function relay(context: Context, summary: boolean) {
       current()
       const active = turn
+      let confirmReceipt: ReturnType<OnInput> = undefined
       if (!active && !(summary && compacting)) throw Error('Pi 未绑定本轮派发')
       if (active && !summary) {
         // Project fresh host facts only into this request, never into the private branch or its summary.
@@ -191,7 +192,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
               !isDeepStrictEqual(last.message.content, user.content)) throw Error('Pi 原生输入与待发送内容不符')
           const { text, skill } = active.input
           current()
-          active.onInput({ ...snapshot, input: Object.freeze(skill ? { text, skill } : { text }) })
+          confirmReceipt = active.onInput({ ...snapshot, input: Object.freeze(skill ? { text, skill } : { text }) })
         }
         current()
       }
@@ -208,6 +209,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
           if (result.stopReason !== event.reason || last?.status !== 200 || history.some(attempt =>
             attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== source))
             throw Error('Pi 模型请求缺少受管出口回执')
+          // The model saw the dispatched version even if it changed while the request was in flight.
+          if (event.reason === 'stop' || event.reason === 'toolUse') confirmReceipt?.()
           current()
           if (active && !summary) active.answer = event.message
         } else {

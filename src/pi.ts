@@ -166,7 +166,6 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const end = db.prepare('UPDATE activity SET result=?, failed=?, endedAt=?, exitCode=? WHERE id=?')
     const append = db.prepare('UPDATE runs SET output = output || ? WHERE id = ?')
     const last = db.prepare('UPDATE runs SET lastActivity=? WHERE id=?')
-    let confirmRequirements: (() => void) | undefined
     function onEvent(event: JsonAgentSessionEvent) {
       if (event.type === 'message_update' || event.type === 'tool_execution_start' ||
           event.type === 'tool_execution_end' || event.type === 'tool_execution_update') progress()
@@ -209,8 +208,6 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
           end.run(text, 0, now(), null, note.lastInsertRowid)
         }
         if (reason === 'toolUse' || reason === 'stop') {
-          confirmRequirements?.()
-          confirmRequirements = undefined
           db.prepare('UPDATE runs SET output=? WHERE id=?').run(reason === 'stop' ? text : '', id)
         }
       }
@@ -251,7 +248,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         check()
         if (snapshot.input.text !== context.prompt || snapshot.input.skill !== invocation?.name) throw Error('本次工作原始要求不符')
         recordWorkInput(db, id, opened.manager.getSessionId(), marker, context.receipt.hash, snapshot)
-        confirmRequirements = received
+        return received
       })
       await journal.reconcile(mcp.lookup, true)
       check()
