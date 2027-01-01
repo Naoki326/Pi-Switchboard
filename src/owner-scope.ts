@@ -137,6 +137,13 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   const tasks = responsibilities(db, mail.agentId)
   if (!tasks.length) return none
   const byId = new Map(tasks.map(t => [t.taskId, t]))
+  if (!attached && mail.context?.taskId && /子任务|子项/.test(text)) {
+    const source = byId.get(mail.context.taskId)
+    if (source && source.parentTaskId === null) {
+      if (!source.active || !isMailContext(db, mail.context)) return stale
+      attached = source
+    }
+  }
   let childTasks: Candidate[] | undefined
   const focused = () => childTasks ??= children(db, attached ? new Map([[attached.taskId, attached]]) : byId)
   function selection(m: Mail, question: string): Scope | undefined {
@@ -157,7 +164,7 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
       const title = question.match(/(?:子任务|子项)\s*[『「“《"]([^』」”》"]+)[』」”》"]/)?.[1].trim()
       const candidates = focused()
       const ids = new Set(candidates.map(t => t.focus?.taskId))
-      const all = [...candidates, ...tasks.filter(t => t.parentTaskId !== null && !ids.has(t.taskId))]
+      const all = attached ? candidates : [...candidates, ...tasks.filter(t => t.parentTaskId !== null && !ids.has(t.taskId))]
       const matches = title ? all.filter(t => t.goal === title) : named(question, all)
       if (title || matches.length) return resolve(matches, prior ? 'branch' : 'title', prior)
       if (attached || /(?:只|仅)(?:问|看)子(?:任务|项)/.test(question)) return stale

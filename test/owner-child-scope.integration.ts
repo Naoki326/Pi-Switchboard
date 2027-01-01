@@ -86,6 +86,15 @@ test('父负责人按标题或编号只读指定子项，追问不混入兄弟�
       assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)!.messages), /唐宁|税额|tax/)
     }
   })
+  await t.test('从父项发问时不可按子项标题跳到本人另一个项目的分工', async () => {
+    await request('/tasks', { goal: '独立审计' })
+    await request('/tasks/4/team', { revision: 0, ownerAgentId: 3, participantIds: [] })
+    await request('/tasks/4/children', { goal: '员工报销', ownerAgentId: 1 })
+    for (const context of [{ taskId: 1 }, { taskId: 1, runId: 'overall' }]) {
+      const question = '只问子任务『员工报销』的进展如何？'
+      assert.equal(ownerScope(db, { ...queued, context, question }, []).kind, 'stale')
+    }
+  })
   const first = await ask(questions[0])
   const reset = await ask('另起话题，你最近做了什么？', first.id)
   await ask('详细点', reset.id)
