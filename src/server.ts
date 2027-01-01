@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { bindImage, imageTicket, installSingleImages, singleImage } from './single-image.ts'
 import { busyTimeout, isSqliteBusy, finishFailure } from './sqlite-lock.ts'
 import express from 'express'
 import { openWorkspace, type Workspace } from './development.ts'
@@ -145,6 +146,7 @@ if (db.prepare('PRAGMA user_version').get()?.user_version === 3) {
 db.prepare("UPDATE runs SET status = 'interrupted', endedAt = ? WHERE status = 'running'")
   .run(new Date().toISOString())
 
+installSingleImages(db)
 const active = new Map<string, AbortController>()
 const slots = new WorkSlots()
 
@@ -192,6 +194,8 @@ async function execute(job: Job, parent?: AbortSignal) {
   let { prior } = job
   let timedOut = false
   const controller = new AbortController()
+  const ticket = imageTicket(db, id)
+  const deadline = ticket && setTimeout(() => controller.abort(), Math.max(0, ticket.expires - Date.now()))
   active.set(id, controller)
   const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
   let status: Run['status'] = 'failed'
@@ -319,6 +323,7 @@ async function execute(job: Job, parent?: AbortSignal) {
     status = 'failed'
     error = e
   } finally {
+    if (deadline) clearTimeout(deadline)
     if (!parent) slots.release(id)
   }
   if (timedOut) {
@@ -751,7 +756,8 @@ app.post(['/api/tasks', '/api/tasks/advance'], async (req, res) => {
   if (advance ? typeof requestId !== 'string' || !requestId.trim() || !Number.isSafeInteger(input.agentId) : requestId !== undefined) {
     invalid('请核对请求标识和负责人')
   }
-  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent', 'codexFast', 'crewId', 'crewRevision']
+  const fields = ['goal', 'context', 'criteria', 'priority', 'projectId', 'agentId', 'presetId', 'startFrom', 'independent', 'codexFast', 'crewId', 'crewRevision', 'singleImage']
+  if ('singleImage' in input && (advance || input.crewId || input.startFrom)) invalid('单图工作需要直接委派')
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error('请核对工作信息，不能指定路径或自定义快照')
   if (input.independent !== undefined) {
     if (input.independent !== true || input.projectId !== null || input.startFrom !== undefined) throw Error('请核对独立工作范围')
@@ -776,6 +782,7 @@ app.post(['/api/tasks', '/api/tasks/advance'], async (req, res) => {
     const result = commit(after => {
       const id = input.independent || (advance && input.projectId == null) ? confirmedTask(input) :
         createTask(input, '我', history && start ? { ...start, root: history.root } : undefined)
+      if ('singleImage' in input) singleImage(db, id, input.projectId, input.agentId, input.singleImage)
       if ('crewId' in input || 'crewRevision' in input) crews.capture(id, input.crewId, input.crewRevision, input.agentId)
       if (!advance) return { id }
       const { agentId, presetId } = input
@@ -1268,6 +1275,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
       Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null),
       transfer?.id ?? null, sessionFrom)
+  bindImage(db, taskId, id)
   const team: Collaboration | undefined = collaborate
     ? { taskId, board, consultants, consult: mail.consult, items, questions: new Map(),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
@@ -1811,6 +1819,11 @@ function requestStop(id: string, after: Effect[]) {
   after.push(() => controller.abort())
   return true
 }
+app.get('/api/tasks/:id/single-image', (req, res) => {
+  const row = db.prepare('SELECT taskId,agentId,projectId,request,runId,expires,claimed,digest FROM single_images WHERE taskId=?').get(Number(req.params.id))
+  if (!row) return res.sendStatus(404)
+  res.json({ ...row, request: JSON.parse(String(row.request)) })
+})
 app.post('/api/runs/:id/stop', (req, res) => {
   res.json({ requested: commit(after => requestStop(req.params.id, after)) })
 })

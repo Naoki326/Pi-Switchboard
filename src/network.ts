@@ -31,6 +31,18 @@ setGlobalDispatcher(getGlobalDispatcher().compose(next => (options, handler) => 
   return dispatcher ? dispatcher.dispatch(options, handler) : next(options, handler)
 }))
 
+// A single-image provider may internally retry a transport failure or 5xx.
+// Limit this asynchronous call alone; never switch proxy, credentials or other sessions.
+export function imageRoute(dispatcher: Dispatcher, expires: number) {
+  let sent = false
+  return dispatcher.compose(next => (options, handler) => {
+    if (sent || Date.now() >= expires || options.method !== 'POST' || !/\/images\/(generations|edits)$/.test(options.path))
+      throw Error('单图传输不匹配、已发出或超时，禁止重发')
+    sent = true
+    return next(options, handler)
+  })
+}
+
 function connection(config: Network) {
   if (config.mode === 'direct') return new Agent()
   if (config.mode === 'system') return new EnvHttpProxyAgent()
@@ -53,7 +65,8 @@ export async function sessionRuntime(config: Network) {
   const dispose = runtime.dispose.bind(runtime)
   runtime.dispose = async () => { try { await dispose() } finally { await dispatcher.destroy() } }
   return Object.assign(runtime, {
-    withNetwork: <T>(request: () => Promise<T>) => route.run(dispatcher, request),
+    withNetwork: <T>(request: () => Promise<T>, expires?: number) =>
+      route.run(expires === undefined ? dispatcher : imageRoute(dispatcher, expires), request),
   })
 }
 

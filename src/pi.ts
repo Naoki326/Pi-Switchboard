@@ -7,6 +7,7 @@ import { observeExecution } from './live.ts'
 import { openRunSession } from './run-session.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
 import { projectImageTool } from './image-gen.ts'
+import { imageTicket, type ImageTicket } from './single-image.ts'
 import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -51,7 +52,7 @@ const now = () => new Date().toISOString()
 
 const imageTypes = new Map([['.png','image/png'], ['.jpg','image/jpeg'], ['.jpeg','image/jpeg'], ['.webp','image/webp'], ['.gif','image/gif'], ['.bmp','image/bmp']])
 
-export function developmentTools(cwd: string, workspace: Workspace, runtime?: Awaited<ReturnType<typeof sessionRuntime>>): ToolDefinition[] {
+export function developmentTools(cwd: string, workspace: Workspace, runtime?: Awaited<ReturnType<typeof sessionRuntime>>, ticket?: ImageTicket): ToolDefinition[] {
   const operations = {
     access: workspace.access,
     readFile: workspace.readFile,
@@ -87,7 +88,7 @@ export function developmentTools(cwd: string, workspace: Workspace, runtime?: Aw
       },
     })),
   ]
-  if (runtime?.getProviderAuthStatus('openai-codex').configured) tools.push(projectImageTool(workspace, runtime))
+  if (runtime?.getProviderAuthStatus('openai-codex').configured) tools.push(projectImageTool(workspace, runtime, undefined, ticket))
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
 }
 
@@ -116,7 +117,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const feedbackInstructions = work.feedback ? '本次处理针对所读交付的正式意见。请核对交回成果，实际代码修改以最终副本为准；修订文字成果或建议维持原状须用 deliver_feedback 交回完整报告。多项意见（按非空行编号，单行按顿号分项）即使改了代码也要用 deliver_feedback 的 items 逐项交回依据和缺口，未验证不能算解决。已有整体交付按 conclude_overall 核对。仅解释或收到子任务回报不算交付。\n' : ''
     const authoring = !work.feedbackCheck && team?.mode !== 'member'
     const systemPrompt = `你是 ${agent.name}。职责：${agent.role}\n${scope}用中文回答，先给结论，再逐项对照验收要求，说明尚未核实的部分。不要代替用户验收。\n当用户要求交付思维导图时，使用 mindmap 围栏代码块，内容为 JSON 树，不需要生成 HTML。根节点和子节点均用 name 表示短标题、children 数组表示分支，按需填写 note、source、code、value、change、唯一字符串 id 和指向其他 id 的 ref 数组。\n${authoring ? artifactInstructions + '\n' : ''}${feedbackInstructions}${collaboration?.instructions ?? ''}${mcp.instructions}`
-    const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime) : []
+    const fileTools = workspace ? developmentTools(cwd, workspace, modelRuntime, imageTicket(db, id)) : []
     if (authoring) fileTools.push(...artifactTools(db, dir, id, workspace))
     if (work.feedback) fileTools.push(feedbackTool(db, work.feedback))
     if (work.feedbackCheck) fileTools.push(feedbackCheckTool(work.feedbackCheck))
