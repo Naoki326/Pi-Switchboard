@@ -128,7 +128,7 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   await alert.waitFor()
   assert.equal(posts, 1, '回车不能重发过期修订')
   assert.ok(await button('委派工作').isDisabled())
-  assert.ok(await option.isDisabled())
+  assert.ok(await picker.getByRole('option', { name: /export-guide.*失效/ }).isDisabled())
   await dialog.locator('form').evaluate(form => (form as HTMLFormElement).requestSubmit())
   await alert.waitFor()
   assert.equal(posts, 1, '表单提交不能重发过期修订')

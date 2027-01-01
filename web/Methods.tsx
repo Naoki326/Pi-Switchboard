@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { listMethods } from '../src/method-catalog.ts'
 import { api } from './forms.tsx'
 
-type Methods = ReturnType<typeof listMethods>
+type Methods = (ReturnType<typeof listMethods>[number] & { stale?: boolean })[]
 
 export function useMethods(active = true) {
   const [methods, setMethods] = useState<Methods | null>()
@@ -22,7 +22,10 @@ export function useMethods(active = true) {
     setMethods(undefined)
     retry(n => n + 1)
   }
-  return { methods, reload }
+  function rejectRevision(revision: string) {
+    setMethods(rows => rows?.map(m => m.revision === revision ? { ...m, stale: true } : m))
+  }
+  return { methods, reload, rejectRevision }
 }
 
 function format(method: Methods[number]) {
@@ -42,8 +45,8 @@ export function MethodPicker({ methods, selected, change, busy }: {
     <label>本次专业方法（可选）
       <select value={selected?.revision ?? ''} disabled={busy} onChange={e => change(e.target.value)}>
         <option value="">不指定（默认）</option>
-        {methods.map(m => <option key={m.revision} value={m.revision}>
-          {m.name} · {format(m)}
+        {methods.map(m => <option key={m.revision} value={m.revision} disabled={m.stale}>
+          {m.name} · {m.stale ? '修订已失效' : format(m)}
         </option>)}
       </select>
     </label>
