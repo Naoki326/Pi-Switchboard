@@ -31,7 +31,7 @@ def read_file(path, expected=None):
     return data
 
 
-def capture(folder, receipt):
+def read_capture(folder, manifest):
     files = {}
     for path in folder.iterdir():
         if path.name != 'observed.json' and path.suffix.lower() not in ('.csv', '.png'):
@@ -44,8 +44,8 @@ def capture(folder, receipt):
         image = files[name]
         if not image.startswith(b'\x89PNG\r\n\x1a\n') or int.from_bytes(image[16:20], 'big') != width:
             raise ValueError(f'截图或视口不符：{name}')
-    if receipt is not None:
-        recorded = Counter(read_file(receipt).decode('utf-8').splitlines())
+    if manifest is not None:
+        recorded = Counter(manifest.decode('utf-8').splitlines())
         actual = Counter(f'{hashlib.sha256(data).hexdigest()}  {name}' for name, data in files.items())
         if actual != recorded:
             changed = {line.partition('  ')[2] for line in (actual - recorded) + (recorded - actual)}
@@ -74,12 +74,20 @@ def verify(run, source, folder, receipt=None):
     for name, digest in FIXED.items():
         read_file(source / name, digest)
     script = hashlib.sha256(read_file(source / 'orders.js')).hexdigest()
-    if receipt is None and script != A_SCRIPT:
+    manifest = None
+    if receipt is not None:
+        parents = receipt.resolve().parents
+        if source.resolve() in parents or folder.resolve() in parents or receipt.lstat().st_nlink != 1:
+            raise ValueError('采集清单须独立保存在副本和证据目录外')
+        manifest = read_file(receipt)
+    elif script != A_SCRIPT:
         raise ValueError('非原版 A，必须指定副本、证据目录和采集清单')
-    files = capture(folder, receipt)
+    files = read_capture(folder, manifest)
     record = json.loads(files['observed.json'])
     if record['digests'] != {**FIXED, 'orders.js': script}:
         raise ValueError('取件记录与副本不符')
+    if manifest is not None:
+        print('SHA-256 orders.js', script, 'manifest', hashlib.sha256(manifest).hexdigest())
     raw = read_file(run / 'orders-original.json', ORDERS_SHA256)
     views = [(d['width'], d['scope'], d['key']) for d in record['seen']]
     required = [(w, scope, key) for w in WIDTHS for scope, key in SCOPES.items()]
