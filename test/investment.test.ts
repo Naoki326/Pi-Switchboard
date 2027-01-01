@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { once } from 'node:events'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, serve, temporaryRoot, waitRun } from './fixture.ts'
 import { simulator } from './provider.ts'
@@ -15,6 +20,57 @@ async function until<T>(read: () => Promise<T | undefined>) {
   }
   throw Error('未等到工作台接续')
 }
+
+for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '独占设备' : '唯一工位'}，空闲来源先到`, async t => {
+  const dir = temporaryRoot('source-delay-')
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const agentDir = join(dir, 'lab')
+  mkdirSync(agentDir)
+  const events: { name: string; time: number }[] = []
+  let untilA = 0
+  async function provider(name: string) {
+    const server = createServer((req, res) => {
+      req.resume()
+      events.push({ name, time: Date.now() })
+      if (name === 'A' && !untilA) {
+        untilA = Date.now() + 2000
+        res.writeHead(429, { 'retry-after': '2', 'content-type': 'application/json' }).end('{"error":{"message":"busy"}}')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const choices = [{ index: 0, delta: { role: 'assistant', content: name }, finish_reason: 'stop' }]
+      res.end(`data: ${JSON.stringify({ object: 'chat.completion.chunk', model: 'scout', choices })}\n\ndata: [DONE]\n\n`)
+    }).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
+    return { api: 'openai-completions', baseUrl, apiKey: 'synthetic', models: [{ id: 'scout' }] }
+  }
+  const providers = { lab: await provider('A'), aux: await provider('B') }
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers }))
+  const app = await serve(dir, agentDir, true, false, undefined, capacity(shared ? 2 : 1, 1))
+  t.after(app.close)
+  const { request } = app
+  for (const provider of Object.keys(providers)) await request('/agents', { name: provider, role: '核对', provider, model: 'scout' })
+  const letter = await request('/mail', { agentId: 1, requestId: 'probe', question: '报告现况' })
+  await request(`/mail/${letter.id}/wake`, {})
+  await until(async () => (await request(`/usage/mail/${letter.id}`)).requests[0]?.status === 429)
+  async function start(agentId: number, goal: string) {
+    const { id } = await request('/tasks', { goal })
+    return (await request(`/tasks/${id}/runs`, { requestId: goal, agentId, exclusive: shared ? ['录音室'] : undefined })).id
+  }
+  const a = await start(1, '调研甲')
+  await until(async () => (await request('/desk')).tasks[0].runs[0].modelQueued)
+  const b = await start(2, '调研乙')
+  await waitRun(app, b, r => r.status === 'succeeded')
+  assert.ok(events.find(e => e.name === 'B')!.time < untilA)
+  const waiting = await waitRun(app, a, r => !!r.modelQueued)
+  assert.equal(waiting.slot?.busy, 0)
+  assert.equal(waiting.slot?.queued, true)
+  assert.deepEqual((await request(`/usage/run/${a}`)).requests, [])
+  await waitRun(app, a, r => r.status === 'succeeded')
+  assert.ok(events.filter(e => e.name === 'A').slice(1).every(e => e.time >= untilA))
+})
 
 test('同一出口满时工作和咨询显示排队；首封私信先到，承诺不被持续咨询挤掉', async t => {
   const release = Promise.withResolvers<void>()

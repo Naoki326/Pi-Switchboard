@@ -19,7 +19,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
-import { exclusiveKeys, investRun, investTask, modelQueued, readExclusive, readInvestment, type Investment } from './investment.ts'
+import { exclusiveKeys, investRun, investTask, modelQueued, readExclusive, readInvestment, sourceGate, type Investment } from './investment.ts'
 import { checkRound, finalReports } from './team-rounds.ts'
 import { continuations, installContinuations, type WorkWait } from './continuations.ts'
 import { supervision } from './supervision.ts'
@@ -219,7 +219,8 @@ async function execute(job: Job, parent?: AbortSignal) {
     // Inline reviews run in the waiting caller's slot, even with a one-slot pool.
     if (!parent) {
       const investment = readInvestment(db, 'run', id) ?? { account: 'legacy', urgency: 'commitment' as const }
-      await slots.acquire(id, { ...investment, exclusive: readExclusive(db, 'run', id) }, signal, () => {
+      await slots.acquire(id, { ...investment, exclusive: readExclusive(db, 'run', id),
+        sourceGate: job.program ? undefined : sourceGate(db, agent, signal) }, signal, () => {
         if (!signal.aborted) {
           timedOut = true
           controller.abort()
@@ -763,10 +764,11 @@ function listTasks(summary: boolean, only?: number) {
       }
       const isolatedAcceptance = run.cwd && run.revision && run.workRevision !== task.workRevision && !run.resourceId &&
         legacyAcceptance(db, String(run.id), task.projectId as number | null)
+      const slot = run.status === 'running' ? slots.inspect(String(run.id)) : undefined
       return { ...run, investment: run.investment ? JSON.parse(String(run.investment)) : undefined,
         exclusive: run.exclusive ? JSON.parse(String(run.exclusive)) : undefined,
-        modelQueued: run.status === 'running' && modelQueued(db, 'run', String(run.id)) || undefined,
-        completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
+        modelQueued: slot?.modelQueued || run.status === 'running' && modelQueued(db, 'run', String(run.id)) || undefined,
+        completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
         feedback: run.feedback ? { ...JSON.parse(String(run.feedback)), ownerChangeId, confirmedActions } : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
       ...summary ? {} : { available: typeof file === 'string' && existsSync(file) },
       }

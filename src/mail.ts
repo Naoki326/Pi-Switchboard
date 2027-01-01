@@ -15,7 +15,7 @@ import {
   createAgentSession, defineTool,
 } from '@earendil-works/pi-coding-agent'
 import type { WorkSlots } from './work-slots.ts'
-import { installInvestments, investMail, modelQueued, type Investment } from './investment.ts'
+import { installInvestments, investMail, modelQueued, sourceGate, type Investment } from './investment.ts'
 import type { Agent, Revision, RunSummary } from './model.ts'
 import type { Choice, Performer } from './choices.ts'
 import { replyPerformer } from './profiles.ts'
@@ -321,7 +321,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     try {
       if (round && slots && slot) {
         const investment = mail.investment ?? { account: 'legacy', urgency: 'commitment' as const }
-        await slots.acquire(slot, investment, signal, () => {
+        await slots.acquire(slot, { ...investment, sourceGate: sourceGate(db, mail, signal) }, signal, () => {
           timedOut = true
           round.abort()
         })
