@@ -54,8 +54,9 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
       const events = runtime.streamSimple(model, { systemPrompt, messages: [{ role: 'user', content: question, timestamp: Date.now() }] },
         { signal, reasoning: thinking === 'off' ? undefined : thinking, maxRetries: retry.enabled ? retry.maxRetries : 0 })
       for await (const event of events) {
+        const message = event.type === 'done' ? event.message : event.type === 'error' ? event.error : event.partial
+        usage.observe(message.usage)
         if (event.type === 'done') {
-          usage.observe(event.message.usage)
           const attempt = outbound(db).history(owner).at(-1)
           if (attempt?.state !== 'finished' || attempt.source !== outboundSource(model.baseUrl) || attempt.status !== 200)
             throw Error('试单模型请求缺少受管出口回执')

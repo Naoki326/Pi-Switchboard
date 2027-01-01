@@ -83,16 +83,18 @@ function usageWriter(db: DatabaseSync, kind: Kind | 'trial', id: string | number
 
 export function trackTrialUsage(db: DatabaseSync, id: string) {
   const save = usageWriter(db, 'trial', id, id)
-  let latest: Usage | undefined
+  let latest = counters()
+  countUsage(latest)
   return {
     observe(usage: Usage) {
-      latest = usage
+      // One no-tool turn. Pi reports cumulative values, not increments per event or HTTP retry.
+      const sample = counters()
+      countUsage(sample, usage)
+      if (sample.reported || sample.priced) latest = sample
     },
     close(answered: boolean) {
-      const totals = counters()
-      countUsage(totals, latest)
-      if (answered) totals.replies++
-      save(totals, undefined, true)
+      latest.replies = answered ? 1 : 0
+      save(latest, undefined, true)
     },
   }
 }
