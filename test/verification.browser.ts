@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { chromium } from 'playwright-core'
 import type { Task } from '../src/model.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
 
 // Supply only the external repair and release receipts. Never switch a real service.
@@ -20,6 +21,7 @@ async function repair(t: TestContext) {
   const revision = 'b'.repeat(40)
   db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,endedAt,status,output,revision,cwd,access)
     VALUES (?,?,2,'北辰',?,?,?,'succeeded','修复已交回',?,?,'develop')`).run(runId,runId,agentId,now,now,revision,app.project)
+  historicalDeliveries(db, [runId])
   const releaseId = crypto.randomUUID()
   db.prepare(`INSERT INTO releases(id,requestId,runId,revision,status,message,updatedAt)
     VALUES (?,?,?,?,'succeeded','已上线',?)`).run(releaseId,releaseId,runId,revision,now)

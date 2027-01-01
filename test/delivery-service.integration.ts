@@ -9,6 +9,7 @@ import { chromium } from 'playwright-core'
 import { saveSoftware } from '../src/service-version.ts'
 import type { Release, Task } from '../src/model.ts'
 import { revision } from './artifact-fixture.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { choices, progress } from './delivery-fixture.ts'
 import { launch } from './fixture.ts'
 import { simulator } from './provider.ts'
@@ -32,6 +33,7 @@ test('隔离切换 A、B、再次 A、回退 A：查询和现场按实际服务�
   const other = crypto.randomUUID()
   db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,status,startedAt,endedAt,revision,cwd,access)
     SELECT ?,?,1,executor,agentId,status,startedAt,endedAt,revision,cwd,access FROM runs WHERE id=?`).run(other, other, reading)
+  historicalDeliveries(db, [other])
   const files = ['package.json','package-lock.json']
   for (const name of ['src','dist','test',...files]) {
     cpSync(name, join(project, name), { recursive: true })

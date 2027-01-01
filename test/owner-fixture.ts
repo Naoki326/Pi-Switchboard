@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
+import { historicalDeliveries } from './historical-deliveries.ts'
 
 // PR00: fixture.json ends at the first question. The creation time comes from audit.json.
 const digest = 'a382364b8704c310fcefd5270a98dbe675d5ebdc49998d9a647ef5d0a47974fd'
@@ -173,6 +174,7 @@ export function seedOwner(dir: string, size: 'S' | 'L' | 'empty' = 'S'): { taskI
     transfer.run(7, created)
     const add = db.prepare(`INSERT INTO runs(id,taskId,requestId,executor,agentId,role,provider,model,startedAt,endedAt,status)
       SELECT ?,?,?,name,id,role,provider,model,?,?,? FROM agents WHERE id=?`)
+    const visible: string[] = []
     if (size === 'L') {
       const label = '核对'.repeat(48)
       for (let child = 8; child < 1008; child++) task.run(child, label + child, created, 7, null)
@@ -180,8 +182,9 @@ export function seedOwner(dir: string, size: 'S' | 'L' | 'empty' = 'S'): { taskI
       for (let i = 0; i < 110000; i++) {
         const id = ownerRunId(`large-${i}`)
         const time = new Date(cut - 110000 + i).toISOString()
-        add.run(id, i < 10000 ? 8 + Math.floor(i / 10) : 1008, id, time, time,
-          i < 10000 && i % 10 === 9 ? 'failed' : 'succeeded', 1)
+        const failed = i < 10000 && i % 10 === 9
+        add.run(id, i < 10000 ? 8 + Math.floor(i / 10) : 1008, id, time, time, failed ? 'failed' : 'succeeded', 1)
+        if (!failed) visible.push(id)
       }
     } else if (size === 'S') {
       for (const id of children) task.run(id, `样片工作线${id}`, created, 7, null)
@@ -201,6 +204,8 @@ export function seedOwner(dir: string, size: 'S' | 'L' | 'empty' = 'S'): { taskI
         if (e.mode === 'history') task.run(e.source, `归入记录${e.source}`, created, null, at)
         // Only end times are known. Use the same instant for the required startedAt, not a guessed duration.
         add.run(id, e.source, id, at, at, e.value, e.actor)
+        // Imported history was visible on its source task, never as a delivery of the target.
+        if (e.mode !== 'internal' && e.value === 'succeeded') visible.push(id)
         if (e.mode === 'history') history.run(e.source, e.task, id)
         if (e.mode === 'internal') {
           const seq = sequences[index++]
@@ -208,6 +213,7 @@ export function seedOwner(dir: string, size: 'S' | 'L' | 'empty' = 'S'): { taskI
         }
       }
     }
+    historicalDeliveries(db, visible)
     db.exec('COMMIT')
     return { taskId: 7, agentId: 1 }
   } finally { db.close() }

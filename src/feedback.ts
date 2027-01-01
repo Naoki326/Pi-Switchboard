@@ -15,6 +15,7 @@ export interface FeedbackWork {
   originalReport: string
   originalArtifact?: Snapshot
   originalTree?: string
+  submittedTree?: string
   checkpointEvidence?: string
   changedTree?: string
   report?: { response: Response; output?: string; draft?: { attempt: string; digest: string } }
@@ -81,20 +82,14 @@ export function feedbackRecords(db: DatabaseSync) {
       originalReport: String(first.output) }
   }
   function candidate(work: FeedbackWork) {
-    if (work.changedTree) return { kind: 'revision' as const, evidence: `相对所读版本有实际修改，交回树 ${work.changedTree}` +
-      (work.checkpointEvidence && work.attempt.id !== work.runId ? `；复核：${work.checkpointEvidence}` : '') }
+    if (work.changedTree && work.checkpointEvidence) return { kind: 'revision' as const,
+      evidence: `交回树 ${work.changedTree}；复核：${work.checkpointEvidence}` }
     return work.report?.response
   }
   function finish(id: string, work: FeedbackWork, overall?: OverallDelivery) {
     const { attempt, report, changedTree } = work
-    let response = candidate(work)
-    // A child reply isn't an overall handback. Keep the parent's own conclusion and its evidence.
-    const evidence = overall?.checks.map(c => c.evidence).filter(Boolean).join('；')
-    if (overall?.gaps.length && !report) attempt.gap = overall.gaps.join('；')
-    if (!response && evidence && !work.originalArtifact) {
-      const output = String(db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output).trim()
-      if (output && output !== work.original.trim()) response = { kind: 'report', evidence }
-    }
+    const response = candidate(work)
+    if (overall?.gaps.length && !response) attempt.gap = overall.gaps.join('；')
     if (report?.output !== undefined && !changedTree) db.prepare('UPDATE runs SET output=? WHERE id=?').run(report.output, id)
     if (response && !attempt.gap) attempt.response = { ...response, items: work.items }
     else if (response && attempt.ownerAgentId && !attempt.checked) attempt.pending = { ...response, items: work.items }

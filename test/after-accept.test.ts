@@ -9,6 +9,7 @@ import type { Desk, Task } from '../src/model.ts'
 import { changes, summarize } from '../web/work.ts'
 import { assignOwner, codeId, report, revision, seed } from './artifact-fixture.ts'
 import { calls, launch, serve, waitRun } from './fixture.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { historyFixture } from './version-fixture.ts'
 
 const path = '/tasks/1'
@@ -148,6 +149,7 @@ test('重开后两次交付指向同一代码树：旧请求不能关闭待复�
     SELECT ?,?,r.taskId,t.cycle,r.executor,r.agentId,?,?,'succeeded','复查结论：无需改代码',r.cwd,r.access,r.revision
     FROM runs r JOIN tasks t ON t.id=r.taskId WHERE r.id=?`).run(id, id, now, now, latest.runId)
   db.prepare('INSERT INTO revisions SELECT ?,data FROM revisions WHERE runId=?').run(id, latest.runId)
+  historicalDeliveries(db, [id])
 
   const accept = (runId: string) => app.request(path + '/accept', { runId, revision: latest.tree, latestRunId: id })
   await assert.rejects(accept(latest.runId), /本轮/)

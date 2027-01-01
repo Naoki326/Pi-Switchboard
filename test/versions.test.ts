@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import test from 'node:test'
 import { bindRun } from './project-resource-fixture.ts'
 import { checkoutRevision, codeDelivery, forkHistory, initialRevision, snapshotRevision } from '../src/versions.ts'
@@ -78,6 +79,7 @@ test('已验收归档的中间交付：只取指定树，重启后实际检出�
     .run(runId, id, runId, new Date().toISOString(), old.agentId, realpathSync.native(next.project), version.tree)
   db.prepare('INSERT INTO revisions VALUES(?,?)').run(runId, JSON.stringify(version))
   bindRun(db, runId, projectId)
+  historicalDeliveries(db, [runId])
   db.close()
   const derived = await next.request('/tasks', { projectId, goal: '二次接续', startFrom: { taskId: id, runId, tree: version.tree } })
   const second = storage(app.dir, derived.id)
@@ -136,9 +138,12 @@ test('拒绝路径、伪造快照、跨项目、失配或缺失的树，失败�
   t.after(() => db.close())
   for (const [field, value] of [['status', 'failed'], ['access', 'inspect'], ['parentRunId', first.runId], ['nextStep', '继续'], ['cwd', app.second]]) {
     const before = db.prepare(`SELECT ${field} FROM runs WHERE id=?`).get(selected.runId)![field]
+    const hidden = ['status', 'parentRunId', 'nextStep'].includes(field)
+      ? db.prepare('DELETE FROM delivery_submissions WHERE runId=? RETURNING fact').get(selected.runId) : undefined
     db.prepare(`UPDATE runs SET ${field}=? WHERE id=?`).run(value, selected.runId)
     await assert.rejects(create({}), /交付/)
     db.prepare(`UPDATE runs SET ${field}=? WHERE id=?`).run(before, selected.runId)
+    if (hidden) db.prepare('INSERT INTO delivery_submissions(runId,fact) VALUES (?,?)').run(selected.runId, hidden.fact)
   }
   const blob = git('rev-parse', selected.tree + ':pixel.png')
   const file = join(origin, 'objects', blob.slice(0, 2), blob.slice(2))
@@ -199,6 +204,7 @@ test('历史起点与冲突补充并存：只认本工作授权的冲突库，�
       .run(runId, taskId, runId, new Date().toISOString(), agentId, cwd, version.tree)
     db.prepare('INSERT INTO revisions VALUES(?,?)').run(runId, JSON.stringify(version))
     bindRun(db, runId, projectId)
+    historicalDeliveries(db, [runId])
     return { runId, version }
   }
   const original = await deliver(storage(app.dir, taskId).prior.root, selected.tree, 'original')

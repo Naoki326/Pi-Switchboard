@@ -34,12 +34,14 @@ export function runLabel(task: Task, run: RunSummary) {
   if (run.parentRunId) return '已回报'
   if (isStage(run)) return '阶段成果'
   if (run.feedback && !run.feedback.response && !questionFor(task, run)) return run.feedback.gap ? '意见受阻' : '尚未交付'
-  return questionFor(task, run) ? '提出问题' : '已交付'
+  if (questionFor(task, run)) return '提出问题'
+  if (!run.submission) return run.question ? '对话回复' : '执行结束'
+  return run.submission.kind === 'historical' ? '历史交付' : '已交付'
 }
 
 export const statuses = {
   running: '调查中',
-  succeeded: '已交付',
+  succeeded: '执行结束',
   failed: '执行失败',
   stopped: '已停止',
   interrupted: '已中断',

@@ -7,6 +7,8 @@ import { controlTransport } from '../src/control-mcp.ts'
 import { taskTeam } from '../src/team.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
 import { progress } from './delivery-fixture.ts'
+import { feedbackFixture } from './feedback-fixture.ts'
+import { execFileSync } from 'node:child_process'
 
 async function conversation(t: TestContext, beforeReply?: () => Promise<void>) {
   const app = await launch(undefined, { beforeReply })
@@ -44,6 +46,30 @@ test('普通 task_followup 不成为正式意见，也不调起负责人核对',
   assert.equal((await request('/tasks'))[0].runs.find((r: { id: string }) => r.id === source.id).submission.kind, 'formal')
   assert.deepEqual(run.consultants, [])
   assert.deepEqual((await request('/tasks'))[0].reviews, [])
+})
+
+test('同一代码树的答疑不交付，另交说明保留两版，工作台没有切换服务', async t => {
+  const { app, original, run, task } = await feedbackFixture(t, true, '核对导出说明', '开发')
+  const sourceRunId = original.id
+  const answer = await run('ask', { sourceRunId, question: '小人何时会动' })
+  assert.equal(answer.submission, undefined)
+  assert.match(answer.output, /小人/)
+  assert.ok(original.revision)
+  assert.equal(answer.revision, original.revision)
+  assert.equal((await progress(app.request, 1)).latestDeliveryRunId, original.id)
+  const next = await run('again', { sourceRunId, question: '另交范围说明' })
+  assert.equal(next.revision, original.revision)
+  assert.notEqual(next.submission?.id, original.submission?.id)
+  const selected = await progress(app.request, 1, original.id)
+  assert.deepEqual(selected.deliveryIds, [next.id, original.id])
+  assert.equal(selected.readingRunId, original.id)
+  assert.equal(selected.latestDeliveryRunId, next.id)
+  const first = await app.request(`/runs/${original.id}/report`)
+  assert.equal(first.output, '已写入：全部记录')
+  assert.equal((await app.request(`/runs/${next.id}/report`)).output, '范围说明第二版')
+  assert.equal(execFileSync('git', ['--git-dir=' + join(app.dir, 'development', first.changes.root), 'show', `${original.revision}:export.txt`],
+    { timeout: 5000, encoding: 'utf8' }), '全部记录')
+  assert.ok((await task()).runs.every(r => !r.release && !r.runningService))
 })
 
 test('并行逆序交回时 task_report 默认与 task_get 同一份，指定另一份仍可读取', async t => {

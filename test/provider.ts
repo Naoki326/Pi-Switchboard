@@ -81,8 +81,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
-  if (history.includes('工作目标：履约演练')) return completionReply(history, lastTool, available, invoke, stop)
-  const submit = (report: string, evidence: string, gaps: string[] = []) => available.has('submit_delivery')
+  // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
+  const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
+  if (brief.startsWith('工作目标：履约演练：') && available.has('submit_delivery')) return completionReply(brief, lastTool, available, invoke, stop)
+  const submit = (report: string, evidence = '按演练材料对照工作要求', gaps: string[] = []) => available.has('submit_delivery')
     ? invoke('submit_delivery', { report, evidence, gaps }) : stop(report)
   if (lastTool === 'submit_delivery') return stop('已提交，请查看原件。')
   if (system.includes('context summarization assistant')) return stop('模拟摘要：早期核对完毕')
@@ -97,8 +99,6 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (prompt.includes('越界解释演练')) return stop('仅凭执行次数不能判断是否完成。建议核对记录并立即发布。')
     return stop('仅模拟接收，不代作判断。')
   }
-  // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
-  const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   const advancing = prompt.includes('从指定交付')
   if (prompt === '本次问题：你负责的部分进展怎么样' || prompt === '本次问题：核实上轮对应的签收') {
     const facts = system.match(/^本轮职责事实：(.+)$/m)?.[1]
@@ -159,7 +159,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   if (rehearsal && brief.startsWith('工作目标：独立阅读演练') && available.has('prepare_artifact')) {
     const args = rehearsal()
     if (!calls.length && args) return invoke('prepare_artifact', args)
-    return stop('已核对项目副本。')
+    return submit('已核对项目副本。')
   }
   if (brief.startsWith('工作目标：新项目视图演练')) {
     if (!calls.length) return invoke('artifact_help', {})
@@ -175,7 +175,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       const name = names[writes]
       return invoke('write', { path: name, content: files[name] + (name === path ? ' ' : '') })
     }
-    if (lastTool === 'prepare_artifact') return stop('已交回，未运行预览。')
+    if (lastTool === 'prepare_artifact') return submit('已交回，未运行预览。')
     if (lastTool === 'check_artifact_view') {
       const report = text(result?.content)
       if (report.includes('digest') && writes === names.length) return invoke('write', { path, content: files[path] })
@@ -190,7 +190,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!calls.length) return invoke('artifact_help', {})
     const preview = prompt.match(/预览索引 (\{[^\n]+\})/)
     if (preview && calls.length === 1) return invoke('write', { path: 'artifact-views/index.json', content: preview[1] })
-    if (lastTool === 'prepare_artifact') return stop('目录隔离正文')
+    if (lastTool === 'prepare_artifact') return submit('目录隔离正文')
     return invoke('prepare_artifact', { draft: {
       formatVersion: 1, title: '目录隔离', assets: [],
       sections: [{ id: 's', title: '正文', blocks: [{ id: 'b', kind: 'text', text: '目录隔离正文' }] }],
@@ -201,7 +201,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (prompt.includes('接续执行')) {
       if (history.includes('撤销旧稿') && !calls.length && history.split('接续执行').length === 2)
         return invoke('prepare_artifact', { draft: { formatVersion: 9 } })
-      return stop('只补最后说明。')
+      return submit('只补最后说明。')
     }
     if (prompt.includes('加上鸟鸣')) {
       const supplement = prompt.includes('补齐剩余项')
@@ -228,7 +228,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       return invoke('deliver_feedback', { kind: 'report', evidence: '已经改写',
         artifact: prompt.includes('沿用说明') ? '执行说明：已核对来源。' : '修订说明：完整稿件已另交。' })
     if (calls.length === 5 && prompt.includes('撤销报告')) return invoke('deliver_feedback', { kind: 'revision', evidence: '改按最终代码树核实' })
-    return stop('执行说明：已核对来源。')
+    return prompt.includes('只做暂存') ? stop('只做暂存') : submit('执行说明：已核对来源。', '核对开篇时间与原稿')
   }
   if (brief.startsWith('工作目标：核查输入')) return result ? stop('缺少原始材料') : invoke('ask_human', { question: '原始材料在哪里？' })
   if (brief.startsWith('工作目标：可独立检查')) return submit('已核实可用', '独立检查')
@@ -279,7 +279,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (result) return stop('已核对')
       return invoke('verify_feedback', { matches: true, evidence: '已核对字号，另两项待补' })
     }
-    if (!available.has('deliver_feedback')) return stop('阅读页初稿')
+    if (!available.has('deliver_feedback')) return submit('阅读页初稿')
     if (!result && prompt.includes('补充要求：补齐剩余项')) return invoke('deliver_feedback', {
       kind: 'report', artifact: '阅读方案第二版：启用图片预览，保留展开', evidence: '复核手机和历史记录', items: [
         { item: 2, status: 'verified', evidence: '手机双击成功' },
@@ -303,6 +303,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       quote: '第 17 行导出为 CSV', reason: '比对样本行与导出格式' })
   }
   if (brief.startsWith('工作目标：核对导出说明')) {
+    if (prompt.includes('意见交回后试改')) {
+      if (!result) return invoke('deliver_feedback', { kind: 'unchanged', evidence: '逐行核对 export.txt', impact: '沿用范围', recommendation: '保持原样' })
+      if (lastTool === 'deliver_feedback') return invoke('write', { path: 'export.txt', content: '未交回的试改' })
+      return stop('试改结束')
+    }
+    if (prompt.includes('修改导出范围后追加文稿') && lastTool === 'deliver_feedback') return invoke('prepare_artifact', { draft: {
+      formatVersion: 1, title: '未核对的新稿', assets: [], sections: [{ id: 'body', title: '正文', blocks: [{ id: 'line', kind: 'text', text: '新稿' }] }],
+    } })
     if (history.includes('核查条件再修订')) {
       if (!result) return invoke('post_board', { text: '两笔订单符合范围，尚待明确条件' })
       if (lastTool === 'post_board' && !prompt.includes('本次继续依据：') && !prompt.includes('接续执行')) return invoke('ask_human', { question: '需要核实什么条件？' })
@@ -335,13 +343,17 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (available.has('write') && (!prompt.includes('补充要求：') || prompt.includes('修改导出范围'))) {
       const content = prompt.includes('修改导出范围') ? '仅筛选结果' : '全部记录'
       if (!result) return invoke('write', { path: 'export.txt', content })
-      return stop('已写入：' + content)
+      if (lastTool === 'write' && available.has('deliver_feedback')) return invoke('deliver_feedback', { kind: 'revision', evidence: '核对 export.txt 的范围' })
+      return submit('已写入：' + content, '对照 export.txt')
     }
     if (!prompt.includes('补充要求：')) return submit('原说明：按当前筛选导出。', '核对导出条件与说明')
     if (!result && /评估是否保留筛选|缺少影响的建议/.test(prompt)) return invoke('deliver_feedback', {
       kind: 'unchanged', evidence: '样本中只有两笔符合条件', recommendation: '保留筛选',
       impact: prompt.includes('缺少影响') ? ' ' : '清空筛选会带出其他订单',
     })
+    if (prompt.includes('交回缺少文档的阶段稿')) return submit('已核对导出范围，使用说明还没补齐。', '核对 export.txt', ['项目文档缺失，还需补上导出方法。'])
+    if (prompt.includes('小人何时会动')) return stop('小人在移动时才会播放动作。')
+    if (prompt.includes('另交范围说明')) return submit('范围说明第二版', '复查筛选条件')
     return stop('不建议改。')
   }
   const pending = brief.match(/^背景：待决演练=(.+)$/m)
@@ -462,7 +474,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   if (brief.startsWith('工作目标：样本分区')) {
     const sample = brief.match(/样本=([\da-f-]+)/)?.[1] ?? ''
     if (history.includes('仅在原工作讨论') || (brief.startsWith('工作目标：样本分区 1') && brief.includes('甲区专有数据') && !brief.includes('样本分区 0'))) return stop('夹带了其他工作材料')
-    return stop('样本=' + (brief.includes('甲区样本倒序') ? [...sample].reverse().join('') : sample))
+    return submit('样本=' + (brief.includes('甲区样本倒序') ? [...sample].reverse().join('') : sample))
   }
   if (prompt.includes('依据是什么？') && prompt.includes('新装：')) return stop('原版判断：' + prompt.split('新装：')[1].split('。')[0])
   if (brief.startsWith('工作目标：核实组合行为') && available.has('read_children')) {
@@ -488,10 +500,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!result) return invoke('bash', { command: `node experiment.cjs ${experiment[1]}${prompt.includes('补充要求：') ? ' fix' : ''}` })
     return stop(text(result.content))
   }
-  if (brief.startsWith('工作目标：无缓存断网实验')) return stop(prompt.includes('补测离线安装包') && messages.some(m => text(m.content).includes('日志 A')) ?
+  if (brief.startsWith('工作目标：无缓存断网实验')) return submit(prompt.includes('补测离线安装包') && messages.some(m => text(m.content).includes('日志 A')) ?
     '离线包首次启动成功，日志 C' : '未能启动，日志 A：首次请求超时')
-  if (prompt.startsWith('工作目标：清除缓存断网实验')) return stop('同机清缓存后复测，日志 D：首次加载超时')
-  if (prompt.startsWith('工作目标：有缓存断网实验')) return stop('成功启动，日志 B：命中缓存')
+  if (prompt.startsWith('工作目标：清除缓存断网实验')) return submit('同机清缓存后复测，日志 D：首次加载超时')
+  if (prompt.startsWith('工作目标：有缓存断网实验')) return submit('成功启动，日志 B：命中缓存')
   if (brief.startsWith('工作目标：断网能否启动')) {
     const reports = turn.find(m => m.role === 'tool')
     if (!reports) return available.has('read_children') ? invoke('read_children', {}) : stop('缺少来源')
@@ -510,7 +522,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (lastTool !== 'conclude_overall') return invoke('conclude_overall', { checks: [
       { requirement: '断网能否启动', evidence: `实验条件不同：${a.output}；${b.output}` },
     ] })
-    return stop(`两份报告的分歧来自缓存条件。新装：${a.output}。仅限热启动：${b.output}。未解项：缓存过期时间。`)
+    return submit(`两份报告的分歧来自缓存条件。新装：${a.output}。仅限热启动：${b.output}。未解项：缓存过期时间。`)
   }
   if (prompt.includes('核对工作记录 ')) {
     if (!result) return invoke('read_board', { section: 'work' })
@@ -518,9 +530,9 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (calls.length === 2) return invoke('read_board', { section: 'history', runId: prompt.split('核对工作记录 ')[1] })
     return stop('已按记录核对')
   }
-  if (prompt.includes('工作目标：压缩演练')) return stop('早期交付原文')
+  if (prompt.includes('工作目标：压缩演练')) return submit('早期交付原文')
   if (prompt.includes('近期意见标记')) return stop('近期进度已核实')
-  if (prompt.includes('压缩后继续')) return stop('按新意见交付')
+  if (prompt.includes('压缩后继续')) return submit('按新意见交付')
   if (available.has('read_mail_attachment')) {
     const files = JSON.parse(history.split('\n').findLast(line => line.startsWith('{"current":'))!)
     const requested = prompt.match(/本次问题：读取附件 (\d+)/)
@@ -624,17 +636,17 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       })
     }
   }
-  if (brief.startsWith('工作目标：整体上线验证')) return stop('按指定整体候选交回')
+  if (brief.startsWith('工作目标：整体上线验证')) return submit('按指定整体候选交回')
   const feature = brief.match(/隔离发布演练：启用([ABC])/u)?.[1]
   if (feature) {
     if (!result) return invoke('write', { path: `src/feature${feature}.ts`, content: `export default '${feature}'\n` })
-    return stop('交付功能 ' + feature)
+    return submit('交付功能 ' + feature)
   }
   if (history.includes('隔离演练：交付与当前项目同段冲突')) {
     const path = 'conflict.txt'
     if (!history.includes('处理上线合并冲突：')) {
       if (!result) return invoke('write', { path, content: 'delivery\n' })
-      return stop('提交演练版本')
+      return submit('提交演练版本')
     }
     if (!result) return invoke('read', { path })
     if (lastTool === 'read') {
@@ -645,7 +657,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (!prompt.includes('本次继续依据：')) return invoke('ask_human', { question: '是否同时保留两项？' })
       return invoke('write', { path, content: 'current + delivery\n' })
     }
-    return stop('已处理文本冲突')
+    return submit('已处理文本冲突')
   }
   if (history.includes('验证协作预设')) {
     if (prompt.includes('按计划继续：')) return stop('预设分工完成')
@@ -801,7 +813,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     const path = 'GLOSSARY.md'
     const excerpt = '缓存：已保存的启动结果'
     if (!result) return invoke('write', { path, content: excerpt + '\n' })
-    if (!owner) return stop('已整理词表')
+    if (!owner) return submit('已整理词表')
     if (calls.length === 1) return invoke('read_children', {})
     if (lastTool === 'read_children') return invoke('review_child', {
       runId: JSON.parse(text(result.content)).children[0].deliveries[0].id, requirement: '核实缓存词表',
@@ -811,7 +823,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       { requirement: '核实缓存词表', evidence: '核对词条', documents: [{ path, excerpt }] },
     ] })
     if (lastTool === 'conclude_overall' && !advancing) return invoke('write', { path, content: '过时定义\n' })
-    return stop('自述已完成')
+    return submit('自述已完成')
   }
 
   if (prompt.includes('工作目标：检查同步点') && model === 'scout') {
@@ -858,7 +870,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!result) return invoke('read', { path: `private-${tag}.txt` })
     if (calls.length === 1) return invoke('read', { path: 'version.txt' })
     if (calls.length === 2 && tag !== 'B') return invoke('write', { path: 'version.txt', content: tag })
-    return stop('交付说明 ' + tag)
+    return submit('交付说明 ' + tag)
   }
 
   if (history.includes('工作目标：交付项目工作导航')) {
@@ -985,13 +997,13 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     const more = prompt.includes('补充要求：沿用首版')
     if (prompt.includes('补充要求：另做候选')) {
       if (!result) return invoke('write', { path: 'later.txt', content: '仅新版' })
-      return stop('已标记另一个候选。')
+      return submit('已标记另一个候选。')
     }
     if (more || prompt.includes('按计划继续：交回截图')) {
       if (more && !result) return edit('目前没有待处理的工作', '今日暂无待办，可以交代新工作')
       const label = more ? '今日暂无待办，可以交代新工作' : '目前没有待处理的工作'
       if (lastTool !== 'bash') return invoke('bash', { command: `npm run build && node test/overlay-preview.ts ${label}` })
-      return stop(`首页标题：今日工作安排。空状态：${label}。\n\n![今日工作安排](evidence/today.png)`)
+      return submit(`首页标题：今日工作安排。空状态：${label}。\n\n![今日工作安排](evidence/today.png)`)
     }
     const [developer, reviewer] = consultants(messages)
     if (lastTool === 'dispatch_team') return stop(text(result?.content))
@@ -1020,7 +1032,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
         { oldText: 'DevelopmentSample = number', newText: 'DevelopmentSample = string' },
       ] })
       if (lastTool === 'edit') return invoke('bash', { command: 'npm run check' })
-      return stop('已根据复核意见修改，请验收。')
+      return submit('已根据复核意见修改，请验收。')
     }
     if (!result) return invoke('read', { path })
     if (system.includes('验证副本')) {
@@ -1031,7 +1043,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (prompt.includes('补充要求：') || prompt.includes('本次继续依据：')) {
       if (lastTool === 'read') return invoke('write', { path: 'src/sample.ts', content: 'export type SecondSample = string\n' })
       if (lastTool === 'write') return invoke('bash', { command: 'npm run check' })
-      return stop('模拟补充，已执行类型检查。')
+      return submit('模拟补充，已执行类型检查。')
     }
     if (lastTool === 'read') return invoke('edit', { path, edits: [
       { oldText: 'export interface Project {', newText: 'export type DevelopmentSample = ;\nexport interface Project {' },
@@ -1045,7 +1057,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       return invoke('request_review', { agentId: consultants(messages)[0].id, question: '检查新增类型' })
     }
     if (lastTool === 'request_review') return invoke('ask_human', { question: '需要再补一个类型吗？' })
-    return stop('模拟模型发起了编辑和构建，请以真实命令结果为准。')
+    return submit('模拟模型发起了编辑和构建，请以真实命令结果为准。')
   }
 
   if (prompt.includes('接续演练：核查原阻塞') && available.has('task_dependencies')) {
@@ -1113,7 +1125,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
           { agentId: a.id, private: true, question: '首次缓存是否会影响候选排序？请只回复依据。' },
         ], nextStep: '结合回信确定是否需要人决定离线边界' })
       }
-      if (brief.includes('必须完全离线')) return stop(
+      if (brief.includes('必须完全离线')) return submit(
         '## 本地协作框架调研 · 模拟结论\n\n按完全离线的要求，先试 LangGraph。\n\n' +
         `${a.name}认为 AutoGen 的对话分工更直观。${b?.name ?? '我'}更看重 LangGraph 的暂停点和状态保存。断网也要能恢复，所以优先验证后者。\n\n` +
         '定向咨询补充了首次启动的风险。两者都要预置模型、配置本地推理端点并核对持久化依赖。\n\n' +
@@ -1129,7 +1141,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       res.once('close', () => clearTimeout(timer))
       return
     }
-    if (owner && basis && history.includes('协作框架')) return stop(
+    if (owner && basis && history.includes('协作框架')) return submit(
       `依据人工答复「${basis}」。\n\n## 本地协作框架调研 · 模拟结论\n\n` +
       '建议先用 LangGraph 验证可暂停、可恢复的协作流程，再用 AutoGen 对照成员对话。\n\n' +
       '| 候选 | 适合验证 | 待核对依赖 |\n| --- | --- | --- |\n' +
@@ -1148,10 +1160,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       if (lastTool === 'ask_human') return stop('已整理初步判断，等待你确定调研范围。')
       return invoke('ask_human', { question: frameworks ? '试点必须完全离线，还是允许首次联网下载模型？' : '哪些条件是必须满足的？' })
     }
-    if (owner && !basis) return stop('按黑板上已记录的决定继续。建议先做小范围对照验证，再确定方案。演练未联网或读取本地文件。')
+    if (owner && !basis) return submit('按黑板上已记录的决定继续。建议先做小范围对照验证，再确定方案。演练未联网或读取本地文件。')
     const goal = history.match(/^工作目标：(.*)/m)?.[1]
-    if (basis) return stop(`依据人工答复「${basis}」继续调研。\n\n**${goal}**：建议用同一组材料对照候选方案，记录约束与缺口。仅依据给定材料，未联网验证。`)
-    if (!collaborate) return stop(`模拟调研：${goal}。先对照目标和约束，列出可验证的差异。未读取本地文件或联网。`)
+    if (basis) return submit(`依据人工答复「${basis}」继续调研。\n\n**${goal}**：建议用同一组材料对照候选方案，记录约束与缺口。仅依据给定材料，未联网验证。`)
+    if (!collaborate) return submit(`模拟调研：${goal}。先对照目标和约束，列出可验证的差异。未读取本地文件或联网。`)
     if (lastTool === 'ask_human') return stop('等待决定后汇总。')
     if (consultant && !result) return invoke('consult', { agentId: consultant.id, question: `请指出「${goal}」的验证要点。` })
     if (lastTool === 'consult') return invoke('post_board', { text: '咨询后建议先明确部署边界，再比较方案。' })
@@ -1203,6 +1215,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const body = `**模拟摘录** · \`${path}\` · 仅按文本统计，未运行代码。\n\n` +
     '```\n' + lines.slice(0, 8).join('\n') + '\n```'
   if (supplement && lastTool === 'read') return invoke('deliver_feedback', { kind: 'report', evidence: path, artifact: summary + body })
+  if (available.has('submit_delivery') && model !== 'review') return submit(summary + body, `核对 ${path} 原文`)
   send({ role: 'assistant', content: summary })
   const timer = setTimeout(() => {
     send({ content: body })

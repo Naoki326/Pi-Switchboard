@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium, type Locator } from 'playwright-core'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { launch, prepare } from './fixture.ts'
 
 async function decodedWidth(image: Locator) {
@@ -65,6 +66,7 @@ test('成果插图、表格里的路径和图片链接读取各自的快照，�
       const files = git(...diff, '--name-only', '--', 'shots', 'bad.png').split('\n')
       const patch = git(...diff, '--binary', '--', 'shots', 'bad.png')
       db.prepare('INSERT INTO revisions VALUES(?,?)').run(run, JSON.stringify({ root, tree, base, files, patch }))
+      historicalDeliveries(db, [run])
       versions.push({ run, width, png })
     }
   } finally { db.close() }
