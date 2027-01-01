@@ -8,10 +8,20 @@ import { assignOwner, codeId, report, seed } from './artifact-fixture.ts'
 import { calls, launch } from './fixture.ts'
 import type { Task } from '../src/model.ts'
 
+// 历史导出样本是需要单独验收的子项，验收哪一版仍由人在阅览器指定。
+async function separateReview(app: Awaited<ReturnType<typeof launch>>) {
+  await seed(app)
+  const { id } = await app.request('/tasks', { goal: '整理导出规格' })
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  try { db.prepare('UPDATE tasks SET parentTaskId=? WHERE id=1').run(id) }
+  finally { db.close() }
+  await app.request('/tasks/1/separate-acceptance', { workRevision: 0, required: true })
+}
+
 for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重开并要求补充' : '继续推进'}、再次验收与回查 · ${width}`, async t => {
   const app = await launch()
   t.after(app.close)
-  await seed(app)
+  await separateReview(app)
   const owner = await assignOwner(app)
   const task = async (): Promise<Task> => (await app.request('/tasks')).find((item: Task) => item.id === 1)
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
@@ -59,6 +69,9 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
   assert.match(await page.locator('.posts').innerText(), /继续讨论测试[\s\S]*补充意见测试/)
   assert.equal(calls(app.dir).length, 0)
   const first = await task()
+  assert.equal(first.acceptedRunId, 'report')
+  assert.equal(first.closedAt, first.acceptedAt)
+  assert.equal(first.separateAcceptance, true)
   if (width === 320) {
     await click('重新打开')
     await click('确认重新打开')
@@ -78,11 +91,24 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
     await field.fill('浏览器新要求')
     await click('确认继续推进')
   }
-  await phase('待复核')
+  await phase('已交回')
   await fit()
   const next = await task()
   const run = next.runs[0]
   assert.equal(next.acceptedAt, null)
+  assert.equal(next.closedAt, null)
+  assert.equal(next.startingRunId, 'report')
+  assert.notEqual(next.workRevision, first.workRevision)
+  assert.equal(run.workRevision, next.workRevision)
+  assert.equal(next.cycle, first.cycle)
+  assert.equal(await button('验收任务').count(), 0)
+  await page.goto(app.url + '/#home')
+  await page.getByLabel('今日总览与全局检索').waitFor()
+  const pending = page.locator(`.today-review[href="#desk/1/${run.id}"]`)
+  assert.equal(await pending.count(), 0)
+  assert.equal(next.separateAcceptance, false)
+  await assert.rejects(app.request('/tasks/1/separate-acceptance', { workRevision: first.workRevision, required: true }), /工作修订/)
+  await app.request('/tasks/1/separate-acceptance', { workRevision: next.workRevision, required: true })
   assert.equal(run.agentId, owner.id)
   assert.equal(run.sourceRunId, 'report')
   assert.equal(next.runs.length, first.runs.length + 1)
@@ -97,7 +123,7 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
   await click('关闭阅览器')
   await assert.rejects(app.request('/tasks/1/accept', { runId: 'report' }))
   await page.goto(app.url + '/#home')
-  await page.locator(`.today-review[href="#desk/1/${run.id}"]`).click()
+  await pending.click()
   await click('验收任务')
   await click('确认验收')
   await phase('已验收')
@@ -105,6 +131,11 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
   await click('确认重新打开')
   await phase('进行中')
   await page.reload()
+  const reopened = await task()
+  assert.equal(reopened.startingRunId, run.id)
+  assert.notEqual(reopened.workRevision, next.workRevision)
+  assert.equal(reopened.closedAt, null)
+  assert.equal(calls(app.dir).length, 1)
   await page.locator('.acceptance-history summary').click()
   const history = page.locator('.acceptance-history')
   assert.equal(await history.getByText('我 · 验收通过').count(), 2)
@@ -120,7 +151,7 @@ for (const width of [1360, 320]) test(`验收后讨论、${width === 320 ? '重�
 test('主读作品缺损时不能用执行说明验收，恢复后仍要按现行要求核对', async t => {
   const app = await launch()
   t.after(app.close)
-  await seed(app)
+  await separateReview(app)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
   db.exec("INSERT INTO artifact_deliveries VALUES('report')")
