@@ -928,7 +928,7 @@ function commit<T>(write: (after: Effect[]) => T) {
   return result
 }
 const dependencies = mountDependencies(app, db, {
-  current: needs.current, commit, stop: requestStop,
+  current: needs.current, materials: acceptedMaterials, commit, stop: requestStop,
   retry: (id, after, planId) => retryRun(id, crypto.randomUUID(), after, undefined, true, undefined,
     { kind: 'dependency', arrangement: String(planId), generation: 1 }),
   dispatch(plan, start, evidence, after) {
@@ -990,7 +990,7 @@ const queue = continuations(db, transaction, maintenance, request => {
     const letter = mail.find(request.mailId)
     if (!letter?.fromId) return mail.claim(request.mailId, request.scope)
     const { taskId, runId } = letter
-    const origin = db.prepare(`SELECT r.cwd FROM pending_rounds r JOIN tasks t ON t.id=r.taskId AND t.cycle=r.cycle
+    const origin = db.prepare(`SELECT r.cwd FROM pending_rounds r JOIN tasks t ON t.id=r.taskId AND t.workRevision=r.workRevision
       WHERE r.id=? AND r.taskId=? AND r.agentId=? AND r.transferId=(SELECT max(id) FROM team_changes
         WHERE taskId=r.taskId AND kind='transfer')`).get(runId, taskId, letter.fromId)
     if (!taskId || !runId || !origin) throw Error('原咨询安排已撤回')
@@ -1005,7 +1005,7 @@ const queue = continuations(db, transaction, maintenance, request => {
   const row = db.prepare(`SELECT * FROM runs WHERE id=? AND taskId=? AND status='running'
     AND ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=? AND kind='transfer')`)
     .get(runId, scope, scope)
-  if (!row || row.cycle !== task.cycle || !row.intent) throw Error('工作或责任已变化，未接续')
+  if (!row || row.workRevision !== task.workRevision || !row.intent) throw Error('工作或责任已变化，未接续')
   const { pending, candidateId } = JSON.parse(String(row.intent))
   const job: Job = pending
   if (!job || job.id !== runId || job.agent.id !== row.agentId || job.cwd !== row.cwd ||
@@ -1113,6 +1113,7 @@ app.post('/api/tasks/:id/cancel', (req, res) => {
     if (!task) invalid('没有这项工作', 404)
     const target = cancellationTarget(task)
     if (!canCancelTask(task) || target.acceptedAt !== (req.body?.acceptedAt ?? null) ||
+        target.workRevision !== (req.body?.workRevision ?? 0) || target.completionRunId !== (req.body?.completionRunId ?? null) ||
         target.latestRunId !== req.body?.latestRunId || target.lastEntryId !== req.body?.lastEntryId) {
       invalid('工作状态或记录已变化，请刷新后核对', 409)
     }
@@ -1168,7 +1169,7 @@ function rejectDelivery(taskId: number, body: { runId: string; revision: string 
   if (typeof revision !== 'string' || !revision || typeof runId !== 'string' ||
       (requestId !== null && (typeof requestId !== 'string' || !requestId))) invalid('请选择代码交付')
   const row = db.prepare(`SELECT executor,rejectedAt FROM deliveries WHERE id=? AND taskId=?
-    AND revision=? AND agentId IS NOT NULL AND cycle=(SELECT cycle FROM tasks WHERE id=?)`).get(runId, taskId, revision, taskId)
+    AND revision=? AND agentId IS NOT NULL AND workRevision=(SELECT workRevision FROM tasks WHERE id=?)`).get(runId, taskId, revision, taskId)
   if (!row) throw Error('请选择本任务的代码交付')
   const text = `退回 ${row.executor} 的版本 ${revision}：${reason.trim()}`
   if (requestId && row.rejectedAt && db.prepare(`SELECT 1 FROM board WHERE taskId=? AND requestId=?
@@ -1602,13 +1603,13 @@ async function reviseChild(taskId: number, source: string, question: string, sig
 
 function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Collaboration['plan']>) {
   const task = openTask(taskId)
-  const origin = db.prepare('SELECT cwd,transferId,consultants,parentRunId,assignment,autonomous,cycle FROM runs WHERE id=?').get(id)!
+  const origin = db.prepare('SELECT cwd,transferId,consultants,parentRunId,assignment,autonomous,workRevision FROM runs WHERE id=?').get(id)!
   const consultants: Agent[] = JSON.parse(String(origin.consultants))
   // Recheck inside the same transaction as the entire fan-out: siblings may
   // have committed other reservations since the model called the tool.
   checkRound(db, id, plan.requests.length)
   if (origin.cwd) selectResource(db, Number(task.projectId), boundResource(db, id, Number(task.projectId)))
-  if (!origin.transferId || origin.cycle !== task.cycle ||
+  if (!origin.transferId || origin.workRevision !== task.workRevision ||
       plan.requests.some(r => !consultants.some(a => a.id === r.member.id) || !teams.active(r.member.id))) {
     throw Error('工作、项目或分工成员已变化，未派发')
   }
@@ -1735,7 +1736,7 @@ function resumeRound(id: string) {
   try {
     const implementation = origin.parentRunId ? undefined : reports.find(r => r.access === 'develop' && r.status === 'succeeded')
     const next = continueAs(origin, implementation?.id ?? id)
-    if (next.task.cycle !== origin.cycle || (origin.cwd && next.task.path !== origin.cwd)) {
+    if (next.task.workRevision !== origin.workRevision || (origin.cwd && next.task.path !== origin.cwd)) {
       commit(after => {
         cancelRound(id, after)
         supervisor.mark(id, 'blocked', '工作周期或原项目已变化，本轮不再接续')
@@ -1897,7 +1898,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
   if (project && !task.projectId) attachDevelopment(db, taskId, project.id)
   const job = schedule({ task: project ? openTask(taskId) : task, agent, consultants, collaborate, question, requestId, prior, resource: body.resource, inspectAcceptedRunId: body.inspectAcceptedRunId, relocated: !!relocateFrom,
     // Only the addressed parent Owner may coordinate revisions. This is still a direct follow-up, not a new round.
-    transferId: body.transferId ?? (review && collaborate && review.ownerChangeId && adoptions.basis(body.sourceRunId!) &&
+    transferId: body.transferId ?? (review && collaborate && review.ownerChangeId &&
       teams.read(taskId).ownerAgentId === agent.id ? review.ownerChangeId : null),
     autonomous: body.transferId != null && body.autonomous !== false,
     source: question ? body.sourceRunId ?? null : null, instruction, candidateId: body.candidateId })
@@ -1942,7 +1943,7 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
   // start the owner. Only an explicit continuation naming that owner can do so.
   const needsOwner = opinion?.pending && !opinion.checkRunId && origin.agentId !== opinion.ownerAgentId
   const handover = (changed || needsOwner) && opinion && change?.agentId && change.id === ownerChangeId ? change : undefined
-  if (origin.cycle !== task.cycle || (changed && !handover) || (origin.cwd && !db.prepare('SELECT 1 FROM run_sources WHERE runId=? AND id=?').get(id, task.projectId))) {
+  if (origin.workRevision !== task.workRevision || (changed && !handover) || (origin.cwd && !db.prepare('SELECT 1 FROM run_sources WHERE runId=? AND id=?').get(id, task.projectId))) {
     invalid('验收周期、责任或项目已变化，请重新安排', 409)
   }
   const unfinished = opinion && !opinion.response && origin.status === 'succeeded' &&
@@ -2016,14 +2017,14 @@ function answerQuestion(id: number, body: { text: string; resume: boolean; devel
   }
   const answer = text.trim()
   const entry = db.prepare(`SELECT b.id, b.taskId, b.text, b.answer, b.requirementChoices, t.canceledAt, r.agentId, r.executor, r.role, r.provider, r.model,
-    b.runId, r.intent, r.cycle, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
+    b.runId, r.intent, r.workRevision, r.assignment, r.access, r.choice, r.cwd, r.transferId, r.autonomous, r.consultants, r.question, r.sourceRunId, next.id AS continuationId FROM board b
     JOIN tasks t ON t.id=b.taskId JOIN runs r ON r.id=b.runId LEFT JOIN runs next ON next.replyTo=b.id
     WHERE b.kind='question' AND b.environmentResolvedAt IS NULL AND b.id=?`).get(id)
   if (!entry) invalid('未找到该问题', 404)
   if (entry.canceledAt) invalid('工作已取消，请先重新开启', 409)
   if (entry.answer && entry.answer !== answer) invalid('该问题已答复，请刷新', 409)
   if (entry.continuationId || (entry.answer && !resume)) return entry.continuationId as string | null
-  if (resume && entry.cycle !== openTask(Number(entry.taskId)).cycle) invalid('历史问题不能再次启动，请安排本轮执行')
+  if (resume && entry.workRevision !== openTask(Number(entry.taskId)).workRevision) invalid('历史问题不能再次启动，请安排本轮执行')
   if (!entry.answer) {
     const choice = entry.requirementChoices && selectedRequirement(JSON.parse(String(entry.requirementChoices)), answer, String(entry.text))
     const decision = choice ? needs.change(Number(entry.taskId), choice, id).decision : null

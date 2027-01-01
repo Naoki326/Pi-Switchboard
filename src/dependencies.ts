@@ -2,11 +2,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Revision, RunSummary } from './model.ts'
 import { codeDelivery } from './versions.ts'
+import type { Submission } from './submissions.ts'
+import type { Requirement } from './requirements.ts'
+import { requirementVersions } from './requirement-checks.ts'
 import { boundResource } from './project-resources.ts'
 
 export interface Input {
   source: number
-  kind: 'version' | 'delivery' | 'acceptance' | 'verification'
+  kind: 'version' | 'delivery' | 'acceptance' | 'verification' | 'selection'
   condition?: string
   runId?: string
   sourceStep?: string
@@ -29,6 +32,7 @@ interface Check {
   at: string
 }
 interface Condition extends Input {
+  selection?: { runId: string; submissionId: string; versions: Submission['versions']; at: string; purpose: string; requirements: string }
   releaseId?: string
   checks?: Check[]
   received?: Fact
@@ -62,6 +66,9 @@ export interface Dependency extends Omit<Order, 'requestId'> {
   error?: string
 }
 interface Plan extends Dependency {
+  targetRevision?: number
+  organizerRevision?: number
+  decisions?: string
   resourceStamp?: string
   retryRunId?: string
   cursor: number
@@ -70,7 +77,8 @@ interface Plan extends Dependency {
 
 type Effect = () => void
 interface Host {
-  current(id: number): { goal: string }
+  current(id: number): { goal: string; requirements: Requirement[] }
+  materials(taskId: number, runId: string): string
   commit<T>(write: (after: Effect[]) => T): T
   stop(id: string, after: Effect[]): boolean
   retry(id: string, after: Effect[], planId: number): string
@@ -120,7 +128,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
   function all(): Plan[] {
     return rows.all().map(row => ({ ...JSON.parse(String(row.plan)), id: row.id, runId: row.runId ?? undefined }))
   }
-  const lookup = db.prepare(`SELECT t.id,t.projectId,t.canceledAt,t.acceptedAt,coalesce(t.parentTaskId,t.id) AS family,
+  const lookup = db.prepare(`SELECT t.id,t.projectId,t.canceledAt,t.closedAt,t.workRevision,coalesce(t.parentTaskId,t.id) AS family,
       t.parentTaskId,c.id AS transfer,c.name AS executor,c.agentId AS responsible
     FROM tasks t LEFT JOIN team_changes c ON c.id=(SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer')
     WHERE t.id=?`)
@@ -191,7 +199,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     const existing = db.prepare('SELECT id FROM task_dependencies WHERE organizer=? AND requestId=?').get(organizer, requestId)
     if (existing) return { id: existing.id }
     const owner = task(organizer), next = task(target)
-    if (owner.canceledAt || next.canceledAt || owner.acceptedAt || next.acceptedAt ||
+    if (owner.canceledAt || next.canceledAt || owner.closedAt || next.closedAt ||
       (target !== organizer && next.parentTaskId !== organizer) || owner.projectId !== next.projectId) throw Error('请选择尚在推进的当前工作或子任务')
     const agentId = order.agentId ?? next.responsible
     const executor = db.prepare('SELECT name FROM active_agents WHERE id=?').get(agentId)?.name
@@ -200,18 +208,19 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       const from = task(source)
       if (from.family !== next.family || from.projectId !== next.projectId || source === target || from.canceledAt) throw Error('请选择同组同项目的其他工作')
       if (kind === 'verification') {
-        if (!runId || typeof condition !== 'string' || !condition.trim() || !db.prepare(`SELECT 1 FROM deliveries d JOIN tasks t ON t.id=d.taskId AND t.cycle=d.cycle
+        if (!runId || typeof condition !== 'string' || !condition.trim() || !db.prepare(`SELECT 1 FROM deliveries d JOIN tasks t ON t.id=d.taskId AND t.workRevision=d.workRevision
           WHERE d.id=? AND d.taskId=? AND d.revision IS NOT NULL AND d.rejectedAt IS NULL`).get(runId,source)) throw Error('请指定修复交付和原阻塞条件')
-      } else if (!['version','delivery','acceptance'].includes(kind) || (kind === 'version' && !from.projectId)) throw Error('请核对等待条件和项目')
+      } else if (!['version','delivery','acceptance','selection'].includes(kind) || (kind === 'version' && !from.projectId)) throw Error('请核对等待条件和项目')
       if (runId && !db.prepare('SELECT 1 FROM runs WHERE id=? AND taskId=? AND parentRunId IS NULL').get(runId,source)) throw Error('请核对来源执行')
       if (sourceStep != null && typeof sourceStep !== 'string') throw Error('请核对来源步骤')
       return { source, kind, runId, sourceStep: sourceStep?.trim() || undefined, condition: kind === 'verification' ? condition!.trim() : undefined }
     })
-    if (conditions.filter(input => input.kind === 'version').length > 1) throw Error('请指定一个代码起点')
+    if (conditions.filter(input => input.kind === 'version' || input.kind === 'selection').length > 1) throw Error('请指定一个代码起点')
     // “下一份”包含建安排时正在执行的来源，不用毫秒时间戳区分同时到达的回报。
     const sources = JSON.stringify(conditions.map(input => input.source))
     const plan = { organizer, retryOf, retryRunId, origin, resourceStamp: resourceStamp(next.projectId as number | null, origin),
       organizerTransfer: owner.transfer, target, step: step.trim(), action: action.trim(),
+      targetRevision: next.workRevision, organizerRevision: owner.workRevision, decisions: requirementVersions(host.current(target).requirements),
       inputs: conditions, transfer: next.transfer, agentId, executor, projectId: next.projectId, createdAt: new Date().toISOString(),
       cursor: db.prepare('SELECT coalesce(max(rowid),0) AS n FROM runs').get()!.n,
       pending: db.prepare(`SELECT id FROM runs WHERE status='running' AND parentRunId IS NULL
@@ -245,13 +254,39 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     save(plan)
     return { planId: plan.id, passed }
   }
+  function choose(id: number, order: { planId: number; inputIndex: number; runId: string; submissionId: string }) {
+    const plan = all().find(p => p.id === order.planId && (p.target === id || p.organizer === id))
+    const input = plan?.inputs[order.inputIndex]
+    if (!plan || plan.withdrawn || plan.error || input?.kind !== 'selection') throw Error('选样安排已变化')
+    if (input.selection) {
+      if (input.selection.runId !== order.runId || input.selection.submissionId !== order.submissionId) throw Error('已指定其他版本')
+      return input.selection
+    }
+    if (plan.runId || (input.runId && input.runId !== order.runId)) throw Error('请核对约定版本')
+    const row = db.prepare(`SELECT s.fact FROM delivery_submissions s JOIN deliveries d ON d.id=s.runId
+      JOIN tasks t ON t.id=d.taskId AND d.workRevision=t.workRevision
+      WHERE d.taskId=? AND d.id=? AND d.rejectedAt IS NULL AND s.id=? AND t.canceledAt IS NULL`).get(input.source, order.runId, order.submissionId)
+    if (!row) throw Error('指定交付与版本不符')
+    const fact: Submission = JSON.parse(String(row.fact))
+    const requirements = requirementVersions(host.current(input.source).requirements)
+    if (fact.taskRevision !== requirements) throw Error('选样要求已变化，请重核版本')
+    input.selection = { runId: order.runId, submissionId: fact.id, versions: fact.versions, requirements, purpose: plan.step, at: new Date().toISOString() }
+    collect(plan, input)
+    if (!input.matched) throw Error('指定版本不符合约定的来源步骤')
+    save(plan)
+    return input.selection
+  }
   function collect(plan: Plan, input: Condition) {
-    const pinned = input.runId ?? input.matched?.id ?? null
+    if (input.kind === 'selection') {
+      if (!input.selection) return
+      if (input.selection.requirements !== requirementVersions(host.current(input.source).requirements)) throw Error('选样要求已变化')
+    }
+    const pinned = input.selection?.runId ?? input.runId ?? input.matched?.id ?? null
     const acceptance = input.kind === 'acceptance'
     const reports = db.prepare(`SELECT r.id,r.status,r.executor,r.endedAt,r.revision,r.error,d.id AS delivery,a.acceptedAt
-      FROM runs r JOIN tasks t ON t.id=r.taskId AND t.cycle=r.cycle
+      FROM runs r JOIN tasks t ON t.id=r.taskId AND t.workRevision=r.workRevision
       LEFT JOIN deliveries d ON d.id=r.id AND d.agentId IS NOT NULL AND d.rejectedAt IS NULL
-      LEFT JOIN acceptances a ON a.taskId=r.taskId AND a.cycle=r.cycle AND a.runId=r.id
+      LEFT JOIN acceptances a ON a.taskId=r.taskId AND a.runId=r.id AND a.acceptedAt=t.acceptedAt
       WHERE r.taskId=? AND r.parentRunId IS NULL AND r.status<>'running'
         AND (r.id=? OR (? IS NULL AND (? OR r.rowid>? OR r.id IN (SELECT value FROM json_each(?)))))
         AND (? IS NULL OR EXISTS (SELECT 1 FROM dependency_runs c JOIN task_dependencies p ON p.id=c.planId
@@ -313,6 +348,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     if (!row) throw Error('接续安排与执行不符')
     const plan: Plan = JSON.parse(String(row.plan))
     const target = task(plan.target)
+    checkRevision(plan)
     if (plan.withdrawn || plan.transfer !== target.transfer || plan.organizerTransfer !== task(plan.organizer).transfer) {
       throw Error('原接续已撤下或已交接')
     }
@@ -324,6 +360,12 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
           !input.matched || input.matched.id !== matched?.id || input.matched.revision !== matched.revision || input.releaseId !== releaseId) {
         throw Error('接续输入或核查依据已变化')
       }
+    }
+  }
+  function checkRevision(plan: Plan) {
+    if (plan.targetRevision !== undefined && (task(plan.target).workRevision !== plan.targetRevision ||
+        task(plan.organizer).workRevision !== plan.organizerRevision || requirementVersions(host.current(plan.target).requirements) !== plan.decisions)) {
+      throw Error('接续目标或要求已变化，请重新安排')
     }
   }
   function reconcile() {
@@ -339,17 +381,19 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
             if (author?.status !== 'succeeded') throw Error('原负责人本轮未完成，未派发')
           }
           const owner = task(plan.organizer), target = task(plan.target)
-          if (owner.transfer !== plan.organizerTransfer || target.transfer !== plan.transfer || owner.acceptedAt || target.acceptedAt ||
+          checkRevision(plan)
+          if (owner.transfer !== plan.organizerTransfer || target.transfer !== plan.transfer || owner.closedAt || target.closedAt ||
               [owner, target, ...plan.inputs.map(i => task(i.source))].some(t => t.canceledAt || t.projectId !== plan.projectId || t.family !== target.family)) {
             throw Error('责任、工作状态或归属已变化，请重新安排')
           }
           if (plan.resourceStamp !== resourceStamp(plan.projectId, plan.origin)) throw Error('接续资源已变化，请重新安排')
           for (const input of plan.inputs) collect(plan, input)
           if (plan.inputs.every(input => input.matched)) {
-            const input = plan.inputs.find(i => i.kind === 'version')
+            const input = plan.inputs.find(i => i.kind === 'version' || (i.selection && i.matched?.revision))
             const code = input && { taskId: input.source, runId: input.matched!.id, tree: input.matched!.revision! }
             const start = code && { runId: code.runId, prior: codeDelivery(db, plan.projectId!, code) }
             const evidence = plan.inputs.map(i => ({ source: i.source, ...i.matched, condition: i.condition, check: i.checks?.at(-1),
+              selection: i.selection, materials: i.selection ? host.materials(i.source, i.selection.runId) : undefined,
               output: db.prepare('SELECT output FROM deliveries WHERE id=?').get(i.matched!.id)!.output }))
             plan.satisfiedAt = new Date().toISOString()
             // Both retry entry points must reconcile the same action receipts and stage snapshot.
@@ -367,7 +411,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     })
   }
   function manage(id: number, command: unknown, origin?: string) {
-    const order = command as Order & Check & { op?: string; questionId: number; planId: number; inputIndex: number }
+    const order = command as Order & Check & { runId: string; submissionId: string } & { op?: string; questionId: number; planId: number; inputIndex: number }
     const { op, planId, target, questionId } = order
     if (origin) {
       requireActive(origin)
@@ -380,11 +424,12 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
         return { waits: list().get(id), tasks: family.map(t => ({ ...t, goal: host.current(Number(t.id)).goal, owner: task(Number(t.id)).executor ?? '我',
           questions: db.prepare("SELECT id FROM board WHERE taskId=? AND kind='question'").all(t.id),
           runs: db.prepare(`SELECT id,executor,status,revision,endedAt FROM runs WHERE taskId=? AND parentRunId IS NULL
-            AND cycle=(SELECT cycle FROM tasks WHERE id=?)`).all(t.id,t.id) })) }
+            AND workRevision=(SELECT workRevision FROM tasks WHERE id=?)`).all(t.id,t.id) })) }
       }
       order.requestId = JSON.stringify([origin,op,planId,target,order.agentId,order.step,order.action,order.inputs])
     }
     const result = host.commit(after => {
+      if (op === 'choose' && !origin) return choose(id, order)
       if (op === 'verify') return verify(id,order,origin)
       if (op === 'reference') return reference(id,target,questionId)
       if (op === 'retry') return retry(id,planId,order.requestId,origin)

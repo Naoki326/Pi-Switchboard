@@ -75,7 +75,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
     WHERE r.taskId=? AND r.parentRunId IS NOT NULL`
   const plannedDeliveries = `FROM deliveries d JOIN tasks t ON t.id=d.taskId JOIN work_plans p ON p.taskId=t.id
     JOIN tasks s ON s.id=p.sourceId AND s.projectId IS p.projectId
-    WHERE t.parentTaskId=? AND t.projectId IS ? AND p.projectId IS t.projectId AND d.cycle=t.cycle`
+    WHERE t.parentTaskId=? AND t.projectId IS ? AND p.projectId IS t.projectId AND d.workRevision=t.workRevision`
   function retire(row: Plan, run: string | null, action: string, after: Effect[], target?: number, note?: string) {
     const { taskId, planId, sourceId } = row
     const parent = taskId && db.prepare('SELECT parentTaskId FROM tasks WHERE id=?').get(taskId)!.parentTaskId
@@ -131,7 +131,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
   function owner(sourceId: number, run: string, transfer: number, projectId: number | null, members: number[]) {
     function current() {
       const source = db.prepare('SELECT * FROM tasks WHERE id=?').get(sourceId)!
-      if (source.canceledAt || source.acceptedAt || source.projectId !== projectId ||
+      if (source.canceledAt || source.closedAt || source.projectId !== projectId ||
           teams.read(sourceId).teamChanges.findLast(c => c.kind === 'transfer')?.id !== transfer) throw Error('工作或负责人已变化，请重新安排')
       return source
     }
@@ -220,7 +220,7 @@ export function workPlans(db: DatabaseSync, host: Host) {
           if (action !== 'cancel' && !child) throw Error('尚未建档')
           if (action === 'merge' && (!targetTaskId || targetTaskId === row.taskId || !child || !child.parentTaskId ||
               !db.prepare(`SELECT 1 FROM tasks t LEFT JOIN work_plans p ON p.taskId=t.id WHERE t.id=? AND t.parentTaskId=?
-                AND t.projectId IS ? AND t.canceledAt IS NULL AND t.archivedAt IS NULL AND t.acceptedAt IS NULL AND p.retired IS NULL`)
+                AND t.projectId IS ? AND t.canceledAt IS NULL AND t.archivedAt IS NULL AND t.closedAt IS NULL AND p.retired IS NULL`)
                 .get(targetTaskId, child.parentTaskId, projectId))) throw Error('请选择同一父任务下仍在推进的另一项工作')
           stopDispatch(row, after)
           retire(row, run, { merge: '合并', detach: '脱离', cancel: '撤销安排', archive: '归档' }[action], after, action === 'merge' ? targetTaskId : undefined, note)

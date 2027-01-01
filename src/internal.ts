@@ -48,10 +48,10 @@ export function internalHistory(db: DatabaseSync, taskId: number) {
 }
 
 function subtask(db: DatabaseSync, id: number) {
-  const t = db.prepare(`SELECT t.cycle FROM tasks t JOIN tasks p ON p.id=t.parentTaskId
+  const t = db.prepare(`SELECT t.workRevision FROM tasks t JOIN tasks p ON p.id=t.parentTaskId
     WHERE t.id=? AND p.parentTaskId IS NULL AND t.projectId IS p.projectId
-    AND t.canceledAt IS NULL AND t.archivedAt IS NULL AND t.acceptedAt IS NULL
-    AND p.archivedAt IS NULL AND p.canceledAt IS NULL AND p.acceptedAt IS NULL`).get(id)
+    AND t.canceledAt IS NULL AND t.archivedAt IS NULL AND t.closedAt IS NULL
+    AND p.archivedAt IS NULL AND p.canceledAt IS NULL AND p.closedAt IS NULL`).get(id)
   if (!t || db.prepare('SELECT 1 FROM single_images WHERE taskId=?').get(id)) throw Error('请指定仍在推进的子任务')
   return t
 }
@@ -115,9 +115,9 @@ export function mountInternal(app: Express, db: DatabaseSync, transaction: <T>(f
     const cwd = resource?.path ?? materialize(p,db)
     try {
       const now = Date.now()
-      db.prepare(`INSERT INTO runs(id,taskId,cycle,requestId,executor,startedAt,status,agentId,role,provider,model,cwd,
+      db.prepare(`INSERT INTO runs(id,taskId,workRevision,requestId,executor,startedAt,status,agentId,role,provider,model,cwd,
         collaborate,consultants,autonomous,access,choice) VALUES(?,?,?,?,?,?,'running',?,?,?,?,?,0,'[]',0,'develop',?)`)
-        .run(id,taskId,t.cycle,requestId,agent.name,new Date(now).toISOString(),agentId,agent.role,
+        .run(id,taskId,t.workRevision,requestId,agent.name,new Date(now).toISOString(),agentId,agent.role,
           local?'local':agent.provider,local?'program':agent.model,cwd,JSON.stringify(agent.choice ?? null))
       if (local) pinResource(db, id, local.projectId, resource)
       db.prepare('INSERT INTO internal_runs(runId,label,fingerprint,projectId,workflowId,revision,origin) VALUES(?,?,?,?,?,?,?)')

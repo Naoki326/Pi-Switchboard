@@ -11,14 +11,14 @@ export function canCancelTask(task: Task) {
 
 // 是否列入「需跟进」与用户能否取消工作无关。
 export function needsFollowUp(task: Task) {
-  if (task.acceptedAt || task.canceledAt || task.runs.some(r => r.status === 'running' || awaitingTeam(task, r)) ||
+  if (task.closedAt || task.canceledAt || task.runs.some(r => r.status === 'running' || awaitingTeam(task, r)) ||
       task.reviews.some(r => r.status === 'running')) return false
   if (task.workflowStatus === 'failed') return true
   if (task.workflowStatus && ['ready', 'running', 'approval'].includes(task.workflowStatus)) return false
   const [last] = task.runs
-  return !!last && last.cycle === task.cycle && (!!last.rejectedAt || ['failed', 'stopped', 'interrupted'].includes(last.status))
+  return !!last && last.workRevision === task.workRevision && (!!last.rejectedAt || ['failed', 'stopped', 'interrupted'].includes(last.status))
 }
 
 export function cancellationTarget(task: Task) {
-  return { acceptedAt: task.acceptedAt, latestRunId: task.runs[0]?.id ?? null, lastEntryId: task.board.at(-1)?.id ?? null }
+  return { completionRunId: task.completion?.runId ?? null, workRevision: task.workRevision ?? 0, acceptedAt: task.acceptedAt, latestRunId: task.runs[0]?.id ?? null, lastEntryId: task.board.at(-1)?.id ?? null }
 }

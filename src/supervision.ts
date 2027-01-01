@@ -101,7 +101,7 @@ export function supervision(db: DatabaseSync, host: Host) {
       json_extract(r.intent,'$.program.step.retries') programRetries,
       EXISTS(SELECT 1 FROM continuations WHERE runId IN (r.id,s.batch)) continuation,
       EXISTS(SELECT 1 FROM supervised_runs first WHERE first.runId=s.batch AND first.leader IS NOT NULL) child,
-      t.archivedAt,t.canceledAt,t.acceptedAt,t.cycle<>r.cycle OR r.ownerChangeId IS NOT
+      t.archivedAt,t.canceledAt,t.closedAt,t.workRevision<>r.workRevision OR r.ownerChangeId IS NOT
         (SELECT max(id) FROM team_changes WHERE taskId=t.id AND kind='transfer') AS invalidated,
       EXISTS(SELECT 1 FROM runs x WHERE x.retryOf=r.id) continued,
       EXISTS(SELECT 1 FROM runs x WHERE x.taskId=r.taskId AND x.rowid>r.rowid AND x.parentRunId IS NULL
@@ -119,7 +119,7 @@ export function supervision(db: DatabaseSync, host: Host) {
         mark(id, 'blocked', '接续已失联，请先核对投递和执行结果')
         continue
       }
-      if (row.invalidated || row.archivedAt || row.canceledAt || row.acceptedAt || row.superseded) {
+      if (row.invalidated || row.archivedAt || row.canceledAt || row.closedAt || row.superseded) {
         mark(id, 'blocked', '工作、责任或安排已变化，不再自动接续')
         continue
       }

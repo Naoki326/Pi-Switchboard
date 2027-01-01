@@ -3,9 +3,10 @@ import type { Desk, Task } from '../src/model.ts'
 import type { Dependency, Input } from '../src/dependencies.ts'
 import { api, Modal } from './forms.tsx'
 import { activeRuns, attempt, deliveries, runLabel, taskLink, time } from './work.ts'
+import { isStage } from '../src/delivery-facts.ts'
 import { queued, supervisionProgress } from '../src/progress.ts'
 
-const kinds = { delivery: '成果交付', version: '代码版本交付（作为起点）', acceptance: '用户验收通过', verification: '修复上线且原阻塞核查通过' }
+const kinds = { delivery: '成果交付', selection: '等我为这一步选版', version: '代码版本交付（作为起点）', acceptance: '用户验收通过', verification: '修复上线且原阻塞核查通过' }
 const label = (t: Task) => `#${t.id} ${t.goal} · ${t.owner}`
 
 function InputEditor({ sources }: { sources: Task[] }) {
@@ -13,7 +14,7 @@ function InputEditor({ sources }: { sources: Task[] }) {
   const [kind, setKind] = useState<Input['kind']>('delivery')
   const task = sources.find(t => t.id === source)!
   const verify = kind === 'verification'
-  const runs = deliveries(task).filter(r => r.cycle === task.cycle && !r.rejectedAt && (!(kind === 'version' || verify) || r.revision))
+  const runs = deliveries(task).filter(r => r.workRevision === task.workRevision && !isStage(r) && !r.rejectedAt && (!(kind === 'version' || verify) || r.revision))
   return <fieldset className="sb-origin">
     <label>前置工作<select name="source" value={source} onChange={e => choose(Number(e.target.value))}>
       {sources.map(t => <option key={t.id} value={t.id}>{label(t)}</option>)}
@@ -22,7 +23,7 @@ function InputEditor({ sources }: { sources: Task[] }) {
       {Object.entries(kinds).map(([k, text]) => (!['version','verification'].includes(k) || task.projectId) && <option key={k} value={k}>{text}</option>)}
     </select></label>
     <label>指定交付<select key={source + kind} name="runId" required={verify}>
-      <option value="">{verify ? '选择修复交付' : kind === 'acceptance' ? '本周期选定的交付' : '下一份符合条件的交付'}</option>
+      <option value="">{verify ? '选择修复交付' : kind === 'acceptance' || kind === 'selection' ? '由我选定交付'  : '下一份符合条件的交付'}</option>
       {runs.map(r => <option key={r.id} value={r.id}>{attempt(task,r.id)} · {r.executor} · {r.revision?.slice(0,12) || time(r.endedAt!)}</option>)}
     </select></label>
     {verify ? <label>原阻塞条件<input required name="condition" key={source} placeholder="例如：能够检出原交付" /></label>
@@ -33,7 +34,7 @@ function InputEditor({ sources }: { sources: Task[] }) {
 
 function Arrange({ task, desk, family, busy, submit }: { task: Task; desk: Desk; family: Task[]; busy: boolean; submit: (body: object) => void }) {
   const [requestId] = useState(() => crypto.randomUUID())
-  const targets = family.filter(t => (t.id === task.id || t.parentTaskId === task.id) && !t.canceledAt && !t.acceptedAt)
+  const targets = family.filter(t => (t.id === task.id || t.parentTaskId === task.id) && !t.canceledAt && !t.closedAt)
   const [target, select] = useState(targets[0]?.id)
   const [count, setCount] = useState(1)
   const sources = family.filter(t => t.id !== target && !t.canceledAt)
@@ -107,6 +108,15 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
           const report = source?.runs.find(r => r.id === fact?.id)
           return <div key={i}>
             {input.matched ? '已取得' : plan.withdrawn ? '原等' : '等'} {source ? <a href={taskLink(source)}>{label(source)}</a> : `#${input.source}`} {input.sourceStep} · {kinds[input.kind]}
+            {input.selection && <div>已为「{input.selection.purpose}」选定版本 {input.selection.submissionId.slice(0, 8)}</div>}
+            {canChange && source && input.kind === 'selection' && !input.selection && !plan.error && <div>
+              <strong>请为「{plan.step}」选择起点</strong>
+              {deliveries(source).filter(r => r.workRevision === source.workRevision && r.submission?.kind === 'formal' && !r.rejectedAt && (!input.runId || r.id === input.runId)).map(r =>
+                <div key={r.id} className="line">
+                  <a href={taskLink(source, r.id)}>{attempt(source, r.id)} · {r.executor} · {r.submission!.id.slice(0, 8)}</a>
+                  <button disabled={busy} onClick={() => submit({ op: 'choose', planId: plan.id, inputIndex: i, runId: r.id, submissionId: r.submission!.id })}>选{attempt(source, r.id)}用于{plan.step}</button>
+                </div>)}
+            </div>}
             {input.condition && <div>原阻塞：{input.condition} · {input.matched ? '核查通过' : input.releaseId ? '已上线，待现场核查通过' : '等待指定修复上线'}</div>}
             {input.checks?.map((check,index) => <div key={index}>{time(check.at)} · {check.origin ? '执行 ' + check.origin.slice(0,8) : '我'} · 上线记录 {check.releaseId.slice(0,8)} · {check.passed ? '核查通过' : '仍受阻'}：{check.evidence}{check.next && ` · 下一步：${check.next}`}</div>)}
             {input.releaseId && canChange && !plan.runId && !plan.error && !input.matched && <form className="sb-editor" key={input.checks?.length ?? 0} onSubmit={e => {
@@ -139,7 +149,7 @@ export function Dependencies({ desk, task, refresh }: { desk: Desk; task: Task; 
     {!!plans.length && live.map(({t,r}) => <a key={r.id} className="task-relative" href={taskLink(t,r.id)}>{queued(r) ? '排队中' : '仍在进行'} · #{t.id} {r.executor} · {attempt(t,r.id)}</a>)}
     {task.questionRefs?.map(q => <div key={q.id}><a href={`#desk/${q.taskId}/${q.runId}`}>#{q.taskId} 原问题：{q.text}</a> · {q.answer ?? '待答复'}</div>)}
     <div className="line">
-      {!task.canceledAt && !task.acceptedAt && family.length > 1 && <button onClick={() => { fail(''); show(true) }}>安排接续</button>}
+      {!task.canceledAt && !task.closedAt && family.length > 1 && <button onClick={() => { fail(''); show(true) }}>安排接续</button>}
       {plans.some(p => p.organizer === task.id && pending(p)) &&
         <button disabled={busy} onClick={() => submit({ op: 'pause' })}>暂停本工作安排的接续</button>}
     </div>

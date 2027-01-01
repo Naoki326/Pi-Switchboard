@@ -182,7 +182,7 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
         continue
       }
       const missing = plan.inputs.filter(i => !i.matched).map(i => {
-        const kind = { version: '代码版本', delivery: '交付', acceptance: '用户验收',
+        const kind = { version: '代码版本', delivery: '交付', acceptance: '用户验收', selection: '你选定版本',
           verification: i.releaseId ? '现场核查通过' : '修复上线并通过核查' }[i.kind]
         return tasks.has(i.source) ? `#${i.source} ${kind}` : kind
       })

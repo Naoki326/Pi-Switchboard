@@ -65,16 +65,16 @@ function executing(task: Task, run: RunSummary) {
     .filter(Boolean).join(' · ')
 }
 
-export const reopened = (task: Task) => !task.canceledAt && !task.acceptedAt && task.cycle > 0 && task.runs[0]?.cycle !== task.cycle
+export const reopened = (task: Task) => !task.canceledAt && !task.closedAt && !!task.startingRunId && task.runs[0]?.workRevision !== task.workRevision
 export const transferFor = (task: Task) => task.teamChanges.findLast(c => c.kind === 'transfer')
 export function mayResume(task: Task, run: RunSummary) {
   const transferId = transferFor(task)?.id ?? null
-  return run.cycle === task.cycle && !run.agentDeleted && (!run.transferId || run.transferId === transferId) &&
+  return run.workRevision === task.workRevision && !run.agentDeleted && (!run.transferId || run.transferId === transferId) &&
     (!run.feedback || run.feedback.ownerChangeId === transferId) &&
     !task.dependencies?.some(p => p.withdrawn && p.attempts?.includes(run.id))
 }
 export const waiting = (task: Task) =>
-  task.acceptedAt || task.canceledAt ? [] : task.board.filter(e => e.kind === 'question' && !e.environmentResolvedAt && !e.continuationId &&
+  task.closedAt || task.canceledAt ? [] : task.board.filter(e => e.kind === 'question' && !e.environmentResolvedAt && !e.continuationId &&
     (!e.answer || mayResume(task, task.runs.find(r => r.id === e.runId)!)))
 
 export const pendingSteps = (task: Task) => (task.dependencies ?? []).filter(p => p.target === task.id && !p.withdrawn && !p.runId)
@@ -87,13 +87,13 @@ export function stepProgress(plan: Dependency) {
         ? `已上线，仍受阻，下一步：${check.next}` : '已上线，待现场核查通过'
       return `#${i.source} ${i.condition}（${status}）`
     }
-    const kind = i.kind === 'version' ? '代码版本' : i.kind === 'acceptance' ? '用户验收' : '交付'
+    const kind = i.kind === 'selection' ? '你选定版本' : i.kind === 'version' ? '代码版本' : i.kind === 'acceptance' ? '用户验收' : '交付'
     return `#${i.source} ${i.sourceStep ?? ''}${kind}${i.runId ? ' ' + i.runId.slice(0,8) : ''}${i.received ? '（已有回报，尚未满足）' : ''}`
   })
   return `${plan.step} · ${plan.cycle ? '相互等待' : '等'} ${missing.join('、')}，条件满足后由${plan.executor}接续：${plan.action}`
 }
 
-export const phases = ['待答复', '待复核', '可继续', '需跟进', '进行中', '待推进', '待委派', '已记录', '已验收', '已完成', '已取消'] as const
+export const phases = ['待答复', '待你选择', '待复核', '可继续', '需跟进', '进行中', '待推进', '待委派', '已记录', '已验收', '已完成', '已取消'] as const
 // Only collaboration facts: never put raw errors, board text or private messages in a lookup.
 export function progressOf(task: Task) {
   function state(phase: typeof phases[number], description: string) {
@@ -105,9 +105,11 @@ export function progressOf(task: Task) {
   const questions = waiting(task)
   const open = questions.filter(q => !q.answer)
   const steps = pendingSteps(task)
+  const choice = steps.find(p => !p.error && p.inputs.some(i => i.kind === 'selection' && !i.selection && !i.matched))
+  if (choice && !open.length) return state('待你选择', `请为「${choice.step}」选定交付版本，其他步骤可独立推进`)
   const active = activeRuns(task)
   const [last] = task.runs
-  const supervised = last?.supervision && last.cycle === task.cycle && last.status !== 'succeeded' && last.status !== 'running'
+  const supervised = last?.supervision && last.workRevision === task.workRevision && last.status !== 'succeeded' && last.status !== 'running'
   const reviews = task.reviews.filter(r => r.status === 'running' && !active.some(parent => parent.id === r.parentRunId))
   const lines = [
     ...open.map(q => `${q.author} 提问 #${q.id}，等你答复`),

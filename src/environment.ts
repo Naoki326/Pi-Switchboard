@@ -24,7 +24,7 @@ export function developmentProject(db: DatabaseSync, taskId: number) {
   const row = db.prepare(`SELECT t.goal,t.context,t.criteria,t.projectId,
     (SELECT note FROM team_changes WHERE taskId=t.id AND kind='transfer' ORDER BY id DESC LIMIT 1) AS handover
     FROM tasks t WHERE id=?
-    AND acceptedAt IS NULL AND canceledAt IS NULL AND archivedAt IS NULL
+    AND closedAt IS NULL AND canceledAt IS NULL AND archivedAt IS NULL
     AND NOT EXISTS (SELECT 1 FROM independent_choices WHERE taskId=t.id)
     AND NOT EXISTS (SELECT 1 FROM workflow_tasks WHERE taskId=t.id)`).get(taskId)
   if (!row || !developmentGoal(String(row.goal), [row.context, row.criteria, row.handover].join('\n'))) return

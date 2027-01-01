@@ -188,7 +188,7 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
     if (repairTransferId !== null) {
       const transfer = owner.get(taskId)
       if (!transfer?.agentId || transfer.id !== repairTransferId) throw Error('负责人已变更，请重新确认冲突处理人')
-      if (db.prepare('SELECT acceptedAt FROM tasks WHERE id=?').get(taskId)?.acceptedAt) throw Error('已验收的工作不能启动冲突补充')
+      if (db.prepare('SELECT closedAt FROM tasks WHERE id=?').get(taskId)?.closedAt) throw Error('已结束的工作不能启动冲突补充')
     }
     const id = crypto.randomUUID()
     const message = rollback
