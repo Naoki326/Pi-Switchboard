@@ -5,6 +5,7 @@ import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsM
 import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
 import { discard, extensionPaths, inspectExtension, install, loadResources, localExtensions, switches, toolSelection, type InstalledExtension } from './extensions.ts'
 import type { Options } from './choices.ts'
+import { listMethods } from './method-catalog.ts'
 import { networkView, parseNetwork, testNetwork, type NetworkView } from './network.ts'
 import { mcpTools } from './mcp.ts'
 import { controlName, readOnlyCommands } from './control-mcp.ts'
@@ -144,6 +145,7 @@ export function capabilitySummary(dir: string) {
 }
 
 export function mountCapabilities(app: Express, dir: string, resetExtensions: () => Promise<void>) {
+  app.get('/api/methods', (_, res) => res.json(listMethods(dir)))
   app.get('/api/capabilities', (_, res) => res.json(current(dir).view))
   app.post('/api/capabilities/network/test', async (req, res) => {
     const { view, network } = current(dir)

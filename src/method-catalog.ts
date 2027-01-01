@@ -2,7 +2,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
-import { openMethodPackage, pinMethodPackage, type MethodPackage, type MethodSource } from './method-package.ts'
+import { methodBlockers, openMethodPackage, pinMethodPackage, type MethodPackage, type MethodSource } from './method-package.ts'
 
 const revision = Type.String({ pattern: '^[a-f0-9]{64}$' })
 const choiceSchema = Type.Object({
@@ -24,8 +24,15 @@ function registry(dir: string): Static<typeof catalogSchema> {
   return saved
 }
 
-function describe({ name, revision, source, version, kind, disableModelInvocation }: MethodPackage) {
-  return { name, revision, source, version, kind, disableModelInvocation }
+function describe(pkg: MethodPackage) {
+  const { name, revision, source, version, kind, disableModelInvocation } = pkg
+  const books = Object.keys(pkg.requirements ?? {})
+  const blockers = books.flatMap(book => methodBlockers(pkg, book, {}))
+  if (kind === 'directory' && !books.length) blockers.push('未记录手册要求，无法核实运行条件')
+  if ([source, version, ...blockers].some(label => /[\\\r\n]|(?:^|[\s:=])(?:~|\.\.)?\//.test(label))) {
+    throw Error('方法来源、版本和手册要求只能用公开标识，不能包含宿主路径')
+  }
+  return { name, revision, source, version, kind, disableModelInvocation, blockers }
 }
 
 export function registerMethods(dir: string, sources: readonly MethodSource[]) {

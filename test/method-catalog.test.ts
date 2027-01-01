@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { listMethods, registerMethods, restoreMethod, selectMethod, type MethodChoice } from '../src/method-catalog.ts'
 import { readMethodResource } from '../src/method-package.ts'
-import { temporaryRoot } from './fixture.ts'
+import { serve, temporaryRoot } from './fixture.ts'
 
 const markdown = '---\nname: guide\ndescription: 核验\ndisable-model-invocation: true\n---\n先读工作者约定'
 const worker = 'skills/guide/worker.md'
@@ -35,6 +35,7 @@ test('换版后新选择必须刷新，旧安排仍从本工作台取回原约�
   const [first] = registerMethods(dir, [source])
   assert.equal(first.name, 'guide')
   assert.equal(first.disableModelInvocation, true)
+  assert.match(first.blockers.join('\n'), /未记录手册要求/)
   assert.deepEqual(registerMethods(dir, [source]), [first])
   writeFileSync(join(source.root, worker), '第二版')
   const read = (pkg: ReturnType<typeof selectMethod>) => readMethodResource(pkg, worker).toString()
@@ -80,4 +81,43 @@ test('只接受名称和完整修订，拒绝额外路径、错名和被替换�
   chmodSync(join(pkg.root, worker), 0o600)
   writeFileSync(join(pkg.root, worker), '已替换')
   for (const resolve of [selectMethod, restoreMethod]) assert.throws(() => resolve(dir, valid), /无法核实方法 guide/)
+})
+
+test('预置来源、版本和要求中的宿主绝对路径不能进入公开清单', t => {
+  const { dir, source } = fixture(t)
+  for (const change of [
+    { source: source.root }, { version: 'file://' + source.root },
+    { requirements: { 'book.md': { dependencies: { bun: join(dir, 'bin/bun') } } } },
+  ]) {
+    assert.throws(() => registerMethods(dir, [{ ...source, ...change }]), /路径/)
+  }
+  assert.deepEqual(listMethods(dir), [])
+})
+
+test('工作台只公布预置入口和各手册的缺口，不接收客户指定的目录', async t => {
+  const { dir, source } = fixture(t)
+  const app = await serve(dir, join(dir, 'pi-config'), true)
+  try {
+    assert.deepEqual(await app.request('/methods'), [])
+    writeFileSync(join(source.root, 'check.md'), '私有手册正文')
+    const [first] = registerMethods(dir, [{ ...source, requirements: {
+      'check.md': { worker, roles: { reviewer: 'independent' }, dependencies: { bun: '1.3.5' } },
+      'repair.md': { files: ['missing.txt'] },
+    } }])
+    const rows = await app.request('/methods?root=' + encodeURIComponent(dir))
+    assert.deepEqual(rows, [first])
+    const [{ blockers, ...entry }] = rows
+    assert.deepEqual(entry, { name: 'guide', revision: first.revision, source: 'example/guide', version: 'v1',
+      kind: 'directory', disableModelInvocation: true })
+    assert.match(blockers.join('\n'), /check.md.*bun.*1.3.5/)
+    assert.match(blockers.join('\n'), /check.md.*reviewer.*independent/)
+    assert.match(blockers.join('\n'), /repair.md.*missing.txt/)
+    assert.ok(!JSON.stringify(rows).includes(source.root))
+    assert.ok(!JSON.stringify(rows).includes(dir))
+    assert.doesNotMatch(JSON.stringify(rows), /私有手册正文|先读工作者约定/)
+    await assert.rejects(app.request('/methods', { ...source, root: dir }))
+    const pkg = selectMethod(dir, choice(first))
+    chmodSync(join(pkg.root, worker), 0o600)
+    await assert.rejects(app.request('/methods'), (error: Error) => error.message.includes('guide') && !error.message.includes(dir))
+  } finally { await app.close() }
 })
