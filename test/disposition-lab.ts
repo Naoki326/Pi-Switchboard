@@ -7,6 +7,25 @@ export function dispositionReply(prompt: string, history: string, results: strin
   const call = (scope: string, action: object) => mcp('mail_dispose', { scope, action })
   const create = (scope: string, goal: string, material?: object) => call(scope, { kind: 'create', ...material, brief: {
     goal, projectId: null, ownerAgentId: 1, participantIds: [], consultantIds: [], mode: 'start' } })
+  if (question === '先拟交办卡，修复放映故障' && tools.has('prepare_handoff')) {
+    if (results.length) stop(results[0])
+    else invoke('prepare_handoff', { goal: '修复放映故障', context: '放映中断', criteria: '恢复播放',
+      projectId: null, ownerAgentId: 1, participantIds: [], consultantIds: [], mode: 'start',
+      investment: { account: crypto.randomUUID(), urgency: 'unblock', reason: '先恢复放映，推迟试色' } })
+    return true
+  }
+  if (question === '沿用工作 #1 的安排，另建档放映复盘') {
+    if (!results.length) mcp('mail_inspect', { task: 1 })
+    else if (results.length === 1) mcp('task_get', { taskId: 1 })
+    else if (results.length === 2) {
+      const read = (result: string) => JSON.parse(JSON.parse(result).content[0].text).investment
+      const investment = read(results[0])
+      if (investment && investment.account === read(results[1])?.account) mcp('task_create', {
+        goal: '放映复盘', context: '', criteria: '列出原因', projectId: null, investment })
+      else stop('查不到原投入')
+    } else stop(results.at(-1)!)
+    return true
+  }
   if (question.includes('制作动画甲，制作动画乙，另查研究甲') && tools.has('prepare_handoff')) {
     const scope = ['制作动画甲', '制作动画甲', '制作动画甲', '制作动画乙', '另查研究甲'][results.length]
     if (!scope) stop(results.join('\n'))

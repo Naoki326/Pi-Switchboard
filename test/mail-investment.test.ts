@@ -6,6 +6,36 @@ import { reply } from './quote-journey.ts'
 
 const singleSlot = new URL(`data:text/javascript,process.env.SWITCHBOARD_SLOTS='1'`)
 
+test('拟卡待确认，重试不重复启动；另建档可查回原投入，不猜归属', { timeout: 30000 }, async t => {
+  const app = await launch(undefined, { preload: singleSlot })
+  t.after(app.close)
+  const { request } = app
+  const { id: agentId } = await request('/agents', { name: '青禾', role: '统筹', provider: 'lab', model: 'scout' })
+  const ask = async (question: string) => reply(app, (await request('/mail', { agentId, requestId: question, question })).id)
+  const mail = await ask('先拟交办卡，修复放映故障')
+  assert.equal(mail.handoff?.status, 'pending', mail.answer!)
+  const { brief, revision } = mail.handoff!
+  assert.equal(brief.investment?.reason, '先恢复放映，推迟试色')
+  const path = `/mail/${mail.id}/handoff`
+  for (const patch of [{ reason: ' ' }, { account: '' }, { urgency: 'interactive' }, { deferUntil: '无效日期' }]) {
+    await assert.rejects(request(path, { agentId, revision, action: 'edit', brief: { ...brief, investment: { ...brief.investment, ...patch } } }))
+  }
+  assert.deepEqual(await request('/tasks'), [])
+  const confirm = { agentId, revision, action: 'start' }
+  const started = await request(path, confirm)
+  assert.deepEqual(await request(path, confirm), started)
+  const run = await waitRun(app, started.runId, r => r.status === 'succeeded')
+  assert.deepEqual(run.investment, brief.investment)
+  const recorded = await ask('沿用工作 #1 的安排，另建档放映复盘')
+  const tasks: Task[] = await request('/tasks')
+  assert.equal(tasks.length, 2, recorded.answer!)
+  const review = tasks.find(t => t.goal === '放映复盘')!
+  assert.equal(review.runs.length, 0)
+  assert.equal(tasks.find(t => t.id === started.taskId)!.runs.length, 1)
+  const next = await request(`/tasks/${review.id}/runs`, { agentId, requestId: 'review' })
+  assert.deepEqual((await waitRun(app, next.id, r => r.status === 'succeeded')).investment, brief.investment)
+})
+
 for (const project of [true, false]) test(`${project ? '同一项目' : '无项目'}私信交办三项，拆出的动画乙不抢研究甲的下一轮`, { timeout: 30000 }, async t => {
   const busy = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
