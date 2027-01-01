@@ -32,6 +32,13 @@ test('无排位不猜顺序；只有取得工位才显示正在执行', () => {
   assert.equal(progressOf(task).description, '北辰 正在执行')
 })
 
+test('已占工位但尚未获模型来源，不显示为执行中', () => {
+  const task = work({ slot: { ...slot, queued: false }, modelQueued: true })
+  assert.equal(runLabel(task, task.runs[0]), '排队中')
+  assert.match(progressOf(task).description, /等待模型来源/)
+  assert.equal(guild({ agents, tasks: [task] }).members[0].state, 'waiting')
+})
+
 test('分工仍在排队，负责人等回报；没有分工和信封的待接续轮次显示子任务下一步', () => {
   const task = work({ status: 'succeeded', nextStep: '合并候选并联调' })
   const [run] = task.runs
