@@ -1,7 +1,11 @@
 import { hash } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync,
+  readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import type { Task } from '../../src/model.ts'
+import type { serve } from '../../test/fixture.ts'
 
 function publicPath(path: string) {
   if (!isAbsolute(path) || lstatSync(resolve(path)).isSymbolicLink()) throw Error('请用独立公开材料的绝对路径，不能用链接')
@@ -71,6 +75,29 @@ async function checkListing(baseUrl: string, models: string[]) {
   } finally { await direct.destroy() }
 }
 
+async function observe(app: Awaited<ReturnType<typeof serve>>, taskId: number, runId: string) {
+  const deadline = Date.now() + 600_000
+  while (Date.now() < deadline) {
+    const tasks: Task[] = await app.request('/tasks')
+    const task = tasks.find(item => item.id === taskId)!
+    const latest = task.runs[0]
+    if (latest.status === 'running' || (latest.status === 'succeeded' && latest.nextStep)) {
+      await wait(250)
+      continue
+    }
+    const { changes, events } = await app.request(`/runs/${latest.id}/report`)
+    const { status, submission, revision, error, method } = latest
+    const receipt = { taskId, runId, lastRun: latest.id, status, error, method, submission: submission?.id ?? null,
+      reviews: task.reviews.length, events: events.length, revision }
+    if (status !== 'succeeded' || submission?.kind !== 'formal' || !revision || submission.versions.tree !== revision ||
+        changes?.tree !== revision || changes.base === revision) {
+      throw Error('未交回代码，不能视为修复 ' + JSON.stringify(receipt))
+    }
+    return { ...receipt, historyRoot: changes.root, base: changes.base }
+  }
+  throw Error('试用超时，未核实交付')
+}
+
 async function trial(args: string[]) {
   if (args.length !== 7 || args.some(value => !value.trim())) {
     throw Error('须显式指定 A 目录、公开方法包、来源清单、本机 /v1 地址及负责人、修复、复核模型 ID')
@@ -82,24 +109,56 @@ async function trial(args: string[]) {
   if (models.some(id => !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(id))) throw Error('模型 ID 无效')
   if (process.platform !== 'darwin') throw Error('仅在 macOS 原生隔离环境试用')
   const [a, pkg, source] = [input, root, manifest].map(publicPath)
+  const browsers = process.env.SWITCHBOARD_MAC_BROWSERS
+  if (!browsers || !isAbsolute(browsers)) throw Error('缺少受管离线浏览器目录 SWITCHBOARD_MAC_BROWSERS')
+  const bundle = realpathSync(browsers)
+  const chrome = join(bundle, 'chromium_headless_shell-1260/chrome-headless-shell-mac-arm64/chrome-headless-shell')
+  if (!lstatSync(chrome).isFile() || realpathSync(chrome) !== chrome) throw Error('受管浏览器包不能是链接')
+  accessSync(chrome, constants.X_OK)
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'order-trial-')))
   const dir = join(temp, 'workbench')
   const agentDir = join(temp, 'pi')
+  let retain = false
   try {
     mkdirSync(dir)
     mkdirSync(agentDir)
     for (const key of Object.keys(process.env)) delete process.env[key]
-    Object.assign(process.env, { HOME: dir, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: agentDir, TMPDIR: temp })
+    Object.assign(process.env, { HOME: dir, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: agentDir, TMPDIR: temp,
+      SWITCHBOARD_MAC_BROWSERS: bundle })
     const project = join(temp, 'orders-start')
     copyA(a, project)
     const method = await pin(dir, pkg, source, { lead: `lab/${lead}`, 'bug-fix': `lab/${developer}`, reviewer: `lab/${reviewer}` })
     await checkListing(baseUrl, models)
-    throw Error('仅有模型列表，未核实推理或交付')
+    const lab = { api: 'openai-completions', baseUrl, apiKey: 'local-only', models: models.map(id => ({ id })) }
+    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }), { mode: 0o600 })
+    const { serve } = await import('../../test/fixture.ts')
+    const app = await serve(dir, agentDir, true)
+    try {
+      const [selected] = await app.request('/methods')
+      if (selected?.name !== method.name || selected.revision !== method.revision) throw Error('方法修订不符')
+      const { id: projectId } = await app.request('/projects', { path: project })
+      const member = (name: string, model: string) => app.request('/agents', { name, role: name, provider: 'lab', model })
+      const { id: agentId } = await member('负责人', lead)
+      await member('开发者', developer)
+      await member('核对者', reviewer)
+      const { id } = await app.request('/tasks', { projectId,
+        goal: '修复订单导出，交回可试用的副本。订单列表每页 4 条，按下单时间降序，同一时刻按订单编号升序。导出当前筛选的全部记录，保持原列和顺序，不漏、不重、不替换。空结果只留列名。保留按当前页导出的旧接口。B7 导出宽度 390 的原行，保留表头与顺序。',
+        criteria: '只在隔离副本中修复和试用，不改数据，不联网，不合入，不推送，不上线。' })
+      const team = await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
+      const run = await app.request(`/tasks/${id}/runs`, { agentId, transferId: team.teamChanges[0].id,
+        requestId: crypto.randomUUID(), method })
+      const receipt = await observe(app, id, run.id)
+      retain = true
+      console.log('UNVERIFIED', JSON.stringify({ dir, ...receipt, lead, developer, reviewer }))
+      process.exitCode = 2
+    } finally { await app.close() }
   } finally {
-    for (const item of readdirSync(temp, { recursive: true, withFileTypes: true })) {
-      if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
+    if (!retain) {
+      for (const item of readdirSync(temp, { recursive: true, withFileTypes: true })) {
+        if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
+      }
+      rmSync(temp, { recursive: true })
     }
-    rmSync(temp, { recursive: true })
   }
 }
 

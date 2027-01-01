@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { promisify } from 'node:util'
 
@@ -17,7 +18,8 @@ function trial(t: TestContext) {
   const temp = join(root, 'temp')
   mkdirSync(home)
   mkdirSync(temp)
-  const env = { HOME: home, TMPDIR: temp, PATH: '/usr/bin:/bin' }
+  const env = { HOME: home, TMPDIR: temp, PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS,
+    CHROME: '/not-a-browser' }
   async function blocked(...args: string[]) {
     const result = await exec(process.execPath, ['experiments/order-trial/run.ts', ...args], { env, timeout: 35000 })
       .catch(error => error)
@@ -27,11 +29,11 @@ function trial(t: TestContext) {
     assert.deepEqual(readdirSync(home), [])
     return result.stderr as string
   }
-  return { root, blocked }
+  return { root, temp, blocked, env }
 }
 
 async function fixture(t: TestContext) {
-  const { root, blocked } = trial(t)
+  const { root, temp, blocked, env } = trial(t)
   const { stdout } = await exec('/usr/bin/python3', ['-I', 'experiments/order-export/source.py'], {
     env: { TMPDIR: root, PATH: '/usr/bin:/bin' }, timeout: 12000,
   })
@@ -52,10 +54,26 @@ async function fixture(t: TestContext) {
   declare('lab/local-fix')
   const requests: string[] = []
   const ids = ['local-fix', 'local-review']
-  const server = createServer((req, res) => {
+  const turns: { model: string; messages: { role: string; content: unknown }[] }[] = []
+  const modes: { source: number[]; work: number[] } = { source: [], work: [] }
+  const server = createServer(async (req, res) => {
     requests.push(`${req.method} ${req.url}`)
     if (req.method === 'GET' && req.url === '/v1/models') {
       return res.end(JSON.stringify({ data: ids.map(id => ({ id })) }))
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      const request = await json(req) as typeof turns[number]
+      turns.push(request)
+      const mode = (pattern: string) => globSync(pattern, { cwd: temp }).map(path => statSync(join(temp, path)).mode & 0o777)
+      modes.source.push(...mode('*/orders-start'), ...mode('*/orders-start/orders.js'))
+      modes.work.push(...mode('*/workbench/apfs-*/work/orders.js'))
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      const chunk = (delta: object, finish_reason: string | null) => res.write('data: ' + JSON.stringify({
+        id: 'refusal', object: 'chat.completion.chunk', model: request.model, created: 1, choices: [{ index: 0, delta, finish_reason }],
+      }) + '\n\n')
+      chunk({ role: 'assistant', content: '拒绝执行。没有进行任何操作。' }, null)
+      chunk({}, 'stop')
+      return res.end('data: [DONE]\n\n')
     }
     res.writeHead(404).end()
   }).listen(0, '127.0.0.1')
@@ -65,7 +83,7 @@ async function fixture(t: TestContext) {
   assert(address && typeof address !== 'string')
   const base = `http://127.0.0.1:${address.port}/v1`
   const run = (project = a) => blocked(project, pkg, manifest, base, 'local-fix', 'local-fix', 'local-review')
-  return { run, declare, requests, pkg, ids }
+  return { run, declare, requests, pkg, ids, turns, a, modes, env }
 }
 
 test('缺少显式角色 ID，不能默认选择模型或启动工作台', async t => {
@@ -102,4 +120,35 @@ test('声明的复核模型不在本机列表，只查指定列表，不启动�
   const reason = await run()
   assert.match(reason, /缺少.*local-review/)
   assert.deepEqual(requests, ['GET /v1/models'])
+})
+
+test('缺少受管浏览器资源时不回退到 CHROME，不联网', async t => {
+  const { run, requests, env } = await fixture(t)
+  env.SWITCHBOARD_MAC_BROWSERS = undefined
+  assert.match(await run(), /SWITCHBOARD_MAC_BROWSERS/)
+  assert.deepEqual(requests, [])
+})
+
+test('原生 Pi 一次收到显式方法和目标，纯文本拒答不产生交付或后续动作', { timeout: 42000 }, async t => {
+  const { run, requests, turns, a, modes } = await fixture(t)
+  const original = () => readdirSync(a).map(name => [name, readFileSync(join(a, name))])
+  const before = original()
+  const reason = await run()
+  assert.match(reason, /未交回代码/)
+  assert.match(reason, /"submission":null/)
+  assert.match(reason, /"reviews":0/)
+  assert.match(reason, /"events":0/)
+  assert.deepEqual(requests, ['GET /v1/models', 'POST /v1/chat/completions'])
+  assert.equal(turns[0].model, 'local-fix')
+  const [user] = turns[0].messages.filter(message => message.role === 'user')
+  const prompt = JSON.stringify(user.content)
+  assert.match(prompt, /合成拒答测试材料/)
+  assert.match(prompt, /订单/)
+  assert.match(prompt, /390/)
+  assert.match(prompt, /不上线/)
+  assert.deepEqual(original(), before)
+  assert.deepEqual(modes.source, [0o500, 0o400])
+  assert.equal(modes.work.length, 2)
+  assert.ok(modes.work.every(mode => mode & 0o200))
+  t.diagnostic(`${reason.trim()} ${JSON.stringify(modes)}`)
 })
