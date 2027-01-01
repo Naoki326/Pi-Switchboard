@@ -19,8 +19,8 @@ test('从原版追问不换版，另交版本和阶段稿分开核对，服务�
   const sourceRunId = original.id
   const newer = await run('b', { sourceRunId, question: '另交范围说明' })
   const stage = await run('stage', { sourceRunId, question: '交回缺少文档的阶段稿' })
-  const reply = await run('answer', { sourceRunId, question: '小人何时会动' })
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  const views = []
   t.after(() => browser.close())
   for (const width of [1360, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 860 }, hasTouch: width === 390 })
@@ -48,7 +48,7 @@ test('从原版追问不换版，另交版本和阶段稿分开核对，服务�
       }
     }
     await page.goto(`${app.url}/#desk/1/${sourceRunId}`)
-    await facts.getByText('正式交付', { exact: true }).waitFor()
+    await unobscured(facts.getByText('正式交付', { exact: true }))
     const proof = facts.getByText('查看交付依据')
     await unobscured(proof)
     await proof.click()
@@ -73,7 +73,7 @@ test('从原版追问不换版，另交版本和阶段稿分开核对，服务�
     await page.locator('.mail-answer').first().waitFor()
     await evidence('reply')
     assert.equal((await app.request('/mail')).find((m: { question: string }) => m.question === question).runId, sourceRunId)
-    assert.equal((await task()).runs.length, 4)
+    assert.equal((await task()).runs.length, 3)
     const heading = page.getByRole('heading', { name: '我 → 林深' })
     const title = await heading.evaluate(el => el.parentElement!.innerText)
     assert.ok(title.includes(`第 1 次交付 · ${original.revision!.slice(0, 8)} · 历史旧版`), title)
@@ -85,8 +85,8 @@ test('从原版追问不换版，另交版本和阶段稿分开核对，服务�
     await back.click()
     await unobscured(draft)
     await draft.click()
-    await facts.getByText('阶段稿 · 有缺口', { exact: true }).waitFor()
-    await facts.getByText(/项目文档缺失/).waitFor()
+    await unobscured(facts.getByText('阶段稿 · 有缺口', { exact: true }))
+    await unobscured(facts.getByText(/项目文档缺失/))
     await results.getByText('已核对导出范围，使用说明还没补齐。', { exact: true }).waitFor()
     await checkReading('gap', 3, stage.id)
     await latest.click()
@@ -94,7 +94,16 @@ test('从原版追问不换版，另交版本和阶段稿分开核对，服务�
     assert.equal(await page.getByLabel('切换执行记录').inputValue(), newer.id)
     await results.getByText('范围说明第二版', { exact: true }).waitFor()
     await checkReading('latest', 2, newer.id)
-    await results.getByRole('link', { name: /第 4 次执行.*对话回复/ }).click()
+    views.push({ page, results, latest, evidence })
+  }
+
+  const reply = await run('answer', { sourceRunId, question: '小人何时会动' })
+  for (const { page, results, latest, evidence } of views) {
+    const answer = results.getByRole('link', { name: /第 4 次执行.*对话回复/ })
+    await unobscured(answer)
+    assert.equal(await page.getByLabel('切换执行记录').inputValue(), newer.id)
+    assert.equal(await latest.getAttribute('href'), `#desk/1/${newer.id}`)
+    await answer.click()
     await results.getByText('小人在移动时才会播放动作。', { exact: true }).waitFor()
     assert.equal(await page.getByLabel('切换执行记录').inputValue(), reply.id)
     await unobscured(latest)
