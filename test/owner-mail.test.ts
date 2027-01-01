@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
+import { estimateTokens } from '@earendil-works/pi-coding-agent'
 import type { Mail } from '../src/mail.ts'
 import { calls, launch } from './fixture.ts'
 import { seedOwner } from './owner-fixture.ts'
@@ -41,11 +42,14 @@ test('每次刷新当前事实；原回信保留旧版，历史回答和普通�
   const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
   assert.equal(wire.length, 30)
   const metrics = wire.map(line => {
-    const { messages } = JSON.parse(line)
+    const { messages, tools } = JSON.parse(line)
+    const input = JSON.stringify({ messages, tools })
+    const estimatedInputTokens = estimateTokens({ role: 'user', content: input, timestamp: 0 })
     const factsBytes = Buffer.byteLength(messages[0].content.split('本轮工作事实：')[1])
     assert.equal(line.split('本轮工作事实：').length, 2)
     assert.ok(factsBytes <= 4096)
-    return { factsBytes, totalRequestBytes: Buffer.byteLength(line), inputBytes: Buffer.byteLength(JSON.stringify(messages)) }
+    return { factsBytes, totalRequestBytes: Buffer.byteLength(line), inputBytes: Buffer.byteLength(JSON.stringify(messages)),
+      toolsBytes: Buffer.byteLength(JSON.stringify(tools)), estimatedInputTokens }
   })
   t.diagnostic(JSON.stringify({ metrics, replyBytes: Buffer.byteLength(parent.answer!) }))
   const letters: Mail[] = await app.request('/mail')

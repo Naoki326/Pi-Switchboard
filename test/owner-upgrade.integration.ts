@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
+import type { Mail } from '../src/mail.ts'
+import type { Task } from '../src/model.ts'
+import { calls, launch, temporaryRoot, waitRun } from './fixture.ts'
+import { productionRows, requestCount, times } from './owner-dialog.ts'
+import { seedOwner } from './owner-fixture.ts'
+import { receiptSource, replayBatch } from './owner-receipt-fixture.ts'
+
+type App = Awaited<ReturnType<typeof launch>>
+
+async function ask(app: App, question: string, replyTo?: number) {
+  const { id } = await app.request('/mail', { agentId: 1, requestId: crypto.randomUUID(), question, replyTo,
+    context: replyTo ? undefined : { taskId: 7 } })
+  await app.request(`/mail/${id}/wake`, {})
+  for (let i = 0; i < 300; i++) {
+    const letter = (await app.request('/mail') as Mail[]).find(m => m.id === id)!
+    if (letter.status === 'succeeded') {
+      assert.equal(letter.replyTo, replyTo ?? null)
+      assert.equal(letter.question, question)
+      assert.ok(letter.answer)
+      return letter
+    }
+    assert.ok(['running', 'queued'].includes(letter.status), letter.error ?? letter.status)
+    await delay(50)
+  }
+  throw Error(`等待原信 ${id} 回信超时`)
+}
+
+function database(dir: string) {
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(r => String(r.name))
+    const rows = (table: string) => tables.includes(table) ? db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() : undefined
+    return { tables, batches: rows('outcome_batches'), receipts: rows('outcome_receipts'), answers: rows('owner_answers') }
+  } finally { db.close() }
+}
+
+const base = process.env.OWNER_BASE
+
+test('同库升级、回退再升级保留原信、指定交付、回执和读取版本，不重发', {
+  skip: !base && '设置 OWNER_BASE 指向 a087684 旧版工作树', timeout: 90000,
+}, async t => {
+  execFileSync('git', ['diff', '--exit-code', 'a087684', '--', 'src'], { cwd: base, timeout: 5000 })
+  const old: typeof import('./fixture.ts') = await import(pathToFileURL(resolve(base!, 'test/fixture.ts')).href)
+  const dir = temporaryRoot('owner-upgrade-')
+  const preload = new URL('./owner-clock.mjs', import.meta.url)
+  const start = (boot: typeof launch, step: number) => {
+    writeFileSync(join(dir, 'clock.txt'), times[step])
+    return boot(dir, { preload })
+  }
+  let app = await start(old.launch, 0)
+  try {
+    const { agentId } = seedOwner(dir)
+    const goal = '比较旧版交付方案'
+    const { id } = await app.request('/tasks', { goal })
+    const run = await app.request(`/tasks/${id}/runs`, { agentId, requestId: 'old-delivery' })
+    const delivery = await waitRun(app, run.id, r => r.status === 'succeeded')
+    assert.match(delivery.output, /比较旧版交付方案/)
+    await app.request(`/tasks/${id}/accept`, { runId: delivery.id })
+    const original = await ask(app, '私聊样本，整体进展如何？')
+    assert.deepEqual(original.context, { taskId: 7 })
+    const letters = [original]
+    const before = database(dir)
+    const added = ['outcome_batches', 'outcome_receipts', 'owner_answers']
+    assert.deepEqual(before.tables.filter(name => added.includes(name)), [])
+    const counts = productionRows(dir)
+    const history = async () => {
+      const tasks: Task[] = await app.request('/tasks')
+      const task = tasks.find(task => task.id === id)!
+      assert.equal(task.acceptedRunId, delivery.id)
+      assert.equal(task.runs.find(r => r.id === delivery.id)?.output, delivery.output)
+      const root = tasks.find(task => task.id === 7)!
+      assert.equal(root.ownerAgentId, agentId)
+      assert.doesNotMatch(JSON.stringify(root.board), /私聊样本/)
+      return { goal: root.goal, board: root.board, internal: tasks.find(task => task.id === 16)!.internal,
+        deliveries: task.acceptances }
+    }
+    const preserved = await history()
+    assert.equal(preserved.internal?.length, 79)
+    const checkHistory = async () => {
+      assert.deepEqual(await history(), preserved)
+      const mail: Mail[] = await app.request('/mail')
+      const content = ({ id, agentId, question, answer, context, replyTo, status, taskId }: Mail) =>
+        ({ id, agentId, question, answer, context, replyTo, status, taskId })
+      assert.deepEqual(mail.reverse().map(content), letters.map(content))
+    }
+    const restart = async (boot: typeof launch, step: number) => {
+      const requests = requestCount(dir)
+      await app.close()
+      app = await start(boot, step)
+      await checkHistory()
+      assert.equal(requestCount(dir), requests, '重启或读取历史不应重发请求')
+    }
+
+    const post = receiptSource(dir, 7, 1)
+    const batch = replayBatch(true)
+    await restart(launch, 1)
+    const upgraded = database(dir)
+    assert.deepEqual(upgraded.tables.filter(name => !before.tables.includes(name)), added)
+    assert.deepEqual(upgraded.answers, [])
+    assert.deepEqual(productionRows(dir), { ...counts, outcome_receipts: 0 })
+    const first = await post(app.url, batch)
+    assert.equal(first.inserted, batch.events.length)
+    const report = await ask(app, '说详细点', original.id)
+    letters.push(report)
+    assert.match(report.answer!, /通过 258/)
+    assert.match(report.answer!, /采纳 26\/62/)
+    const saved = database(dir)
+    assert.equal(saved.batches?.length, 1)
+    assert.equal(saved.receipts?.length, batch.events.length)
+    assert.equal(saved.answers?.length, 1)
+    const [answer] = saved.answers
+    assert.equal(answer.mailId, report.id)
+    assert.equal(answer.taskId, 7)
+    assert.equal(answer.via, 'branch')
+    const reading = JSON.parse(String(answer.reading))
+    assert.ok(reading.version && reading.footer && report.answer!.includes(reading.footer))
+    t.diagnostic(JSON.stringify({ added, before: counts, after: productionRows(dir), mailId: report.id, version: reading.version }))
+
+    await restart(old.launch, 2)
+    const query = await ask(app, `工作 #${id} 核对现行工作 task_get ${id} ${delivery.id}`, report.id)
+    letters.push(query)
+    const result = JSON.parse(JSON.parse(query.answer!).content[0].text)
+    assert.equal(result.readingRunId, delivery.id)
+    assert.equal(result.acceptedRunId, delivery.id)
+    assert.deepEqual(database(dir), saved)
+    t.diagnostic(JSON.stringify({ rollback: { question: query.question, replyTo: query.replyTo,
+      readingRunId: result.readingRunId, acceptedRunId: result.acceptedRunId, phase: result.phase } }))
+
+    await restart(launch, 3)
+    assert.deepEqual(database(dir), saved)
+    const retry = await post(app.url, { ...batch, events: [...batch.events].reverse().concat(batch.events[0]) })
+    assert.deepEqual(retry, { inserted: 0, receivedAt: first.receivedAt })
+    assert.deepEqual(database(dir), saved)
+    const follow = await ask(app, '说详细点', query.id)
+    letters.push(follow)
+    assert.match(follow.answer!, /通过 258/)
+    assert.match(follow.answer!, /采纳 26\/62/)
+    const restored = database(dir)
+    assert.equal(restored.answers?.length, 2)
+    const [, latest] = restored.answers
+    assert.equal(latest.mailId, follow.id)
+    assert.equal(latest.taskId, 7)
+    assert.equal(latest.via, 'answer')
+    assert.equal(JSON.parse(String(latest.reading)).version, reading.version)
+    assert.deepEqual({ ...restored, answers: restored.answers.slice(0, 1) }, saved)
+    await checkHistory()
+    assert.deepEqual(productionRows(dir), { ...counts, outcome_receipts: batch.events.length })
+    assert.equal(calls(dir).length, 1 + letters.length)
+    t.diagnostic(JSON.stringify({ restored: { mailId: follow.id, version: reading.version, retry, requests: requestCount(dir) } }))
+  } finally { await app.close() }
+})

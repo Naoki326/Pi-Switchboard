@@ -13,10 +13,9 @@ import { softwareFixture } from './owner-software.browser.ts'
 type App = Awaited<ReturnType<typeof launch>>
 type Expected = { present: string[]; absent: RegExp }
 
-async function member(t: TestContext, app: App, taskId: number, agentId: number) {
+async function member(t: TestContext, app: App, taskId: number, agentId: number, desk = false) {
   const { page, send, task } = await ownerDialog(t, app, taskId)
   assert.equal(task.ownerAgentId, agentId)
-  const desk = taskId === 1 && task.goal === '修复冷启动兼容性'
   if (!desk) await page.goto(`${app.url}/#mail/new/${agentId}`)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
   t.after(() => db.close())
@@ -152,7 +151,7 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   const original = [...common, '周期 1', '本级待复核', '本级本周期未见验收记录', `#1 北辰 交回 ${old}`,
     `全部采用 #2 的 ${old}…（review:${reviewId}）`, `#3 问题 #${question} 待答复`, '工作台等待 1 项']
   const absent = /顾衡 交回|顾衡 全部采用|采用 #2 的 c{16}|本级已验收|历史上线|当前例外 0/
-  const ask = await member(t, app, 1, ownerAgentId)
+  const ask = await member(t, app, 1, ownerAgentId, true)
   await ask('整体进展如何', { present: original, absent })
   const detail = await ask('说详细点，谁交回了哪一版？还有哪些阻塞？', { present: original, absent })
   for (const [source, text] of Object.entries(detail)) {
@@ -171,7 +170,7 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   await click('重新打开')
   await click('确认重新打开')
   await page.locator('.notice').filter({ hasText: '新周期尚未执行' }).waitFor()
-  const fresh = await member(t, app, 1, ownerAgentId)
+  const fresh = await member(t, app, 1, ownerAgentId, true)
   await fresh('这项工作现在进展如何？', { present: [...common, '周期 2', '本级进行中', '本级采用 0 项',
     '本级本周期未见验收记录', '工作台等待 0 项'], absent: /本级已验收|采用 #2|#1 北辰 交回|待答复|顾衡 交回/ })
 })
