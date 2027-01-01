@@ -838,12 +838,14 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (calls.length === 1) return invoke('read_work_brief', { taskId: 2 })
     return stop(turn.filter(m => m.role === 'tool').map(m => text(m.content)).join('\n'))
   }
-  if (prompt.includes('外部操作测试')) {
+  const repeatB = prompt === '本次问题：继续测试同一话题' &&
+    text(messages.filter(m => m.role === 'user').at(-2)?.content) === '本次问题：外部操作测试 B'
+  if (repeatB || /^本次问题：外部操作测试 [ABC]$/.test(prompt) || prompt.startsWith('工作目标：外部操作测试')) {
     if (!result) return invoke('mcp_list', { server: 'fixture' })
     if (lastTool === 'mcp_list' && text(result.content).includes('publish')) {
       return invoke('mcp_call', { server: 'fixture', tool: 'lookup', args: {} })
     }
-    if (prompt.includes('外部操作测试 B') && calls.length === 3 && text(result.content).includes('已模拟发布')) {
+    if ((repeatB || prompt.endsWith('本次问题：外部操作测试 B')) && calls.length === 3 && text(result.content).includes('已模拟发布')) {
       return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { message: '第二次请求' } })
     }
     if (text(result.content).includes('查到记录')) {
