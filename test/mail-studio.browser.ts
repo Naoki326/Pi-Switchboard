@@ -66,6 +66,32 @@ async function selectText(paragraph: Locator, text: string) {
   assert.equal(selected, text)
 }
 
+test('手机追问跟随新回信，翻回旧信选字后重排不跳走', async t => {
+  const { app, page, editor, send, button } = await setup(t, 390)
+  const { agentId } = await prepare(app)
+  await page.goto(`${app.url}/#mail/new/${agentId}`)
+  const first = await send('库存周会安排')
+  await send('逐批核对事务起止时间。'.repeat(60))
+  const thread = page.locator('.mail-detail')
+  const latest = button('回到最新消息')
+  await editor.fill('继续核对\n'.repeat(4))
+  await page.waitForFunction(() => {
+    const pane = document.querySelector('.mail-detail')!
+    return pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 1
+  })
+  assert.ok(await editor.evaluate(el => el === document.activeElement))
+  assert.equal(await latest.isVisible(), false)
+
+  await thread.press('Home')
+  await latest.waitFor()
+  await selectText(page.locator(`.mail-answer[data-mail-id="${first.id}"] p`), first.question)
+  await button('摘录选中句到工作').waitFor()
+  const top = await thread.evaluate(el => el.scrollTop)
+  await page.setViewportSize({ width: 390, height: 720 })
+  assert.equal(await thread.evaluate(el => el.scrollTop), top)
+  assert.equal(await page.evaluate(() => getSelection()?.toString()), first.question)
+})
+
 test('空草稿跟随所读版本；移除工作后重开不再附带，换工作后刷新来源，普通咨询不执行交办', async t => {
   const { app, page, button, editor, send } = await setup(t, 1440)
   await seed(app)

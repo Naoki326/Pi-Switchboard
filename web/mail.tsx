@@ -477,6 +477,12 @@ function ReadingPane({ current, positions, newReceipt, target, children }: {
       positions.set(id, { top: scroll.scrollTop, following })
       setAway(distance > 80)
     }
+    function onScroll() {
+      // 重排时 scroll 可能早于 ResizeObserver。贴底后只有上翻才退出跟随。
+      const last = positions.get(id)
+      if (last?.following && scroll.scrollTop >= last.top) return
+      track()
+    }
     function layout() {
       if (!scroll.clientHeight) return
       const receipt = newReceipt.current === undefined ? null
@@ -504,11 +510,11 @@ function ReadingPane({ current, positions, newReceipt, target, children }: {
     const observer = new ResizeObserver(layout)
     observer.observe(scroll)
     observer.observe(content.current!)
-    scroll.addEventListener('scroll', track)
+    scroll.addEventListener('scroll', onScroll)
     return () => {
       clearHighlight?.()
       observer.disconnect()
-      scroll.removeEventListener('scroll', track)
+      scroll.removeEventListener('scroll', onScroll)
     }
   }, [current?.id, current?.replyTo, hasWork, positions, newReceipt, target])
 
