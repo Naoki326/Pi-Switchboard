@@ -242,6 +242,20 @@ test('同名工具服务换源或变更只读声明不兼容，认证头和查�
   assert.notDeepEqual(first, await pin('http://127.0.0.1:1', 'synthetic', ['list']))
 })
 
+test('私信预检和启动分别拒绝未核实的模型路径，不沿用领取时的准入结果', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider } = await lab(t)
+  const business = await preparePiBusiness(input)
+  try {
+    const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+    provider.baseUrl += '/other'
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
+    await assert.rejects(preparePiBusiness(input), { message: '未核实 Pi 本地回环模型来源' })
+    await assert.rejects(business.run(opened, [], pi => pi.prompt({ text: mail.question })),
+      { message: 'Pi 执行仅开放本地回环验证，当前模型无法接入' })
+    assert.deepEqual(requests, [])
+  } finally { await business.close() }
+})
+
 test('领取和启动之间更换同名模型，旧会话不出箱投递，换密钥不改变兼容性', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider } = await lab(t)
   const original = await preparePiBusiness(input)
