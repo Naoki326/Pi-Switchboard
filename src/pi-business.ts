@@ -188,10 +188,10 @@ export async function preparePiBusiness(input: BusinessOptions) {
         await live.bind(execution)
         check()
         const peer = execution
-        value = await perform({ ...peer, async prompt(input, onInput) {
+        value = await perform({ ...peer, async prompt(input, onInput, onStaleReply) {
           await extensions?.beforeAgentStart?.(input.text)
           check()
-          const answer = await peer.prompt(input, onInput)
+          const answer = await peer.prompt(input, onInput, onStaleReply)
           await extensions?.afterPrompt?.()
           return answer
         } }, live.compact)
