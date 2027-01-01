@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
@@ -166,6 +166,40 @@ test('按 Pi 配置发现多入口包，启用后隔离加载同包依赖，更�
   assert.equal(readFileSync(join(root, 'package.json'), 'utf8'), manifest)
   assert.equal(readFileSync(join(pi, 'settings.json'), 'utf8'), settings)
   assert.ok(!existsSync(unwanted))
+})
+
+test('多入口包不接受越界入口或指向包外的依赖链接', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const pi = join(app.dir, 'pi-config')
+  const name = '@fixture/pi-demo'
+  const root = join(pi, 'npm', 'node_modules', name)
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(pi, 'settings.json'), JSON.stringify({ packages: [`npm:${name}@1.0.0`] }))
+  const manifest = (entry: string) => writeFileSync(join(root, 'package.json'), JSON.stringify({
+    name, version: '1.0.0', pi: { extensions: [entry, './commands.ts'] },
+  }))
+  const outside = join(root, '..', 'outside.ts')
+  writeFileSync(outside, 'export default () => {}')
+  writeFileSync(join(root, 'commands.ts'), 'export default () => {}')
+  const blocked = () => assert.rejects(app.request(path + '/local', { section: 'extensions' }), (error: Error) => {
+    assert.match(error.message, /pi-demo.*重新扫描/)
+    assert.doesNotMatch(error.message, /outside|pi-config/)
+    return true
+  })
+  manifest('../outside.ts')
+  await blocked()
+  manifest('./main.ts')
+  writeFileSync(join(root, 'main.ts'), `import './helper.ts'; export default () => {}`)
+  symlinkSync(outside, join(root, 'helper.ts'))
+  await blocked()
+  rmSync(join(root, 'helper.ts'))
+  writeFileSync(join(root, 'helper.ts'), `import 'dep'`)
+  mkdirSync(join(pi, 'dep'))
+  writeFileSync(join(pi, 'dep/index.js'), 'module.exports = 1')
+  symlinkSync(pi, join(root, 'node_modules'))
+  await blocked()
+  assert.deepEqual(calls(app.dir), [])
 })
 
 test('本地目录扩展按入口检查工具重名，加载报错指出插件和原因，不回传私有路径或凭据', async t => {
