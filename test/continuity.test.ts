@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
@@ -23,25 +23,23 @@ async function deliver(app: App, question?: string, sourceRunId?: string, agentI
 const report = (app: App, id: string) => app.request(`/runs/${id}/report`)
 
 test('负责人并行从同一交付推进，即使尚未写入新消息也只有一个原会话写入者，停止互不影响', async t => {
-  const app = await launch()
+  const gate = Promise.withResolvers<void>()
+  let hold = false
+  const app = await launch(undefined, { async beforeReply() { if (hold) await gate.promise } })
+  t.after(() => gate.resolve())
   t.after(app.close)
   const { request } = app
   const { agentId } = await prepare(app)
   await request('/tasks', { goal: '检查工具名单' })
   const team = await request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
   const a = await deliver(app)
-  // Hold the first writer before Pi persists its user message.
-  const folder = join(app.dir, 'extensions')
-  mkdirSync(folder)
-  writeFileSync(join(folder, 'pause.ts'), `export default pi => pi.on('before_agent_start', async () => {
-    await new Promise(resolve => setTimeout(resolve, 2000))
-  })`)
-  const [extension] = await request('/capabilities/local', { section: 'extensions' })
-  const installed = await request('/capabilities', { ...extension, section: 'extensions', action: 'install', revision: (await request('/capabilities')).revision })
-  await request('/capabilities', { section: 'extensions', action: 'edit', name: 'pause.ts', enabled: true, revision: installed.revision })
+  const file = sessionFile(app.dir, a.sessionId!)
+  const original = readFileSync(file, 'utf8')
+  hold = true
   const start = () => request('/tasks/1/runs', { requestId: crypto.randomUUID(), transferId: team.teamChanges[0].id, agentId, autonomous: false })
   const first = await start()
-  const one = await waitRun(app, first.id, r => r.status === 'running' && !!r.sessionMode)
+  const one = await waitRun(app, first.id, r => r.status === 'running' && !!r.sessionMode && calls(app.dir).length === 2)
+  assert.equal(readFileSync(file, 'utf8'), original)
   const second = await start()
   const two = await waitRun(app, second.id, r => r.status === 'running' && !!r.sessionMode)
   assert.equal(one.sessionId, a.sessionId)
@@ -50,6 +48,7 @@ test('负责人并行从同一交付推进，即使尚未写入新消息也只�
   assert.equal(two.sessionMode, 'fork')
   await request(`/runs/${one.id}/stop`, {})
   await waitRun(app, one.id, r => r.status === 'stopped')
+  gate.resolve()
   await waitRun(app, two.id, r => r.status === 'succeeded')
 })
 
@@ -172,35 +171,49 @@ test('已读和自己发出的黑板材料不再追加；读取后的发言和�
   assert.doesNotMatch(third.input, /旧问题答复|读取后才收到|本人已发布/)
 })
 
-test('重启逐项核实同步点：同编号决定被修订、实际历史缺一条，其余不重发', async t => {
-  const app = await launch()
-  t.after(app.close)
+for (const damaged of [false, true]) test(damaged
+  ? '重启发现已回收的消息被改写，按当前黑板重建，不沿用旧私有过程'
+  : '重启逐项核实同步点：同编号决定被修订、实际历史缺一条，其余不重发', async t => {
+  const launchWorkbench = await sameProvider(t)
+  const app = await launchWorkbench()
   await prepare(app)
   await app.request('/tasks', { goal: '检查工具名单' })
-  for (const text of ['旧决定', '缺失标记', '已收到标记']) {
-    await app.request('/tasks/1/board', { kind: 'decision', requestId: text, text })
-  }
+  const post = (text: string) => app.request('/tasks/1/board', { kind: 'decision', requestId: text, text })
+  await post('旧决定')
+  if (damaged) await post('缺失标记')
+  await post('已收到标记')
   const a = await deliver(app)
+  if (!damaged) await post('缺失标记')
   await app.close()
-  // Prepare a revised record and a partial message, keeping their original ids.
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   db.prepare('UPDATE board SET text=? WHERE requestId=?').run('新决定', '旧决定')
   db.close()
-  const file = sessionFile(app.dir, a.sessionId!)
-  writeFileSync(file, readFileSync(file, 'utf8').replace('缺失标记', '未保存'))
-  const next = await launch(app.dir)
-  t.after(next.close)
+  if (damaged) {
+    const file = sessionFile(app.dir, a.sessionId!)
+    writeFileSync(file, readFileSync(file, 'utf8').replace('缺失标记', '未保存'))
+  }
+  const next = await launchWorkbench()
   const b = await deliver(next, '补充', a.id)
   await deliver(next, '再补充', b.id)
   const [, revised, last] = calls(next.dir)
   assert.match(revised.input, /新决定.*缺失标记/s)
-  assert.doesNotMatch(revised.input, /旧决定|已收到标记|检查工具名单|已有成果/)
+  if (damaged) {
+    assert.equal(b.sessionMode, 'rebuild')
+    assert.notEqual(b.sessionId, a.sessionId)
+    assert.match(b.recovery!, /回收证明.*重建.*私有/)
+    assert.match(revised.input, /检查工具名单.*已有成果.*已收到标记.*补充要求：补充/s)
+    assert.ok(revised.input.includes(`所选成果：${a.id}`))
+    assert.doesNotMatch(JSON.stringify(revised.messages), /未保存|旧决定/)
+  } else {
+    assert.equal(b.sessionId, a.sessionId)
+    assert.doesNotMatch(revised.input, /旧决定|已收到标记|检查工具名单|已有成果/)
+  }
   assert.doesNotMatch(last.input, /新决定|缺失标记|已收到标记/)
 })
 
 test('登记的结束位置与原消息断开时，不能当作已恢复或向较新的会话投递', async t => {
-  const app = await launch()
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t)
+  const app = await launchWorkbench()
   await prepare(app)
   await app.request('/tasks', { goal: '检查工具名单' })
   const a = await deliver(app)
@@ -209,8 +222,7 @@ test('登记的结束位置与原消息断开时，不能当作已恢复或向�
   const file = sessionFile(app.dir, a.sessionId!)
   const lines = readFileSync(file, 'utf8').trim().split('\n')
   writeFileSync(file, lines.filter(line => JSON.parse(line).message?.role !== 'user').join('\n') + '\n')
-  const next = await launch(app.dir)
-  t.after(next.close)
+  const next = await launchWorkbench()
   const { id } = await next.request('/tasks/1/runs', { requestId: 'more', question: '补充', sourceRunId: a.id, agentId: 1 })
   const run = await waitRun(next, id, r => r.status !== 'running')
   assert.equal(run.status, 'succeeded')

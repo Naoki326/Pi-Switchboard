@@ -3,11 +3,10 @@ import { appendFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import type { Mail } from '../src/mail.ts'
 import { calls, launch, sessionFile } from './fixture.ts'
+import { sameProvider } from './work-provider.ts'
 
-async function start(t: TestContext, dir?: string) {
-  const app = await launch(dir)
-  t.after(app.close)
-  const agentId = dir ? 1 : (await app.request('/agents', { name: '阿青', role: '咨询', provider: 'lab', model: 'scout' })).id
+async function start(t: TestContext, app: Awaited<ReturnType<typeof launch>>, agentId?: number) {
+  agentId ??= (await app.request('/agents', { name: '阿青', role: '咨询', provider: 'lab', model: 'scout' })).id
   async function ask(question: string, parent?: Mail) {
     const { id } = await app.request('/mail', { agentId, requestId: crypto.randomUUID(), question, replyTo: parent?.id })
     await app.request(`/mail/${id}/wake`, {})
@@ -21,10 +20,11 @@ async function start(t: TestContext, dir?: string) {
 }
 
 test('私聊重启续写，同位置并发分支只有一个沿用文件，各自继续没有兄弟消息', async t => {
-  const first = await start(t)
+  const launchWorkbench = await sameProvider(t)
+  const first = await start(t, await launchWorkbench())
   const root = await first.ask('最初问题')
   await first.close()
-  const app = await start(t, first.dir)
+  const app = await start(t, await launchWorkbench(), root.agentId)
   const [a,b] = await Promise.all([app.ask('甲分支',root),app.ask('乙分支',root)])
   assert.equal([a,b].filter(m => m.sessionId === root.sessionId).length, 1)
   assert.notEqual(a.sessionId,b.sessionId)
@@ -44,7 +44,9 @@ test('私聊重启续写，同位置并发分支只有一个沿用文件，各�
 })
 
 test('损坏会话只按已完成的父链重建，不覆盖原件也不混入旁支', async t => {
-  const app = await start(t)
+  const service = await launch()
+  t.after(service.close)
+  const app = await start(t, service)
   const root = await app.ask('根问题')
   await app.ask('不应混入', root)
   appendFileSync(sessionFile(app.dir, root.sessionId!), '{')
