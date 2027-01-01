@@ -36,11 +36,11 @@ test('负责人推进看见的阶段稿与实际检出的源码一致，不把�
   const result = await waitRun(app, id, r => r.status === 'succeeded')
   assert.equal(result.inputTree, b.revision)
   for (const text of previews) {
-    assert.equal(text.match(/[a-f0-9]{12}/)?.[0], result.inputTree!.slice(0, 12))
+    assert.equal(text.match(/从版本 ([a-f0-9]{12})/)?.[1], result.inputTree!.slice(0, 12))
     assert.match(text, /阶段稿/)
   }
   const { changes } = await app.request(`/runs/${b.id}/report`)
   assert.equal(execFileSync('git', ['--git-dir=' + join(dir, 'development', changes.root), 'show', `${result.inputTree}:${path}`],
     { encoding: 'utf8', timeout: 5000 }), '乙')
-  assert.match(JSON.stringify(requests.at(-1)!.messages.at(-1)), /阶段稿.*乙稿/)
+  assert.ok(JSON.stringify(requests.at(-1)!.messages.at(-1)).includes(`从指定阶段稿 ${b.id} 继续推进`))
 })
