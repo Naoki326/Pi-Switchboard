@@ -198,7 +198,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
           if (usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0 || usage.cost.totalFromProvider)
             inFlightUsage = usage
           if (event.type === 'error') {
-            if (completedStatus() === 429) throw Error('请求受限（429）。请查看本次用量统计。')
+            const status = completedStatus()
+            if (status === 429) throw Error('请求受限（429）。请查看本次用量统计。')
+            if (status && status >= 400 && status < 600) throw Error(`模型请求失败（HTTP ${status}）。`)
             throw Error('Pi 回环模型流中断')
           }
         }
