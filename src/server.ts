@@ -172,6 +172,7 @@ function transaction<T>(write: () => T) {
 }
 
 interface Job {
+  direct?: 'task' | 'delegate'
   program?: Program
   items: Requirement[]
   work: WorkContext
@@ -193,7 +194,7 @@ function saveIntent(job: Job, pending?: Omit<Job, 'team' | 'overall'>) {
   const { id, prompt, work, prior, priorRunId, relocateFrom, overall } = job
   const { selected, priorRequest, requestEntry } = work
   db.prepare('UPDATE runs SET intent=? WHERE id=?').run(JSON.stringify({
-    decisions: decisionStamp(job.items), prompt, selected, priorRequest, requestEntry, answerOnly: work.answerOnly, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
+    direct: job.direct, decisions: decisionStamp(job.items), prompt, selected, priorRequest, requestEntry, answerOnly: work.answerOnly, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
     candidateId: overall?.candidate?.id, program: job.program, pending,
   }), id)
 }
@@ -2057,6 +2058,8 @@ function startRun(taskId: number, body: StartInput, after: Effect[], { instructi
     selectMethod(dir, method)
     bindRunMethod(db, job.id, method)
   }
+  // Only a fresh user dispatch supplies this provenance, never an inherited job.
+  if (!review && body.transferId == null) job.direct = instruction ? 'delegate' : 'task'
   if (review) attachFeedback(job, taskId, { ...review, passage })
   if (relocateFrom) job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })

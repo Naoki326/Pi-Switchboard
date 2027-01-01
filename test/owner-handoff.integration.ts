@@ -23,7 +23,8 @@ async function setup(app: App, goal = '压缩演练') {
 }
 
 async function transfer(app: App, agentId: number) {
-  const [task]: Task[] = await app.request('/tasks')
+  const tasks: Task[] = await app.request('/tasks')
+  const task = tasks.find(t => t.id === 1)!
   const team = await app.request(path + '/team', {
     revision: task.teamChanges.at(-1)?.id ?? 0, ownerAgentId: agentId, participantIds: [],
   })
@@ -157,6 +158,29 @@ test('溢出后按已送达重建，重复接续只执行一次', async t => {
   assert.equal(calls(app.dir).filter(c => c.input.includes(`接续执行 ${id}`)).length, 1)
 })
 
+test('用户亲自负责时的单独委派，首次转交后交回原署名且不继承会话', async t => {
+  let changed = false
+  const app = await launch(undefined, { async beforeReply() {
+    if (changed) return
+    changed = true
+    await transfer(app, 2)
+  } })
+  t.after(app.close)
+  for (const name of ['北辰', '林深']) await app.request('/agents', { name, role, provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal: '压缩演练' })
+  const late = await run(app, { agentId: 1 })
+  assert.equal(late.submission?.kind, 'formal')
+  assert.equal(late.submission.agentId, 1)
+  assert.equal(late.submission.ownerChangeId, null)
+  assert.ok(handoffRecord(app, late.id).receipt)
+  const [task]: Task[] = await app.request('/tasks')
+  assert.equal(task.ownerAgentId, 2)
+  const follow = await run(app, { agentId: 1 }, late.id, '压缩后继续')
+  assert.equal(follow.sessionMode, 'separate')
+  assert.notEqual(follow.sessionId, late.sessionId)
+  assert.doesNotMatch(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8'), facts)
+})
+
 test('单独委派在转交期间迟到，前任不读概要，接手人看见原署名', async t => {
   let handoff: (() => Promise<void>) | undefined
   const app = await launch(undefined, { beforeReply: async () => { await handoff?.() } })
@@ -185,6 +209,76 @@ test('单独委派在转交期间迟到，前任不读概要，接手人看见�
   assert.ok(input.includes(late.output))
   assert.deepEqual(messages.map((m: { role: string }) => m.role), ['system', 'user'])
   assert.doesNotMatch(JSON.stringify(messages), facts)
+})
+
+for (const mode of ['初次', '追问', '要求变化']) test(`单独委派排队期间转交，${mode}出队只派发仍有效的委派`, async t => {
+  const gate = Promise.withResolvers<void>()
+  const occupied = Promise.withResolvers<void>()
+  let hold = false
+  const app = await launch(undefined, { async beforeReply() {
+    if (!hold) return
+    occupied.resolve()
+    await gate.promise
+  } })
+  t.after(async () => { gate.resolve(); await app.close() })
+  const owner = await setup(app, '压缩演练·排队核对')
+  const { request } = app
+  const exclusive = ['共用编辑台']
+  let source
+  if (mode === '追问') {
+    const first = await run(app, { agentId: 1 })
+    source = await run(app, { agentId: 1 }, first.id, '压缩后继续·旧任私有')
+    assert.equal(source.sessionMode, 'resume')
+    assert.match(readFileSync(sessionFile(app.dir, source.sessionId!), 'utf8'), /旧任私有/)
+  }
+  const before = calls(app.dir).length
+  hold = true
+  const blocker = await request('/tasks', { goal: '压缩演练·占用编辑台' })
+  const start = (taskId: number, requestId: string) => request(`/tasks/${taskId}/runs`, { agentId: 1, exclusive, requestId })
+  const busy = await start(blocker.id, 'occupy')
+  await occupied.promise
+  const keep = source ? await request(path + '/runs', { agentId: 1, requestId: 'keep', exclusive,
+    sourceRunId: source.id, question: '压缩后继续·排队核对' }) : await start(1, 'keep')
+  const stop = await start(1, 'stop')
+  const tasks: Task[] = await request('/tasks')
+  const queued = tasks.find(task => task.id === 1)!.runs.filter(r => r.status === 'running')
+  assert.equal(queued.length, 2)
+  assert.ok(queued.every(r => r.slot?.queued && !r.sessionId && r.promptDeliveryState === 'unsent'))
+  await transfer(app, 2)
+  if (mode === '要求变化') await request(path + '/requirements', { key: '1:1', decision: 0, text: '核对另一份依据' })
+  await request(`/runs/${stop.id}/stop`, {})
+  const stopped = await waitRun(app, stop.id, r => r.status !== 'running')
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(stopped.sessionId, null)
+  assert.equal(calls(app.dir).length, before + 1)
+  gate.resolve()
+  await waitRun(app, busy.id, r => r.status === 'succeeded')
+  const late = await waitRun(app, keep.id, r => r.status !== 'running')
+  if (mode === '要求变化') {
+    assert.equal(late.status, 'failed')
+    assert.match(late.error!, /现行要求已变化/)
+    assert.equal(late.sessionId, null)
+    assert.equal(late.submission, undefined)
+    assert.equal(calls(app.dir).length, before + 1)
+    return
+  }
+  assert.equal(late.status, 'succeeded', late.error ?? undefined)
+  assert.equal(late.promptDeliveryState, 'received')
+  assert.equal(late.submission?.kind, 'formal')
+  assert.equal(late.submission.agentId, 1)
+  assert.equal(late.submission.ownerChangeId, owner.transferId)
+  assert.ok(handoffRecord(app, keep.id).receipt)
+  const sent = calls(app.dir).slice(before + 1)
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].input, /排队核对/)
+  assert.doesNotMatch(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8'), facts)
+  if (source) {
+    assert.equal(late.sessionMode, 'separate')
+    assert.notEqual(late.sessionId, source.sessionId)
+    assert.ok(sent[0].input.includes(source.output))
+    assert.doesNotMatch(JSON.stringify(sent), /旧任私有/)
+    assert.doesNotMatch(readFileSync(sessionFile(app.dir, late.sessionId!), 'utf8'), /旧任私有/)
+  }
 })
 
 test('执行中归档，旧执行后续请求不再发送事实', async t => {
