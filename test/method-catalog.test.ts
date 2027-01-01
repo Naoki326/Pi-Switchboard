@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { listMethods, registerMethods, restoreMethod, selectMethod, type MethodChoice } from '../src/method-catalog.ts'
 import { readMethodResource } from '../src/method-package.ts'
+import { sessionPreferences } from '../src/capabilities.ts'
 import { serve, temporaryRoot } from './fixture.ts'
 
 const markdown = '---\nname: guide\ndescription: 核验\ndisable-model-invocation: true\n---\n先读工作者约定'
@@ -83,6 +85,30 @@ test('只接受名称和完整修订，拒绝额外路径、错名和被替换�
   for (const resolve of [selectMethod, restoreMethod]) assert.throws(() => resolve(dir, valid), /无法核实方法 guide/)
 })
 
+test('即使只找到有效技能，用户主目录和 Pi 配置树也不是独立材料目录', t => {
+  const { dir, source } = fixture(t)
+  const script = `
+    import { registerMethods } from ${JSON.stringify(new URL('../src/method-catalog.ts', import.meta.url).href)}
+    const [dir, input] = process.argv.slice(1)
+    registerMethods(dir, [JSON.parse(input)])
+  `
+  const link = join(dir, 'alias')
+  symlinkSync(join(source.root, '..'), link, 'dir')
+  const alias = { ...source, root: join(link, 'public') }
+  for (const [env, input] of [
+    [{ HOME: source.root }, source],
+    [{ HOME: dir, PI_CODING_AGENT_DIR: source.root }, source],
+    [{ HOME: source.root }, alias],
+  ] as const) {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, dir, JSON.stringify(input)], {
+      env: { ...env, NODE_DISABLE_COMPILE_CACHE: '1' }, encoding: 'utf8', timeout: 5000,
+    })
+    assert.notEqual(child.status, 0)
+    assert.match(child.stderr, /独立材料目录/)
+    assert.deepEqual(listMethods(dir), [])
+  }
+})
+
 test('预置来源、版本和要求中的宿主绝对路径不能进入公开清单', t => {
   const { dir, source } = fixture(t)
   for (const change of [
@@ -119,5 +145,41 @@ test('工作台只公布预置入口和各手册的缺口，不接收客户指�
     const pkg = selectMethod(dir, choice(first))
     chmodSync(join(pkg.root, worker), 0o600)
     await assert.rejects(app.request('/methods'), (error: Error) => error.message.includes('guide') && !error.message.includes(dir))
+  } finally { await app.close() }
+})
+
+test('本机导入只留下扫描记录，旧工具只能取已启用单文件，不能选择预置包或其他目录', async t => {
+  const { dir, source } = fixture(t)
+  const agent = join(dir, 'pi-config')
+  const local = join(agent, 'skills/scan')
+  mkdirSync(local, { recursive: true })
+  writeFileSync(join(local, 'SKILL.md'), '---\nname: scan\ndescription: 依赖同目录\n---\n读 worker.md')
+  const app = await serve(dir, agent, true)
+  try {
+    const section = 'skills'
+    const { markdown } = await app.request('/capabilities/local', { section, index: 0, name: 'scan' })
+    const add = { section, action: 'add', enabled: true }
+    const initial = await app.request('/capabilities')
+    const scanned = await app.request('/capabilities', { ...add, revision: initial.revision, source: '本机 Pi', markdown, root: agent })
+    assert.deepEqual(await app.request('/methods'), [])
+    const single = '---\nname: check\ndescription: 核对\n---\n逐项检查'
+    const saved = await app.request('/capabilities', { ...add, revision: scanned.revision, source: '文件', markdown: single })
+    const [manual] = registerMethods(dir, [source])
+    assert.deepEqual(await app.request('/methods'), [manual])
+    assert.deepEqual(await app.request('/capabilities'), saved)
+    const [tool] = sessionPreferences(dir).tools
+    const load = (name: string) => tool.execute('call', { name }, undefined, undefined, {} as never)
+    await assert.rejects(load('scan'), /未核实|单文件/)
+    await assert.rejects(load('guide'), /没有/)
+    assert.doesNotMatch(tool.description, /guide|依赖同目录/)
+    assert.match(tool.description, /单文件/)
+    const result = await load('check')
+    assert.match(JSON.stringify(result.content), /逐项检查/)
+    await app.request('/capabilities', { ...add, revision: saved.revision, markdown: single.replace('name: check', 'name: guide') })
+    const [conflict] = sessionPreferences(dir).tools
+    assert.doesNotMatch(conflict.description, /guide/)
+    await assert.rejects(conflict.execute('call', { name: 'guide' }, undefined, undefined, {} as never), /同名.*guide/)
+    assert.equal(selectMethod(dir, choice(manual)).disableModelInvocation, true)
+    assert.deepEqual(sessionPreferences(dir, {}, true).tools, [])
   } finally { await app.close() }
 })
