@@ -3,6 +3,8 @@ import type { mountDependencies } from './dependencies.ts'
 import { verifyInputRoot } from './project-resources.ts'
 import type { Requirement, requirements } from './requirements.ts'
 
+export class RequirementsChanged extends Error {}
+
 export function decisionStamp(items: Requirement[]) {
   return items.map(item => `${item.key}@${item.decision}`).sort().join(',')
 }
@@ -17,7 +19,7 @@ export function runValidity(db: DatabaseSync, needs: ReturnType<typeof requireme
     JOIN task_dependencies p ON p.id=d.planId WHERE d.runId=?`)
   const waiting = db.prepare('SELECT 1 FROM pending_rounds WHERE id=?')
   function assertDecisions(taskId: number, stamp: unknown) {
-    if (stamp !== decisionStamp(needs.read(taskId))) throw Error('现行要求已变化，原安排失效，请按新决定重新安排')
+    if (stamp !== decisionStamp(needs.read(taskId))) throw new RequirementsChanged('现行要求已变化，原安排失效，请按新决定重新安排')
   }
   function assertRunCurrent(id: string, consultation = false, evidence = false) {
     const row = current.get(id)

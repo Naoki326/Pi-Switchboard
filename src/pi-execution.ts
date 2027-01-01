@@ -45,6 +45,7 @@ type Turn = {
   settled: PromiseWithResolvers<void>
   streaming: boolean
   input: Input & { skill?: string }
+  onStaleReply?: (text: string, cause: unknown) => void
   onInput?: OnInput
   queued: Record<Delivery, Input[]>
   answer?: AssistantMessage
@@ -211,7 +212,14 @@ export async function openPiExecution(options: PiExecutionOptions) {
             throw Error('Pi 模型请求缺少受管出口回执')
           // The model saw the dispatched version even if it changed while the request was in flight.
           if (event.reason === 'stop' || event.reason === 'toolUse') confirmReceipt?.()
-          current()
+          try { current() } catch (error) {
+            if (!signal.aborted && owner.kind === 'run' && active?.onStaleReply && !summary && event.reason === 'stop' &&
+                !active.queued.steer.length && !active.queued.followUp.length) {
+              const text = event.message.content.filter(c => c.type === 'text').map(c => c.text).join('')
+              if (text.trim()) active.onStaleReply(text, error)
+            }
+            throw error
+          }
           if (active && !summary) active.answer = event.message
         } else {
           // Pi reports cumulative usage, sometimes only on the error that never reaches RPC.
@@ -304,12 +312,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
       if (response.data.disposition !== 'handled') throw Error('Pi 未接收追加消息')
     }
-    async function prompt(input: Input & { skill?: string }, onInput?: OnInput) {
+    async function prompt(input: Input & { skill?: string }, onInput?: OnInput, onStaleReply?: Turn['onStaleReply']) {
       current()
       checkImages(input)
       if (input.skill !== undefined && (!selected || input.skill !== selected.name)) throw Error('本次未装载指定的方法')
       if (turn || compacting) throw Error('Pi 正在处理上一条消息')
-      const active: Turn = { settled: Promise.withResolvers<void>(), input: structuredClone(input), onInput,
+      const active: Turn = { settled: Promise.withResolvers<void>(), input: structuredClone(input), onInput, onStaleReply,
         streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {

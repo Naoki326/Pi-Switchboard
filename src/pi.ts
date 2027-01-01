@@ -19,7 +19,8 @@ import {
   createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
   defineTool, type ToolDefinition, SessionManager, type JsonAgentSessionEvent,
 } from '@earendil-works/pi-coding-agent'
-import { coordination, type Collaboration } from './coordination.ts'
+import { coordination, post, type Collaboration } from './coordination.ts'
+import { RequirementsChanged } from './run-validity.ts'
 import { sessionRuntime } from './network.ts'
 import { dutyProjection } from './duty-context.ts'
 import { Type } from 'typebox'
@@ -249,6 +250,12 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         if (snapshot.input.text !== context.prompt || snapshot.input.skill !== invocation?.name) throw Error('本次工作原始要求不符')
         recordWorkInput(db, id, opened.manager.getSessionId(), marker, context.receipt.hash, snapshot)
         return received
+      }, (text, cause) => {
+        if (!(cause instanceof RequirementsChanged) || team?.mode !== 'member' || team.plan || work.isolated || !control?.assertRunCurrent) return
+        // An obsolete public report is evidence only. All other dispatch fences still apply.
+        signal.throwIfAborted()
+        control.assertRunCurrent(id, false, true)
+        post(db, id, 'note', `旧分工回报，仅供现任核对（${cause.message}）\n${text}`)
       })
       await journal.reconcile(mcp.lookup, true)
       check()
