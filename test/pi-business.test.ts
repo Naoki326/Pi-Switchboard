@@ -60,6 +60,47 @@ async function lab(t: TestContext, plugin?: string) {
   return { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider }
 }
 
+test('显式自包含单文件按来源及全文修订调用，缺包和同名改版不能冒用旧修订', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const markdown = '---\nname: quote\ndescription: 明确币种\n---\n本次请标注报价币种。'
+  const save = (content: string) => writeFileSync(join(dir, 'capabilities.json'), JSON.stringify({
+    skills: [{ source: '工作台', enabled: true, markdown: content }],
+  }))
+  save(markdown)
+  const method = { kind: 'single-file' as const, name: 'quote', source: '工作台' as const,
+    revision: createHash('sha256').update(markdown).digest('hex') }
+  await assert.rejects(preparePiBusiness(input), /未核实完整方法包/)
+  await assert.rejects(preparePiBusiness({ ...input, method: { ...method, source: '文件' } }), /来源或修订/)
+  const business = await preparePiBusiness({ ...input, method })
+  try {
+    assert.notEqual(business.pin.method, 'none')
+    const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+    const { restored } = await business.run(opened, [], async pi => {
+      await pi.append('switchboard.mail.begin', mail.id)
+      await pi.prompt({ text: '核对报价', skill: method.name })
+      await pi.append('switchboard.mail', mail.id)
+    })
+    assert.equal(requests.length, 1)
+    assert.match(requests[0], /本次请标注报价币种。/)
+    assert.match(requests[0], /核对报价/)
+    const changed = markdown + '新要求'
+    save(changed)
+    await assert.rejects(preparePiBusiness({ ...input, method }), /来源或修订/)
+    db.prepare(`UPDATE mail SET status='succeeded',sessionLeaf=? WHERE id=1`).run(restored.getLeafId())
+    db.exec(`INSERT INTO mail(id,replyTo,question) VALUES(2,1,'继续')`)
+    const find = (id: number) => db.prepare('SELECT * FROM mail WHERE id=?').get(id) as unknown as Mail
+    const next = await preparePiBusiness({ ...input, owner: { kind: 'mail', id: 2 },
+      method: { ...method, revision: createHash('sha256').update(changed).digest('hex') } })
+    try {
+      assert.notEqual(next.pin.method, business.pin.method)
+      const branch = openMailSession(db, dir, dir, find(2), [find(1)], next.pin)
+      assert.equal(branch.inherited, undefined)
+      assert.equal(branch.manager.getBranch().length, 0)
+      assert.match(String(db.prepare('SELECT recovery FROM mail WHERE id=2').get()!.recovery), /方法、环境/)
+    } finally { await next.close() }
+  } finally { await business.close() }
+})
+
 test('自动读取和实际工具使用同一份筛选，领取后改配置不能偷换工具', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
   const file = join(dir, 'capabilities.json')

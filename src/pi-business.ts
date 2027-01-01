@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import { ModelRuntime, VERSION } from '@earendil-works/pi-coding-agent'
-import { capabilitySummary, extensionCatalog, sessionPreferences } from './capabilities.ts'
+import { ModelRuntime, parseFrontmatter, VERSION } from '@earendil-works/pi-coding-agent'
+import { capabilitySummary, extensionCatalog, sessionPreferences, type Skill } from './capabilities.ts'
 import type { Options } from './choices.ts'
 import { extensionHost } from './extension-host.ts'
 import { observePiExecution } from './live.ts'
@@ -18,6 +21,7 @@ type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 
   cwd: string
   scope: Parameters<typeof extensionHost>[3]
   options?: Options
+  method?: { kind: 'single-file'; name: string; source: '工作台' | '文件'; revision: string }
   plugins?: boolean
   journal?: ActionJournal
   interactive?: boolean
@@ -39,6 +43,20 @@ async function selectedModel(provider: string, id: string, signal: AbortSignal) 
       throw Error('未核实 Pi 本地回环模型来源')
     return modelIdentity(target)
   } finally { await runtime.dispose() }
+}
+
+function selectedMethod({ dir, options, method }: BusinessOptions) {
+  if (!method) return
+  const path = join(dir, 'capabilities.json')
+  const skills: Skill[] = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).skills ?? [] : []
+  const active = skills.filter(s => s.enabled && options?.flags?.['skills:' + parseFrontmatter(s.markdown).frontmatter.name] !== false)
+  const skill = active[0]
+  if (method.kind !== 'single-file' || !['工作台', '文件'].includes(method.source) || active.length !== 1 ||
+      skill.source !== method.source || parseFrontmatter(skill.markdown).frontmatter.name !== method.name ||
+      createHash('sha256').update(skill.markdown).digest('hex') !== method.revision) {
+    throw Error('未核实自包含单文件方法的来源或修订')
+  }
+  return { name: method.name, content: skill.markdown }
 }
 
 function pluginScope({ db, owner, scope, structured }: BusinessOptions) {
@@ -69,17 +87,18 @@ export async function preparePiBusiness(input: BusinessOptions) {
   const prefs = sessionPreferences(dir, options)
   if (plugins && prefs.hasExtensions && owner.kind === 'run' && !input.journal) throw Error('缺少工作插件动作日志')
   const settings = prefs.settingsManager
-  if (prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
+  const skill = selectedMethod(input)
+  if (!skill && prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
   if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
   if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
-  const args = piArgs('/bridge', { kind: 'execution', sessionFile: '/session' })
+  const args = piArgs('/bridge', { kind: 'execution', sessionFile: '/session', skillFile: skill && '/skill' })
   const environment = fingerprint([process.platform, process.arch, VERSION, args, target,
     capabilities.tools, capabilities.services, options?.flags, prefs.instructions, settings.getRetryEnabled(), plugins,
     plugins && extensionCatalog(dir)])
-  const pin: SessionPin = Object.freeze({ environment, method: 'none' })
+  const pin: SessionPin = Object.freeze({ environment, method: skill ? fingerprint(input.method) : 'none' })
   const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')
   let closed = false
   async function run<T>(opened: ReturnType<typeof sessionHandoff>, tools: readonly PiExecutionTool[],
@@ -103,7 +122,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
         let value: T
         try {
           execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
-            session: lease.session, tools: [...selected, ...pluginTools], context: input.context,
+            session: lease.session, skill, tools: [...selected, ...pluginTools], context: input.context,
             maxRetries: settings.getRetryEnabled() ? undefined : 0,
             verifyModel(actual) {
               if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
