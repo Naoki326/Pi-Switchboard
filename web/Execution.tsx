@@ -125,6 +125,10 @@ function Compact({ path }: { path: string }) {
   </div>
 }
 
+export function executionError(message: string) {
+  return /^429:\s*\{/.test(message) ? '请求受限（429）。请查看本次用量统计。' : message
+}
+
 export function Execution(props: Target & { active: boolean; lab: boolean; compact?: boolean; onSettled?: () => void }) {
   const [open, expand] = useState(false)
   const path = endpoint(props)
