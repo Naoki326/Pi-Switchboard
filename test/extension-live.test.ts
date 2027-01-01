@@ -203,6 +203,23 @@ test('插件命令可查模型目录，但不能取得提供方凭据或直接�
   })
 })
 
+test('执行中的插件不能从注册表另发模型请求，正常工作仍可调用模型', async t => {
+  const app = await setup(`export default pi => {
+    pi.on('session_start', async (_, ctx) => {
+      const model = ctx.modelRegistry.find('lab', 'scout')
+      await ctx.modelRegistry.complete(model, { messages: [{ role: 'user', content: '额外请求', timestamp: Date.now() }] })
+    })
+  }`)
+  t.after(app.close)
+  const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'extension-request' })
+  await waitRun(app, run.id, r => r.status === 'succeeded')
+  const requests = calls(app.dir)
+  assert.deepEqual(requests.map(r => r.model), ['scout'])
+  assert.match(requests[0].input, /核对插件历史/)
+  const { extensionStatus } = (await app.request('/desk')).tasks[0]
+  assert.match(extensionStatus.join(' '), /live.ts.*session_start.*受管.*模型/)
+})
+
 test('会话绑定前的模型注册错误能定位到插件和注册事件', async t => {
   const app = await setup(`export default pi => {
     pi.registerProvider('broken', { streamSimple() {} })
