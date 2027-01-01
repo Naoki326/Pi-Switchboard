@@ -1,13 +1,12 @@
-import { readdirSync } from 'node:fs'
-import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent'
-import { readSession } from './run-session.ts'
+import { readSession, sessionWriter } from './native-session.ts'
 
 export function mailBranch(db: DatabaseSync, id: number) {
   const branch = db.prepare(`WITH RECURSIVE branch AS (
-    SELECT id,agentId,replyTo,sessionId,sessionLeaf,question,status FROM mail WHERE id=? AND taskId IS NULL AND runId IS NULL AND fromId IS NULL
-    UNION ALL SELECT m.id,m.agentId,m.replyTo,m.sessionId,m.sessionLeaf,m.question,m.status FROM mail m JOIN branch b ON m.id=b.replyTo
+    SELECT id,agentId,replyTo,sessionId,sessionFile,sessionLeaf,question,status FROM mail WHERE id=? AND taskId IS NULL AND runId IS NULL AND fromId IS NULL
+    UNION ALL SELECT m.id,m.agentId,m.replyTo,m.sessionId,m.sessionFile,m.sessionLeaf,m.question,m.status FROM mail m JOIN branch b ON m.id=b.replyTo
+    WHERE m.id<b.id AND m.agentId=b.agentId AND m.taskId IS NULL AND m.runId IS NULL AND m.fromId IS NULL
   ) SELECT * FROM branch ORDER BY id`).all(id)
   if (!branch.length || branch[0].replyTo !== null) throw Error('请选择独立对话')
   return branch
@@ -36,44 +35,33 @@ export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, a
       }
     }
   }
-  if (taskId) {
-    const run = db.prepare(`SELECT file,sessionId,cwd,sessionLeaf FROM runs WHERE taskId=? AND agentId IS ?
-      AND status='succeeded' AND sessionLeaf IS NOT NULL ORDER BY endedAt DESC, rowid DESC LIMIT 1`).get(taskId, agentId ?? null)
-    if (!run) return messages
-    const entries = readSession(String(run.file), run.sessionId, String(run.cwd ?? dir))
-    if (typeof entries === 'string') throw Error(entries)
-    const byId = new Map(entries.map(e => [e.id, e]))
-    const path = []
-    for (let e = byId.get(String(run.sessionLeaf)); e; e = e.parentId ? byId.get(e.parentId) : undefined) path.push(e)
-    copy(run.sessionId, path.reverse())
-  } else if (branch?.some(m => m.sessionId && m.status === 'succeeded')) {
-    const folder = join(dir, 'sessions')
-    const files = readdirSync(folder)
+  // A task command has no selected Run. Task and member alone do not select a branch.
+  if (!taskId && branch && branch.every(m => m.agentId === agentId)) {
     const loaded = new Map<string, Map<string, SessionEntry>>()
     for (const mail of branch) {
-      if (!mail.sessionId || mail.status !== 'succeeded') continue
-      const file = files.find(name => name.endsWith(`_${mail.sessionId}.jsonl`))
-      if (!file) throw Error('原会话缺失')
+      if (!mail.sessionId || !mail.sessionFile || !mail.sessionLeaf || mail.status !== 'succeeded') continue
       const key = String(mail.sessionId)
-      let entries = loaded.get(key)
+      const file = String(mail.sessionFile)
+      const origin = JSON.stringify([file, key])
+      let entries = loaded.get(origin)
       if (!entries) {
-        const log = readSession(join(folder, file), key, dir)
+        if (sessionWriter(db, 'mail', key, file) === 'unknown') continue
+        const log = readSession(dir, file, key, dir)
         if (typeof log === 'string') throw Error(log)
         entries = new Map(log.map(e => [e.id, e]))
-        loaded.set(key, entries)
-      }
-      if (!mail.sessionLeaf) {
-        copy(key, [...entries.values()], String(mail.question))
-        continue
+        loaded.set(origin, entries)
       }
       const marker = entries.get(String(mail.sessionLeaf))
       if (marker?.type !== 'custom' || marker.customType !== 'switchboard.mail' || marker.data !== mail.id) throw Error('原回信位置不可用')
       const turn = []
-      for (let e = entries.get(String(marker.parentId)); e; e = entries.get(String(e.parentId))) {
-        if (e.type === 'custom' && (e.customType === 'switchboard.mail' || e.customType === 'switchboard.mail.begin')) break
+      for (let e = marker.parentId && entries.get(marker.parentId); e; e = e.parentId && entries.get(e.parentId)) {
+        if (e.type === 'custom' && e.customType === 'switchboard.mail') break
+        if (e.type === 'custom' && e.customType === 'switchboard.mail.begin') {
+          if (e.data === mail.id) copy(key, turn.reverse(), String(mail.question))
+          break
+        }
         turn.push(e)
       }
-      copy(key, turn.reverse(), String(mail.question))
     }
   }
   return messages
