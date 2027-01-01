@@ -301,6 +301,9 @@ test('实版退回：跨工作、错版、过期版拒绝，重启重试只记�
     insert.run(id,1,key(),'succeeded',agentId,null)
     db.prepare("UPDATE runs SET nextStep='等反馈' WHERE id=?").run(id)
   }
+  // 让另一项工作收尾，在选停前触发一次接续核对。
+  const other = await app.request('/tasks/2/runs', { agentId, requestId: key() })
+  await waitRun(app, other.id, r => r.status === 'succeeded')
   const stop = await card(await ask('停止 #1'))
   await assert.rejects(stop({ action: 'stop', runId }))
   await stop({ action: 'stop', runId: y })
