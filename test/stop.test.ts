@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { launch, waitRun, messages, calls, prepare, serve } from './fixture.ts'
+import { launch, waitRun, messages, calls, prepare, serve, sessionFile } from './fixture.ts'
 import type { LiveView } from '../src/live.ts'
 import type { Run } from '../src/model.ts'
 
 const streaming = (run: Run) => run.status === 'running' && run.output.length > 0
+
+function handoff(dir: string, id: string) {
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
+  try {
+    return db.prepare(`SELECT r.sessionLeaf,h.receipt FROM runs r JOIN session_handoffs h
+      ON h.kind='run' AND h.owner=r.id AND h.sessionId=r.sessionId WHERE r.id=?`).get(id)
+  } finally { db.close() }
+}
 
 async function checkStopped(app: Awaited<ReturnType<typeof launch>>, part: Run) {
   const stopped = await waitRun(app, part.id, r => r.status === 'stopped')
@@ -22,13 +31,9 @@ async function checkStopped(app: Awaited<ReturnType<typeof launch>>, part: Run) 
   assert.equal((await app.request(`/usage/run/${part.id}`)).requests.at(-1).state, 'unknown')
 
   // Stopping the local stream is not a receipt for a branch in the isolated process.
-  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
-  try {
-    const row = db.prepare(`SELECT r.sessionLeaf,h.receipt FROM runs r JOIN session_handoffs h
-      ON h.kind='run' AND h.owner=r.id AND h.sessionId=r.sessionId WHERE r.id=?`).get(part.id)
-    assert.equal(row?.sessionLeaf, null)
-    assert.equal(row?.receipt, null)
-  } finally { db.close() }
+  const row = handoff(app.dir, part.id)
+  assert.equal(row?.sessionLeaf, null)
+  assert.equal(row?.receipt, null)
   return stopped
 }
 
@@ -74,6 +79,48 @@ test('停止请求绑定 Run，准备中、流式输出中和迟到的停止分�
   assert.equal(answer.content[0].text, done.output)
   assert.match(done.output, /模拟摘录/)
   assert.equal(calls(app.dir).length, 2)
+})
+
+test('停止续写后仍能读回原成功分支，写者未核实时不再沿用原件', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const config = await prepare(app)
+  const { id } = await app.request('/tasks', { goal: '查启动入口', ...config })
+  const dispatch = (requestId: string, sourceRunId?: string, question?: string) =>
+    app.request(`/tasks/${id}/runs`, { requestId, agentId: config.agentId, sourceRunId, question })
+  const root = await dispatch('root')
+  const done = await waitRun(app, root.id, r => r.status === 'succeeded')
+  const file = sessionFile(app.dir, done.sessionId!)
+  const original = readFileSync(file)
+  const saved = handoff(app.dir, done.id)
+  assert.ok(saved?.receipt)
+  const leaf = JSON.parse(original.toString().trimEnd().split('\n').at(-1)!)
+  assert.deepEqual([leaf.id, leaf.customType, leaf.data], [saved.sessionLeaf, 'switchboard.run', done.id])
+
+  const follow = await dispatch('follow', done.id, '单独再核对 README.md')
+  const part = await waitRun(app, follow.id, streaming)
+  assert.equal(part.sessionMode, 'resume')
+  assert.equal(part.sessionId, done.sessionId)
+  await app.request(`/runs/${follow.id}/stop`, {})
+  const stopped = await checkStopped(app, part)
+  assert.equal(stopped.available, true)
+  assert.deepEqual(readFileSync(file), original)
+  const answer = messages(app.dir, done.sessionId!).at(-1)
+  assert.equal(answer.stopReason, 'stop')
+  assert.equal(answer.content[0].text, done.output)
+
+  const next = await dispatch('after', done.id, '基于已完成版本核对 README.md')
+  const rebuilt = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.equal(rebuilt.sessionMode, 'rebuild')
+  assert.notEqual(rebuilt.sessionId, done.sessionId)
+  assert.match(rebuilt.recovery!, /写入者状态未知.*重建/)
+  const wire = calls(app.dir)
+  assert.equal(wire.length, 3)
+  assert.match(wire[1].input, /单独再核对/)
+  assert.ok(wire[2].input.includes(done.output))
+  assert.doesNotMatch(JSON.stringify(wire[2].messages), /单独再核对/)
+  assert.deepEqual(handoff(app.dir, done.id), saved)
+  assert.deepEqual(readFileSync(file), original)
 })
 
 test('第二个服务不能接管，原进程退出后重启记中断且不重放', async t => {
