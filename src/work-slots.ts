@@ -89,7 +89,9 @@ export class WorkSlots {
 
   #eligible(w: Waiting) {
     if (w.signal.aborted || w.parked || w.exclusive.some(key => this.#held.has(key))) return false
-    const wait = w.sourceGate?.()
+    let wait: Promise<void> | undefined
+    try { wait = w.sourceGate?.() }
+    catch (error) { wait = Promise.reject(error) }
     if (!wait) return true
     w.parked = true
     wait.then(() => {

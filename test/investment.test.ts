@@ -85,6 +85,41 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   assert.ok(events.slice(2).every(e => e.name === 'A' && e.model === 'scout' && e.time >= untilA))
 })
 
+test('来源满时入队写锁只拒绝当前工作，不遗留占位，也不阻断下一项', { timeout: 6000 }, async t => {
+  const dir = temporaryRoot('admission-lock-')
+  const env = process.env
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_MODEL_LIMIT: '1' }
+  t.after(() => { process.env = env; rmSync(dir, { recursive: true, force: true }) })
+  const { managedFetch } = await import('../src/network.ts')
+  const { sourceGate } = await import('../src/investment.ts')
+  const path = join(dir, 'board.sqlite')
+  const db = new DatabaseSync(path)
+  t.after(() => db.close())
+  const server = createServer((req, res) => { req.resume(); res.writeHead(202).end('pending') }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
+  const lab = { api: 'openai-completions', baseUrl, apiKey: 'synthetic', models: [{ id: 'scout' }] }
+  writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } }))
+  const old = { kind: 'mail', id: 1 } as const
+  const response = await managedFetch(db, old, { mode: 'direct' }, baseUrl, { method: 'POST' })
+  await response.text()
+  const owner = { kind: 'run', id: 'blocked' } as const
+  const signal = AbortSignal.timeout(3000)
+  const gate = sourceGate(db, { provider: 'lab', model: 'scout' }, signal, owner)
+  const slots = new WorkSlots(1)
+  const writer = new DatabaseSync(path)
+  writer.exec('BEGIN IMMEDIATE')
+  try {
+    await assert.rejects(slots.acquire(owner.id, { account: '甲', urgency: 'commitment', sourceGate: gate }, signal, assert.fail), /locked/)
+  } finally { writer.close() }
+  assert.equal(slots.inspect(owner.id), undefined)
+  assert.deepEqual(outbound(db).report(owner), [])
+  assert.equal(outbound(db).history(old)[0].state, 'unknown')
+  await slots.acquire('next', 2, signal, assert.fail)
+  slots.release('next')
+})
+
 test('映射地址的 429 归入 IPv4 来源，退避期间让出独占设备', async t => {
   const dir = temporaryRoot('mapped-delay-')
   const env = process.env
