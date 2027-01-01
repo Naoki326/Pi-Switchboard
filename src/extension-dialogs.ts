@@ -45,6 +45,7 @@ export function extensionDialogs(db: DatabaseSync, scope?: string, signal?: Abor
   const active = channels.get(db)!
   const questions: Question[] = []
   let stopped = false
+  let answered = false
   let command: Promise<unknown>
   let published: string | undefined
   let changed = Promise.withResolvers<void>()
@@ -155,6 +156,7 @@ export function extensionDialogs(db: DatabaseSync, scope?: string, signal?: Abor
         const { value } = body
         if (q.prompt.kind === 'confirm' ? typeof value !== 'boolean'
           : typeof value !== 'string' || (q.prompt.options && !q.prompt.options.includes(value))) throw Error('请按插件提示作答')
+        answered = true
         q.answer(value)
       }
     }
@@ -162,7 +164,7 @@ export function extensionDialogs(db: DatabaseSync, scope?: string, signal?: Abor
     waiting = true
     try { return await next() } finally { waiting = false }
   }
-  const channel = { ui, show, stop, start, reply, visible: () => scope && questions.length ? [current()!] : [] }
+  const channel = { ui, show, stop, start, reply, answered: () => answered, visible: () => scope && questions.length ? [current()!] : [] }
   signal?.addEventListener('abort', stop, { once: true })
   if (signal?.aborted) stop()
   return channel

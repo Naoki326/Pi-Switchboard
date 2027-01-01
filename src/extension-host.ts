@@ -93,6 +93,7 @@ function record(db: DatabaseSync, key: string, channel: Channel, reply: Reply, s
 }
 
 export function extensionHost(db: DatabaseSync, dir: string, target: Target, scope: Scope) {
+  const taskId = scope.kind === 'task' ? scope.id : undefined
   const prefs = sessionPreferences(dir, target.options)
   const fast = codexFastProviders.includes(target.provider) ? codexFastPath() : undefined
   if (scope.kind === 'task' && (fast || prefs.hasExtensions)) scope = taskScope(db, scope.id)
@@ -112,7 +113,11 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
     if (!owners.size) return
     return openExtensions(owners, signal)
   }
-  async function openTools(signal: AbortSignal, existing: string[] = []) {
+  async function openTools(signal: AbortSignal, existing: string[] = [], dispatch?: {
+    owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
+    check(): void
+    interactive: boolean
+  }) {
     const channel = await open(signal, true)
     if (!channel) return { tools: [], close: async () => {} }
     const controls = extensionControls(db, key, channel.entries)
@@ -123,12 +128,14 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
       closed = true
       await channel.close()
     }
-    const invoke = async (action: object, update?: Parameters<Channel['invoke']>[1]) => {
+    const invoke = async (action: object, update?: Parameters<Channel['invoke']>[1], dialogs?: Dialogs) => {
+      dispatch?.check()
       signal.throwIfAborted()
       if (closed) throw Error('插件已停止')
       const entries = stored(db, key)
       const reply = await channel.invoke({ ...action, rebuild: offset === null, history: entries.slice(offset ?? 0), flags: controls.apply().values,
-        model: target.model && { provider: target.provider, id: target.model } }, update)
+        model: target.model && { provider: target.provider, id: target.model } }, update, dialogs)
+      dispatch?.check()
       signal.throwIfAborted()
       if (closed) throw Error('插件已停止')
       offset = record(db, key, channel, reply, entries.length).offset
@@ -156,7 +163,17 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
         } satisfies ToolDefinition
       }))
       await invoke({ kind: 'start' })
-      return { tools, close }
+      const beforeAgentStart = async (text: string) => {
+        if (!dispatch || !channel.entries.some(e => e.events.includes('before_agent_start'))) return
+        const title = taskId ? `工作 #${taskId}` : `私聊 #${scope.id}`
+        const dialogs = dispatch.interactive ? extensionDialogs(db, title, signal) : undefined
+        const panel = commandSessions.get(db)?.get(key)
+        try {
+          await invoke({ kind: 'before_agent_start', text }, undefined, dialogs)
+          if (panel && taskId && dispatch.owner.kind === 'run' && dialogs?.answered()) panel.runId = dispatch.owner.id
+        } finally { dialogs?.stop() }
+      }
+      return { tools, close, beforeAgentStart }
     } catch (error) {
       await close()
       throw error
@@ -174,6 +191,7 @@ type CommandSession = {
   channel: Channel
   version: string
   history: string[]
+  runId?: string
   offset: number | null
 }
 const commandSessions = new WeakMap<DatabaseSync, Map<string, CommandSession>>()
@@ -207,11 +225,12 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
     const target = row ? performer(db, row as unknown as Agent, presetId) : undefined
     const provider = target?.provider ?? 'openai-codex'
     const host = extensionHost(db, dir, { provider, options: target?.choice?.options }, scope)
-    const version = JSON.stringify([extensionCatalog(dir), agentId, provider, target?.model, target?.choice, host.fast])
+    const version = JSON.stringify([extensionCatalog(dir), agentId, provider, target?.model, target?.choice, host.fast, taskId])
     const interactive = action.kind !== 'catalog' && action.kind !== 'flag'
-    const messages = interactive ? commandHistory(db, dir, taskId, agentId, branch) : []
-    const history = messages.map(m => m.id)
     let active = dialogs && sessions.get(key)
+    const runId = active?.version === version ? active.runId : undefined
+    const messages = interactive ? commandHistory(db, dir, taskId, agentId, branch, runId) : []
+    const history = messages.map(m => m.id)
     if (active && (active.version !== version || active.history.some((id, i) => history[i] !== id))) {
       sessions.delete(key)
       await active.channel.close()
@@ -242,7 +261,7 @@ export function mountExtensionHost(app: Express, db: DatabaseSync, dir: string) 
       if (host.fast && action.kind === 'command' && action.name === 'codex-fast') codexFast = host.toggle()
       const { output, offset } = record(db, key, channel, reply, entries.length)
       if (dialogs) {
-        sessions.set(key, { channel, version, history, offset })
+        sessions.set(key, { channel, version, history, offset, runId })
         retained = true
       } else {
         const end = await channel.invoke({ kind: 'shutdown' })

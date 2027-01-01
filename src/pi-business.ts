@@ -149,7 +149,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
     }
     const lease = opened.handoff(check)
     const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
-      .openTools(signal, [...names]) : undefined
+      .openTools(signal, [...names], { owner, check, interactive: interactive !== false }) : undefined
     const live = observePiExecution(db, owner.kind, owner.id, signal, interactive, structured)
     let execution: PiExecution | undefined
     let value: T
@@ -165,7 +165,12 @@ export async function preparePiBusiness(input: BusinessOptions) {
           onEvent(event) { live.onEvent(event); input.onEvent?.(event) } })
         await live.bind(execution)
         check()
-        value = await perform(execution, live.compact)
+        const peer = execution
+        value = await perform({ ...peer, async prompt(input, onInput) {
+          await extensions?.beforeAgentStart?.(input.text)
+          check()
+          return peer.prompt(input, onInput)
+        } }, live.compact)
       } finally {
         try { await live.close() } finally { await extensions?.close() }
       }
