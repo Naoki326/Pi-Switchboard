@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
 const skip = process.platform !== 'darwin' && '需要 macOS 原生沙盒'
 
 // Install a fixed probe alongside a private copy of the launcher. No selectable worker in production.
-async function install(t: TestContext) {
-  const root = mkdtempSync(join(import.meta.dirname, 'extension box-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-terminal.ts']) {
+async function install(t: TestContext, missingRuntime = false) {
+  const base = mkdtempSync(join(import.meta.dirname, '../extension box-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const root = missingRuntime ? join(base, 'src') : base
+  if (missingRuntime) mkdirSync(root)
+  for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-snapshot.ts', 'extension-terminal.ts']) {
     copyFileSync(join(import.meta.dirname, '../src', file), join(root, file))
   }
   copyFileSync(join(import.meta.dirname, 'extension-probe.mjs'), join(root, 'extension-worker.mjs'))
@@ -34,8 +38,9 @@ async function line(output: Readable) {
 test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不能访问宿主、网络或模型桥', { skip, timeout: 10000 }, async t => {
   const { root, openExtensionIsolation } = await install(t)
   const paths = ['second.ts', 'first.js'].map(name => join(root, name))
-  writeFileSync(paths[0], `export default (pi: any) => pi.registerCommand('second', { handler() {} })`)
-  writeFileSync(paths[1], `export default pi => pi.registerCommand('first', { handler() {} })`)
+  writeFileSync(paths[0], `import { label } from './first.js'
+    export default (pi: any) => pi.registerCommand(label, { handler() {} })`)
+  writeFileSync(paths[1], `export const label = 'second'; export default pi => pi.registerCommand('first', { handler() {} })`)
   const files = ['studio.db', 'other.jsonl', 'auth.json', 'other.ts'].map(name => join(root, name))
   for (const file of files) writeFileSync(file, 'host-only')
   const connections: string[] = []
@@ -52,6 +57,7 @@ test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不�
   assert.deepEqual(proof.errors, [])
   assert.deepEqual(proof.commands, ['second', 'first'])
   assert.deepEqual(proof.entries, box.paths)
+  assert.deepEqual(readdirSync(dirname(box.paths[0])).sort(), ['first.js', 'second.ts'])
   assert.deepEqual(proof.accessible, [])
   assert.deepEqual(proof.writable, [])
   assert.deepEqual(proof.initial, [[], [], []])
@@ -64,4 +70,88 @@ test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不�
   await box.close()
   assert.ok(!existsSync(proof.cwd))
   assert.ok(box.paths.every(path => !existsSync(path)))
+})
+
+test('拒绝链接、缺失或非绝对入口，不回传宿主私有路径，不回退裸机', { skip, timeout: 10000 }, async t => {
+  const { root, openExtensionIsolation } = await install(t)
+  const secret = join(root, 'private.jsonl')
+  writeFileSync(secret, 'private')
+  const alias = join(root, 'alias.ts')
+  const hard = join(root, 'hard.ts')
+  symlinkSync(secret, alias)
+  linkSync(secret, hard)
+  const blocked = (path: string) => assert.rejects(openExtensionIsolation(t.signal, [path]), error => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /扩展隔离不可用/)
+    assert.ok(!error.message.includes(root))
+    return true
+  })
+  for (const file of [alias, hard, 'relative.ts', join(root, 'missing.ts')]) await blocked(file)
+  const worker = join(root, 'extension-worker.mjs')
+  rmSync(worker)
+  symlinkSync(join(import.meta.dirname, 'extension-probe.mjs'), worker)
+  await blocked(join(root, 'extension-terminal.ts'))
+})
+
+test('派发后、监护进程启动前被改写的入口不能悄悄替换已选版本', { skip, timeout: 10000 }, async t => {
+  const { root, openExtensionIsolation } = await install(t)
+  const path = join(root, 'selected.ts')
+  const original = 'export default () => {}'
+  writeFileSync(path, original)
+  const opening = openExtensionIsolation(t.signal, [path])
+  writeFileSync(path, 'throw Error("replacement")')
+  await opening.then(async box => {
+    try { assert.equal(readFileSync(box.paths[0], 'utf8'), original) }
+    finally { await box.close() }
+  }, error => assert.match(error.message, /第 1 个扩展入口/))
+})
+
+test('本树缺失 Pi 依赖时不借用上层安装', { skip, timeout: 10000 }, async t => {
+  const { openExtensionIsolation } = await install(t, true)
+  await assert.rejects(openExtensionIsolation(t.signal, []).then(box => box.close()), /扩展隔离不可用/)
+})
+
+function alive(pid: number) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 1)
+  try { return process.kill(pid, 0) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw error
+  }
+}
+
+test('启动时取消保留停止原因，运行中取消立即断流，重复关闭等到进程和目录都消失', { skip, timeout: 10000 }, async t => {
+  const { openExtensionIsolation } = await install(t)
+  const early = new AbortController()
+  const opening = openExtensionIsolation(early.signal, [])
+  early.abort(Error('停止加载'))
+  await assert.rejects(opening, error => error === early.signal.reason)
+  await assert.rejects(openExtensionIsolation(early.signal, []), error => error === early.signal.reason)
+  const controller = new AbortController()
+  const box = await openExtensionIsolation(controller.signal, [])
+  t.after(() => box.close())
+  box.input.write('{"hold":true}\n')
+  const { pid, cwd } = await line(box.output)
+  assert.ok(alive(pid) && existsSync(cwd))
+  controller.abort()
+  assert.ok(box.input.destroyed && box.output.destroyed)
+  await Promise.all([box.close(), box.close()])
+  assert.ok(!alive(pid) && !existsSync(cwd))
+})
+
+test('强杀宿主后，守护独立回收不响应输入流关闭的插件', { skip, timeout: 10000 }, async t => {
+  const { entry, root } = await install(t)
+  const host = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { openExtensionIsolation } from ${JSON.stringify(entry)}
+    const box = await openExtensionIsolation(new AbortController().signal, [])
+    box.output.pipe(process.stdout)
+    box.input.write('{"hold":true}\\n')
+  `], { cwd: root, env: {}, timeout: 8000, killSignal: 'SIGKILL' })
+  t.after(() => { if (host.exitCode === null && !host.signalCode) host.kill('SIGKILL') })
+  const { pid, cwd } = await line(host.stdout)
+  assert.ok(alive(pid) && existsSync(cwd))
+  const exit = once(host, 'exit')
+  assert.ok(host.kill('SIGKILL'))
+  assert.deepEqual(await exit, [null, 'SIGKILL'])
+  for (let n = 0; n < 150 && (alive(pid) || existsSync(cwd)); n++) await delay(25)
+  assert.ok(!alive(pid) && !existsSync(cwd))
 })

@@ -1,5 +1,6 @@
 import { fork } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
+import { selectEntry } from './extension-snapshot.ts'
 
 type ExtensionIsolation = {
   input: Writable
@@ -11,7 +12,7 @@ type ExtensionIsolation = {
 export async function openExtensionIsolation(signal: AbortSignal, paths: string[]): Promise<ExtensionIsolation> {
   signal.throwIfAborted()
   if (process.platform !== 'darwin') throw Error(`扩展隔离不可用：${process.platform} 尚未通过原生沙盒与回收验证`)
-  const keeper = fork(new URL('./extension-keeper.ts', import.meta.url), paths, {
+  const keeper = fork(new URL('./extension-keeper.ts', import.meta.url), paths.map(selectEntry), {
     cwd: '/', env: {}, execArgv: [], detached: true, stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
   })
   const input = keeper.stdin!
