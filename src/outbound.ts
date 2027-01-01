@@ -3,6 +3,7 @@ import { subscribe } from 'node:diagnostics_channel'
 import type { DatabaseSync } from 'node:sqlite'
 import type { IncomingHttpHeaders } from 'node:http'
 import type { Dispatcher } from 'undici'
+import { mergeMappedSources, outboundSource } from './outbound-source.ts'
 
 export type RequestOwner = { kind: 'run' | 'mail' | 'trial' | 'extension'; id: string | number }
 type Waiting = { attemptId: string; owner: RequestOwner; queuedAt: number }
@@ -80,6 +81,7 @@ class Outbound {
     CREATE INDEX IF NOT EXISTS outbound_backoff ON outbound_attempts(source,retryAt) WHERE retryAt IS NOT NULL;
     UPDATE outbound_attempts SET state='unknown' WHERE state IN ('sending','sent');
     UPDATE outbound_attempts SET state='cancelled',endedAt=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE state='waiting'`)
+    mergeMappedSources(db)
   }
 
   history(owner: RequestOwner) {
@@ -94,6 +96,8 @@ class Outbound {
 
   // Host-only. A provider adapter must independently verify terminal status before calling.
   confirmEnd(attemptId: string, source: string, providerRef: string) {
+    if (URL.parse(source)?.origin !== source) return false
+    source = outboundSource(source)
     const result = this.#db.prepare(`UPDATE outbound_attempts SET state='finished',endedAt=?
       WHERE attemptId=? AND source=? AND providerRef=? AND state='unknown'`)
       .run(Date.now(), attemptId, source, providerRef)
@@ -139,7 +143,7 @@ class Outbound {
     let redirected = false
     return dispatcher.compose(next => (options, handler) => {
       if (redirected) throw Error('受管请求不跟随提供方重定向')
-      const source = new URL(String(options.origin)).origin
+      const source = outboundSource(String(options.origin))
       const attemptId = crypto.randomUUID()
       const item = { attemptId, owner, queuedAt: Date.now() }
       db.prepare('INSERT INTO outbound_sources(source) VALUES(?) ON CONFLICT(source) DO NOTHING').run(source)
