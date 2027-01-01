@@ -44,7 +44,7 @@ import { deliveryDocumentation } from './documentation-delivery.ts'
 import { mountCandidates } from './candidates.ts'
 import { acceptanceHistory, mountAfterAcceptance } from './acceptance.ts'
 import { canReview, mountBoard } from './board.ts'
-import { fingerprint, type ActionJournal } from './run-actions.ts'
+import { fingerprint, installActionReferences, type ActionJournal } from './run-actions.ts'
 import { reconcileMessages } from './run-session.ts'
 import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
@@ -527,6 +527,7 @@ if (!db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='recovery'")
 } else if (db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='deliveryState'").get()) {
   db.exec('ALTER TABLE runs RENAME COLUMN deliveryState TO promptDeliveryState')
 }
+installActionReferences(db)
 const feedback = feedbackRecords(db)
 installArtifacts(db)
 installInternal(db)

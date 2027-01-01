@@ -127,9 +127,14 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         journal?.check(key)
         if (server !== controlName && selected.approval) await approve({ id: crypto.randomUUID(), source, mailId: mail?.mailId, topicId: mail?.topicId, server, tool, args }, active)
         active.throwIfAborted()
-        const finish = server !== controlName && selected.approval && journal?.begin(`${server} / ${tool}`, key, {
-          server, tool, operationId, connection: fingerprint(config[server] ?? null),
+        const { operationId: _operation, requestId: _request, ...business } = args
+        const finish = server !== controlName && selected.approval && journal?.reserveExternal(key, {
+          server, tool, operationId, connection: fingerprint(config[server] ?? null), effect: fingerprint(business),
         })
+        if (finish === null) {
+          await journal!.reconcile(lookup, true)
+          throw Error('原动作已核实完成，未重复执行。请使用已有结果。')
+        }
         const response = await found.client.callTool(tool, args, { signal: active })
         if (response.isError) throw Error(JSON.stringify(response.content))
         if (finish) finish()

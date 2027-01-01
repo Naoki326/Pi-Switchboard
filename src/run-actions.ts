@@ -2,7 +2,15 @@ import { createHash } from 'node:crypto'
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import type { DatabaseSync } from 'node:sqlite'
 
-export type ExternalAction = { server: string; tool: string; operationId?: string; connection: string; private?: boolean }
+export type ExternalAction = { server: string; tool: string; operationId?: string; connection: string; private?: boolean; effect?: string }
+
+export function installActionReferences(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS run_action_refs (
+    runId TEXT NOT NULL REFERENCES runs, actionId INTEGER NOT NULL REFERENCES run_actions,
+    PRIMARY KEY(runId, actionId)
+  ) STRICT`)
+}
+
 export function fingerprint(value: unknown) {
   const json = JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]])) : v)
@@ -27,11 +35,12 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false)
   const history = db.prepare(`${scope()}, attempts(id) AS (
     SELECT retryOf FROM runs WHERE id=:id UNION SELECT r.retryOf FROM runs r JOIN attempts a ON r.id=a.id
   ) SELECT *,runId IN attempts AS own FROM run_actions WHERE runId IN attempts OR
+    id IN (SELECT actionId FROM run_action_refs WHERE runId IN related) OR
     (external IS NOT NULL AND runId IN related AND EXISTS
       (SELECT 1 FROM runs WHERE id=:id AND (resumedFrom IS NOT NULL OR retryOf IS NOT NULL))) ORDER BY id`)
   const claimed = db.prepare(`${scope(true)} SELECT state FROM run_actions WHERE runId IN related AND external IS NOT NULL AND fingerprint=:key`)
   const pendingActions = db.prepare(`SELECT * FROM run_actions WHERE state IS NULL AND
-    (runId=:id OR (external IS NOT NULL AND runId IN
+    (runId=:id OR id IN (SELECT actionId FROM run_action_refs WHERE runId=:id) OR (external IS NOT NULL AND runId IN
       (SELECT id FROM runs WHERE parentRunId=:id AND sourceRunId IS NULL)))`)
   const keys = new Map<string, 'pending' | 'completed'>()
   const local = ['bash', 'write', 'edit']
@@ -86,6 +95,19 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false)
       keys.delete(key)
       if (state === 'completed') keys.set(resultKey, state)
     }
+  }
+  function reserveExternal(key: string, action: ExternalAction & { effect: string }) {
+    const prior = db.prepare(`SELECT a.id,a.state FROM run_actions a JOIN runs r ON a.runId=r.id
+      WHERE r.taskId=(SELECT taskId FROM runs WHERE id=:id) AND a.external IS NOT NULL
+        AND json_extract(a.external,'$.server')=:server AND json_extract(a.external,'$.tool')=:tool
+        AND (a.fingerprint=:key OR json_extract(a.external,'$.effect')=:effect OR
+          (a.state IS NULL AND json_extract(a.external,'$.effect') IS NULL))
+      ORDER BY a.state IS NULL DESC LIMIT 1`)
+      .get({ id, key, server: action.server, tool: action.tool, effect: action.effect })
+    if (!prior) return begin(`${action.server} / ${action.tool}`, key, action)
+    if (prior.state === 'completed') throw Error('原动作已核实完成，未重复执行。请使用已有结果。')
+    db.prepare('INSERT OR IGNORE INTO run_action_refs VALUES (?,?)').run(id, prior.id)
+    return null
   }
   // Local dispatch and its receipt commit together. Validation errors leave
   // neither a phantom pending action nor an untracked message/child Run.
@@ -142,6 +164,6 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false)
       })
     }
   }
-  return { check, begin, dispatch, reconcile, observe }
+  return { check, begin, reserveExternal, dispatch, reconcile, observe }
 }
 export type ActionJournal = ReturnType<typeof actionJournal>
