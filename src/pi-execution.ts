@@ -10,6 +10,7 @@ import { sessionRuntime, type Network } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
+import type { MailStart } from './mail-standby.ts'
 import { isPiLabEndpoint, piLabEnabledFor, piLoopbackNetwork } from './pi-network.ts'
 import { methodGapNotice } from './method-catalog.ts'
 import type { MethodPackage } from './method-package.ts'
@@ -83,7 +84,7 @@ function write(pipe: Writable, value: unknown) {
   return new Promise<void>((resolve, reject) => pipe.write(line, e => e ? reject(e) : resolve()))
 }
 
-export async function openPiExecution(options: PiExecutionOptions) {
+export async function openPiExecution(options: PiExecutionOptions, start?: MailStart & { verifyWriter(): void }) {
   const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId, verifyModel } = options
   const owner = { ...options.owner }
   const skill = options.skill && { ...options.skill }
@@ -118,7 +119,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
     if (!auth?.auth.apiKey) throw options.missingMethodConfig?.() ?? Error('回环模型不可用')
     const target = model
     const source = outboundSource(target.baseUrl)
-    const box = await openPiIsolation(signal, { kind: 'execution', session, skill, codemode, methodPackage })
+    const box = start?.claim ? await start.claim.bind(options, signal, start.verifyWriter)
+      : await openPiIsolation(signal, { kind: 'execution', session, skill, codemode, methodPackage })
     const method = box.method && Object.freeze(box.method)
     const fail = (error: unknown) => stop.abort(error)
     const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
@@ -400,8 +402,14 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const methodLocation = methodPackage?.kind === 'directory' && method
         ? `\n\n本轮只读方法入口（修订 ${methodPackage.revision}）：${method.entry}\n读取配套资料以此位置为准，历史路径已失效。` : ''
       const gaps = methodPackage ? methodGapNotice(methodPackage) : ''
+      if (start?.claim) {
+        current()
+        start.verifyWriter()
+        start.claim.configure()
+      }
       await write(box.bridge, { type: 'configure', systemPrompt: systemPrompt + methodLocation + gaps, tools: declarations, codemode,
         model: { input, contextWindow, maxTokens, reasoning, thinkingLevelMap, cost } })
+      start?.configured()
       if (thinkingLevel !== undefined) await rpc({ type: 'set_thinking_level', level: thinkingLevel })
       if (!autoCompaction) await rpc({ type: 'set_auto_compaction', enabled: false })
       const state = await idle()
@@ -417,6 +425,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
       if (session !== undefined) {
         const [header, ...branch] = session.trimEnd().split('\n').map(line => JSON.parse(line))
         const snapshot = await entries()
+        if (start?.claim && snapshot.entries.some(e => e.type !== 'model_change' && e.type !== 'thinking_level_change'))
+          throw Error('Pi 备用会话含有历史记录')
         if (header.id !== state.sessionId || !isDeepStrictEqual(snapshot.entries.slice(0, branch.length), branch) ||
             snapshot.entries.some((e, i, all) => e.parentId !== (all[i - 1]?.id ?? null)) ||
             snapshot.leafId !== (snapshot.entries.at(-1)?.id ?? null)) throw Error('Pi 未接续选定的原生分支')

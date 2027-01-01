@@ -2353,7 +2353,7 @@ if (probation) {
   process.on('disconnect', () => { if (paused) process.exit(1) })
 } else process.on('disconnect', async () => {
   if (active.size || mail.active()) process.exit()
-  await mail.closeExtensions()
+  await Promise.all([mail.closeExtensions(), mail.closeStandby()])
   server.close()
   server.closeAllConnections()
   await closePractice?.()

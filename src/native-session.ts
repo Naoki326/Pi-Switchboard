@@ -269,7 +269,7 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
       verify(prefix.length ? 'resume' : 'issue')
       return new MethodConfigRefusal({ runId: owner.id, sessionId: header.id, file, scope: current.scope }, message)
     } : undefined
-    return { session, reclaim, missingMethodConfig }
+    return { session, reclaim, missingMethodConfig, verifyWriter: () => verify(prefix.length ? 'resume' : 'issue') }
   }
   return { manager: pin ? snapshot(manager) : manager, handoff }
 }

@@ -9,6 +9,7 @@ import { localImageProvider, piImageTool } from './image-gen.ts'
 import { sessionRuntime } from './network.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { installMailSessions, openMailSession } from './mail-session.ts'
+import { mailStandby, type MailStandby } from './mail-standby.ts'
 import { installMailActions, mailActions } from './mail-actions.ts'
 import { Type } from 'typebox'
 import type { DatabaseSync } from 'node:sqlite'
@@ -105,7 +106,7 @@ function workBriefTool(brief: ControlHost['workInfo']['brief'], ids: Set<number>
   })
 }
 
-async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (parent?: Mail, restoreSources?: boolean) => string, signal: AbortSignal, workIds: number[], topicId: number, branch: Mail[], host?: HandoffHost, handoff?: ReturnType<typeof prepareHandoff>, source?: Origin, control?: ControlHost, progress?: () => void) {
+async function respond(db: DatabaseSync, dir: string, standby: MailStandby, mail: Mail, buildPrompt: (parent?: Mail, restoreSources?: boolean) => string, signal: AbortSignal, workIds: number[], topicId: number, branch: Mail[], host?: HandoffHost, handoff?: ReturnType<typeof prepareHandoff>, source?: Origin, control?: ControlHost, progress?: () => void) {
   const direct = !source && mail.fromId === null && mail.taskId === null && mail.runId === null
   const report = direct && control ? ownerTurn(db, mail, branch) : undefined
   if (typeof report === 'string') return { answer: report, leaf: null }
@@ -170,6 +171,8 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
       provider: mail.provider, model: mail.model, options: saved?.options,
       scope: mail.taskId === null ? { kind: 'mail', id: topicId } : { kind: 'task', id: mail.taskId },
       consultationRunId: source?.runId, plugins: direct && !report,
+      standby: direct && !report && mail.replyTo === null && !branch.length && !hasFiles && !mail.context &&
+        !mail.anchor && !workIds.length ? standby : undefined,
       interactive: !report && mail.fromId === null, structured: !!report,
       context: report?.context ?? (source ? dutyProjection(db, source.runId, {
         taskId: source.taskId, agentId: mail.agentId, mailId: mail.id,
@@ -191,7 +194,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
       images = await sessionRuntime({ mode: 'direct' }, db, owner, signal)
     }
     check()
-    const opened = openMailSession(db, dir, cwd, mail, branch, business.pin)
+    const opened = openMailSession(db, dir, cwd, mail, branch, business.pin, business.fresh)
     const { inherited } = opened
     if (workspace && journal && images && localImageProvider(images)) {
       tools.push(piImageTool(workspace, images, opened.manager, undefined, journal))
@@ -269,6 +272,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
   installMailActions(db)
   installOwnerAnswers(db)
   mountLive(app, db)
+  const standby = mailStandby(db, dir)
   const extensions = mountExtensionHost(app, db, dir)
   const attachments = mailAttachments(app, db)
   const fields = `(SELECT json_group_array(json(receipt) ORDER BY start) FROM mail_dispositions WHERE mailId=mail.id) AS dispositions,
@@ -372,7 +376,7 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
       const original = originalLetter(db, mail, branch)
       const handoff = host && !source && mail.taskId === null && mail.fromId === null && mail.runId === null
         ? prepareHandoff(db, original, branch.slice(branch.indexOf(original) + 1), workIds) : undefined
-      const { answer, work, leaf, report, citations } = await respond(db, dir, mail, prompt, signal, workIds, topicId, branch, host, handoff, source, control,
+      const { answer, work, leaf, report, citations } = await respond(db, dir, standby, mail, prompt, signal, workIds, topicId, branch, host, handoff, source, control,
         slot && slots ? () => slots.touch(slot) : undefined)
       signal.throwIfAborted()
       if (source) control?.assertRunCurrent?.(source.runId, true)
@@ -637,5 +641,6 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
       jobs.get(Number(row.id))?.controller.abort()
     }
   }
-  return { find, consult, queue, claim, stopFor, active: () => jobs.size || extensions.active(), closeExtensions: extensions.close }
+  return { find, consult, queue, claim, stopFor, active: () => jobs.size || extensions.active(),
+    closeExtensions: extensions.close, closeStandby: standby.shutdown }
 }

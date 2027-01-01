@@ -9,19 +9,21 @@ export type PiIsolation = {
   output: Readable
   bridge: Duplex
   exited: Promise<number | null>
+  bindBlank?(): Promise<void>
   close(): Promise<void>
 }
 
 export type PiExecutionBox = {
   kind: 'execution'
   session?: string
+  blankUntil?: bigint
   codemode?: boolean
   skill?: { name: string; content: string }
   methodPackage?: MethodPackage
 }
 
 export type PiPreparation = Omit<PiExecutionBox, 'methodPackage'> & { methodPackage?: MethodSnapshot }
-export type PiReady = { type: 'ready'; method?: PiIsolation['method'] }
+export type PiReady = { type: 'ready'; method?: PiIsolation['method'] } | { type: 'bound' }
 
 async function preparation(options?: PiExecutionBox): Promise<'trial' | PiPreparation> {
   if (options === undefined) return 'trial'
@@ -39,7 +41,7 @@ async function preparation(options?: PiExecutionBox): Promise<'trial' | PiPrepar
       throw Error(`无法核对 Pi 方法包修订：${revision}`)
     }
   }
-  if (skill === undefined) return { kind, session, codemode }
+  if (skill === undefined) return { kind, session, codemode, blankUntil: options.blankUntil }
   const { name, content } = skill
   if (typeof name !== 'string' || typeof content !== 'string') throw Error('Pi 方法参数无效')
   return { kind, session, codemode, skill: { name, content } }
@@ -61,6 +63,7 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
   const bridge = keeper.stdio.at(5) as Duplex
   const ready = Promise.withResolvers<PiIsolation['method']>()
   const ended = Promise.withResolvers<number | null>()
+  let binding: PromiseWithResolvers<void> | undefined
   let phase: 'opening' | 'open' | 'closing' | 'closed' = 'opening'
   let status: number | null = null
   let failure: Error | undefined
@@ -80,6 +83,7 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
       for (const pipe of keeper.stdio) pipe?.destroy()
     }
     ready.reject(failure ?? Error('Pi 沙盒未启动'))
+    binding?.reject(failure ?? Error('Pi 备用箱已失效'))
     ended.resolve(failure ? null : status)
   }
   function stop() {
@@ -102,7 +106,8 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
       clearTimeout(timer)
       phase = 'open'
       ready.resolve(message.method)
-    } else if (typeof message === 'number') status = message
+    } else if (typeof message === 'object' && message.type === 'bound' && phase === 'open') binding?.resolve()
+    else if (typeof message === 'number') status = message
     else if (typeof message === 'string') failure = Error(message)
   })
   keeper.on('error', error => {
@@ -119,11 +124,18 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
     await ended.promise
     if (failure) throw failure
   }
+  async function bindBlank() {
+    if (binding || phase !== 'open' || !keeper.connected) throw Error('Pi 备用箱已失效或已绑定')
+    binding = Promise.withResolvers<void>()
+    try { keeper.send('bind') } catch (error) { binding.reject(error) }
+    await binding.promise
+  }
   try { keeper.send(request) } catch (error) { ready.reject(error) }
   try {
     const method = await ready.promise
     signal.throwIfAborted()
-    return { input, output, bridge, exited: ended.promise, close, method }
+    return { input, output, bridge, exited: ended.promise, close, method,
+      bindBlank: request !== 'trial' && request.blankUntil !== undefined ? bindBlank : undefined }
   } catch (error) {
     await close()
     signal.throwIfAborted()

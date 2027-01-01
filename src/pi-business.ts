@@ -9,6 +9,7 @@ import { capabilitySummary, extensionCatalog, networkConfig, sessionPreferences,
 import type { Options } from './choices.ts'
 import { extensionHost } from './extension-host.ts'
 import { observePiExecution } from './live.ts'
+import type { MailStandby } from './mail-standby.ts'
 import { restoreMethod, type MethodChoice } from './method-catalog.ts'
 import type { sessionHandoff, SessionPin } from './native-session.ts'
 import { openPiExecution, piModelRestriction, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
@@ -28,6 +29,7 @@ type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 
   methodChoice?: MethodChoice
   method?: { kind: 'single-file'; name: string; source: '工作台' | '文件'; revision: string }
   consultationRunId?: string
+  standby?: MailStandby
   plugins?: boolean
   journal?: ActionJournal
   interactive?: boolean
@@ -151,10 +153,14 @@ export async function preparePiBusiness(input: BusinessOptions) {
     plugins && extensionCatalog(dir), ...(skillTools.length ? [prefs.skillRevision] : [])])
   const pin: SessionPin = Object.freeze({ environment, method: methodPackage?.revision ?? (skill ? fingerprint(input.method) : 'none') })
   const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')
+  const start = owner.kind === 'mail' && scope.kind === 'mail' && scope.id === owner.id && ordinary && codemode &&
+    !explicitMethod && !prefs.tools.length && !prefs.hasExtensions && input.cwd === dir
+    ? input.standby?.begin(db, dir, owner.id, signal) : undefined
   let done: Promise<void> | undefined
   async function close() {
     stop.abort(Error('本次执行已结束'))
     await done
+    await start?.close()
   }
   async function run<T>(opened: ReturnType<typeof sessionHandoff>, tools: readonly PiExecutionTool[],
     perform: (execution: PiExecution, compact: Compact) => Promise<T>) {
@@ -193,7 +199,8 @@ export async function preparePiBusiness(input: BusinessOptions) {
           verifyModel(actual) {
             if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
           },
-          onEvent(event) { live.onEvent(event); extensions?.onEvent?.(event); input.onEvent?.(event) } })
+          onEvent(event) { live.onEvent(event); extensions?.onEvent?.(event); input.onEvent?.(event) } },
+          start && { ...start, verifyWriter: lease.verifyWriter })
         await live.bind(execution)
         check()
         const peer = execution
@@ -225,5 +232,5 @@ export async function preparePiBusiness(input: BusinessOptions) {
     })
     return { value, restored }
   }
-  return { pin, model: structuredClone(target.model), enabled, run, close }
+  return { pin, model: structuredClone(target.model), enabled, run, close, fresh: start?.claim?.manager }
 }
