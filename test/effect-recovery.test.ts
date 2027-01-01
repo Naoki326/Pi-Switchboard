@@ -95,6 +95,41 @@ async function changeAndRestore(app: App) {
   await app.request(path, { key: '1:0', decision, text: '换号导出报价' })
 }
 
+test('负责人已读取子项后改回同字：旧安排不能采用，新委派可以核对原子项', async t => {
+  let changed = false
+  const app = await launch(undefined, { async beforeReply() {
+    if (changed) return
+    const request = JSON.parse(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
+    if (request.messages.at(-2)?.tool_calls?.[0]?.function.name !== 'read_children') return
+    const path = '/tasks/1/requirements'
+    const { decision } = await app.request(path, { key: '1:0', decision: 0, text: '另查缓存命中率' })
+    await app.request(path, { key: '1:0', decision, text: '核实缓存词表' })
+    changed = true
+  } })
+  t.after(app.close)
+  const { agentId, projectId } = await prepare(app)
+  await app.request('/tasks', { projectId, goal: '核实缓存词表' })
+  const child = await app.request('/tasks/1/children', { goal: '补充缓存术语' })
+  const report = await app.request(`/tasks/${child.id}/runs`, { agentId, requestId: 'terms' })
+  await waitRun(app, report.id, r => r.status === 'succeeded', 35000)
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  for (const requestId of ['obsolete', 'current']) {
+    const { id } = await app.request('/tasks/1/runs', { requestId, agentId, transferId: team.teamChanges[0].id })
+    const done = await waitRun(app, id, r => r.status !== 'running', 35000)
+    assert.ok(changed)
+    const task = (await app.request('/tasks')).find((t: { id: number }) => t.id === 1)
+    if (requestId === 'obsolete') {
+      assert.equal(done.status, 'failed')
+      assert.match(done.error!, /要求已变化/)
+      assert.deepEqual(task.overall.reviews, [])
+    } else {
+      assert.equal(done.status, 'succeeded')
+      assert.equal(task.overall.reviews.length, 1)
+      assert.equal(task.overall.reviews[0].runId, report.id)
+    }
+  }
+})
+
 test('认领后要求改回同字，过期执行不能再发动作、交付或从旧命令重试', async t => {
   const app = await launch()
   t.after(app.close)
