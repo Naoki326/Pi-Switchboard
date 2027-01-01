@@ -85,7 +85,7 @@ export function reconciliation(db: DatabaseSync, confirm: (attemptId: string, so
   function condition(source: string, attemptId?: string) {
     const reasons = pending(source).filter(row => !attemptId || row.attemptId === attemptId)
       .map(row => row.reason ?? '等待占位请求的签名终止凭据。重启或同源争用时复查，排队等空位期间持续核查。')
-    return [...new Set(reasons)].join('') || undefined
+    return [...new Set(reasons)].join('\n') || undefined
   }
 
   function check(source: string) {
