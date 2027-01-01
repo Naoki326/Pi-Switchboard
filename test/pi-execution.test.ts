@@ -323,6 +323,16 @@ test('503 后受管模型重试只结算当前 requestId 的成功终态', darwi
   assert.equal(ledger[1].state, 'finished')
 })
 
+test('重试按末次 HTTP 失败归因，不采信前一次限流或正文里的 429', darwin, async t => {
+  const { open, options, requests } = await lab(t, (res, n) => {
+    res.writeHead(n === 1 ? 429 : 401, { 'Content-Type': 'application/json', 'retry-after-ms': '10' })
+    res.end(JSON.stringify({ error: { message: '429: 私有诊断信息' } }))
+  })
+  const pi = await open({ ...options, maxRetries: 1 })
+  await assert.rejects(pi.prompt({ text: '查价' }), { message: '模型请求失败（HTTP 401）。' })
+  assert.equal(requests.length, 2)
+})
+
 test('504 留下未知占位，停止排队中的原生重试不产生第二次发送', darwin, async t => {
   const stop = new AbortController()
   const { open, options, db, requests } = await lab(t, res => {

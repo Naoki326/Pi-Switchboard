@@ -195,7 +195,14 @@ export async function openPiExecution(options: PiExecutionOptions) {
         }
         current()
       }
-      const attempts = outbound(db).history(owner).length
+      const ledger = outbound(db)
+      const attempts = ledger.history(owner).length
+      function completedStatus() {
+        const history = ledger.history(owner).slice(attempts)
+        const last = history.at(-1)
+        if (last && history.every(attempt => attempt.requestId === last.requestId &&
+          attempt.state === 'finished' && attempt.source === source)) return last.status
+      }
       inFlightUsage = undefined
       const stream = runtime.streamSimple(target, context, { signal, maxRetries })
       for await (const event of stream) {
@@ -203,10 +210,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         if (event.type === 'done') {
           inFlightUsage = undefined
           const result = await stream.result()
-          const history = outbound(db).history(owner).slice(attempts)
-          const last = history.at(-1)
-          if (result.stopReason !== event.reason || last?.status !== 200 || history.some(attempt =>
-            attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== source))
+          if (result.stopReason !== event.reason || completedStatus() !== 200)
             throw Error('Pi 模型请求缺少受管出口回执')
           current()
           if (active && !summary) active.answer = event.message
@@ -215,7 +219,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
           const usage = event.type === 'error' ? event.error.usage : event.partial.usage
           if (usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0 || usage.cost.totalFromProvider)
             inFlightUsage = usage
-          if (event.type === 'error') throw Error('Pi 回环模型流中断')
+          if (event.type === 'error') {
+            const status = completedStatus()
+            if (status === 429) throw Error('请求受限（429）。请查看本次用量统计。')
+            if (status && status >= 400 && status < 600) throw Error(`模型请求失败（HTTP ${status}）。`)
+            throw Error('Pi 回环模型流中断')
+          }
         }
         await write(box.bridge, { type: 'model', event })
         if (event.type === 'done') return
