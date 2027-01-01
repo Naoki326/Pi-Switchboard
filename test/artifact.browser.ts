@@ -4,6 +4,7 @@ import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { chromium, type Locator, type Page } from 'playwright-core'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { releaseStore } from '../src/releases.ts'
 import { launch, calls, waitRun } from './fixture.ts'
 import { bindRun, registration, legacyProjects } from './project-resource-fixture.ts'
@@ -218,6 +219,7 @@ for (const width of [1360, 390, 320]) test(`独立成果阅读、回位、对照
   try {
     db.prepare(`INSERT INTO runs(id, requestId, taskId, executor, agentId, startedAt, endedAt, status, output)
       SELECT 'later', 'later', taskId, executor, agentId, startedAt, endedAt, status, '轮询时新增的交付' FROM runs WHERE id=?`).run(codeId)
+    historicalDeliveries(db, ['later'])
   } finally { db.close() }
   await version.locator('option[value="later"]').waitFor({ state: 'attached' })
   assert.equal(await version.inputValue(), codeId)
@@ -410,6 +412,7 @@ test('普通留言不关联成果；轮询新增执行、退回提交失败重�
   await form.getByText(/工作正在执行/).waitFor()
   assert.ok(await submit.isDisabled())
   db.exec("UPDATE runs SET status='succeeded',output='新交付' WHERE id='later'")
+  historicalDeliveries(db, ['later'])
   await form.getByRole('alert').waitFor({ state: 'hidden' })
   await form.getByText(/第 3 次成果/).waitFor()
   await page.route('**/api/tasks/1/reject', route => route.fulfill({ status: 503, body: '模拟断线' }), { times: 1 })
@@ -436,6 +439,7 @@ test('旧代码退回后交给负责人：观测工作区接收的完整快照�
   db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,status,access,revision,output,cwd)
     SELECT 'newer','newer',taskId,executor,agentId,startedAt,status,access,?,'后来的版本',cwd FROM runs WHERE id=?`).run(newer, codeId)
   db.prepare("INSERT INTO revisions VALUES('newer',?)").run(JSON.stringify({ ...revision, tree: newer }))
+  historicalDeliveries(db, ['newer'])
   bindRun(db, 'newer', projectId)
   const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
   t.after(() => browser.close())
@@ -1051,6 +1055,7 @@ test('已上线工作迁址：仅凭成功回执不能接续；发布备份证�
   opinion.changedTree = updated.tree
   feedback.finish(id, opinion)
   db.prepare("UPDATE runs SET status='succeeded',error=NULL,revision=? WHERE id=?").run(updated.tree, id)
+  historicalDeliveries(db, [id])
   db.exec('COMMIT')
   renameSync(file, file + '.offline')
   const next = await request('/tasks/6/runs', { ...body, requestId: 'next', sourceRunId: id,

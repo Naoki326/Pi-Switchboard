@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { moduleDigest } from '../src/artifacts/view-package.ts'
 import { contentDigest } from '../src/artifacts/store.ts'
 import { seed } from './artifact-fixture.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import type { launch } from './fixture.ts'
 
 export function sample(id: string, version = '1.0.0', suffix = '') {
@@ -56,6 +57,7 @@ export async function catalogFixture(app: Awaited<ReturnType<typeof launch>>) {
     db.prepare('INSERT INTO revisions VALUES(?,?)').run(id, JSON.stringify({ root: id, base, tree, files: preview ? ['artifact-views/index.json'] : [], patch: '' }))
     db.prepare('INSERT INTO run_resources VALUES(?,1,1,1,?)').run(id, base)
     db.prepare('INSERT INTO artifacts SELECT id,taskId,cycle,executor,1,revision,?,? FROM runs WHERE id=?').run(manifest, digest, id)
+    historicalDeliveries(db, [id])
     return { id, base, tree, cwd }
   }
   return { db, start, digest }

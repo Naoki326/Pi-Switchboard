@@ -5,6 +5,7 @@ import { contentDigest } from '../src/artifacts/store.ts'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { chromium, type Locator } from 'playwright-core'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { assignOwner, codeId, revision, seed } from './artifact-fixture.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 import type { Task } from '../src/model.ts'
@@ -49,6 +50,7 @@ for (const width of [1440, 390, 320]) test(`历史双稿选末段，分支追问
   t.after(() => db.close())
   for (const { id, output } of [first, second]) db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,status,output)
     SELECT ?,?,taskId,executor,agentId,startedAt,status,? FROM runs WHERE id='report'`).run(id, id, output)
+  historicalDeliveries(db, [first.id, second.id])
   const before = await records()
   await open('1/' + first.id)
   await reader.getByLabel('对照版本').selectOption(second.id)
@@ -204,6 +206,7 @@ for (const width of [1360, 320]) test(`项目交付：读甲对照同树乙，�
       SELECT ?,?,taskId,?,?,startedAt,status,access,revision,?,cwd FROM runs WHERE id=?`)
       .run(id, id, owner.name, owner.id, output, codeId)
     db.prepare('INSERT INTO revisions SELECT ?,data FROM revisions WHERE runId=?').run(id, codeId)
+    historicalDeliveries(db, [id])
   }
   db.prepare('UPDATE runs SET output=output || ? WHERE id=?').run('\n\n' + '核对详情。'.repeat(40) + '甲的末段证据', codeId)
   submit('second', '乙的复查结论')
@@ -242,6 +245,7 @@ for (const width of [1360, 320]) test(`同一话题：切到同人同树的另�
     db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,status,access,revision,output,cwd)
       SELECT 'same','same',taskId,executor,agentId,startedAt,status,access,revision,'同树版不需重试',cwd FROM runs WHERE id=?`).run(codeId)
     db.prepare("INSERT INTO revisions SELECT 'same',data FROM revisions WHERE runId=?").run(codeId)
+    historicalDeliveries(db, ['same'])
   } finally { db.close() }
   await open('1/' + codeId)
   await ask('方乔', '甲的重试依据？')
@@ -341,7 +345,9 @@ test('原话题保留回信；引用失效或交付人不可用时明确说明�
     await t.waitFor(async () => assert.equal((await previous.request('/mail'))[0].status, 'succeeded'), { timeout: 10000 })
   } finally { await previous.close() }
   const db = new DatabaseSync(join(previous.dir, 'board.sqlite'))
-  try { db.exec("UPDATE runs SET status='failed' WHERE id='report'") } finally { db.close() }
+  try {
+    db.exec("DELETE FROM delivery_submissions WHERE runId='report'; UPDATE runs SET status='failed' WHERE id='report'")
+  } finally { db.close() }
   const { app, page, open, ask } = await setup(t, 320, previous.dir)
   const [original] = await app.request('/mail')
   await page.goto(`${app.url}/#mail/${original.id}`)
@@ -396,7 +402,7 @@ test('阅览期间所读交付失效，不展示或追问另一份交付', async
   await reader.getByText(/两种导出格式不兼容/).first().waitFor()
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
-  db.exec("DELETE FROM runs WHERE id='report'")
+  db.exec("DELETE FROM delivery_submissions WHERE runId='report'; DELETE FROM runs WHERE id='report'")
   await reader.getByRole('alert').filter({ hasText: /找不到.*交付/ }).waitFor()
   assert.doesNotMatch(await reader.innerText(), /修复导出|追问这份/)
   assert.deepEqual(await app.request('/mail'), [])

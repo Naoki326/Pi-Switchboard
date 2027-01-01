@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { rmSync, writeFileSync } from 'node:fs'
+import { historicalDeliveries } from './historical-deliveries.ts'
 import { oldHost, round } from './continuation-fixture.ts'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -43,6 +44,7 @@ test('公会大厅修复上线不等于解阻，原版本核查和另一路交�
   const runId = crypto.randomUUID(), releaseId = crypto.randomUUID(), revision = 'a'.repeat(40)
   db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,endedAt,status,output,revision,cwd,access)
     VALUES (?,?,2,'北辰',?,?,?,'succeeded','修复已交回',?,?,'develop')`).run(runId,runId,agentId,at,at,revision,f.app.project)
+  historicalDeliveries(db, [runId])
   db.prepare(`INSERT INTO releases(id,requestId,runId,revision,status,message,updatedAt)
     VALUES (?,?,?,?,'succeeded','已上线',?)`).run(releaseId,releaseId,runId,revision,at)
   db.close()

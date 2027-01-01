@@ -5,6 +5,8 @@ import test from 'node:test'
 import { chromium, type Page } from 'playwright-core'
 import { ownerView } from '../src/owner-view.ts'
 import { revision } from './artifact-fixture.ts'
+import { historicalDeliveries } from './historical-deliveries.ts'
+import { bindRun } from './project-resource-fixture.ts'
 import { calls, launch, prepare } from './fixture.ts'
 
 // Start with an empty launch(). Leave the overall delivery open for owner mail tests.
@@ -35,6 +37,7 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
       const at = new Date(Date.now() - offset).toISOString()
       db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,endedAt,status,output,access,revision,cwd)
         VALUES (?,?,?,'北辰',?,?,?,'succeeded',?,?,?,?)`).run(id,id,taskId,agentId,at,at,output,tree ? 'develop' : 'inspect',tree,app.project)
+      bindRun(db, id, projectId)
       if (tree) db.prepare('INSERT INTO revisions VALUES(?,?)').run(id, JSON.stringify({ ...revision, root: id, tree,
         patch: revision.patch.replace('+new', tree === revision.tree ? '+compatible' : '+experimental') }))
       return id
@@ -43,6 +46,7 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
     const old = attempt(2, '兼容补丁', revision.tree, 1)
     const latestTree = 'c'.repeat(40)
     const latest = attempt(2, '实验补丁', latestTree)
+    historicalDeliveries(db, [old, latest])
     const probe = attempt(3, '待确定验证范围', null)
     const question = db.prepare(`INSERT INTO board(taskId,runId,kind,author,agentId,text,createdAt)
       VALUES (3,?,'question','北辰',?,'是否覆盖旧机型？',?)`).run(probe,agentId,new Date().toISOString()).lastInsertRowid
@@ -62,6 +66,7 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
     assert.ok(review)
     db.exec('BEGIN')
     const overall = attempt(1, '兼容性整体交付', revision.tree)
+    historicalDeliveries(db, [overall])
     db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(overall, JSON.stringify({
       reviewIds: [review.id], requirements: ['修复冷启动兼容性'], items: [{ id: '1:0@0', text: '修复冷启动兼容性' }], checks: [], gaps: [],
     }))
