@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, waitRun } from './fixture.ts'
@@ -31,6 +31,26 @@ async function setup(t: TestContext, beforeReply: () => Promise<void>, project =
   return { app, task, submit, transfer, lead, member, source, ownerChangeId }
 }
 
+test('正式意见投递前失败，补回模型后仅首次投递带上补充要求', async t => {
+  const { app, submit, source } = await setup(t, async () => {})
+  const models = join(app.dir, 'pi-config', 'models.json')
+  renameSync(models, models + '.saved')
+  const question = '修订说明并补上条件'
+  const { id } = await submit(question)
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  assert.equal(failed.promptDeliveryState, 'unsent')
+  assert.equal(calls(app.dir).length, 1)
+  renameSync(models + '.saved', models)
+  const retry = () => app.request(`/runs/${id}/retry`, { requestId: 'continue' })
+  const next = await retry()
+  assert.equal((await retry()).id, next.id)
+  const done = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.equal(done.feedback?.id, id)
+  assert.equal(done.feedback?.response?.kind, 'report')
+  assert.equal(done.sourceRunId, source.id)
+  assert.deepEqual(calls(app.dir).slice(1).map(c => c.input.match(/补充要求：.*/g)), [[`补充要求：${question}`]])
+})
+
 test('成员处理失败后按已接收的意见继续，不能靠恢复会话交付，修订仍须负责人核对', async t => {
   let fail = false
   const { app, submit, member, task, source } = await setup(t, async () => {
@@ -48,6 +68,12 @@ test('成员处理失败后按已接收的意见继续，不能靠恢复会话�
   assert.equal(resumed.feedback?.response, undefined)
   assert.deepEqual(deliveries(await task()).map(r => r.id), [source.id])
   assert.doesNotMatch(calls(app.dir).at(-1)!.input, /补充要求：/)
+  const { input, messages } = calls(app.dir).at(-1)!
+  assert.equal(resumed.sessionMode, 'rebuild')
+  assert.ok(input.includes(`原交付 ${source.id} 的正式意见：${failed.question}`))
+  assert.ok(input.includes(source.output))
+  assert.equal(JSON.stringify(messages).split(failed.question!).length, 2)
+  assert.doesNotMatch(JSON.stringify(messages), /导出服务中断/)
   const last = await retry(resumed.id)
   const done = await waitRun(app, last.id, r => r.status === 'succeeded')
   assert.equal(done.feedback?.id, id)
@@ -165,6 +191,29 @@ test('已认领的答复被转交撤回，新任仍能显式接手同一意见',
   assert.equal(done.feedback?.id, id)
 })
 
+test('已接收答复后失败，重建只带一次原意见和黑板答复', async t => {
+  let fail = false
+  const { app, submit, task, source } = await setup(t, async () => {
+    if (fail) throw Error('处理答复时中断')
+  })
+  const { id } = await submit('核查条件再修订')
+  await waitRun(app, id, r => r.status === 'succeeded')
+  const question = (await task()).board.find(e => e.kind === 'question')!
+  fail = true
+  const attempt = await app.request(`/board/${question.id}/answer`, { text: '只看已付款', resume: true })
+  const failed = await waitRun(app, attempt.id, r => r.status === 'failed')
+  assert.equal(failed.promptDeliveryState, 'received')
+  fail = false
+  const next = await app.request(`/runs/${failed.id}/retry`, { requestId: 'continue' })
+  const done = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.equal(done.feedback?.id, id)
+  const { input } = calls(app.dir).at(-1)!
+  assert.ok(input.includes(`原交付 ${source.id} 的正式意见：核查条件再修订`))
+  assert.equal(input.split('核查条件再修订').length, 2)
+  assert.equal(input.split('只看已付款').length, 2)
+  assert.doesNotMatch(input, /补充要求：/)
+})
+
 test('按答复处理到一半转交：接手人获得已记录的答复，不能丢在前任的接续请求里', async t => {
   let fail = false
   const { app, submit, task, member, transfer } = await setup(t, async () => {
@@ -198,12 +247,16 @@ test('补齐阶段交付时失败，接手人仍获得原版问题、已核实�
   const pending = await app.request(`/tasks/${stage.taskId}/runs`, { sourceRunId: stage.id, requestId: 'remaining',
     agentId: lead.id, question: '补齐剩余项', review: { ownerChangeId, projectId: null, revision: null, remaining: true } })
   await waitRun(app, pending.id, r => r.status === 'failed')
+  assert.match(calls(app.dir).at(-1)!.input, /\n补充要求：补齐剩余项/)
   fail = false
   const current = await transfer(member.id)
   const retry = await app.request(`/runs/${pending.id}/retry`, { requestId: 'recover', ownerChangeId: current })
   const done = await waitRun(app, retry.id, r => r.status === 'succeeded')
   const { input } = calls(app.dir).at(-1)!
   for (const text of [source.id, question, stage.id, '实测正文 18px', '补齐长列表样本']) assert.ok(input.includes(text), text)
+  assert.equal(input.split(question).length, 2)
+  assert.equal(input.split('补齐剩余项').length, 2)
+  assert.doesNotMatch(input, /\n补充要求：/)
   assert.equal(done.feedback?.id, first.id)
   assert.deepEqual(done.feedback?.anchor, anchor)
   assert.ok(input.includes('"excerpt":"阅读页初稿"'))
