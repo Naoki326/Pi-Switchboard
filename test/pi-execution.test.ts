@@ -41,7 +41,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const provider = { baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'local-only',
-    models: [{ id: 'selected', input: ['text', 'image'] }] }
+    models: [{ id: 'selected', input: ['text', 'image'], cost: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0 } }] }
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
   const env = process.env
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
@@ -271,6 +271,23 @@ test('504 留下未知占位，停止排队中的原生重试不产生第二次�
   assert.deepEqual(rows.map(e => e.state), ['unknown', 'cancelled'])
   assert.equal(rows[0].requestId, rows[1].requestId)
   assert.equal(requests.length, 1)
+})
+
+test('同帧 network_error 和用量不丢失，也不算作回复或确认远端结束', darwin, async t => {
+  const { open, options, requests, db, events } = await lab(t, res => {
+    const chunk = { choices: [{ index: 0, delta: { role: 'assistant', content: '正在整理' }, finish_reason: 'network_error' }],
+      usage: { prompt_tokens: 100, completion_tokens: 7, total_tokens: 107 } }
+    res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+  })
+  const pi = await open(options)
+  await assert.rejects(pi.prompt({ text: '核对报价' }), /模型流中断/)
+  assert.equal(requests.length, 1)
+  assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
+  assert.ok(!events.some(e => e.type === 'message_end' && e.message.role === 'assistant'))
+  assert.equal(pi.failedUsage?.()?.totalTokens, 107)
+  assert.equal(pi.failedUsage()?.cost.total, 0.001)
+  await pi.close()
+  assert.equal(pi.failedUsage()?.totalTokens, 107)
 })
 
 test('缺少终态的 SSE EOF 不产生交付或自动重发', darwin, async t => {
