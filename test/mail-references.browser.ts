@@ -538,7 +538,7 @@ for (const part of ['output', 'evidence'] as const) test(`从回链高亮处再�
   assert.deepEqual(mail.context.references[0], { ...proof, start: 6, excerpt: '重复' })
   assert.equal(mail.context.references[1].kind, 'member')
   await page.locator('.cite-plate').filter({ hasText: '重复' }).click()
-  assert.equal(await mark.textContent(), '重复')
+  await mark.filter({ hasText: /^重复$/ }).waitFor()
   assert.equal(await mark.evaluate(m => m.previousSibling?.textContent), part === 'output' ? '重复\n正文前' : '重复\n核验前')
   if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `return-${part}.png`) })
 })

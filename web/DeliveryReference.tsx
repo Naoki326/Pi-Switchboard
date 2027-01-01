@@ -18,6 +18,6 @@ export function ReferencedPassage({ runId, data }: { runId: string; data: Report
   const label = part === 'output' ? '交付正文' : '核验记录'
   return <section className="ref-passage">
     <strong>{label} · 引用位置</strong>
-    <pre aria-label={label}>{text.slice(0, start)}<mark ref={mark}>{excerpt}</mark>{text.slice(start + excerpt.length)}</pre>
+    <pre aria-label={label} data-delivery-part={part}>{text.slice(0, start)}<mark ref={mark}>{excerpt}</mark>{text.slice(start + excerpt.length)}</pre>
   </section>
 }

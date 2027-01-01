@@ -104,10 +104,28 @@ function readSelection(taskId?: number) {
   if (selectedVersion) return { context: selectedVersion, range }
   const { section, sourceLabel } = sourceOf(node, range)
   const runId = readingId(taskId)
+  const passage = node.closest<HTMLElement>('.ref-passage pre[data-delivery-part]')
+  const part = passage?.dataset.deliveryPart
+  if (passage && taskId && runId && (part === 'output' || part === 'evidence')) {
+    const prefix = new Range()
+    prefix.selectNodeContents(passage)
+    prefix.setEnd(range.startContainer, range.startOffset)
+    const text = range.toString()
+    const start = prefix.toString().length + text.length - text.trimStart().length
+    if (passage.textContent?.startsWith(excerpt, start)) {
+      const context: MailContext = { references: [{ kind: 'evidence', taskId, runId, part, start, excerpt }] }
+      return { context, range }
+    }
+  }
   const start = runId && section === 'delivery' ? deliveryStart(node, range, excerpt) : undefined
   const selection = { section, sourceLabel: sourceLabel.slice(0, 120).toWellFormed(), excerpt, start }
   const context: MailContext = taskId === undefined ? { selection } : { taskId, runId, selection }
   return { context, range }
+}
+
+function selectedDelivery(context?: MailContext) {
+  const ref = context?.references?.[0]
+  return ref?.kind === 'evidence' ? ref : undefined
 }
 
 let selectionOnClick: MailContext | undefined
@@ -119,7 +137,7 @@ export function workContext(task: Task): MailContext {
 export function pageContext(task?: Task): MailContext | undefined {
   const snapshot = selectionOnClick ?? readSelection(task?.id)?.context
   selectionOnClick = undefined
-  if (snapshot && snapshot.taskId === task?.id) {
+  if (snapshot && (snapshot.taskId ?? selectedDelivery(snapshot)?.taskId) === task?.id) {
     window.getSelection()?.removeAllRanges()
     return snapshot
   }
@@ -205,11 +223,13 @@ export function PageSelection({ task, onChat, onInquiry }: SelectionProps) {
   }, [taskId])
 
   const reference = inquiry ?? bar?.context
-  const run = reference?.runId && task && deliveries(task).find(r => r.id === reference.runId)
-  if (inquiry && run) return <InquiryForm run={run} open={onInquiry} excerpt={inquiry.selection?.excerpt} close={() => ask(undefined)} />
-  if (!bar || bar.context.taskId !== taskId) return null
+  const passage = selectedDelivery(reference)
+  const source = passage ?? reference
+  const run = source?.runId && task && deliveries(task).find(r => r.id === source.runId)
+  if (inquiry && run) return <InquiryForm run={run} open={onInquiry} excerpt={passage?.excerpt ?? inquiry.selection?.excerpt} close={() => ask(undefined)} />
+  if (!bar || source?.taskId !== taskId) return null
   const { context } = bar
-  const section = context.selection?.section
+  const section = passage ? 'delivery' : context.selection?.section
   function apply(route: (context: MailContext) => void) {
     window.getSelection()?.removeAllRanges()
     show(undefined)
