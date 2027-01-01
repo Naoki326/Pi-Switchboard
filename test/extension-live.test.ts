@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createInterface } from 'node:readline'
-import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
 
 const plugin = String.raw`export default pi => {
@@ -354,7 +354,7 @@ async function offlineRoute(signal: AbortSignal, source: string) {
   } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
-test('Pi 虚拟模型能离线选路和改包，工作只按宿主选定的模型投递，受管请求与回环收包逐项相符', async t => {
+test('插件可通过 Pi 虚拟模型离线选路和改包，工作只按宿主选定的模型投递，受管请求与回环收包逐项相符', async t => {
   const nonce = crypto.randomUUID()
   const app = await setup(`import { readFileSync } from 'node:fs'
   export default pi => {
@@ -363,8 +363,9 @@ test('Pi 虚拟模型能离线选路和改包，工作只按宿主选定的模�
         let denied
         try { readFileSync(${JSON.stringify(join(import.meta.dirname, 'extension-virtual.mjs'))}) }
         catch (error) { denied = error.code }
-        if (denied !== 'EPERM' || process.env.SWITCHBOARD_DIR || ctx.model.baseUrl ||
-            await ctx.modelRegistry.getApiKeyForProvider('lab') || await ctx.modelRegistry.getProviderAuth('lab')) throw Error('插件隔离失效')
+        if (denied !== 'EPERM' || process.env.SWITCHBOARD_DIR || ctx.model.baseUrl || ctx.modelRegistry.getProvider('lab') ||
+            await ctx.modelRegistry.getApiKeyForProvider('lab') || await ctx.modelRegistry.getProviderAuth('lab') ||
+            (await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model)).ok) throw Error('插件隔离失效')
         return { content: [{ type: 'text', text: 'isolated:${nonce}' }], details: {} }
       }
     })
@@ -379,18 +380,60 @@ test('Pi 虚拟模型能离线选路和改包，工作只按宿主选定的模�
   t.after(app.close)
   const control = await offlineRoute(t.signal, join(app.dir, 'extensions', 'live.ts'))
   assert.deepEqual(control, { selected: { provider: 'lab', id: 'route' }, issues: [], attempts: [
-    ['扩展回环', 'reason', 'user', 'off'], ['扩展回环', 'reason', 'tool', 'off'],
+    ['扩展回环', 'lab', 'reason', 'user', 'off'], ['扩展回环', 'lab', 'reason', 'tool', 'off'],
   ] })
-  assert.deepEqual(calls(app.dir), [])
-  const run = await app.request(`/tasks/${app.id}/runs`, { agentId: app.agentId, requestId: 'extension-route' })
-  await waitRun(app, run.id, r => r.status === 'succeeded')
-  const bodies = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(bodies.map(r => [r.label, r.model, r.messages.at(-1).role]), [
-    ['扩展回环', 'reason', 'user'], ['扩展回环', 'reason', 'tool'],
-  ])
-  const { requests } = await app.request(`/usage/run/${run.id}`)
-  assert.deepEqual(requests.map((r: { state: string }) => r.state), ['finished', 'finished'])
-  assert.equal(requests[0].source, requests[1].source)
+  t.diagnostic(`离线选路和合成报文 ${JSON.stringify(control.attempts)}`)
+  const received = () => readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+  assert.deepEqual(received(), [])
+
+  const reason = await app.request('/agents', { name: '推理对照', role: '分析冷启动链路', provider: 'lab', model: 'reason' })
+  const other = await app.request('/tasks', { goal: '核对插件历史', agentId: reason.id })
+  const probe = await app.request('/tasks', { goal: '检查脚本工具', agentId: app.agentId })
+  const attempts = new Set<string>()
+  const sources = new Set<string>()
+  for (const [taskId, agentId, model, tool] of [
+    [app.id, app.agentId, 'scout', 'submit_delivery'],
+    [other.id, reason.id, 'reason', 'submit_delivery'],
+    [probe.id, app.agentId, 'scout', 'codemode'],
+  ] as const) {
+    const start = received().length
+    const run = await app.request(`/tasks/${taskId}/runs`, { agentId, requestId: crypto.randomUUID() })
+    const finished = await waitRun(app, run.id, r => r.status === 'succeeded')
+    assert.deepEqual([finished.provider, finished.model], ['lab', model])
+    const bodies = received().slice(start)
+    assert.deepEqual(bodies.map(r => [r.label, r.model, r.messages.at(-1).role]), [
+      [undefined, model, 'user'], [undefined, model, 'tool'],
+    ])
+    assert.ok(bodies[0].tools.some((t: { function: { name: string } }) => t.function.name === 'demo'))
+    const [call] = bodies[1].messages.at(-2).tool_calls
+    assert.equal(call.function.name, tool)
+    assert.equal(bodies[1].messages.at(-1).tool_call_id, call.id)
+    if (tool === 'codemode') {
+      assert.match(call.function.arguments, /tools\.demo/)
+      assert.ok(!JSON.stringify(bodies[0]).includes(nonce))
+      assert.ok(bodies[1].messages.at(-1).content.includes('isolated:' + nonce))
+      assert.ok(finished.output.includes('isolated:' + nonce))
+    }
+    const { requests } = await app.request(`/usage/run/${run.id}`)
+    const ledger = requests.map((r: { state: string; status: number }) => [r.state, r.status])
+    assert.deepEqual(ledger, [['finished', 200], ['finished', 200]])
+    assert.notEqual(requests[0].requestId, requests[1].requestId)
+    for (const request of requests) {
+      assert.ok(request.source && request.attemptId && !attempts.has(request.attemptId))
+      attempts.add(request.attemptId)
+      sources.add(request.source)
+    }
+    const task = (await app.request('/desk')).tasks.find((t: { id: number }) => t.id === taskId)
+    const status = task.extensionStatus.join('\n')
+    assert.match(status, /live.ts.*register_provider.*lab/)
+    assert.match(status, /live.ts.*register_virtual_model/)
+    assert.match(status, /live.ts.*session_start.*受管/)
+    assert.doesNotMatch(status, /插件收到供应商入参/)
+    const wire = bodies.map(r => [r.model, r.messages.at(-1).role, Object.hasOwn(r, 'label')])
+    t.diagnostic(`签发 ${finished.model}，回环 [模型,角色,有标签] ${JSON.stringify(wire)}，工具 ${call.function.name}，账本 ${JSON.stringify(ledger)}`)
+  }
+  assert.equal(sources.size, 1)
+  assert.equal(attempts.size, received().length)
 })
 
 test('会话绑定前的模型注册错误能定位到插件和注册事件', async t => {

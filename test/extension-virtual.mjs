@@ -27,7 +27,8 @@ async function observe(paths) {
         // identities has a URL, a resolvable credential or a working transport.
         catalog.registerNativeProvider({ id, name,
           getModels: () => ['scout', 'reason'].map(model => ({ provider: id, id: model, api: 'offline' })),
-          auth: { apiKey: { check: async () => ({ type: 'api_key', source: 'offline catalog' }), resolve: async () => undefined } },
+          // Pi's own keyless providers resolve an empty auth object.
+          auth: { apiKey: { name: 'Offline', resolve: async () => ({ auth: {}, source: 'offline catalog' }) } },
           stream: deny, streamSimple: deny,
         })
       },
@@ -37,7 +38,7 @@ async function observe(paths) {
     await catalog.getAvailable()
     await runner.emit({ type: 'session_start', reason: 'startup' })
     if (issues.length) throw Error(issues.join('; '))
-    if (await catalog.getAuth('lab')) throw Error('离线目录不应有凭据')
+    if (Object.keys((await catalog.getAuth('lab'))?.auth ?? {}).length) throw Error('离线目录不应有凭据')
     const route = catalog.getModel(selected.provider, selected.id)
     const attempts = []
     const messages = [{ role: 'user', content: '离线选路样本', timestamp: 1 }]
@@ -48,7 +49,7 @@ async function observe(paths) {
         reason: role === 'user' ? 'user' : 'continuation', thinkingLevel: 'off',
       })
       const draft = await runner.emitBeforeProviderRequest({ model: model.id, messages: [{ role }] })
-      attempts.push([draft.label, draft.model, draft.messages.at(-1).role, thinkingLevel])
+      attempts.push([draft.label, model.provider, model.id, draft.messages.at(-1).role, thinkingLevel])
     }
     return { selected, attempts, issues }
   } finally { await catalog.dispose() }
