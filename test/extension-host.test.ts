@@ -86,9 +86,15 @@ test('插件命令在工作和私聊中恢复各自的 Pi 条目，命令不投�
   assert.deepEqual(separate.status, ['没有标记'])
   lifecycle(separate.notices, '')
   await assert.rejects(page(root, '/missing'), /找不到|未知/)
-  await assert.rejects(page(root, '/ask'), /终端/)
-  await assert.rejects(page(root, '/turn'), /模型/)
-  await assert.rejects(page(root, '/broken'), /命令错误/)
+  for (const [command, reason] of [['/ask', /终端/], ['/turn', /模型/], ['/broken', /命令错误/]] as const) {
+    await assert.rejects(page(root, command), (error: Error) => {
+      const [failure, ...closing] = error.message.split('\n')
+      assert.match(failure, reason)
+      const issues = lifecycle(closing, '工作 A')
+      assert.match(issues[0], /session_shutdown.*关闭异常/)
+      return true
+    })
+  }
   const draftId = crypto.randomUUID()
   const draft = await app.request(`/agents/${agentId}/extensions`, { draftId, command: '/label 私聊' })
   lifecycle(draft.notices, '', '私聊')
