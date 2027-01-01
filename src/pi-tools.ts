@@ -1,5 +1,11 @@
-import { validateToolArguments } from '@earendil-works/pi-ai'
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { extname } from 'node:path'
+import { validateToolArguments, type Api, type Model } from '@earendil-works/pi-ai'
+import {
+  createBashToolDefinition, createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition,
+  defineTool, type ToolDefinition,
+} from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
+import type { Workspace } from './development.ts'
 import type { PiExecutionTool } from './pi-execution.ts'
 import type { ActionJournal } from './run-actions.ts'
 
@@ -14,6 +20,63 @@ const business = new Set([
   'read_owner_evidence', 'read_work_records',
 ])
 
+// A native definition with the same name but default operations would read the host.
+const isolated = new WeakMap<ToolDefinition, PiExecutionTool['execute']>()
+const imageTypes = new Map([['.png','image/png'], ['.jpg','image/jpeg'], ['.jpeg','image/jpeg'], ['.webp','image/webp'], ['.gif','image/gif'], ['.bmp','image/bmp']])
+
+export function piWorkspaceTools(cwd: string, workspace: Workspace, model: Pick<Model<Api>, 'id' | 'input' | 'inputLimits'>): ToolDefinition[] {
+  const operations = {
+    access: workspace.access,
+    readFile: workspace.readFile,
+    detectImageMimeType: async (path: string) => imageTypes.get(extname(path).toLowerCase()),
+    writeFile: workspace.write,
+    mkdir: workspace.mkdirParent,
+  }
+  const read = defineTool(createReadToolDefinition(cwd, { operations, resizeOptions: model.inputLimits?.images?.resize }))
+  const tools: ToolDefinition[] = [
+    read,
+    defineTool({
+      name: 'ls', label: '列目录', description: '列出开发工作区的相对目录，根目录用 .',
+      parameters: Type.Object({ path: Type.String() }),
+      async execute(_, { path }) {
+        return { content: [{ type: 'text', text: await workspace.list(path) }], details: undefined }
+      },
+    }),
+    defineTool({
+      name: 'grep', label: '搜索', description: '在工作副本中递归搜索字面文本。',
+      parameters: Type.Object({ path: Type.String(), pattern: Type.String() }),
+      async execute(_, { path, pattern }) {
+        return { content: [{ type: 'text', text: await workspace.grep(path, pattern) }], details: undefined }
+      },
+    }),
+    defineTool(createEditToolDefinition(cwd, { operations })),
+    defineTool(createWriteToolDefinition(cwd, { operations })),
+    defineTool(createBashToolDefinition(cwd, {
+      exposeSessionEnvironment: false,
+      operations: {
+        async exec(command, _, { signal, timeout, onData }) {
+          const { code } = await workspace.command(command, signal, timeout, onData)
+          return { exitCode: code }
+        },
+      },
+    })),
+  ]
+  for (const tool of tools) {
+    tool.executionMode = 'sequential'
+    isolated.set(tool, tool.execute as PiExecutionTool['execute'])
+  }
+  if (!model.input.includes('image')) {
+    const modelId = model.id
+    const readFile = isolated.get(read)!
+    isolated.set(read, async (...args) => {
+      const result = await readFile(...args)
+      if (result.content.some(part => part.type === 'image')) result.details = { imageUnsupportedByModel: modelId }
+      return result
+    })
+  }
+  return tools
+}
+
 type Hooks = {
   journal?: ActionJournal
   checkpoint?: () => Promise<void>
@@ -21,8 +84,8 @@ type Hooks = {
 }
 
 export function piTools(tools: readonly ToolDefinition[], { journal, checkpoint, plugins = [] }: Hooks = {}): PiExecutionTool[] {
-  for (const { name } of tools) {
-    if (!business.has(name)) throw Error(`未核实的 Pi 宿主工具：${name}`)
+  for (const tool of tools) {
+    if (!business.has(tool.name) && !isolated.has(tool)) throw Error(`未核实的 Pi 宿主工具：${tool.name}`)
   }
   for (const { name, exposure } of plugins) {
     if (business.has(name) || ['read', 'write', 'edit', 'bash', 'ls', 'grep', 'mcp_call', 'mcp_list', 'image_gen', 'codemode'].includes(name))
@@ -31,12 +94,13 @@ export function piTools(tools: readonly ToolDefinition[], { journal, checkpoint,
   }
   return [...tools, ...plugins].map(tool => {
     const { name, label, description, parameters, outputSchema, executionMode, promptSnippet, promptGuidelines } = tool
-    const execute = tool.execute as PiExecutionTool['execute']
+    const execute = isolated.get(tool) ?? tool.execute as PiExecutionTool['execute']
     return {
       name, label, description, parameters, outputSchema, executionMode, promptSnippet, promptGuidelines,
       async execute(id, params, signal, update) {
         signal.throwIfAborted()
-        const input = validateToolArguments(tool, { type: 'toolCall', id, name, arguments: params })
+        const args = name === 'edit' && tool.prepareArguments ? tool.prepareArguments(params) : params
+        const input = validateToolArguments(tool, { type: 'toolCall', id, name, arguments: args })
         const finish = journal?.startTool(name, input, checkpoint)
         let failed = true
         try {
