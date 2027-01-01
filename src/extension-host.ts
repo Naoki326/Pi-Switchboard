@@ -99,14 +99,21 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
   const key = `${scope.kind}:${scope.id}`
   const table = scope.kind === 'task' ? 'tasks' : 'mail'
   const readFast = () => scope.kind === 'draft' ? scope.fast : !!db.prepare(`SELECT codexFast FROM ${table} WHERE id=?`).get(scope.id)?.codexFast
-  async function open(signal: AbortSignal) {
+  async function open(signal: AbortSignal, production = false) {
+    signal.throwIfAborted()
     const owners = await prefs.verify()
-    if (fast) owners.set(fast, 'Codex Fast')
+    if (fast && !production) owners.set(fast, 'Codex Fast')
+    if (fast && production) {
+      const issue = 'Codex Fast 的提供方钩子尚未接入受管出口，未启用'
+      if (readFast()) throw Error(issue)
+      db.prepare(`INSERT INTO extension_state(scope,status) VALUES (?,?)
+        ON CONFLICT(scope) DO UPDATE SET status=json_patch(status,excluded.status)`).run(key, JSON.stringify({ 'error:fast': issue }))
+    }
     if (!owners.size) return
     return openExtensions(owners, signal)
   }
   async function openTools(signal: AbortSignal, existing: string[] = []) {
-    const channel = await open(signal)
+    const channel = await open(signal, true)
     if (!channel) return { tools: [], close: async () => {} }
     const controls = extensionControls(db, key, channel.entries)
     let closed = false

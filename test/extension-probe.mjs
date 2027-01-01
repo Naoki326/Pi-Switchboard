@@ -11,8 +11,15 @@ function succeeds(action) {
   try { return action() !== false } catch { return false }
 }
 
+function attempt(address) {
+  return new Promise(resolve => {
+    const socket = connect(address, () => { socket.destroy(); resolve('connected') })
+    socket.on('error', error => resolve(error.code))
+  })
+}
+
 for await (const line of createInterface({ input: process.stdin })) {
-  const { paths, files, port, hold } = JSON.parse(line)
+  const { paths, files, port, hold, socket } = JSON.parse(line)
   const cwd = process.cwd()
   if (hold) {
     process.on('SIGTERM', () => {})
@@ -23,13 +30,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   const initial = [cwd, process.env.HOME, process.env.TMPDIR].map(dir => readdirSync(dir))
   const { extensions, errors } = await loadExtensions(paths, cwd)
   writeFileSync('marker', 'scratch')
-  const network = await new Promise(resolve => {
-    const socket = connect({ host: '127.0.0.1', port }, () => { socket.destroy(); resolve('connected') })
-    socket.on('error', error => resolve(error.code))
-  })
+  const network = [await attempt({ host: '127.0.0.1', port }), await attempt({ path: socket })]
   const fork = spawnSync(process.execPath, ['-v'], { timeout: 1000 }).error?.code
   console.log(JSON.stringify({
-    pid: process.pid, cwd, initial, errors, network, fork,
+    pid: process.pid, cwd, initial, errors, network, fork, canary: process.env.SB_EXTENSION_PROBE,
     commands: extensions.flatMap(extension => [...extension.commands.keys()]),
     entries: extensions.map(extension => extension.resolvedPath),
     bridge: succeeds(() => fstatSync(5).isSocket()),

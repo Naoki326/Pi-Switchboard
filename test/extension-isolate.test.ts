@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { connect, createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
@@ -18,7 +19,7 @@ async function install(t: TestContext, missingRuntime = false) {
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = missingRuntime ? join(base, 'src') : base
   if (missingRuntime) mkdirSync(root)
-  for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-terminal.ts']) {
+  for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-snapshot.ts', 'extension-terminal.ts']) {
     copyFileSync(join(import.meta.dirname, '../src', file), join(root, file))
   }
   copyFileSync(join(import.meta.dirname, 'extension-probe.mjs'), join(root, 'extension-worker.mjs'))
@@ -38,31 +39,47 @@ async function line(output: Readable) {
 test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不能访问宿主、网络或模型桥', { skip, timeout: 10000 }, async t => {
   const { root, openExtensionIsolation } = await install(t)
   const paths = ['second.ts', 'first.js'].map(name => join(root, name))
-  writeFileSync(paths[0], `export default (pi: any) => pi.registerCommand('second', { handler() {} })`)
-  writeFileSync(paths[1], `export default pi => pi.registerCommand('first', { handler() {} })`)
+  writeFileSync(paths[0], `import { label } from './first.js'
+    export default (pi: any) => pi.registerCommand(label, { handler() {} })`)
+  writeFileSync(paths[1], `export const label = 'second'; export default pi => pi.registerCommand('first', { handler() {} })`)
   const files = ['studio.db', 'other.jsonl', 'auth.json', 'other.ts'].map(name => join(root, name))
   for (const file of files) writeFileSync(file, 'host-only')
   const connections: string[] = []
   const server = createServer(socket => { connections.push('tcp'); socket.destroy() })
-  t.after(() => { server.close() })
+  const page = createServer(socket => { connections.push('unix'); socket.destroy() })
+  const sockets = mkdtempSync(join(tmpdir(), 'sb-ext-test-'))
+  const socket = join(sockets, 'page.sock')
+  t.after(() => { server.close(); page.close(); rmSync(sockets, { recursive: true, force: true }) })
   await once(server.listen(0, '127.0.0.1'), 'listening')
+  await once(page.listen(socket), 'listening')
   const address = server.address()
   assert.ok(address && typeof address === 'object')
+  await once(connect(address.port, '127.0.0.1'), 'close')
+  await once(connect(socket), 'close')
+  assert.deepEqual(connections, ['tcp', 'unix'])
+  const before = process.env.SB_EXTENSION_PROBE
+  process.env.SB_EXTENSION_PROBE = 'only-host'
+  t.after(() => {
+    if (before === undefined) delete process.env.SB_EXTENSION_PROBE
+    else process.env.SB_EXTENSION_PROBE = before
+  })
   const box = await openExtensionIsolation(t.signal, paths)
   t.after(() => box.close())
   writeFileSync(paths[0], 'throw Error("changed")')
-  box.input.write(JSON.stringify({ paths: box.paths, files: [...files, ...paths], port: address.port }) + '\n')
+  box.input.write(JSON.stringify({ paths: box.paths, files: [...files, ...paths], port: address.port, socket }) + '\n')
   const proof = await line(box.output)
   assert.deepEqual(proof.errors, [])
   assert.deepEqual(proof.commands, ['second', 'first'])
   assert.deepEqual(proof.entries, box.paths)
+  assert.deepEqual(readdirSync(dirname(box.paths[0])).sort(), ['first.js', 'second.ts'])
   assert.deepEqual(proof.accessible, [])
   assert.deepEqual(proof.writable, [])
   assert.deepEqual(proof.initial, [[], [], []])
   assert.equal(proof.bridge, false)
   assert.equal(proof.fork, 'EPERM')
-  assert.equal(proof.network, 'EPERM')
-  assert.deepEqual(connections, [])
+  assert.equal(proof.canary, undefined)
+  assert.deepEqual(proof.network, ['EPERM', 'EPERM'])
+  assert.deepEqual(connections, ['tcp', 'unix'])
   for (const file of files) assert.equal(readFileSync(file, 'utf8'), 'host-only')
   assert.equal(readFileSync(join(proof.cwd, 'marker'), 'utf8'), 'scratch')
   await box.close()
@@ -89,6 +106,22 @@ test('拒绝链接、缺失或非绝对入口，不回传宿主私有路径，�
   rmSync(worker)
   symlinkSync(join(import.meta.dirname, 'extension-probe.mjs'), worker)
   await blocked(join(root, 'extension-terminal.ts'))
+  rmSync(worker)
+  mkdirSync(worker)
+  await assert.rejects(openExtensionIsolation(t.signal, []).then(box => box.close()), /扩展隔离不可用/)
+})
+
+test('派发后、监护进程启动前被改写的入口不能悄悄替换已选版本', { skip, timeout: 10000 }, async t => {
+  const { root, openExtensionIsolation } = await install(t)
+  const path = join(root, 'selected.ts')
+  const original = 'export default () => {}'
+  writeFileSync(path, original)
+  const opening = openExtensionIsolation(t.signal, [path])
+  writeFileSync(path, 'throw Error("replacement")')
+  await opening.then(async box => {
+    try { assert.equal(readFileSync(box.paths[0], 'utf8'), original) }
+    finally { await box.close() }
+  }, error => assert.match(error.message, /第 1 个扩展入口/))
 })
 
 test('本树缺失 Pi 依赖时不借用上层安装', { skip, timeout: 10000 }, async t => {

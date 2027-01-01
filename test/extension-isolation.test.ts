@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { json } from 'node:stream/consumers'
+import { openPiExecution } from '../src/pi-execution.ts'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import express from 'express'
@@ -130,6 +132,56 @@ test('生产插件工具从原工作恢复命令条目，回传真实结果，�
   assert.deepEqual(progress, [[{ type: 'text', text: '已开始' }]])
   await assert.rejects(tool.execute('tool/2', {}, undefined, undefined))
   app.check()
+})
+
+test('可信 Pi 只经具名代理取得插件工具结果，回环请求逐项记账', { skip: process.platform !== 'darwin', timeout: 15000 }, async t => {
+  const app = await fixture(t)
+  const { id } = await app.request('/tasks', { goal: '核对订单' })
+  const label = crypto.randomUUID()
+  await app.request(`/tasks/${id}/extensions`, { command: '/probe ' + label })
+  await app.stop()
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  const received: any[] = []
+  const server = createServer(async (req, res) => {
+    received.push(await json(req))
+    const first = received.length === 1
+    const call = { index: 0, id: 'call-order', type: 'function', function: { name: 'probe_tool', arguments: '{}' } }
+    const delta = first ? { tool_calls: [call] } : { content: '收到' }
+    res.setHeader('Content-Type', 'text/event-stream')
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n')
+    res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: first ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const agent = join(app.dir, 'agent-config')
+  writeFileSync(join(agent, 'models.json'), JSON.stringify({ providers: { lab: {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'local-only', models: [{ id: 'selected' }],
+  } } }))
+  const env = process.env
+  process.env = { HOME: app.dir, PI_CODING_AGENT_DIR: agent, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
+  try {
+    const target = { provider: 'lab', model: 'selected' }
+    const host = extensionHost(db, app.dir, target, { kind: 'task', id })
+    const plugins = await host.openTools(t.signal)
+    try {
+      const pi = await openPiExecution({ ...target, db, owner: { kind: 'run', id: 'order' }, check() {}, signal: t.signal,
+        systemPrompt: '核对订单', tools: plugins.tools })
+      try { await pi.prompt({ text: '查看标记' }) } finally { await pi.close() }
+    } finally { await plugins.close() }
+    assert.equal(received.length, 2)
+    assert.deepEqual(received[0].tools.map((entry: any) => entry.function.name), ['probe_tool'])
+    assert.equal(received[1].messages.at(-1).role, 'tool')
+    assert.equal(received[1].messages.at(-1).content, 'isolated:' + label)
+    assert.deepEqual(db.prepare('SELECT owner,state FROM outbound_attempts').all().map(row => [row.owner, row.state]),
+      [['order', 'finished'], ['order', 'finished']])
+    app.check()
+  } finally {
+    process.env = env
+    db.close()
+    server.closeAllConnections()
+    server.close()
+  }
 })
 
 test('命令等待浏览器输入时工具追加的条目，原面板与重开后各读到一次', { skip: process.platform !== 'darwin' }, async t => {

@@ -31,7 +31,10 @@ async function load(paths) {
   let started = false
   const status = new Map()
   const notices = []
-  const deny = () => { throw Error('插件命令不能在此启动模型对话') }
+  const deny = () => {
+    if (active?.kind === 'start' || active?.kind === 'tool') throw Error('插件注册表未接入受管出口，不能直接调用模型')
+    throw Error('插件命令不能在此启动模型对话')
+  }
   const registry = {
     find: (provider, id) => model?.provider === provider && model.id === id ? model : undefined,
     getAll: () => model ? [model] : [], getAvailable: () => [],
@@ -44,7 +47,10 @@ async function load(paths) {
   const setStatus = (name, value) => status.set(name, value || null)
   const notify = text => notices.push(text)
   const unsupported = () => { throw Error('插件隔离环境不支持此操作') }
-  const provider = name => { throw Error(`扩展提供方 ${name} 未接入受管模型出口`) }
+  function provider(name, config) {
+    if (config?.streamSimple && !config.api) throw Error(`扩展提供方 ${name} 的 streamSimple 缺少 api，无法接入受管模型出口`)
+    throw Error(`扩展提供方 ${name} 未接入受管模型出口`)
+  }
   const issues = []
   runner.onError(({ extensionPath, event, error }) => issues.push({ index: paths.indexOf(extensionPath), event, error }))
   runner.bindCore({
@@ -66,7 +72,11 @@ async function load(paths) {
     compact: options => options?.onError ? options.onError(Error('插件命令不能在此启动模型对话')) : deny(),
   }, {
     registerProvider: provider, registerNativeProvider: p => provider(p.id), unregisterProvider: unsupported,
-    registerVirtualModel: unsupported, unregisterVirtualModel: unsupported,
+    registerVirtualModel({ provider, id }) {
+      if (!provider?.trim() || !id?.trim()) throw Error('Virtual model provider and id must not be empty.')
+      unsupported()
+    },
+    unregisterVirtualModel: unsupported,
   })
   runner.bindCommandContext({ waitForIdle: async () => {}, newSession: unsupported, fork: unsupported,
     navigateTree: unsupported, switchSession: unsupported, reload: unsupported })

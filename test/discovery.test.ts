@@ -18,7 +18,8 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   const file = join(pi, 'extensions', 'demo.ts')
   const code = `import { writeFileSync } from 'node:fs'
   export default function (pi) {
-    writeFileSync(${JSON.stringify(marker)}, 'loaded')
+    try { writeFileSync(${JSON.stringify(marker)}, 'loaded') }
+    catch (error) { if (error.code !== 'EPERM') throw error }
     pi.registerTool({name:'demo', label:'demo', description:'测试工具', parameters:{type:'object',properties:{}},
       execute: async () => ({content:[{type:'text',text:'扩展执行成功'}],details:{}})})
   }`
@@ -49,7 +50,7 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   assert.ok(!existsSync(marker))
   writeFileSync(file, 'throw Error("不得自动加载个人版本")')
   assert.deepEqual((await discover()).tools.map((t: {name: string}) => t.name), ['demo'])
-  assert.ok(existsSync(marker))
+  assert.ok(!existsSync(marker))
   assert.deepEqual(calls(dir), [])
   async function run(goal: string) {
     const task = await request('/tasks', { goal })
@@ -57,6 +58,7 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
     return (await waitRun(app, run.id, r => r.status === 'succeeded')).output
   }
   assert.match(await run('检查脚本工具'), /undefined.*undefined.*undefined.*扩展执行成功/s)
+  assert.ok(!existsSync(marker))
   await save({ action: 'edit', name: ext.name, enabled: false })
   assert.equal(await run('检查工具名单'), 'artifact_help,ask_human,codemode,load_skill,mcp_call,mcp_list,post_board,prepare_artifact,read_board,submit_delivery')
   await save({ section: 'tools', name: 'codemode', enabled: false })

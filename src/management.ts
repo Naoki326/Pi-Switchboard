@@ -5,6 +5,8 @@ import { answerProject, developmentProject, type Repair } from './environment.ts
 import type { projectSelection } from './workbench-project.ts'
 import { workFact } from './mail-work.ts'
 import { disposition, inspection, type mailScopes } from './mail-disposition.ts'
+import { investment } from './investment-schema.ts'
+import { readInvestment, type Investment } from './investment.ts'
 import { checkStatus, requirementChecks, requirementVersions } from './requirement-checks.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { verifyReport } from './submissions.ts'
@@ -19,7 +21,7 @@ export interface ControlHost {
   assertRunCurrent?: (runId: string, consultation?: boolean, evidence?: boolean) => void
   storage?: ReturnType<typeof import('./storage.ts').mountStorage>
   db: DatabaseSync
-  create: (input: { goal: string; context: string; criteria: string; projectId: number | null }) => number
+  create: (input: { goal: string; context: string; criteria: string; projectId: number | null; investment?: Investment }) => number
   repair: (plan: Repair) => string
   teams: ReturnType<typeof taskTeam>
   workInfo: ReturnType<typeof currentWork>
@@ -210,6 +212,7 @@ export const commands = [
     if (ctx.kind === 'chat') ctx.onWork?.([taskId], false)
     return { summary: workFact(db, taskId, { ...current, phase: progress.phase }, facts) + '\n' + progress.next,
       ...progress, ...facts, goal: current.goal, criteria: current.criteria, owner: current.owner,
+      investment: readInvestment(db, 'task', taskId),
       versions: requirementVersions(items),
       requirementChecks: selected ? requirementChecks(items, selected.requirementReceipts ?? []).map(check => ({
         key: check.key, decision: check.decision, text: check.text, received: check.received, status: checkStatus(check),
@@ -256,12 +259,12 @@ export const commands = [
     if (ctx.kind !== 'chat' || !ctx.scopes) throw Error('只可核对用户独立来信')
     return ctx.scopes.inspect(input, ctx.taskIds)
   }),
-  command('mail_dispose', '逐项处置本封用户原信。scope 逐字摘取含动作和对象的连续非引文，重名用 start（UTF-16，从 0 起）。discuss 仅答复，clarify 只问缺失方向。create 的 brief.goal 单独摘取 scope 中的具体目标；须共享的原件用 reference（从 1 起）和可选 referenceMailId 指明。limits 逐条摘录原信限制。已有任务先 mail_inspect，用 stamp 选定：reuse 沿用，evidence 补证，change 只替换 key 指向的要求（text 从 scope 摘取），feedback 回应所读版本，subject 从 scope 中单独摘取所指对象，附上 limits。不能把讨论或引文当作限制。', 'chat', disposition, (ctx, input) => {
+  command('mail_dispose', '逐项处置本封用户原信。scope 逐字摘取含动作和对象的连续非引文，重名用 start（UTF-16，从 0 起）。discuss 仅答复，clarify 只问缺失方向。create 的 brief.goal 单独摘取 scope 中的具体目标，brief.investment 由代理安排，拆单沿用原 account；须共享的原件用 reference（从 1 起）和可选 referenceMailId 指明。limits 逐条摘录原信限制。已有任务先 mail_inspect，用 stamp 选定：reuse 沿用，evidence 补证，change 只替换 key 指向的要求（text 从 scope 摘取），feedback 回应所读版本，subject 从 scope 中单独摘取所指对象，附上 limits。不能把讨论或引文当作限制。', 'chat', disposition, (ctx, input) => {
     if (ctx.kind !== 'chat' || !ctx.scopes) throw Error('只可处置用户独立来信')
     return ctx.scopes.dispose(input, ctx.signal)
   }),
-  command('task_create', '仅新建工作，不执行。普通私聊交办用 mail_dispose。', 'manage',
-    { goal: text, context: Type.String(), criteria: Type.String(), projectId: maybeId }, (ctx, a) => {
+  command('task_create', '仅新建工作，不执行。拆单按 task_get 查到的 investment 沿用归属。普通私聊交办用 mail_dispose。', 'manage',
+    { goal: text, context: Type.String(), criteria: Type.String(), projectId: maybeId, investment: optional(investment) }, (ctx, a) => {
       const result = { id: ctx.transaction(() => ctx.create(a)) }
       ctx.taskIds.add(Number(result.id))
       return result
