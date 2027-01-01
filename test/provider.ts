@@ -517,6 +517,15 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     '离线包首次启动成功，日志 C' : '未能启动，日志 A：首次请求超时')
   if (prompt.startsWith('工作目标：清除缓存断网实验')) return submit('同机清缓存后复测，日志 D：首次加载超时')
   if (prompt.startsWith('工作目标：有缓存断网实验')) return submit('成功启动，日志 B：命中缓存')
+  if (brief.startsWith('工作目标：核对启动条件') && available.has('read_children')) {
+    if (!result) return invoke('read_children', {})
+    const { children: [child], requirements: [requirement] } = JSON.parse(text(turn.find(m => m.role === 'tool')!.content))
+    const source = child.deliveries[0]
+    if (lastTool === 'read_children') return invoke('review_child', { runId: source.id, requirement,
+      decision: 'full', content: source.output, purpose: '核对断网冷启动', evidence: source.output })
+    if (lastTool === 'review_child') return invoke('conclude_overall', { checks: [{ requirement, evidence: source.output }] })
+    return submit(`${child.goal}：${source.output}。仅适用于首次启动。`, source.output)
+  }
   if (brief.startsWith('工作目标：断网能否启动')) {
     const reports = turn.find(m => m.role === 'tool')
     if (!reports) return available.has('read_children') ? invoke('read_children', {}) : stop('缺少来源')
