@@ -93,6 +93,18 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.deepEqual(result.result.details, { source: '本次报价' })
 })
 
+test('派发不借用试单身份，启动后修改配置不能把账本转给另一封信', darwin, async t => {
+  const { open, options, db, requests } = await lab(t, res => reply(res, '收到'))
+  await assert.rejects(open({ ...options, owner: { kind: 'trial', id: 'other' } }))
+  await assert.rejects(open({ ...options, provider: 'other' }))
+  const owner = { kind: 'mail' as const, id: 7 }
+  const pi = await open({ ...options, owner })
+  owner.id = 9
+  await pi.prompt({ text: '核对报价' })
+  assert.equal(requests.length, 1)
+  assert.equal(db.prepare('SELECT owner FROM outbound_attempts').get()!.owner, '7')
+})
+
 test('停止已发模型流立即撤销旧写者，拒绝追加和结束标记，账本保持未知', darwin, async t => {
   const received = Promise.withResolvers<void>()
   const stop = new AbortController()

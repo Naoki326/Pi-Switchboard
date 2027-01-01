@@ -6,6 +6,7 @@ import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentTool
   type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
+import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
 
 export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'description' | 'parameters' | 'outputSchema' |
@@ -63,24 +64,26 @@ function write(pipe: Writable, value: unknown) {
 }
 
 export async function openPiExecution(options: PiExecutionOptions) {
-  const { db, owner, provider, systemPrompt, check } = options
+  const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId } = options
+  const owner = { ...options.owner }
+  const skill = options.skill && { ...options.skill }
   const stop = new AbortController()
   const signal = AbortSignal.any([options.signal, stop.signal])
   signal.throwIfAborted()
   check()
   if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
-  const tools = new Map(options.tools?.map(tool => [tool.name, tool]))
+  if (owner.kind !== 'mail' && owner.kind !== 'run') throw Error('Pi 执行未绑定工作或私聊')
+  const tools = new Map(options.tools?.map(tool => [tool.name, { ...tool }]))
   if (tools.size !== (options.tools?.length ?? 0)) throw Error('Pi 工具名称重复')
   const runtime = await sessionRuntime({ mode: 'direct' }, db, owner, signal)
   try {
-    const model = runtime.getModel(provider, options.model)
+    const model = runtime.getModel(provider, modelId)
     if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
       throw Error('Pi 执行仅开放本地回环验证')
     const auth = await runtime.getAuth(model, { signal })
     if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
     const target = model
-    const skill = options.skill && { ...options.skill }
-    const { session } = options
+    const source = outboundSource(target.baseUrl)
     const box = await openPiIsolation(signal, { kind: 'execution', session, skill })
     const fail = (error: unknown) => stop.abort(error)
     const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
@@ -128,7 +131,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         turn.streaming = false
         turn.settled.resolve()
       }
-      options.onEvent?.(event)
+      onEvent?.(event)
     }, fail)
     function verifyInput(context: Context, turn: Turn) {
       const users = context.messages.slice(context.messages.findLastIndex(m => m.role === 'assistant') + 1)
@@ -156,12 +159,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
       if (!active && !(summary && compacting)) throw Error('Pi 未绑定本轮派发')
       if (active && !summary) {
         // Project fresh host facts only into this request, never into the private branch or its summary.
-        if (options.context) context.messages = options.context(context.messages)
+        if (project) context.messages = project(context.messages)
         verifyInput(context, active)
         current()
       }
       const attempts = outbound(db).history(owner).length
-      const stream = runtime.streamSimple(target, context, { signal, maxRetries: options.maxRetries })
+      const stream = runtime.streamSimple(target, context, { signal, maxRetries })
       for await (const event of stream) {
         signal.throwIfAborted()
         if (event.type === 'error') throw Error('Pi 回环模型流中断')
@@ -170,7 +173,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
           const history = outbound(db).history(owner).slice(attempts)
           const last = history.at(-1)
           if (result.stopReason !== event.reason || last?.status !== 200 || history.some(attempt =>
-            attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== new URL(target.baseUrl).origin))
+            attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== source))
             throw Error('Pi 模型请求缺少受管出口回执')
           current()
           if (active && !summary) active.answer = event.message
