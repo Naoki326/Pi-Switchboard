@@ -1,5 +1,5 @@
 import { Socket } from 'node:net'
-import { createEditToolDefinition } from '@earendil-works/pi-coding-agent'
+import { createCodemodeExtension, createEditToolDefinition } from '@earendil-works/pi-coding-agent'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 
 // This extension is loaded alone from the read-only Pi package. No named listener or fallback provider.
@@ -65,8 +65,17 @@ async function execution(pi) {
       stream = undefined
     }
   }
-  const { model, systemPrompt, tools } = await config.promise
+  const { model, systemPrompt, tools, codemode } = await config.promise
   const names = tools.map(tool => tool.name)
+  const parents = new Map()
+  if (codemode) {
+    createCodemodeExtension({ models: false })(pi)
+    names.push('codemode')
+    pi.on('tool_call', ({ toolCallId, parentToolCallId }) => {
+      if (parentToolCallId) parents.set(toolCallId, parentToolCallId)
+    })
+    pi.on('tool_result', ({ toolCallId }) => { parents.delete(toolCallId) })
+  }
   for (const tool of tools) {
     pi.registerTool({
       ...tool,
@@ -79,7 +88,7 @@ async function execution(pi) {
         const cancel = () => pipe.write(JSON.stringify({ type: 'cancel', id }) + '\n')
         signal?.addEventListener('abort', cancel, { once: true })
         try {
-          pipe.write(JSON.stringify({ type: 'tool', id, name: tool.name, params }) + '\n')
+          pipe.write(JSON.stringify({ type: 'tool', id, name: tool.name, params, parentToolCallId: parents.get(id) }) + '\n')
           return await call.promise
         } finally {
           signal?.removeEventListener('abort', cancel)
@@ -126,6 +135,16 @@ async function execution(pi) {
     streamSimple(_, context) {
       const active = pi.getActiveTools()
       if (stream || active.length !== names.length || active.some(name => !names.includes(name))) throw Error('Pi 派发范围不符')
+      if (codemode) {
+        // Pi also makes inactive deferred and codemode-only tools callable from scripts.
+        const bridge = process.argv[process.argv.indexOf('-e') + 1]
+        for (const { name, sourceInfo, exposure } of pi.getAllTools()) {
+          if (active.includes(name)) {
+            if (sourceInfo.path !== bridge || exposure !== (name === 'codemode' ? 'model-only' : 'direct'))
+              throw Error(`Codemode 工具来源不符：${name}`)
+          } else if (exposure === 'deferred' || exposure === 'codemode') throw Error(`Codemode 未选定工具：${name}`)
+        }
+      }
       stream = createAssistantMessageEventStream()
       pipe.write(JSON.stringify({ type: 'model', context, summary }) + '\n')
       return stream
