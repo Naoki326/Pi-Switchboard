@@ -49,6 +49,18 @@ export function retryLedgerWrite(db: DatabaseSync, key: string, write: () => voi
   }
 }
 
+// Unref'ed timers may never fire once the server closes. Try each pending write
+// once without waiting for readers or changing the existing retry schedule.
+export function flushLedgerOnShutdown(db: DatabaseSync) {
+  for (const entry of pendingLedger.get(db) ?? []) {
+    try { sampleNow(db, entry.flush) }
+    catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      console.warn('关服时数据库仍被锁定，账本未能写入')
+    }
+  }
+}
+
 export async function finishFailure(db: DatabaseSync, target: { runId: string } | { mailId: number },
   reason: string, signal: AbortSignal, timedOut: boolean): Promise<'failed' | 'stopped'> {
   const key = 'runId' in target ? `run:${target.runId}` : `mail:${target.mailId}`
