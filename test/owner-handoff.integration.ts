@@ -159,6 +159,13 @@ test('单独委派在转交期间迟到，前任不读概要，接手人看见�
   await run(app, { agentId: 1 })
   assert.doesNotMatch(JSON.stringify(calls(app.dir).at(-1)), facts)
   assert.equal(calls(app.dir).length, 3)
+  const follow = await run(app, { agentId: 1 }, late.id, '压缩后继续')
+  assert.equal(follow.sessionMode, 'separate')
+  assert.notEqual(follow.sessionId, late.sessionId)
+  const { input, messages } = calls(app.dir).at(-1)!
+  assert.ok(input.includes(late.output))
+  assert.deepEqual(messages.map((m: { role: string }) => m.role), ['system', 'user'])
+  assert.doesNotMatch(JSON.stringify(messages), facts)
 })
 
 for (const change of ['归档', '转交后转回']) test(`执行中${change}，旧执行后续请求不再发送事实`, async t => {
