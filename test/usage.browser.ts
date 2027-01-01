@@ -78,6 +78,28 @@ test('本次出口区分排队、发送、在途和远端未知，不把本次�
   assert.doesNotMatch(await body.innerText(), /出口尝试/)
 })
 
+test('远端未知和同源排队按来源去重显示具体核查条件', { timeout: 15000 }, async t => {
+  const source = 'd4f5b39aa600'
+  const missing = '缺少有效且唯一的提供方请求编号，无法自动核查。'
+  const signed = '等待占位请求的签名终止凭据。重启或同源争用时复查，排队等空位期间持续核查。'
+  const { page, summary } = await usagePage(t, [
+    { source, state: 'unknown', sentAt: 1, recheck: missing },
+    { source, state: 'waiting', sentAt: null, recheck: `${missing}\n${signed}` },
+    { source, state: 'waiting', sentAt: null, recheck: `${missing}\n${signed}` },
+    { source: '1045ea268cde', state: 'waiting', sentAt: null, recheck: signed },
+    { source: '1045ea268cde', state: 'finished', sentAt: 2, recheck: '不应出现' },
+  ])
+  await summary.click()
+  const first = await page.getByRole('group', { name: `来源 ${source}` }).innerText()
+  assert.equal(first.split(missing).length, 2)
+  assert.equal(first.split(signed).length, 2)
+  const waiting = await page.getByRole('group', { name: '来源 1045ea268cde' }).innerText()
+  assert.match(waiting, /同来源.*占位/)
+  assert.ok(waiting.includes(signed))
+  assert.doesNotMatch(waiting, /不应出现|缺少/)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+})
+
 test('退避只归本来源，最近发送的额度信号保留零值，不沿用旧值或显示任意响应头', { timeout: 15000 }, async t => {
   const { page, summary } = await usagePage(t, [
     { source: 'd4f5b39aa600', state: 'finished', sentAt: 3, status: 429, retryAt: Date.UTC(2027, 5, 1, 12, 23, 45), remaining: 0, reset: '1m30s' },

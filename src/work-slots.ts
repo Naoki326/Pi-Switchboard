@@ -3,20 +3,23 @@ import { Turns, type Ticket } from './turns.ts'
 
 interface SlotStatus {
   queued: boolean
+  modelQueued?: boolean
   position?: number
   lastProgressAt: string
   busy: number
   limit: number
 }
 
-type SlotRequest = Ticket & { exclusive?: readonly string[] }
+type SlotRequest = Ticket & { exclusive?: readonly string[]; sourceGate?: () => Promise<void> | undefined }
 
-interface Waiting extends Ticket {
+interface Waiting extends SlotRequest {
+  parked?: boolean
   id: string
   exclusive: readonly string[]
   lastProgressAt: string
   signal: AbortSignal
   abort: () => void
+  reject: (error: unknown) => void
   timeout: () => void
   resolve: () => void
 }
@@ -38,6 +41,7 @@ export class WorkSlots {
   readonly #idleMs: number
   readonly #active = new Map<string, Active>()
   readonly #held = new Set<string>()
+  readonly #devices = new Map<string, Turns>()
   readonly #queue = new Map<string, Waiting>()
   readonly #turns = new Turns()
   #positions?: Map<string, number>
@@ -58,18 +62,54 @@ export class WorkSlots {
         reject(signal.reason)
       }
       this.#queue.set(id, { ...ticket, id, exclusive: ticket.exclusive ?? [], lastProgressAt: new Date().toISOString(),
-        signal, abort, timeout, resolve })
+        signal, abort, timeout, resolve, reject })
       signal.addEventListener('abort', abort, { once: true })
       this.#fill()
     })
   }
 
+  #next(ready: Waiting[]) {
+    // Narrow contenders without reserving partial sets of devices. Only the admitted
+    // run spends a turn, even if it needs both a device and an exclusive project.
+    const proposed = new Map<string, Turns>()
+    for (const key of new Set(ready.flatMap(w => w.exclusive))) {
+      const group = ready.filter(w => w.exclusive.includes(key))
+      if (!group.length) continue
+      const turns = this.#devices.get(key)?.preview() ?? new Turns()
+      const next = turns.take(group)
+      proposed.set(key, turns)
+      if (group.length > 1) ready = ready.filter(w => w === next || !w.exclusive.includes(key))
+    }
+    const selected = this.#turns.take(ready)
+    for (const key of selected.exclusive) this.#devices.set(key, proposed.get(key)!)
+    return selected
+  }
+
+  #eligible(w: Waiting) {
+    if (w.signal.aborted || w.parked || w.exclusive.some(key => this.#held.has(key))) return false
+    const wait = w.sourceGate?.()
+    if (!wait) return true
+    w.parked = true
+    wait.then(() => {
+      if (this.#queue.get(w.id) !== w) return
+      w.parked = false
+      this.#fill()
+    }, error => {
+      if (this.#queue.get(w.id) !== w) return
+      w.signal.removeEventListener('abort', w.abort)
+      this.#queue.delete(w.id)
+      w.reject(error)
+      this.#fill()
+    })
+    return false
+  }
+
   #fill() {
     this.#positions = undefined
     while (this.#active.size < this.#limit && this.#queue.size) {
-      const ready = [...this.#queue.values()].filter(w => !w.signal.aborted && !w.exclusive.some(key => this.#held.has(key)))
+      const ready = [...this.#queue.values()].filter(w => this.#eligible(w))
       if (!ready.length) return
-      const waiting = this.#turns.take(ready)
+      const waiting = this.#next(ready)
       waiting.signal.removeEventListener('abort', waiting.abort)
       this.#queue.delete(waiting.id)
       const { exclusive, timeout } = waiting
@@ -101,7 +141,10 @@ export class WorkSlots {
     if (!run) return
     clearTimeout(run.timer)
     this.#active.delete(id)
-    for (const key of run.exclusive) this.#held.delete(key)
+    for (const key of run.exclusive) {
+      this.#held.delete(key)
+      if (!this.#queue.values().some(w => w.exclusive.includes(key))) this.#devices.delete(key)
+    }
     this.#fill()
   }
 
@@ -115,7 +158,7 @@ export class WorkSlots {
       this.#positions = new Map()
       const pending = [...this.#queue.values()]
       // Unknown release order or a changing deadline makes a single rank misleading.
-      if (!pending.some(item => item.exclusive.length || item.deferUntil)) {
+      if (!pending.some(item => item.exclusive.length || item.deferUntil || item.parked)) {
         const preview = this.#turns.preview()
         while (pending.length) {
           const next = preview.take(pending)
@@ -124,6 +167,6 @@ export class WorkSlots {
         }
       }
     }
-    return { queued: true, position: this.#positions.get(id), lastProgressAt: waiting.lastProgressAt, ...capacity }
+    return { queued: true, modelQueued: waiting.parked || undefined, position: this.#positions.get(id), lastProgressAt: waiting.lastProgressAt, ...capacity }
   }
 }

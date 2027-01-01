@@ -22,11 +22,15 @@ function resetSignal(value: string | null | undefined) {
 function SourceUsage({ name, attempts, lab }: { name: string; attempts: Attempt[]; lab: boolean }) {
   const counts = { waiting: 0, sending: 0, sent: 0, finished: 0, unknown: 0, cancelled: 0, failed: 0 }
   const sentRequests = new Set<string>()
+  const conditions = new Set<string>()
   let sent = 0
   let latest: Attempt | undefined
   let limited: Attempt | undefined
   for (const attempt of attempts) {
     counts[attempt.state]++
+    if ((attempt.state === 'unknown' || attempt.state === 'waiting') && attempt.recheck) {
+      for (const condition of attempt.recheck.split('\n')) conditions.add(condition)
+    }
     if (attempt.sentAt !== null) {
       sent++
       sentRequests.add(attempt.requestId)
@@ -48,6 +52,7 @@ function SourceUsage({ name, attempts, lab }: { name: string; attempts: Attempt[
     <div>{states.join(' · ')}</div>
     {limited && <div>限流记录 · 429 退避{limited.retryAt ? `至 ${new Date(limited.retryAt).toLocaleString('zh-CN', { hour12: false })}` : '截止时间未知'}</div>}
     {(counts.unknown > 0 || limited) && <div>同来源新请求可能等待，不影响其他来源。</div>}
+    {conditions.size > 0 && <div>{!counts.unknown && '同来源有请求仍占位。'}{[...conditions].join('')}</div>}
     <div>{lab ? '演练信号' : '提供方报告'}{latest && '（最近发送）'} · 剩余请求 {reported} · 刷新 {resetSignal(latest?.reset)}</div>
   </div>
 }
@@ -119,7 +124,7 @@ function Details({ kind, id, active, lab }: Props) {
       {scope !== 'task' && <p>{continuity} · {scope === 'session' ? '最近' : '本次'}上下文估算 {number(context)}
         {limit ? ` / ${number(limit)}${context !== null ? `（${percent(context / limit)}）` : ''}` : ''}</p>}
       {scope !== 'single' && <p>已记录 {stats.recorded} / {stats.count} 次{scope === 'task' ? '，含关联咨询，按执行分别计时' : ''}</p>}
-      {stats.running > 0 && <p>执行中，仅统计已返回的用量。</p>}
+      {stats.running > 0 && <p>尚未结束，仅统计已返回的用量。</p>}
       {stats.partial && <p>{stats.interrupted ? '有中断记录。' : ''}数据不完整，仅列已知用量。</p>}
       {stats.total === null && cost === null ? <details>
         <summary>用量明细 · 总 Token 和费用未知 · 耗时 {duration(stats.elapsed)}</summary>
