@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import { canReview } from './board.ts'
 import type { Acceptance } from './model.ts'
+import { Type } from 'typebox'
+import { Value } from 'typebox/value'
 
 // Runs own the complete report and snapshot. The decision points to that immutable
 // delivery, not the latest run (which may not be the one the user chose).
@@ -36,8 +38,43 @@ type Start = (taskId: number, transferId: number, source: string, question: stri
   id: string; start: () => void
 }
 
+const continuation = Type.Object({ runId: Type.String(), requestId: Type.String({ pattern: '\\S' }), text: Type.String({ pattern: '\\S' }),
+  transferId: Type.Integer(), workRevision: Type.Integer(), projectId: Type.Union([Type.Integer(), Type.Null()]), versions: Type.String() },
+{ additionalProperties: false })
+
+function startFrom(db: DatabaseSync, taskId: number, runId: string | null, entryId: number) {
+  db.prepare(`UPDATE tasks SET closedAt=NULL,completionRunId=NULL,acceptedAt=NULL,acceptedRunId=NULL,
+    archivedAt=NULL,startingRunId=?,workRevision=? WHERE id=?`).run(runId, entryId, taskId)
+}
+
 export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
-  schedule: Start) {
+  versions: (taskId: number) => string, schedule: Start) {
+  app.post('/api/tasks/:id/continue', (req, res) => {
+    const taskId = Number(req.params.id)
+    if (!Value.Check(continuation, req.body)) return res.status(400).send('请核对起点、要求和负责人')
+    const { runId, requestId, text, transferId, projectId, workRevision } = req.body
+    const stamp = JSON.stringify([runId, text, transferId, projectId, workRevision, req.body.versions])
+    const result = transaction(() => {
+      const previous = db.prepare(`SELECT r.id,b.continuation FROM runs r LEFT JOIN board b ON b.taskId=r.taskId AND b.requestId=r.requestId
+        WHERE r.taskId=? AND r.requestId=?`).get(taskId, requestId)
+      if (previous) {
+        if (previous.continuation !== stamp) throw Error('该请求已提交，操作或内容不同')
+        return { id: previous.id }
+      }
+      const selected = db.prepare(`SELECT 1 FROM tasks t JOIN deliveries d ON d.taskId=t.id
+        WHERE t.id=? AND d.id=? AND d.rejectedAt IS NULL AND t.projectId IS ? AND t.workRevision=?
+          AND t.canceledAt IS NULL AND t.closedAt IS NOT NULL`).get(taskId, runId, projectId, workRevision)
+      if (!selected || versions(taskId) !== req.body.versions) return
+      const entryId = Number(db.prepare(`INSERT INTO board(taskId,runId,author,kind,text,createdAt,requestId,continuation)
+        VALUES (?,?,'我','decision',?,?,?,?)`).run(taskId, runId, `从指定交付继续：${text.trim()}`, new Date().toISOString(), requestId, stamp).lastInsertRowid)
+      startFrom(db, taskId, runId, entryId)
+      if (!canReview(db, taskId)) throw Error('仍有待处理的执行或问题')
+      return schedule(taskId, transferId, runId, text.trim(), requestId, entryId)
+    })
+    if (!result) return res.status(409).send('工作、交付或要求已变化，请重新核对')
+    if ('start' in result) result.start()
+    res.json({ id: result.id })
+  })
   app.post('/api/tasks/:id/after-accept', (req, res) => {
     const taskId = Number(req.params.id)
     const { action, acceptanceId, requestId, text = '', transferId, projectId } = req.body ?? {}
@@ -65,14 +102,12 @@ export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction
         throw Error('该请求已用于其他执行，请重新核对')
       }
       const current = db.prepare(`SELECT a.runId,t.projectId,a.revision,r.revision AS sourceRevision FROM tasks t
-        JOIN acceptances a ON a.taskId=t.id AND a.cycle=t.cycle LEFT JOIN runs r ON r.id=a.runId AND r.taskId=t.id
+        JOIN acceptances a ON a.taskId=t.id LEFT JOIN runs r ON r.id=a.runId AND r.taskId=t.id
         WHERE t.id=? AND a.id=? AND t.canceledAt IS NULL AND t.acceptedAt=a.acceptedAt AND t.acceptedRunId IS a.runId`).get(taskId, acceptanceId)
       if (!current) return
       const entryId = Number(db.prepare(`INSERT INTO board(taskId,requestId,kind,author,text,createdAt,runId,acceptanceId)
         VALUES (?,?,?,'我',?,?,?,?)`).run(taskId, requestId, kind, message, new Date().toISOString(), current.runId, acceptanceId).lastInsertRowid)
-      if (action !== 'note') {
-        db.prepare(`UPDATE tasks SET closedAt=NULL,acceptedAt=NULL,acceptedRunId=NULL,archivedAt=NULL,cycle=cycle+1 WHERE id=?`).run(taskId)
-      }
+      if (action !== 'note') startFrom(db, taskId, current.runId as string | null, entryId)
       if (!advance) return { entryId, id: null }
       if (projectId !== current.projectId || !current.runId || current.sourceRevision !== current.revision ||
           (current.revision && !projectId) || !canReview(db, taskId)) throw Error('请核对项目、工作状态和原交付')
