@@ -8,6 +8,7 @@ import { actionJournal, type ActionJournal } from './run-actions.ts'
 import { preparePiBusiness } from './pi-business.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
+import { recordWorkInput } from './work-input.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
 import { projectImageTool } from './image-gen.ts'
 import { imageTicket, type ImageTicket } from './single-image.ts'
@@ -154,6 +155,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const end = db.prepare('UPDATE activity SET result=?, failed=?, endedAt=?, exitCode=? WHERE id=?')
     const append = db.prepare('UPDATE runs SET output = output || ? WHERE id = ?')
     const last = db.prepare('UPDATE runs SET lastActivity=? WHERE id=?')
+    let confirmRequirements: (() => void) | undefined
     function onEvent(event: JsonAgentSessionEvent) {
       if (event.type === 'message_update' || event.type === 'tool_execution_start' ||
           event.type === 'tool_execution_end' || event.type === 'tool_execution_update') progress()
@@ -196,6 +198,8 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
           end.run(text, 0, now(), null, note.lastInsertRowid)
         }
         if (reason === 'toolUse' || reason === 'stop') {
+          confirmRequirements?.()
+          confirmRequirements = undefined
           db.prepare('UPDATE runs SET output=? WHERE id=?').run(reason === 'stop' ? text : '', id)
         }
       }
@@ -228,9 +232,13 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       const { entries } = await execution.entries()
       const branch = SessionManager.inMemory(cwd, undefined, [opened.manager.getHeader()!, ...entries])
       const context = runContext(branch, work, prompt)
-      await execution.append('switchboard.attempt', { id, ...context.receipt })
+      const marker = await execution.append('switchboard.attempt', { id, ...context.receipt })
       db.prepare("UPDATE runs SET promptDeliveryState='unknown' WHERE id=?").run(id)
-      await execution.prompt({ text: context.prompt })
+      await execution.prompt({ text: context.prompt }, snapshot => {
+        check()
+        recordWorkInput(db, id, opened.manager.getSessionId(), marker, context.receipt.hash, snapshot)
+        confirmRequirements = received
+      })
       await journal.reconcile(mcp.lookup, true)
       check()
       return execution.append('switchboard.run', id)
@@ -240,8 +248,9 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const endMarker = branch.at(-1)
     if (endMarker?.id !== leaf || endMarker.type !== 'custom' || endMarker.customType !== 'switchboard.run' ||
         endMarker.data !== id || !receivedAttempt(branch, id)) throw Error('本次工作输入或收束回执不符')
-    db.prepare("UPDATE runs SET promptDeliveryState='received', sessionLeaf=? WHERE id=?").run(leaf, id)
-    received()
+    const saved = db.prepare(`UPDATE runs SET sessionLeaf=? WHERE id=? AND sessionId=? AND status='running'
+      AND promptDeliveryState='received' AND sessionLeaf IS NULL`).run(leaf, id, restored.getSessionId())
+    if (!saved.changes) throw Error('工作收束状态已变化')
     return 'succeeded'
   } catch (error) {
     if (signal.aborted) return 'stopped'
