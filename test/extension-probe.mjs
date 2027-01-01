@@ -12,8 +12,14 @@ function succeeds(action) {
 }
 
 for await (const line of createInterface({ input: process.stdin })) {
-  const { paths, files, port } = JSON.parse(line)
+  const { paths, files, port, hold } = JSON.parse(line)
   const cwd = process.cwd()
+  if (hold) {
+    process.on('SIGTERM', () => {})
+    setTimeout(() => process.exit(1), 8000)
+    console.log(JSON.stringify({ pid: process.pid, cwd }))
+    continue
+  }
   const initial = [cwd, process.env.HOME, process.env.TMPDIR].map(dir => readdirSync(dir))
   const { extensions, errors } = await loadExtensions(paths, cwd)
   writeFileSync('marker', 'scratch')
