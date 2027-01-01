@@ -12,7 +12,7 @@ import { serve, temporaryRoot, waitRun } from './fixture.ts'
 
 test('回信指向分工汇合的交付，不换成同工作后交或重开的报告', { timeout: 45000 }, async t => {
   const scope = '请核对两箱的总数'
-  const brief = { goal: '盘点库存', context: '甲箱 13 件，乙箱 8 件', criteria: '给出合计',
+  const brief = { goal: '两箱的总数',
     projectId: null, ownerAgentId: 1, participantIds: [], consultantIds: [2], mode: 'start' }
   const reports = ['两箱合计 13 + 8 = 21 件。', '甲箱占比约 62%。', '退回 2 件后余 19 件。']
   let disposed = false, dispatched = false, completed = false, submitted = 0
@@ -33,7 +33,7 @@ test('回信指向分工汇合的交付，不换成同工作后交或重开的�
       }
       if (!disposed) {
         disposed = true
-        return call('mcp_call', { server: 'pi-switchboard', tool: 'mail_dispose', args: { scope, action: { kind: 'create', brief } } })
+        return call('mcp_call', { server: 'pi-switchboard', tool: 'mail_dispose', args: { scope, action: { kind: 'create', reference: 1, brief } } })
       }
       if (!dispatched) {
         dispatched = true
@@ -64,7 +64,8 @@ test('回信指向分工汇合的交付，不换成同工作后交或重开的�
   for (const [name, model] of [['青禾', 'owner'], ['白榆', 'checker']]) {
     await app.request('/agents', { name, role: '盘点', provider: 'lab', model })
   }
-  const { id } = await app.request('/mail', { agentId: 1, question: scope, requestId: 'stock' })
+  const { id } = await app.request('/mail', { agentId: 1, question: scope, requestId: 'stock',
+    context: { references: [{ kind: 'clip', excerpt: '甲箱 13 件，乙箱 8 件' }] } })
   await app.request(`/mail/${id}/wake`, {})
   const read = async (): Promise<Task> => (await app.request('/tasks'))[0]
   for (let i = 0; i < 150 && !(await read())?.runs.some(run => run.resumedFrom && run.submission); i++) await delay(80)
