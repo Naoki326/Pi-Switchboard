@@ -28,19 +28,19 @@ export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail
   }
   const parent = branch.find(m => m.sessionId)
   if (!parent || mail.fromId !== null) return reserve(SessionManager.create(cwd, folder), null)
-  const source = db.prepare(`SELECT sessionFile,sessionLeaf FROM mail WHERE id=? AND sessionId=?
+  const source = db.prepare(`SELECT sessionFile,sessionLeaf,status FROM mail WHERE id=? AND sessionId=?
     AND status IN ('succeeded','failed','interrupted','stopped') AND agentId=? AND taskId IS ? AND runId IS ? AND fromId IS NULL`)
     .get(parent.id, parent.sessionId!, mail.agentId, mail.taskId, mail.runId)
   if (!source) throw Error('会话来源与当前对话不一致')
-  const interrupted = parent.status !== 'succeeded'
-  if (!source.sessionFile || (!interrupted && !source.sessionLeaf)) return rebuild('旧回信没有会话位置')
+  const interrupted = source.status !== 'succeeded'
+  if (source.status === 'interrupted') return rebuild('上次中断，原会话写入者状态未知')
+  if (!source.sessionFile || !source.sessionLeaf) return rebuild('旧回信没有会话位置')
   const file = String(source.sessionFile)
   const checked = readSession(file, parent.sessionId, cwd)
   if (typeof checked === 'string') return rebuild(checked)
   const separate = db.prepare("SELECT 1 FROM mail WHERE sessionId=? AND status IN ('running','interrupted')").get(parent.sessionId!)
   const manager = separate ? copySession(cwd, folder, file, checked) : SessionManager.open(file, folder)
-  const leaf = interrupted ? manager.getLeafId() : String(source.sessionLeaf)
-  if (!leaf) return rebuild('没有原会话记录')
+  const leaf = String(source.sessionLeaf)
   if (interrupted) {
     // Recovery is explicit and single-shot. Never infer the receipt from an earlier user turn.
     const entries = manager.getBranch(leaf)

@@ -51,6 +51,26 @@ const transient = (error: unknown) => ['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'E
   .includes(String((error as NodeJS.ErrnoException).code))
 const lastDelay = 1600
 
+// A receipt identifies the first matching input below its marker, not the file tail.
+function deliveredInput(entries: SessionEntry[], id: string) {
+  const pending = new Map<string, SessionEntry>()
+  let found: string | undefined
+  for (const entry of entries) {
+    if (entry.type === 'custom' && entry.customType === 'switchboard.attempt') {
+      pending.set(entry.id, entry)
+      continue
+    }
+    const attempt = entry.parentId && pending.get(entry.parentId)
+    if (!attempt) continue
+    if (entry.type === 'message' && entry.message.role === 'user') {
+      if (!receivedAttempt([attempt, entry], id)) continue
+      if (found) return
+      found = entry.id
+    } else pending.set(entry.id, attempt)
+  }
+  return found
+}
+
 export function reconcileMessages(db: DatabaseSync, dir: string) {
   for (const row of db.prepare(`SELECT id,file,cwd,sessionId FROM runs WHERE promptDeliveryState IN ('unknown','received')
     AND sessionLeaf IS NULL AND status IN ('interrupted','failed')`).all()) {
@@ -62,8 +82,10 @@ export function reconcileMessages(db: DatabaseSync, dir: string) {
         if (transient(error) && wait <= lastDelay) setTimeout(probe, wait, wait * 2).unref()
         return
       }
-      if (typeof entries === 'string' || !receivedAttempt(entries, String(row.id))) return
-      db.prepare("UPDATE runs SET promptDeliveryState='received', sessionLeaf=? WHERE id=?").run(entries.at(-1)!.id, row.id)
+      if (typeof entries === 'string') return
+      const input = deliveredInput(entries, String(row.id))
+      if (input) db.prepare(`UPDATE runs SET promptDeliveryState='received', sessionLeaf=? WHERE id=?
+        AND sessionLeaf IS NULL AND status IN ('interrupted','failed') AND sessionId=? AND file=?`).run(input, row.id, row.sessionId, row.file)
     }
     probe(100)
   }
@@ -115,7 +137,7 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
   }
   if (source.contextLost) return rebuild('原上下文溢出，无法靠压缩继续')
   const recovering = source.retryOf && source.status !== 'succeeded'
-  if (!source.sessionLeaf && !recovering) return rebuild('旧执行未记录可靠会话位置')
+  if (!source.sessionLeaf) return rebuild('旧执行未记录可靠会话位置')
   const busy = db.prepare("SELECT 1 FROM runs WHERE status='running' AND sessionId=?").get(source.sessionId)
   // A completed delivery can fork at its immutable marker. In-flight recovery
   // cannot assume that the writer has finished persisting its last result.
@@ -123,8 +145,7 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
   const file = String(source.file)
   const checked = readSession(file, source.sessionId, cwd)
   if (typeof checked === 'string') return rebuild(checked)
-  if (!source.sessionLeaf && !receivedAttempt(checked, String(source.id))) return rebuild('无法核实原执行的投递位置')
-  const leaf = String(source.sessionLeaf ?? checked.at(-1)!.id)
+  const leaf = String(source.sessionLeaf)
   const abandoned = db.prepare("SELECT 1 FROM runs WHERE status='interrupted' AND sessionId=?").get(source.sessionId)
   const manager = abandoned || busy ? copySession(cwd, folder, file, checked) : SessionManager.open(file, folder)
   const end = manager.getEntry(leaf)
