@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { installMailSessions, openMailSession } from '../src/mail-session.ts'
+import { openRunSession } from '../src/run-session.ts'
 import type { Mail } from '../src/mail.ts'
 
 const pin = { environment: 'pi-1-tools-a', method: 'none' }
@@ -15,7 +16,11 @@ function setup(t: TestContext) {
   t.after(() => { db.close(); rmSync(dir, { recursive: true }) })
   db.exec(`CREATE TABLE mail (id INTEGER PRIMARY KEY, agentId DEFAULT 7, taskId, runId, fromId, replyTo, question,
     status DEFAULT 'running', sessionId, provider DEFAULT 'lab', model DEFAULT 'scout', role DEFAULT '咨询', choice, codexFast DEFAULT 0);
-    CREATE TABLE runs (id TEXT PRIMARY KEY, sessionId, file, status);
+    CREATE TABLE runs (id TEXT PRIMARY KEY, taskId DEFAULT 3, agentId DEFAULT 7, status DEFAULT 'running',
+      file, sessionId, sessionLeaf, sessionFrom, retryOf, contextLost, ownerChangeId DEFAULT 1, promptDeliveryState,
+      sourceRunId, access, cwd, parentRunId, resumedFrom, assignment, transferId, role, provider DEFAULT 'lab',
+      model DEFAULT 'selected', choice, recovery);
+    CREATE TABLE run_resources(runId,resourceId,revision);
     CREATE TABLE team_changes(id INTEGER PRIMARY KEY, taskId, kind);
     INSERT INTO mail(id,question) VALUES(1,'订单')`)
   installMailSessions(db)
@@ -90,6 +95,50 @@ test('未收回就关闭失败，不能依据成功状态复用旧材料', async
   assert.ok(!existsSync(String(db.prepare('SELECT sessionFile FROM mail WHERE id=1').get()!.sessionFile)))
   db.exec("UPDATE mail SET status='succeeded',sessionLeaf='stale'; INSERT INTO mail(id,replyTo) VALUES(2,1)")
   assert.equal(open(2).inherited, undefined)
+})
+
+test('Pi 全量压缩以自身为保留位置，核实回写后仍可接续', async t => {
+  const { open, db, peer } = setup(t)
+  const lease = open(1).handoff(() => {})
+  const remote = peer(lease.session, 1)
+  const marker = remote.manager.getEntries().at(-2)!
+  remote.manager.branch(marker.id)
+  remote.manager.appendCompaction('订单报价已核实', null, 234)
+  const leaf = remote.manager.appendCustomEntry('switchboard.mail', 1)
+  const selected = remote.manager.getBranch(leaf)
+  remote.entries = async () => JSON.parse(JSON.stringify({ entries: selected, leafId: leaf }))
+  await lease.reclaim(remote)
+  db.prepare("UPDATE mail SET status='succeeded', sessionLeaf=? WHERE id=1").run(leaf)
+  db.exec('INSERT INTO mail(id,replyTo) VALUES(2,1)')
+  const next = open(2)
+  assert.equal(next.inherited?.id, 1)
+  assert.match(next.handoff(() => {}).session, /订单报价已核实/)
+})
+
+test('转交再转回不移交工作私有上下文，旧任期在关闭时失效', async t => {
+  const { db, dir } = setup(t)
+  db.exec(`INSERT INTO team_changes VALUES(1,3,'transfer'); INSERT INTO runs(id) VALUES('old')`)
+  const opened = await openRunSession(db, dir, dir, 'old', t.signal, pin)
+  const lease = opened.handoff(() => {})
+  const file = join(dir, 'work.jsonl')
+  writeFileSync(file, lease.session)
+  const manager = SessionManager.open(file, dir)
+  manager.appendCustomEntry('switchboard.attempt', { id: 'old', hash: 'h', changes: {} })
+  manager.appendMessage({ role: 'user', content: '旧任期', timestamp: Date.now() })
+  const leafId = manager.appendCustomEntry('switchboard.run', 'old')
+  await assert.rejects(lease.reclaim({
+    async entries() { return { entries: manager.getEntries(), leafId } },
+    async close() { db.exec("INSERT INTO team_changes VALUES(2,3,'transfer'),(3,3,'transfer')") },
+  }), /任期/)
+  assert.equal(existsSync(String(db.prepare('SELECT file FROM runs').get()!.file)), false)
+  db.exec(`UPDATE runs SET status='stopped';
+    INSERT INTO runs(id,ownerChangeId,sessionFrom) VALUES('back',3,'old');
+    INSERT INTO runs(id,agentId,ownerChangeId,sessionFrom) VALUES('new',8,3,'old')`)
+  for (const id of ['back', 'new']) {
+    const next = await openRunSession(db, dir, dir, id, t.signal, pin)
+    assert.deepEqual(next.manager.getBranch(), [])
+    assert.match(String(db.prepare('SELECT recovery FROM runs WHERE id=?').get(id)!.recovery), /私有/)
+  }
 })
 
 test('同一收件人不同根信不能拿另一话题的 manager', async t => {

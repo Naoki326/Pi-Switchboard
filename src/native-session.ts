@@ -28,7 +28,8 @@ function invalidEntries(entries: SessionEntry[]) {
         break
       }
       case 'compaction':
-        if (!seen.has(entry.firstKeptEntryId) || !entry.summary) return '原会话压缩记录损坏'
+        // Pi keeps the compaction itself when no earlier entry is retained.
+        if ((entry.firstKeptEntryId !== entry.id && !seen.has(entry.firstKeptEntryId)) || !entry.summary) return '原会话压缩记录损坏'
         break
       case 'label': case 'context_edit':
         if (!seen.has(entry.targetId)) return '原会话引用损坏'

@@ -76,10 +76,10 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string, 
     if (!saved.changes) throw Error('本次执行已停止或已持有会话')
     return { ...sessionHandoff(db, owner, manager, pin), mode }
   }
-  function rebuild(reason: string) {
+  function rebuild(reason: string, mode: 'rebuild' | 'separate' = 'rebuild') {
     db.prepare("UPDATE runs SET recovery=coalesce(recovery || '。','') || ? WHERE id=?").run(
       `${reason}。已按工作要求、黑板和所选成果重建，原私有过程无法恢复。请核对新结果。`, id)
-    return reserve(SessionManager.create(cwd, folder), 'rebuild')
+    return reserve(SessionManager.create(cwd, folder), mode)
   }
   const source = db.prepare(`SELECT r.sessionFrom, r.retryOf, s.status, s.contextLost, s.id, s.file, s.sessionId, s.sessionLeaf,
       s.ownerChangeId IS r.ownerChangeId AS samePeriod, s.ownerChangeId, s.promptDeliveryState, s.id=r.sourceRunId AS selected
@@ -90,15 +90,17 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string, 
         ON a.resourceId=b.resourceId AND a.revision=b.revision WHERE a.runId=r.id AND b.runId=s.id))
       AND (r.parentRunId IS NULL OR (s.id=r.resumedFrom AND s.assignment=r.assignment AND s.transferId=r.transferId))
     WHERE r.id=?`).get(id)!
-  if (!source.id) return reserve(SessionManager.create(cwd, folder), source.sessionFrom ? 'separate' : null)
+  if (!source.sessionFrom) return reserve(SessionManager.create(cwd, folder), null)
+  if (!source.id) return rebuild('原执行的成员、范围或工作目录不匹配', 'separate')
   if (!source.samePeriod) {
     if (source.ownerChangeId === null && (!source.promptDeliveryState || !source.sessionLeaf)) {
       return rebuild('旧执行未记录可靠的负责人交接批次，无法核实历史会话位置')
     }
-    return reserve(SessionManager.create(cwd, folder), 'separate')
+    return rebuild('负责人任期已变更', 'separate')
   }
   if (source.contextLost) return rebuild('原上下文溢出，无法靠压缩继续')
-  const recovering = source.retryOf && source.status !== 'succeeded'
+  if (source.status === 'interrupted') return rebuild('原会话写入者状态未知')
+  if (!['succeeded', 'failed', 'stopped'].includes(String(source.status))) return rebuild('原执行未确认结束')
   if (!source.sessionLeaf) return rebuild('旧执行未记录可靠会话位置')
   const file = String(source.file)
   const writer = sessionWriter(db, String(source.sessionId), file)
@@ -109,10 +111,9 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string, 
   const branch = selected.path
   const end = branch.at(-1)
   // A stopped or failed snapshot can have a recorded prompt but no success marker.
-  const staged = source.selected && source.promptDeliveryState === 'received' &&
-    (source.status === 'stopped' || source.status === 'failed')
-  const verified = recovering || staged ? receivedAttempt(branch, String(source.id)) :
-    end?.type === 'custom' && end.customType === 'switchboard.run' && end.data === source.id
+  const verified = source.status === 'succeeded'
+    ? end?.type === 'custom' && end.customType === 'switchboard.run' && end.data === source.id
+    : (source.selected || source.retryOf) && source.promptDeliveryState === 'received' && receivedAttempt(branch, String(source.id))
   if (!verified || !branch.some(e => e.type === 'message' && e.message.role === 'user') ||
       branch.some(e => e.type === 'custom' && ['switchboard.mail', 'switchboard.mail.begin'].includes(e.customType))) {
     return rebuild('无法核实原会话或执行结束位置')
