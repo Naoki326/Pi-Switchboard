@@ -6,7 +6,7 @@ import { chromium, type Page } from 'playwright-core'
 import { registerMethods } from '../src/method-catalog.ts'
 import { launch, waitRun } from './fixture.ts'
 
-function catalog(dir: string, version: string) {
+function catalog(dir: string, version: string, proofVersion = version) {
   const root = join(dir, 'export-guide')
   mkdirSync(root, { recursive: true })
   writeFileSync(join(root, 'SKILL.md'), '---\nname: export-guide\ndescription: 核对导出\ndisable-model-invocation: true\n---\n按需阅读 check.md 或 review.md。')
@@ -15,7 +15,7 @@ function catalog(dir: string, version: string) {
   return registerMethods(dir, [
     { kind: 'directory', root, entry: 'SKILL.md', source: 'studio/export', version,
       requirements: { 'check.md': { dependencies: { bun: '1.3.5' } }, 'review.md': {} } },
-    { kind: 'single', source: 'studio/proof', version,
+    { kind: 'single', source: 'studio/proof', version: proofVersion,
       markdown: '---\nname: proof\ndescription: 校对\n---\n核对标题。' },
   ])
 }
@@ -185,6 +185,41 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   await history.selectOption(runId)
   await record.waitFor()
   assert.ok((await record.innerText()).includes(updated.revision.slice(0, 8)))
+})
+
+for (const action of ['改选其他方法', '不指定', '刷新为空', '刷新失败']) test(`旧修订失效后${action}仍可委派`, { timeout: 20000 }, async t => {
+  const { app, page, button } = await open(t, 390)
+  const [guide, proof] = catalog(app.dir, 'v1')
+  const { id: agentId } = await app.request('/agents', { name: '北辰', role: '核对数据', provider: 'lab', model: 'scout' })
+  const { id } = await app.request('/tasks', { goal: '核对导出行序', agentId })
+  await page.goto(`${app.url}/#desk/${id}`)
+  await button('安排工作').click()
+  const picker = page.getByLabel('本次专业方法（可选）')
+  await picker.selectOption(guide.revision)
+  if (action === '刷新为空') registerMethods(app.dir, [])
+  else catalog(app.dir, 'v2', 'v1')
+  await button('委派工作').click()
+  await button('刷新方法列表').waitFor()
+  assert.ok(await button('委派工作').isDisabled())
+  const other = action === '改选其他方法'
+  if (action.startsWith('刷新')) {
+    if (action === '刷新失败') await page.route('**/api/methods', route => route.abort())
+    await button('刷新方法列表').click()
+    await page.getByRole('status').filter({ hasText: /(?:暂无可选方法|刷新失败).*export-guide.*不指定/ }).waitFor()
+    await capture(page, action === '刷新失败' ? 'method-offline' : 'method-empty')
+  } else {
+    await picker.selectOption(other ? proof.revision : '')
+    assert.ok(await picker.getByRole('option', { name: /export-guide/ }).isDisabled())
+    assert.equal(await page.getByRole('dialog').getByRole('alert').count(), 0)
+  }
+  const sent = page.waitForResponse(r => r.url().endsWith(`/api/tasks/${id}/runs`))
+  await button('委派工作').click()
+  const response = await sent
+  assert.equal(response.status(), 201)
+  const body = response.request().postDataJSON()
+  if (other) assert.deepEqual(body.method, { name: proof.name, revision: proof.revision })
+  else assert.ok(!('method' in body))
+  await waitRun(app, (await response.json()).id, r => r.status !== 'running')
 })
 
 for (const state of ['空目录', '目录请求失败', '不指定']) test(`${state}不妨碍普通委派`, { timeout: 20000 }, async t => {
