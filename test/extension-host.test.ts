@@ -105,6 +105,7 @@ test('插件命令在工作和私聊中恢复各自的 Pi 条目，命令不投�
   lifecycle(restored.notices, '工作 A')
   assert.equal(readFileSync(join(dir, 'requests.jsonl'), 'utf8'), '')
   assert.equal(existsSync(hostFile), false)
+  assert.deepEqual(personal.filter(existsSync), [])
   for (const id of [child, other]) {
     const run = await app.request(`/tasks/${id}/runs`, { requestId: crypto.randomUUID(), agentId })
     await waitRun(app, run.id, r => r.status === 'succeeded')
@@ -113,6 +114,7 @@ test('插件命令在工作和私聊中恢复各自的 Pi 条目，命令不投�
   for (let i = 0; i < 100 && (await app.request('/mail'))[0].status === 'running'; i++) await new Promise(r => setTimeout(r, 50))
   const [letter] = await app.request('/mail')
   assert.equal(letter.status, 'succeeded')
+  const beforeUpdate = personal.map(file => existsSync(file) ? readFileSync(file) : undefined)
   const updated = await page(child, '/label 更新')
   lifecycle(updated.notices, '工作 A', '更新')
   const tasks = (await app.request('/desk')).tasks
@@ -144,5 +146,5 @@ test('插件命令在工作和私聊中恢复各自的 Pi 条目，命令不投�
   assert.deepEqual(bodies.filter(row => row.messages.at(-1).role === 'tool')
     .map(row => row.messages.at(-2).tool_calls[0].function.name), ['submit_delivery', 'submit_delivery'])
   assert.equal(existsSync(hostFile), false)
-  assert.deepEqual(personal.filter(existsSync), [])
+  personal.forEach((file, i) => assert.ok(beforeUpdate[i] ? beforeUpdate[i].equals(readFileSync(file)) : !existsSync(file)))
 })

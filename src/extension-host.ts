@@ -207,7 +207,16 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
       async function afterPrompt() {
         if (messages.length) await invoke({ kind: 'messages', messages: messages.splice(0) })
       }
-      return { tools, close, beforeAgentStart, onEvent, afterPrompt }
+      // Only a live dispatch can publish shutdown state. Aborts still tear the box down directly.
+      let ending: Promise<void> | undefined
+      const shutdown = async () => {
+        try {
+          if (!closed && !signal.aborted && channel.entries.some(e => e.events.includes('session_shutdown'))) {
+            await invoke({ kind: 'shutdown' })
+          }
+        } finally { await close() }
+      }
+      return { tools, close: () => ending ??= shutdown(), beforeAgentStart, onEvent, afterPrompt }
     } catch (error) {
       await close()
       throw error
