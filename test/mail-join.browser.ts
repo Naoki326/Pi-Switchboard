@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { chromium } from 'playwright-core'
+import { chromium, type Locator } from 'playwright-core'
 import type { Task } from '../src/model.ts'
 import { serve, temporaryRoot, waitRun } from './fixture.ts'
 
@@ -15,10 +15,10 @@ test('回信指向分工汇合的交付，不换成同工作后交或重开的�
   const brief = { goal: '盘点库存', context: '甲箱 13 件，乙箱 8 件', criteria: '给出合计',
     projectId: null, ownerAgentId: 1, participantIds: [], consultantIds: [2], mode: 'start' }
   const reports = ['两箱合计 13 + 8 = 21 件。', '甲箱占比约 62%。', '退回 2 件后余 19 件。']
-  let dispatched = false, completed = false, submitted = 0
+  let disposed = false, dispatched = false, completed = false, submitted = 0
   const lab = createServer(async (req, res) => {
     if (req.method === 'HEAD') return void res.writeHead(204).end()
-    const { model, messages, tools } = await json(req) as { model: string; messages: { role: string }[]; tools: { function: { name: string } }[] }
+    const { model, messages } = await json(req) as { model: string; messages: { role: string }[] }
     const id = crypto.randomUUID()
     const call = (name: string, args: object) => ({ tool_calls: [{ index: 0, id: 'call_' + id, type: 'function',
       function: { name, arguments: JSON.stringify(args) } }] })
@@ -31,8 +31,10 @@ test('回信指向分工汇合的交付，不换成同工作后交或重开的�
         }
         return { content: '已记录。' }
       }
-      if (tools.some(tool => tool.function.name === 'prepare_handoff')) return call('mcp_call', {
-        server: 'pi-switchboard', tool: 'mail_dispose', args: { scope, action: { kind: 'create', brief } } })
+      if (!disposed) {
+        disposed = true
+        return call('mcp_call', { server: 'pi-switchboard', tool: 'mail_dispose', args: { scope, action: { kind: 'create', brief } } })
+      }
       if (!dispatched) {
         dispatched = true
         return call('dispatch_team', { requests: [{ agentId: 2, question: '复核乙箱' }], nextStep: '汇总两箱' })
@@ -83,15 +85,26 @@ test('回信指向分工汇合的交付，不换成同工作后交或重开的�
   assert.equal(reopened.submission?.kind, 'formal')
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
-  page.setDefaultTimeout(5000)
-  await page.goto(`${app.url}/#mail/${id}`)
-  const receipt = page.getByRole('list', { name: '处置回执' })
-  await receipt.waitFor()
-  if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, '1440-join.png') })
-  const link = receipt.getByRole('link', { name: /打开结果/ })
-  assert.equal(await link.count(), 1, await receipt.innerText())
-  await link.click()
-  await page.waitForURL(`${app.url}/#artifacts/${doc.artifactId}/${doc.versionId}`)
-  assert.equal(await page.locator('[data-block]').first().innerText(), reports[0])
+  for (const width of [1440, 390]) {
+    const phone = width === 390
+    const page = await browser.newPage({ viewport: { width, height: phone ? 844 : 960 }, hasTouch: phone, isMobile: phone })
+    page.setDefaultTimeout(5000)
+    const press = (target: Locator) => phone ? target.tap() : target.click()
+    const topic = `${app.url}/#mail/${id}`
+    await page.goto(topic)
+    const receipt = page.getByRole('list', { name: '处置回执' })
+    await receipt.waitFor()
+    if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${width}-join.png`) })
+    const link = receipt.getByRole('link', { name: /打开结果/ })
+    assert.equal(await link.count(), 1, await receipt.innerText())
+    await press(link)
+    await page.waitForURL(`${app.url}/#artifacts/${doc.artifactId}/${doc.versionId}`)
+    assert.equal(await page.locator('[data-block]').first().innerText(), reports[0])
+    if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${width}-joined-report.png`) })
+    await press(page.getByRole('button', { name: '回到原话题' }))
+    await page.waitForURL(topic)
+    await press(receipt.getByRole('link', { name: /工作 #/ }))
+    await page.waitForURL(`${app.url}/#desk/${task.id}/${joined.id}`)
+    await page.close()
+  }
 })
