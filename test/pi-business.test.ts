@@ -265,6 +265,29 @@ test('缺少结束标记不能确认成功，也不能第二次调用', isolated
   } finally { await business.close() }
 })
 
+test('外层提前关闭后在途执行不可继续投递，重复关闭不撤回调用方信号', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const business = await preparePiBusiness(input)
+  const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+  const ready = Promise.withResolvers<void>()
+  const proceed = Promise.withResolvers<void>()
+  const running = business.run(opened, [], async pi => {
+    await pi.append('switchboard.mail.begin', mail.id)
+    ready.resolve()
+    await proceed.promise
+    await pi.prompt({ text: mail.question })
+    return pi.append('switchboard.mail', mail.id)
+  })
+  await Promise.race([ready.promise, running])
+  const closing = business.close()
+  proceed.resolve()
+  await assert.rejects(running, /本次执行已结束/)
+  await closing
+  await business.close()
+  assert.equal(input.signal.aborted, false)
+  assert.equal(requests.length, 0)
+})
+
 test('停止撤回派发，关闭后不接受原生叶也不能再发', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
   const controller = new AbortController()
