@@ -12,7 +12,7 @@ import { receiptSource } from './owner-receipt-fixture.ts'
 import { softwareFixture } from './owner-software.browser.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
-type Expected = { present: string[]; absent: RegExp }
+type Expected = { present: string[]; absent: RegExp; waiting: string[] }
 
 async function member(t: TestContext, app: App, taskId: number, agentId: number, desk = false) {
   const { page, send, task } = await ownerDialog(t, app, taskId)
@@ -48,6 +48,9 @@ async function member(t: TestContext, app: App, taskId: number, agentId: number,
     assert.ok(raw && Buffer.byteLength(raw) <= 4096)
     const { sections, footer }: { sections: [string, string][]; footer: string } = JSON.parse(raw)
     const facts = sections.map(([, text]) => text).join('\n')
+    const blockers = sections.filter(([key]) => key === '阻塞').map(([, text]) => text)
+    assert.deepEqual(blockers.toSorted(), expected.waiting.toSorted())
+    assert.deepEqual(facts.match(/工作台等待 \d+ 项/g), [`工作台等待 ${expected.waiting.length} 项`])
     assert.equal(visible, '仅模拟接收，不代作判断。')
     assert.equal(visible, letter.answer)
     for (const value of expected.present) assert.ok(facts.includes(value), `请求缺少 ${value}\n${facts}`)
@@ -87,14 +90,22 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   historicalDeliveries(db, ['ledger-v2', 'payroll-private'])
   const review = await request('/tasks/1/child-review', { requirement: goal, runId: 'ledger-v2', decision: 'full',
     content: '二版对账文件', purpose: '汇总', evidence: '核对字段与行数' })
-  await request('/tasks/2/separate-acceptance', { workRevision: 0, required: true })
   await request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
   const ask = await member(t, app, 1, 1)
   const adopted = ['财务导出', '负责人 成员 #1', '#2 方乔 交回 ledger-v2',
     `全部采用 #2 的 ledger-v2（review:${review.id}）`, '本级未见上线凭据']
-  const waiting = [...adopted, '未记录人工验收，不据此推断完成',
-    `#3 问题 #${question} 待答复`, '工作台等待 1 项', '尚无已登记安排']
-  await ask('整体进展如何', { present: [...waiting, '业务凭据未接入', '当前例外 未知'],
+  const taxQuestion = `#3 问题 #${question} 待答复，提问人：唐宁 · 税额尾差如何处理？（board:${question}）。`
+  const ledgerReview = '#2 按约定等待单独验收（run:ledger-v2）。'
+  const pending = [...adopted, '本级待推进', '未记录人工验收，不据此推断完成', '尚无已登记安排']
+  const initial = [...pending, '业务凭据未接入', '当前例外 未知']
+  await ask('整体进展如何', { present: initial, waiting: [taxQuestion],
+    absent: /当前例外 0|本级已验收|执行失败，待跟进|对账文件 交回|单独验收/ })
+  const child = await member(t, app, 2, 2)
+  const submitted = ['负责人 成员 #2', '#2 方乔 交回 ledger-v2', '方乔（本人） 执行过']
+  await child('导出对账文件进展如何？', { present: [...submitted, '本级已交回', '未记录人工验收'], waiting: [],
+    absent: /单独验收|本级已验收|税额|唐宁/ })
+  await request('/tasks/2/separate-acceptance', { workRevision: 0, required: true })
+  await ask('现在有哪些阻塞？', { present: initial, waiting: [taxQuestion, ledgerReview],
     absent: /当前例外 0|本级已验收|执行失败，待跟进|对账文件 交回/ })
 
   const post = receiptSource(app.dir, 1, null)
@@ -111,29 +122,32 @@ test('财务导出：失败后重试，替换对账文件，校验差异与采�
   assert.equal(late.inserted, 1, '旧版确已入库，不能因未送达而误判替换生效')
   const current = ['对账文件 交回 1', 'sample v2，末笔 csv:replacement', '总量未核实']
   const before = await ask('说详细点，谁交了文件，失败后怎样了，谁在等什么？', {
-    present: [...waiting, ...current, '当前例外 1', '税额校验 差异 1 项：票据031'],
+    present: [...pending, ...current, '当前例外 1', '税额校验 差异 1 项：票据031'], waiting: [taxQuestion, ledgerReview],
     absent: /业务凭据未接入|本级已验收|sample v1|csv:obsolete|执行失败，待跟进|已安排自动重试/ })
   assert.match(before, /唐宁 · 税额尾差/)
   assert.match(before, /方乔 交回 ledger-v2/)
-  const child = await member(t, app, 2, 2)
-  const submitted = ['负责人 成员 #2', '#2 方乔 交回 ledger-v2', '方乔（本人） 执行过', ...current]
   await child('导出对账文件进展如何，验收了吗？', {
-    present: [...submitted, '未记录人工验收，不据此推断完成'], absent: /税额校验|sample v1|csv:obsolete|本级已验收/ })
+    present: [...submitted, ...current, '本级待你选择', '未记录人工验收，不据此推断完成'], waiting: [ledgerReview],
+    absent: /税额|唐宁|sample v1|csv:obsolete|本级已验收/ })
 
   await request(`/board/${question}/answer`, { text: '按逐票舍入处理', resume: false })
+  await ask('答复后还剩哪些待办？', { present: [...pending, ...current, '当前例外 1', '税额校验 差异 1 项：票据031'],
+    waiting: [ledgerReview], absent: /待答复|本级已验收|sample v1|csv:obsolete/ })
   await post(app.url, { ...batch, watermark: 3, events: [{ ...diff, eventId: 'corrected', sequence: 2,
     status: '通过', exception: false, at: Date.now() }] })
+  const checked = [...pending, ...current, '税额校验 通过 1', '当前例外 0']
+  await ask('校验通过后还有哪些待办？', { present: checked, waiting: [ledgerReview],
+    absent: /本级已验收|税额校验 差异|待答复|sample v1|csv:obsolete/ })
   await request('/tasks/2/accept', { runId: 'ledger-v2' })
   await child('那现在呢，验收了吗？', {
-    present: [...submitted, '本级已验收 ledger-v2'],
-    absent: /税额校验|sample v1|csv:obsolete|未记录人工验收/ })
-  const resolved = [...adopted, ...current, '税额校验 通过 1', '当前例外 0', '工作台等待 0 项']
-  await ask('那现在呢，整体有什么变化？', { present: [...resolved, '未记录人工验收，不据此推断完成'],
-    absent: /本级已验收|税额校验 差异|待答复|sample v1|csv:obsolete/ })
+    present: [...submitted, ...current, '工作修订 0 · 本级已验收', '本级已验收 ledger-v2'], waiting: [],
+    absent: /税额|唐宁|sample v1|csv:obsolete|未记录人工验收|等待单独验收/ })
+  await ask('那现在呢，整体有什么变化？', { present: checked, waiting: [],
+    absent: /本级已验收|税额校验 差异|待答复|等待单独验收|sample v1|csv:obsolete/ })
   run.run({ id: 'summary-v2', at: new Date().toISOString(), task: 1, name: '林深', agent: 1, status: 'succeeded', output: '财务汇总', retry: null })
   historicalDeliveries(db, ['summary-v2'])
   await request('/tasks/1/accept', { runId: 'summary-v2' })
-  await ask('整体交付验收了吗？', { present: ['本级已验收 summary-v2', '#1 林深 交回 summary-v2', '林深（本人） 执行过',
+  await ask('整体交付验收了吗？', { waiting: [], present: ['工作修订 0 · 本级已验收', '本级已验收 summary-v2', '#1 林深 交回 summary-v2', '林深（本人） 执行过',
     '#2 方乔 交回 ledger-v2', '全部采用 #2 的 ledger-v2', ...current, '当前例外 0'],
     absent: /未记录人工验收|本级已验收 ledger-v2|税额校验 差异|待答复|sample v1|csv:obsolete/ })
 })
@@ -145,28 +159,26 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(8000)
-  const { ownerAgentId, reviewId, question, latestTree, overall, requestAcceptance } = await softwareFixture(app, page)
+  const { ownerAgentId, reviewId, question, latestTree, overall, acceptOverall } = await softwareFixture(app, page)
   const old = revision.tree.slice(0, 16), latest = latestTree.slice(0, 16)
   const common = ['修复冷启动兼容性', `负责人 成员 #${ownerAgentId}`,
     `#2 北辰 交回 ${old}`, `#2 北辰 交回 ${latest}`, '业务凭据未接入', '本级未见上线凭据']
   const original = [...common, '工作修订 0', '本级已交回', '未记录人工验收，不据此推断完成', `#1 北辰 交回 ${old}`,
-    `全部采用 #2 的 ${old}…（review:${reviewId}）`, `#3 问题 #${question} 待答复`, '工作台等待 1 项']
+    `全部采用 #2 的 ${old}…（review:${reviewId}）`]
+  const waiting = [`#3 问题 #${question} 待答复，提问人：北辰 · 是否覆盖旧机型？（board:${question}）。`]
   const absent = /顾衡 交回|顾衡 全部采用|采用 #2 的 c{16}|本级已验收|历史上线|当前例外 0/
   const ask = await member(t, app, 1, ownerAgentId, true)
-  await ask('整体进展如何', { present: original, absent })
-  const detail = await ask('说详细点，谁交回了哪一版？还有哪些阻塞？', { present: original, absent })
+  await ask('整体进展如何', { present: original, absent, waiting })
+  const detail = await ask('说详细点，谁交回了哪一版？还有哪些阻塞？', { present: original, absent, waiting })
   assert.match(detail, /旧机型/)
   assert.match(detail, /用户 全部采用/)
   assert.ok(detail.includes(`${old}…（旧版，父项已采用）`))
   assert.ok(detail.includes(`${latest}…（最新交件，未见父项采用）`))
 
   await app.request(`/board/${question}/answer`, { text: '覆盖旧机型', resume: false })
-  await requestAcceptance()
+  await acceptOverall()
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
-  await click('验收任务')
-  await click('确认验收')
-  await page.getByRole('button', { name: '重新打开', exact: true }).waitFor()
-  await ask('现在整体交付验收了吗？', { present: [...common, `本级已验收 ${old}`, '工作台等待 0 项'],
+  await ask('现在整体交付验收了吗？', { present: [...common, `本级已验收 ${old}`], waiting: [],
     absent: /本级已验收 c{16}|未记录人工验收|待答复|顾衡 交回/ })
   await click('重新打开')
   await click('确认重新打开')
@@ -177,5 +189,5 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   assert.equal(reopened.startingRunId, overall)
   const fresh = await member(t, app, 1, ownerAgentId, true)
   await fresh('这项工作现在进展如何？', { present: [...common, `工作修订 ${reopened.workRevision}`, '本级进行中', '本级采用 0 项',
-    '未记录人工验收，不据此推断完成', '工作台等待 0 项'], absent: /本级已验收|采用 #2|#1 北辰 交回|待答复|顾衡 交回/ })
+    '未记录人工验收，不据此推断完成'], waiting: [], absent: /本级已验收|采用 #2|#1 北辰 交回|待答复|顾衡 交回/ })
 })
