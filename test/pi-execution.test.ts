@@ -93,6 +93,81 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.deepEqual(result.result.details, { source: '本次报价' })
 })
 
+test('停止已发模型流立即撤销旧写者，拒绝追加和结束标记，账本保持未知', darwin, async t => {
+  const received = Promise.withResolvers<void>()
+  const stop = new AbortController()
+  const { open, options, db, requests } = await lab(t, res => {
+    delta(res, '尚未完成')
+    received.resolve()
+  })
+  const pi = await open({ ...options, signal: AbortSignal.any([options.signal, stop.signal]) })
+  const result = pi.prompt({ text: '查价' })
+  await Promise.race([received.promise, result])
+  stop.abort(Error('撤回'))
+  await assert.rejects(result, error => error === stop.signal.reason)
+  await assert.rejects(pi.send({ text: '迟到' }, 'followUp'))
+  await assert.rejects(pi.append('switchboard.mail', 7))
+  await Promise.all([pi.close(), pi.close()])
+  assert.equal(requests.length, 1)
+  assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
+})
+
+test('停止向工具传递取消并等待工具结束，旧调用不能复用回环', darwin, async t => {
+  const entered = Promise.withResolvers<void>()
+  const stop = new AbortController()
+  let ended = false
+  const { open, options, requests } = await lab(t, res => requestTool(res, 'hold', {}))
+  const pi = await open({ ...options, signal: AbortSignal.any([options.signal, stop.signal]), tools: [{
+    name: 'hold', label: '等待', description: '等待取消', parameters: Type.Object({}),
+    async execute(_, __, signal) {
+      entered.resolve()
+      await once(signal, 'abort')
+      ended = true
+      throw signal.reason
+    },
+  }] })
+  const result = pi.prompt({ text: '等待' })
+  await Promise.race([entered.promise, result])
+  stop.abort()
+  await assert.rejects(result)
+  await pi.close()
+  assert.ok(ended)
+  assert.equal(requests.length, 1)
+})
+
+test('变更派发后不能借原位回执继续工具调用', darwin, async t => {
+  let current = true, called = false
+  const { open, options, requests } = await lab(t, res => {
+    current = false
+    requestTool(res, 'hold', {})
+  })
+  const pi = await open({ ...options, check() { if (!current) throw Error('任期失效') }, tools: [{
+    name: 'hold', label: '等待', description: '等待', parameters: Type.Object({}),
+    async execute() { called = true; throw Error('工具不应执行') },
+  }] })
+  await assert.rejects(pi.prompt({ text: '等待' }), /任期失效/)
+  await pi.close()
+  assert.ok(!called)
+  assert.equal(requests.length, 1)
+})
+
+test('只在当次请求投影最新职责，原生分支不保存动态查证页', darwin, async t => {
+  const { open, options, requests } = await lab(t, res => reply(res, '已核对'))
+  let fact = '报价截至周一'
+  const pi = await open({ ...options, context(messages) {
+    const [system, ...rest] = messages
+    if (system.role !== 'system') throw Error('没有职责段')
+    return [{ ...system, sections: { ...system.sections, 'switchboard.owner': fact } }, ...rest]
+  } })
+  await pi.prompt({ text: '查价' })
+  fact = '报价截至周三'
+  await pi.prompt({ text: '再查' })
+  assert.match(JSON.stringify(requests[0]), /报价截至周一/)
+  assert.match(JSON.stringify(requests[1]), /报价截至周三/)
+  assert.doesNotMatch(JSON.stringify(requests[1]), /报价截至周一/)
+  assert.doesNotMatch(JSON.stringify(await pi.entries()), /报价截至/)
+})
+
 test('原生压缩也走受管出口，摘要留在分支并能继续下一轮', darwin, async t => {
   const { open, options, requests, db } = await lab(t, (res, n) => reply(res, `回环${n}`))
   const pi = await open(options)
