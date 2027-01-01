@@ -117,7 +117,7 @@ async function repairChat(t: TestContext, app: Instance) {
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const chunk = (delta: object, finish_reason: string | null) => res.write('data: ' + JSON.stringify({
-      id: 'chatcmpl-' + id, object: 'chat.completion.chunk', model: 'scout', created: 1,
+      id: 'chatcmpl-' + id, object: 'chat.completion.chunk', model, created: 1,
       choices: [{ index: 0, delta, finish_reason }],
     }) + '\n\n')
     chunk({ role: 'assistant', ...delta }, null)
@@ -131,9 +131,12 @@ async function repairChat(t: TestContext, app: Instance) {
   assert.ok(address && typeof address !== 'string')
   const path = join(app.dir, 'pi-config', 'models.json')
   const config = JSON.parse(readFileSync(path, 'utf8'))
-  config.providers.repair = { ...config.providers.lab, baseUrl: `http://127.0.0.1:${address.port}/v1` }
+  const models = config.providers.lab.models
+  const scout = models.find((model: { id: string }) => model.id === 'scout')
+  assert.ok(scout)
+  models.push({ ...scout, id: 'repair', baseUrl: `http://127.0.0.1:${address.port}/v1` })
   writeFileSync(path, JSON.stringify(config))
-  await app.request('/agents/1', { name: '青禾', role: '青禾', provider: 'repair', model: 'scout' })
+  await app.request('/agents/1', { name: '青禾', role: '青禾', provider: 'lab', model: 'repair' })
   return received
 }
 
@@ -180,6 +183,7 @@ test('任一成员协助旧阻塞：逐次审批可拒绝，并发修复与重�
   const { task, entry, transferId } = await blocked(app)
   const project = await app.register()
   const repairModels = await repairChat(t, app)
+  const priorCalls = calls(app.dir).length
   const before = (await app.request('/tasks'))[0]
   const q = `工作 #${task.id} 的项目挂错成独立了，补好让原负责人继续`
   const wrong = await (await app.send(`帮工作 #${task.id} 补关联库存查询项目并继续`))()
@@ -216,7 +220,8 @@ test('任一成员协助旧阻塞：逐次审批可拒绝，并发修复与重�
   assert.match(status.answer!, /订单看板/)
   await waitRun(app, next.runs[0].id, r => r.status !== 'running')
   assert.deepEqual([...repairModels], ['repair'])
-  assert.deepEqual([...new Set(calls(app.dir).map(call => call.model))], ['scout'])
+  const ownerCalls = calls(app.dir).slice(priorCalls)
+  assert.deepEqual([...new Set(ownerCalls.map(call => call.model))], ['scout'])
   await app.close()
   const again = await instance(app.dir)
   t.after(again.close)
