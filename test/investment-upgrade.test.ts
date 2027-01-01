@@ -29,13 +29,13 @@ test('旧版关联提升不增加轮次，仅在正文中提到来源的独立�
     const { id } = await request(`/tasks/${root}/children`, { goal: '分解演练：对比两地样本关联提升演练', criteria: `样本=${crypto.randomUUID()}` })
     const team = await request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: 1, participantIds: [] })
     await request(`/tasks/${id}/runs`, { requestId: 'lead', agentId: 1, transferId: team.teamChanges[0].id, consultantIds: [2, 3] })
-    await t.waitFor(async () => {
+    promoted = await t.waitFor(async () => {
       const tasks: Task[] = await request('/tasks')
       const filed = tasks.find(t => t.goal === '继续调查样本遗漏')
-      assert.ok(filed?.runs.some(r => r.status === 'succeeded'))
+      assert.ok(filed && filed.runs.some(r => r.status === 'succeeded'))
       assert.equal(filed.parentTaskId, null)
       assert.ok(tasks.every(t => t.runs.every(r => r.status !== 'running')))
-      promoted = filed.id
+      return filed.id
     }, { timeout: 12000 })
     other = (await request('/tasks', { goal: '研究甲', context: `提升自工作 #${id}` })).id
   } finally { await legacy.close() }
@@ -50,7 +50,7 @@ test('旧版关联提升不增加轮次，仅在正文中提到来源的独立�
     await start((await app.request('/tasks', { goal: '占满工位' })).id)
     await occupied.promise
     const a = await start(root)
-    const b = await start(promoted!)
+    const b = await start(promoted)
     const c = await start(other)
     release.resolve()
     for (const run of [a, b, c]) await waitRun(app, run.id, r => r.status === 'succeeded')
