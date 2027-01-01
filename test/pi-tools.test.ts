@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
-import { SessionManager } from '@earendil-works/pi-coding-agent'
+import { SessionManager, defineTool } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
+import { actionJournal, installActionReferences } from '../src/run-actions.ts'
 import { workReader, type WorkContext } from '../src/run-context.ts'
 import { submissionTool } from '../src/submission-tool.ts'
 import { piTools } from '../src/pi-tools.ts'
@@ -53,6 +55,36 @@ async function lab(t: TestContext, calls: { name: string; args: object }[]) {
   }
   return { db, dir, run, requests }
 }
+
+function journalFor(db: DatabaseSync, current?: () => void) {
+  db.exec(`CREATE TABLE runs(id TEXT PRIMARY KEY, taskId, retryOf, resumedFrom, parentRunId, sourceRunId, recovery);
+    INSERT INTO runs(id,taskId) VALUES ('run',1);
+    CREATE TABLE run_actions(id INTEGER PRIMARY KEY, runId, label, fingerprint, state, external);
+    CREATE TABLE revisions(runId, data)`)
+  installActionReferences(db)
+  return actionJournal(db, 'run', false, current)
+}
+
+test('失效任期不能提交，插件的失败结果不确认外部动作或允许重发', { timeout: 5000 }, async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec('CREATE TABLE artifact_drafts(runId,attempt)')
+  let current = false
+  const journal = journalFor(db, () => { if (!current) throw Error('执行已失效') })
+  const submit = submissionTool(db, 'run', brief(), async () => undefined)
+  const plugin = defineTool({
+    name: 'proof', label: '查证', description: '查证原件', parameters: Type.Object({ id: Type.Integer() }),
+    async execute(_, { id }) { return { content: [{ type: 'text', text: '未知' }], isError: true, details: { id } } },
+  })
+  const [delivery, proof] = piTools([submit], { journal, plugins: [plugin] })
+  await assert.rejects(delivery.execute('late', { report: '报告', evidence: '原件' }, t.signal, () => {}), /失效/)
+  current = true
+  const result = await proof.execute('once', { id: '6' }, t.signal, () => {})
+  assert.equal(result.isError, true)
+  assert.deepEqual(result.details, { id: 6 })
+  await assert.rejects(proof.execute('retry', { id: 6 }, t.signal, () => {}), /未重复/)
+  await assert.rejects(journal.reconcile(async () => undefined, true), /待核对/)
+})
 
 function brief(): WorkContext {
   return { brief: '核对报价', requirements: '', team: '', handovers: '', materials: '', priorRequest: '', board: () => [] }
