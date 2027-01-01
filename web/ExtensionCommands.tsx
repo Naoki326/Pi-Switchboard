@@ -88,10 +88,11 @@ function ExtensionBar(props: Props) {
     setFeedback(pending)
     try {
       const execute: DraftOperation = async ({ editorText, ...draft }) => {
+        const draftCommand = 'runDraft' in props && action && 'command' in action ? action.command.split(/\s/, 1)[0] : undefined
         const result = await operation.run(api(path, {
           ...action, presetId, ...draft,
           ...(!action || !('flag' in action) ? { interactive: true, editorText } : {}),
-        }))
+        }), draftCommand)
         if (result && !('done' in result)) return result
       }
       const response = 'runDraft' in props ? await props.runDraft(execute) : await execute({ editorText })

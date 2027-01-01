@@ -67,7 +67,7 @@ const keys: Record<string, string> = {
   Enter: '\r', Escape: '\x1b', Backspace: '\x7f', Tab: '\t', Delete: '\x1b[3~', Insert: '\x1b[2~',
   Home: '\x1b[H', End: '\x1b[F', PageUp: '\x1b[5~', PageDown: '\x1b[6~',
 }
-const controls = { ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', ArrowRight: '→', Enter: '回车', Escape: 'Esc' }
+const controls = { ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', ArrowRight: '→', Enter: 'Enter', Escape: 'Esc' }
 
 export function ExtensionTerminal({ lines, send }: { lines: string[]; send: (reply: ExtensionReply) => void }) {
   const display = useRef<HTMLPreElement>(null)

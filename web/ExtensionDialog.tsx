@@ -7,7 +7,7 @@ import { ExtensionTerminal } from './ExtensionTerminal.tsx'
 import './extension-dialog.css'
 
 type Step<T> = T | { interaction: ExtensionPrompt }
-type Screen = { prompt: ExtensionPrompt; send: (reply: ExtensionReply) => void }
+type Screen = { prompt: ExtensionPrompt; draftCommand?: string; send: (reply: ExtensionReply) => void }
 type Operation = { wake?: () => void }
 
 function waitForReply(operation: Operation, prompt: ExtensionPrompt) {
@@ -36,7 +36,7 @@ export function useExtensionOperation<T extends object>(owner: 'panel' | 'desk')
     }
   }, [owner])
 
-  async function run(start: Promise<Step<T>> | Step<T>): Promise<T | undefined> {
+  async function run(start: Promise<Step<T>> | Step<T>, draftCommand?: string): Promise<T | undefined> {
     const operation: Operation = {}
     active.current = operation
     let pendingPath: string | undefined
@@ -60,7 +60,7 @@ export function useExtensionOperation<T extends object>(owner: 'panel' | 'desk')
         }
         do {
           if (active.current === operation) {
-            show({ prompt: step.interaction, send })
+            show({ prompt: step.interaction, draftCommand, send })
             if (!queue.length) await waitForReply(operation, step.interaction)
             operation.wake = undefined
           }
@@ -133,7 +133,7 @@ export function PluginDialog({ title, close, children }: { title: string; close:
   </dialog>, document.body)
 }
 
-function PromptDialog({ prompt, send }: Screen) {
+function PromptDialog({ prompt, draftCommand, send }: Screen) {
   const { title, kind, scope, message, placeholder, prefill } = prompt
   const [pending, setPending] = useState(false)
   function answer(reply: ExtensionReply) {
@@ -149,6 +149,7 @@ function PromptDialog({ prompt, send }: Screen) {
       if (kind === 'confirm') answer({ value: true })
       if (kind === 'input' || kind === 'editor') answer({ value: String(new FormData(e.currentTarget).get('value')) })
     }}>
+      {draftCommand && <small>{draftCommand} · 可改写草稿，不会发送消息。</small>}
       {scope && <small>{scope}</small>}
       {message && <p>{message}</p>}
       {kind === 'input' && <input {...field} autoComplete="off"/>}
@@ -159,7 +160,10 @@ function PromptDialog({ prompt, send }: Screen) {
       </div>}
       {kind === 'custom' && <ExtensionTerminal lines={prompt.lines ?? []} send={send}/>}
       <footer className="sb-actions">
-        <button type="button" disabled={pending} onClick={kind === 'confirm' ? () => answer({ value: false }) : cancel}>取消</button>
+        {kind === 'custom' && <small>Esc 键交给插件处理</small>}
+        <button type="button" disabled={pending} onClick={kind === 'confirm' ? () => answer({ value: false }) : cancel}>
+          {kind === 'custom' ? '关闭终端' : '取消'}
+        </button>
         {kind !== 'select' && kind !== 'custom' && <button type="submit" className="primary" disabled={pending}
           data-initial-focus={kind === 'confirm' || undefined}>确定</button>}
       </footer>
