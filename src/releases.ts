@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process'
+import { releaseRootMatches } from './project-resources.ts'
 import { existsSync, mkdirSync, openSync, closeSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -39,10 +40,11 @@ export function releaseStore(db: DatabaseSync, project: string | undefined, targ
   }
   const owner = db.prepare("SELECT id,agentId FROM team_changes WHERE taskId=? AND kind='transfer' ORDER BY id DESC LIMIT 1")
   const eligible = db.prepare(`SELECT d.id,d.revision FROM deliveries d JOIN tasks t ON d.taskId=t.id
-    JOIN projects p ON t.projectId=p.id JOIN revisions v ON v.runId=d.id
+    JOIN run_sources p ON t.projectId=p.id AND p.runId=d.id JOIN revisions v ON v.runId=d.id
     WHERE d.taskId=? AND p.path=? AND d.cwd=p.path AND d.access='develop' AND d.revision IS NOT NULL
       AND d.rejectedAt IS NULL ORDER BY d.startedAt DESC`)
-  const versions = (taskId: number) => project ? eligible.all(taskId, project) : []
+  const versions = (taskId: number) => project ? eligible.all(taskId, project)
+    .filter(r => releaseRootMatches(db, String(r.id), project)) : []
   db.exec(`CREATE TABLE IF NOT EXISTS service_switches (
     releaseId TEXT PRIMARY KEY REFERENCES releases, previousId TEXT REFERENCES service_switches,
     version TEXT NOT NULL, switchedAt TEXT NOT NULL, active INTEGER NOT NULL

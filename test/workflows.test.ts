@@ -1,5 +1,5 @@
 import test from 'node:test'
-import { existsSync } from 'node:fs'
+import { existsSync, renameSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
@@ -16,6 +16,30 @@ const config = {
   ],
 }
 const input = { build: { result: 'error' } }
+
+test('等待期间原目录换为新资源，工作流不在新根上启动程序', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { projectId, agentId } = await prepare(app)
+  const flow = await app.request('/workflows', { ...config, steps: [config.steps[1],
+    { id: 'build', kind: 'program', agentId, text: 'printf done > result', verify: 'test -s result', timeoutSeconds: 8, retries: 0 }] })
+  const { taskId } = await app.request(`/workflows/${flow.id}/start`, { projectId, revision: flow.revision, requestId: 'wait' })
+  const gate = await until(app, taskId, 'approval')
+  const route = `/projects/${projectId}/resources`
+  await app.request(route, { id: 1, revision: 1, remove: true })
+  renameSync(app.project, app.project + '-old')
+  mkdirSync(app.project)
+  await app.request(route, { path: app.project })
+  await app.request(`/workflows/tasks/${taskId}`, { action: 'approve', revision: gate.revision })
+  await t.waitFor(async () => {
+    const item = (await app.request('/workflows')).instances[0]
+    assert.notEqual(item.status, 'ready')
+  }, { timeout: 4500 })
+  const item = (await app.request('/workflows')).instances[0]
+  assert.equal(item.status, 'failed')
+  assert.match(item.log.at(-1).message, /资源/)
+  assert.deepEqual((await app.request('/tasks'))[0].runs, [])
+})
 type App = Awaited<ReturnType<typeof launch>>
 async function until(app: App, id: number, status: string) {
   const limit = Date.now() + 20000

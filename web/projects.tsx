@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { Desk, Task } from '../src/model.ts'
 import { CancelTask } from './CancelTask.tsx'
 import { historyProjects, internalProgress } from './internal.ts'
-import { ProjectGit } from './ProjectGit.tsx'
+import { ProjectResources } from './ProjectResources.tsx'
 import type { Chat } from './mail.tsx'
 import { activeRuns, changes, familyProgress, historyPreviewSize, phases, prioritized, taskLink, time, waiting, type Change } from './work.ts'
 import './projects.css'
@@ -98,7 +98,7 @@ function Directory({ desk, mode, scope, register, query, search }: Pick<Props, '
   }
   const history = historyProjects(desk.tasks)
   const term = directoryKey(query.trim())
-  const projects = desk.projects.filter(p => directoryKey(p.name).includes(term) || directoryKey(p.path).includes(term))
+  const projects = desk.projects.filter(p => directoryKey(p.name).includes(term) || p.resources.some(r => directoryKey(r.path).includes(term)))
   function range(id: Scope, name: string, path?: string) {
     const { work, children, archive } = counts.get(id) ?? { work: 0, children: 0, archive: 0 }
     const kind = id === undefined ? 'project-switch' : id === null ? 'independent-card' : 'project-card'
@@ -266,9 +266,9 @@ export function WorkLibrary({ desk, mode, scope, register, refresh, openChat, in
             {modes.map(([key, label]) => <a key={key} href={shelfLink(key, scope)} data-reading={`view-${key}`}
               aria-label={key === 'work' ? '工作' : label} aria-current={mode === key ? 'page' : undefined}>{label}</a>)}
             <a href={scope === undefined ? '#artifacts' : `#artifacts/project/${scope ?? 'none'}`}>作品</a>
-            {project && desk.practice !== 'active' && <ProjectGit project={project} tasks={desk.tasks} />}
           </div>
         </header>
+        {project && desk.practice !== 'active' && <ProjectResources project={project} tasks={desk.tasks} refresh={refresh} />}
         <section className="library" aria-label={mode === 'events' ? '协作动态' : '工作列表'}>
           {!!matches.length && (mode !== 'events' || filtering || view.category) && <div className="filter-result">
             <p role="status">{filtering && '找到 '}{matches.length - childCount} 件工作 · {childCount} 个子任务</p>

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { chromium, type Locator, type Page } from 'playwright-core'
 import { releaseStore } from '../src/releases.ts'
 import { launch, calls, waitRun } from './fixture.ts'
+import { bindRun, registration, legacyProjects } from './project-resource-fixture.ts'
 import { assignOwner, background, criteria, seed, seedReview, patch, report, revision, codeId } from './artifact-fixture.ts'
 
 async function openCommands(region: Locator) {
@@ -430,10 +431,12 @@ test('旧代码退回后交给负责人：观测工作区接收的完整快照�
   await app.request('/tasks/1/project', { projectId })
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
+  bindRun(db, codeId, projectId)
   const newer = 'c'.repeat(40)
   db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,status,access,revision,output,cwd)
     SELECT 'newer','newer',taskId,executor,agentId,startedAt,status,access,?,'后来的版本',cwd FROM runs WHERE id=?`).run(newer, codeId)
   db.prepare("INSERT INTO revisions VALUES('newer',?)").run(JSON.stringify({ ...revision, tree: newer }))
+  bindRun(db, 'newer', projectId)
   const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
   t.after(() => browser.close())
   const page = await browser.newPage()
@@ -775,6 +778,7 @@ test('已上线交付：摘要缺少显示路径时按执行来源核对；移�
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   t.after(() => db.close())
   // Use real eligibility checks, simulate only the worker's receipt in this temporary DB.
+  bindRun(db, codeId, project.id)
   const store = releaseStore(db, project.path)
   store.update(String(store.enqueue(1, codeId, revision.tree, 'local')), 'succeeded', '模拟上线成功')
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
@@ -860,9 +864,10 @@ test('已上线工作迁址：仅凭成功回执不能接续；发布备份证�
   mkdirSync(folder, { recursive: true })
   const file = join(folder, 'board.sqlite')
   await backup(db, file)
+  legacyProjects(file)
   store.update(release, 'succeeded', '模拟上线成功')
   // Change only the project registration in this temporary DB; keep the original execution immutable.
-  db.prepare('UPDATE projects SET path=? WHERE id=?').run(root, projectId)
+  registration(db, projectId, root)
   const task = (await request('/desk')).tasks[0]
   assert.equal(task.runs.find((r: { id: string }) => r.id === selected.runId).sourceProjectId, null)
   const ownerChangeId = task.teamChanges.findLast((change: { kind: string }) => change.kind === 'transfer').id
@@ -946,18 +951,20 @@ test('已上线工作迁址：仅凭成功回执不能接续；发布备份证�
   } finally { wrong.close() }
   const other = await request('/projects', { path: old })
   await blocked('unverified')
+  db.prepare('DELETE FROM project_resources WHERE projectId=?').run(other.id)
   db.prepare('DELETE FROM projects WHERE id=?').run(other.id)
   assert.deepEqual(await origin(), { origin: 'verified' })
 
   // Reproduce #6: the registration had already changed by the selected switch.
   // An earlier switch captured this exact delivery under the old registration.
-  db.prepare('UPDATE projects SET path=? WHERE id=?').run(old, projectId)
+  registration(db, projectId, old)
   const again = String(store.enqueue(taskId, selected.runId, selected.tree, 'after-move'))
   store.update(again, 'switching', '切换')
-  db.prepare('UPDATE projects SET path=? WHERE id=?').run(root, projectId)
+  registration(db, projectId, root)
   const second = join(root, '.scratch', 'backups', 'release-' + again, '.switchboard')
   mkdirSync(second, { recursive: true })
   await backup(db, join(second, 'board.sqlite'))
+  legacyProjects(join(second, 'board.sqlite'))
   store.update(again, 'succeeded', '模拟上线成功')
   assert.deepEqual(await origin(), { origin: 'verified', registration: 'earlier-switch' })
   const secondDB = new DatabaseSync(join(second, 'board.sqlite'))
@@ -990,6 +997,7 @@ test('已上线工作迁址：仅凭成功回执不能接续；发布备份证�
   } finally { earlier.close() }
   const occupied = await request('/projects', { path: old })
   await blocked('unverified')
+  db.prepare('DELETE FROM project_resources WHERE projectId=?').run(occupied.id)
   db.prepare('DELETE FROM projects WHERE id=?').run(occupied.id)
   await form.getByRole('radio', { name: /退回重新交付/ }).check()
   await form.getByRole('radio', { name: /交给顾衡修改/ }).check()

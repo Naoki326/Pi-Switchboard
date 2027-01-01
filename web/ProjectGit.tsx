@@ -5,7 +5,7 @@ import {
   Files, FolderGit2, GitBranch, GitCommitHorizontal, GitMerge, History, Layers, Plus, RefreshCw,
   Search, Tag, Trash2, Users, X,
 } from 'lucide-react'
-import type { Project, Task } from '../src/model.ts'
+import type { Project, ProjectResource, Task } from '../src/model.ts'
 import { taskLink } from './work.ts'
 import { GitActions } from './git/GitActions.tsx'
 import { CommitGraph } from './git/CommitGraph.tsx'
@@ -13,13 +13,16 @@ import { FileTree, Patch } from './git/Files.tsx'
 import { useWorkbench, type Workbench } from './git/useWorkbench.ts'
 import './git/workbench.css'
 
-type Props = { project: Project; tasks: Task[] }
+type Props = { project: Project & { path: string; resource: ProjectResource }; tasks: Task[] }
 
 export function ProjectGit({ project, tasks }: Props) {
   const [open, show] = useState(false)
   return <>
     <button className="quiet end" onClick={() => show(true)}><GitBranch/>Git</button>
-    {open && createPortal(<Repository key={project.id} project={project} tasks={tasks} close={() => show(false)}/>, document.body)}
+    {open && createPortal(<Repository key={project.id} project={project} tasks={tasks.map(t => {
+      const matches = (r: Task['runs'][number]) => r.resourceId === project.resource.id && r.resourceRevision === project.resource.revision
+      return { ...t, runs: t.runs.filter(matches), reviews: t.reviews.filter(matches) }
+    })} close={() => show(false)}/>, document.body)}
   </>
 }
 

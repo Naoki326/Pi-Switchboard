@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { launch, waitRun } from './fixture.ts'
+import { gitLab } from './project-git-fixture.ts'
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { historyFixture, privateHistory } from './version-fixture.ts'
+import { calls } from './fixture.ts'
+import { legacyProjects } from './project-resource-fixture.ts'
+import { installResources } from '../src/project-resources.ts'
+import { releaseStore } from '../src/releases.ts'
+
+test('旧库中断回滚，重复升级不重放执行，能检出原始指定树', { timeout: 60000 }, async t => {
+  const first = await launch()
+  const { projectId, taskId, selected, latest, agentId } = await historyFixture(first).finally(first.close)
+  const file = join(first.dir, 'board.sqlite')
+  legacyProjects(file)
+  const old = new DatabaseSync(file)
+  old.prepare('UPDATE runs SET cwd=? WHERE id=?').run(first.second, latest.runId)
+  old.exec('CREATE TABLE project_ids(interrupt)')
+  assert.throws(() => installResources(old), /project_ids/)
+  assert.equal(old.prepare('SELECT path FROM projects WHERE id=?').get(projectId)?.path, first.project)
+  old.exec('DROP TABLE project_ids')
+  old.close()
+  for (let i = 0; i < 2; i++) {
+    const app = await launch(first.dir)
+    try {
+      const { projects, tasks } = await app.request('/desk')
+      assert.equal(projects[0].id, projectId)
+      assert.deepEqual(projects[0].resources, [{ id: projectId, revision: 1, path: first.project }])
+      assert.equal(tasks[0].id, taskId)
+      assert.equal(tasks[0].runs.length, 3)
+      assert.equal(tasks[0].acceptances[0].runId, latest.runId)
+      assert.deepEqual(calls(first.dir), [])
+      await assert.rejects(app.request('/tasks', { projectId, goal: '失去依据', startFrom: latest }))
+      if (i === 1) {
+        const child = await app.request('/tasks', { projectId, goal: '继续指定树', startFrom: selected })
+        const run = await app.request(`/tasks/${child.id}/runs`, { agentId, requestId: 'start' })
+        const result = await waitRun(app, run.id, r => r.status === 'succeeded')
+        assert.equal(result.inputTree, selected.tree)
+      }
+    } finally { await app.close() }
+  }
+})
+
+test('执行只挂载本次选择的资源，输入树与真实副本相符，同请求不能换资源', { timeout: 60000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const { id } = await request('/projects', { path: app.project })
+  const { resources: [a,b] } = await request(`/projects/${id}/resources`, { path: app.second })
+  writeFileSync(join(app.project, 'which.txt'), '甲')
+  writeFileSync(join(app.second, 'which.txt'), '乙')
+  const task = await request('/tasks', { projectId: id, goal: '核实范围' })
+  const agent = await request('/agents', { name: '导演', role: '核对', provider: 'lab', model: 'scout' })
+  const input = { agentId: agent.id, requestId: 'choice' }
+  const url = `/tasks/${task.id}/runs`
+  await assert.rejects(request(url, input), /多个资源/)
+  await assert.rejects(request(url, { ...input, resource: { id: b.id, revision: 9 } }))
+  const run = await request(url, { ...input, resource: { id: b.id, revision: b.revision } })
+  const result = await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.equal(result.resourceId, b.id)
+  assert.equal(result.resourceRevision, 1)
+  assert.equal(result.cwd, app.second)
+  assert.equal(privateHistory(app.dir, run.id).blob(result.inputTree!, 'which.txt').toString(), '乙')
+  await assert.rejects(request(url, { ...input, resource: { id: a.id, revision: a.revision } }))
+})
+
+test('同根项目和移除后重新接入的目录不能接续原树或回退到旧交付', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const { projectId, taskId, agentId, selected } = await historyFixture(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const store = releaseStore(db, app.project)
+  assert.ok(store.versions(taskId).some(r => r.id === selected.runId))
+  const other = await request('/projects', { name: '同根', path: app.project })
+  const task = `/tasks/${taskId}`
+  const [before] = await request('/tasks')
+  await request(task + '/after-accept', { action: 'reopen', acceptanceId: before.acceptances[0].id, requestId: 'open' })
+  const follow = { requestId: 'wrong', agentId, sourceRunId: selected.runId, question: '继续修改' }
+  await request(task + '/project', { fromProjectId: projectId, projectId: other.id })
+  assert.deepEqual(store.versions(taskId), [])
+  await assert.rejects(request(task + '/runs', follow), /当前项目/)
+  await assert.rejects(request('/tasks', { projectId: other.id, goal: '另一项目', startFrom: selected }))
+  await request(task + '/project', { fromProjectId: other.id, projectId })
+  const route = `/projects/${projectId}/resources`
+  await request(route, { id: 1, revision: 1, remove: true })
+  await request(route, { path: app.project })
+  await assert.rejects(request(task + '/runs', follow), /当前项目/)
+  await assert.rejects(request('/tasks', { projectId, goal: '重用路径', startFrom: selected }))
+  assert.deepEqual(store.versions(taskId), [])
+  assert.equal((await request(`/runs/${selected.runId}/report`)).changes.tree, selected.tree)
+  assert.deepEqual(calls(app.dir), [])
+})
+
+test('同名新根不能进入旧交付的发布或回退队列', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { taskId, selected } = await historyFixture(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const store = releaseStore(db, app.project)
+  assert.ok(store.versions(taskId).some(r => r.id === selected.runId))
+  renameSync(app.project, app.project + '-old')
+  mkdirSync(app.project)
+  assert.deepEqual(store.versions(taskId), [])
+  assert.throws(() => store.enqueue(taskId, selected.runId, selected.tree, 'wrong-root'))
+  assert.equal(store.next(), undefined)
+})
+
+test('私聊旧指令不能在换仓后推送另一个 origin', { timeout: 30000 }, async t => {
+  const f = await gitLab(true)
+  t.after(f.close)
+  const { request } = f.app
+  const path = join(f.dir, '替换仓库')
+  f.git(f.dir, 'clone', '-q', f.other, path)
+  f.git(path, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'second')
+  const old = f.tip(f.other)
+  const agent = await request('/agents', { name: '北辰', role: '维护项目', provider: 'lab', model: 'scout' })
+  const letter = await request('/mail', { requestId: crypto.randomUUID(), agentId: agent.id,
+    question: '内置管理测试，推送登记项目 ' + f.id + ' 的当前分支' })
+  await request(`/projects/${f.id}/resources`, { id: 1, revision: 1, path })
+  await request(`/mail/${letter.id}/wake`, {})
+  await t.waitFor(async () => assert.equal((await request('/mail'))[0].status, 'succeeded'), { timeout: 10000 })
+  assert.equal(f.tip(f.other), old)
+  assert.ok(!f.calls().includes('push'))
+  await f.request('push', { target: '', resource: { id: 1, revision: 2 } })
+  assert.equal(f.tip(f.other), f.tip(path))
+})
+
+test('同根登记不合并；多目录不猜仓，过期修订和被替换的根不能操作 Git', { timeout: 30000 }, async t => {
+  const f = await gitLab()
+  t.after(f.close)
+  const { request } = f.app
+  const other = await request('/projects', { name: '共用代码', path: f.project })
+  assert.notEqual(other.id, f.id)
+  const route = `/projects/${f.id}/resources`
+  const assets = join(f.dir, '素材')
+  mkdirSync(assets)
+  const { resources: [code, media] } = await request(route, { path: assets })
+  await assert.rejects(f.request('push', { target: '' }), /选择/)
+  assert.deepEqual(f.calls(), [])
+  const resource = { id: code.id, revision: code.revision }
+  assert.equal((await f.request('snapshot', { resource })).active.path, f.project)
+  await assert.rejects(f.request('snapshot', { resource: other.resources[0] }))
+  const moved = join(f.dir, '迁址')
+  renameSync(f.project, moved)
+  const updated = await request(route, { ...resource, path: moved })
+  assert.equal(updated.id, f.id)
+  assert.equal(updated.resources[0].revision, 2)
+  await assert.rejects(request(route, { ...resource, remove: true }))
+  await assert.rejects(f.request('snapshot', { resource }))
+  assert.equal((await f.request('snapshot', { resource: { ...resource, revision: 2 } })).active.path, moved)
+  const remaining = await request(route, { ...resource, revision: 2, remove: true })
+  assert.deepEqual(remaining.resources, [media])
+  f.git(f.dir, 'clone', '-q', f.bare, f.project)
+  await assert.rejects(request(`/projects/${other.id}/git/snapshot`, {}))
+})
+
+test('没有目录的动画项目能讨论，独立调研不归入项目', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { request } = app
+  const project = await request('/projects', { name: '动画' })
+  assert.deepEqual(project.resources, [])
+  assert.equal(project.path, undefined)
+  const { id } = await request('/tasks', { goal: '先聊镜头', projectId: project.id })
+  await request('/tasks', { goal: '调研' })
+  const agent = await request('/agents', { name: '导演', role: '讨论镜头', provider: 'lab', model: 'scout' })
+  const run = await request(`/tasks/${id}/runs`, { agentId: agent.id, requestId: 'talk' })
+  const result = await waitRun(app, run.id, r => r.status === 'succeeded')
+  assert.equal(result.cwd, null)
+  assert.equal(result.access, null)
+  assert.equal(result.sourceProjectId, project.id)
+  const { tasks } = await request('/desk')
+  assert.deepEqual(tasks.map((task: { projectId: number | null }) => task.projectId), [null, project.id])
+  await assert.rejects(request(`/projects/${project.id}/git/snapshot`, {}))
+})

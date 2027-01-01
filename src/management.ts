@@ -178,11 +178,12 @@ export const commands = [
     await ctx.post('/capabilities', { ...a, action: 'edit' }, ctx.signal)
     return ctx.abilities()
   }),
-  command('project_list', '列出登记项目编号与名称，不含路径。', 'chat', {}, ({ db }) =>
-    db.prepare("SELECT id,CASE WHEN name=path OR instr(name,'/') OR instr(name,'\\') THEN '登记项目' ELSE name END AS name FROM projects").all()),
-  command('project_push', '私聊中交代推送时直接推送登记项目当前分支已提交的内容到 origin，默认同名，target 可指定目标分支短名。用 project_list 核对项目，不要求用户再点按钮。只将 verified 视为成功，未核实不重推。不会提交文件、推送开发副本或上线。', 'chat',
-    { projectId: id, target: optional(text) }, (ctx, { projectId, target }) =>
-      ctx.post(`/projects/${projectId}/git/push`, { target: target ?? '' }, ctx.signal)),
+  command('project_list', '列出登记项目和资源编号、修订，不含路径。', 'chat', {}, ({ db }) =>
+    db.prepare("SELECT id,CASE WHEN instr(name,'/') OR instr(name,'\\') THEN '登记项目' ELSE name END AS name FROM projects").all()
+      .map(p => ({ ...p, resources: db.prepare('SELECT id,revision FROM project_resources WHERE projectId=? AND removed=0').all(p.id) }))),
+  command('project_push', '私聊中交代推送时直接推送登记项目当前分支已提交的内容到 origin，默认同名，target 可指定目标分支短名。用 project_list 核对项目和资源，传入对应 resource 的 id 和 revision，不猜仓库。只将 verified 视为成功，未核实不重推。不会提交文件、推送开发副本或上线。', 'chat',
+    { projectId: id, resource: optional(Type.Object({ id, revision: id })), target: optional(text) }, (ctx, { projectId, resource, target }) =>
+      ctx.post(`/projects/${projectId}/git/push`, { resource, target: target ?? '' }, ctx.signal)),
   command('task_search', '按用户指定的现行目标或原交代关键词选择工作，返回编号、现行目标和负责人。', 'chat', { keyword: text }, (ctx, a) => {
     const rows = ctx.workInfo.search(a.keyword.trim())
     const matches = rows.map(row => row.id)
@@ -219,7 +220,7 @@ export const commands = [
       if (!a.runId) throw Error('核对版本需指定交付执行编号')
       const row = db.prepare(`SELECT d.id,d.revision,d.access,t.projectId,p.id AS sourceProjectId,
         (SELECT status FROM releases WHERE runId=d.id AND revision=d.revision ORDER BY rowid DESC LIMIT 1) AS releaseStatus
-        FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN projects p ON p.path=d.cwd
+        FROM deliveries d JOIN tasks t ON t.id=d.taskId LEFT JOIN run_sources p ON p.runId=d.id
         WHERE d.taskId=? AND d.id=? AND d.revision IS NOT NULL`).get(a.sourceTaskId, a.runId)
       if (!row) return null
       let snapshotMatches = false
@@ -243,7 +244,7 @@ export const commands = [
     return { ownerAgentId: team.ownerAgentId, participantIds: team.participantIds }
   }),
   command('task_start', '委派执行（调用模型）；按 transferId 交给现任负责人自主推进，明确可协作名单。', 'chat',
-    { ...assignment, transferId: optional(id) }, (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/runs`, { ...a, projectId: ctx.expectedProjectId, requestId: requestId() }, ctx.signal)),
+    { ...assignment, transferId: optional(id), resource: optional(Type.Object({ id, revision: id })) }, (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/runs`, { ...a, projectId: ctx.expectedProjectId, requestId: requestId() }, ctx.signal)),
   command('task_followup', '向指定交付发起补充，调用指定成员模型。', 'chat', { ...assignment, sourceRunId: runId, question: text },
     (ctx, { taskId, ...a }) => ctx.post(`/tasks/${taskId}/runs`, { ...a, requestId: requestId() }, ctx.signal)),
   command('task_stop', '停止指定工作的一次执行。', 'chat', { taskId: id, runId }, (ctx, a) => {

@@ -104,7 +104,7 @@ export function installCatalog(db: DatabaseSync) {
 
 function scope(db: DatabaseSync, runId: string) {
   return db.prepare(`SELECT p.id project,p.path,r.rowid generation,r.taskId FROM runs r JOIN tasks t ON t.id=r.taskId
-    JOIN projects p ON p.id=t.projectId AND p.path=r.cwd WHERE r.id=?`).get(runId)
+    JOIN run_sources p ON p.id=t.projectId AND p.runId=r.id WHERE r.id=?`).get(runId)
 }
 
 export async function checkedViews(db: DatabaseSync, dir: string, runId: string) {

@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { pinResource, selectResource } from './project-resources.ts'
 import type { Performer } from './choices.ts'
 import type { Program, Workflow } from './workflows.ts'
 
@@ -88,6 +89,7 @@ function materialize(packet: Packet, db: DatabaseSync) {
   } catch (error) { rmSync(folder,{recursive:true,force:true}); throw error }
 }
 
+
 export function mountInternal(app: Express, db: DatabaseSync, transaction: <T>(fn:()=>T)=>T,
   performer: (agentId:number,presetId?:string)=>Performer, execute: Runner) {
   const lookup = db.prepare(`SELECT i.seq,i.label,i.workflowId,i.projectId,i.revision,i.origin,r.taskId,r.id AS runId,r.requestId,
@@ -115,13 +117,16 @@ export function mountInternal(app: Express, db: DatabaseSync, transaction: <T>(f
     if (singleImage && (agent.choice?.options.retry!==false || agent.choice.options.flags?.['tools:image_gen']!==true))
       throw Error('单图工位须启用生图并禁用重试')
     const id = randomUUID()
-    const cwd = local ? String(db.prepare('SELECT path FROM projects WHERE id=?').get(local.projectId)!.path) : materialize(p,db)
+    const resource = local ? selectResource(db, local.projectId) : null
+    if (local && !resource) throw Error('本地程序需要明确的项目资源')
+    const cwd = resource?.path ?? materialize(p,db)
     try {
       const now = Date.now()
       db.prepare(`INSERT INTO runs(id,taskId,cycle,requestId,executor,startedAt,status,agentId,role,provider,model,cwd,
         collaborate,consultants,autonomous,access,choice) VALUES(?,?,?,?,?,?,'running',?,?,?,?,?,0,'[]',0,'develop',?)`)
         .run(id,taskId,t.cycle,requestId,agent.name,new Date(now).toISOString(),agentId,agent.role,
           local?'local':agent.provider,local?'program':agent.model,cwd,JSON.stringify(agent.choice ?? null))
+      if (local) pinResource(db, id, local.projectId, resource)
       db.prepare('INSERT INTO internal_runs(runId,label,fingerprint,projectId,workflowId,revision,origin) VALUES(?,?,?,?,?,?,?)')
         .run(id,label,fingerprint,local?.projectId??null,local?.workflow.id??null,local?.workflow.revision??null,local?.origin??null)
       if (singleImage) db.prepare('INSERT INTO internal_images(runId,request,expires) VALUES(?,?,?)')

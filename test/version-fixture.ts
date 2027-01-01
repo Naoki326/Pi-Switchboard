@@ -49,6 +49,7 @@ export async function historyFixture(app: Awaited<ReturnType<typeof launch>>, op
       VALUES(?,?,?,'北辰',?,?,'succeeded',?,?,?,?,'develop',?)`)
       .run(runId, taskId, runId, now, now, text, crypto.randomUUID(), agentId, realpathSync.native(app.project), tree)
     db.prepare('INSERT INTO revisions VALUES(?,?)').run(runId, JSON.stringify({ root, base, tree, files, patch }))
+    db.prepare(`INSERT INTO run_resources SELECT ?,projectId,id,revision,? FROM project_resources WHERE projectId=?`).run(runId, base, projectId)
     return { taskId, runId, tree }
   }
   const first = deliver(root, 'first')

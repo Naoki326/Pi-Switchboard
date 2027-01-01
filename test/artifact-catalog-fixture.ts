@@ -29,7 +29,7 @@ export function packages(path: string, samples: ReturnType<typeof sample>[]) {
 export async function catalogFixture(app: Awaited<ReturnType<typeof launch>>) {
   await seed(app)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
-  db.prepare("INSERT INTO projects VALUES(1,'项目',?)").run(app.project)
+  await app.request('/projects', { name: '项目', path: app.project })
   db.exec('UPDATE tasks SET projectId=1 WHERE id=1')
   const manifest = JSON.stringify({ formatVersion: 1, title: '稿件', assets: [], sections: [
     { id: 's', title: '正文', blocks: [{ id: 'b', kind: 'text', text: '内容' }] },
@@ -54,6 +54,7 @@ export async function catalogFixture(app: Awaited<ReturnType<typeof launch>>) {
       SELECT ?,?,1,executor,agentId,startedAt,endedAt,status,'说明',?,'develop',? FROM runs WHERE id='report'`)
       .run(id, id, app.project, preview ? tree : null)
     db.prepare('INSERT INTO revisions VALUES(?,?)').run(id, JSON.stringify({ root: id, base, tree, files: preview ? ['artifact-views/index.json'] : [], patch: '' }))
+    db.prepare('INSERT INTO run_resources VALUES(?,1,1,1,?)').run(id, base)
     db.prepare('INSERT INTO artifacts SELECT id,taskId,cycle,executor,1,revision,?,? FROM runs WHERE id=?').run(manifest, digest, id)
     return { id, base, tree, cwd }
   }

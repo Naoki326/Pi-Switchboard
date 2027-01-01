@@ -21,7 +21,7 @@ import {
 import type { BoardEntry, CandidatePreview, Desk, RunSummary, Task } from '../src/model.ts'
 import { isReleaseCommand } from '../src/release-command.ts'
 import { queued, slotProgress, supervisionProgress } from '../src/progress.ts'
-import { api, Assignment, CodeOrigin, FastButton, type Editor, initialAssignment, Modal } from './forms.tsx'
+import { api, Assignment, CodeOrigin, FastButton, type Editor, initialAssignment, Modal, ResourcePicker, resourceChoice } from './forms.tsx'
 import { ExtensionCommands } from './ExtensionCommands.tsx'
 import { GitOptions, GitStatus, releaseBlock, ReleaseNotice, ReleaseStatus, type Receipt } from './release.tsx'
 import { Formatted, useReport } from './history.tsx'
@@ -148,7 +148,7 @@ export function Board({
   const canReview = delivery && canAct && report.data
   const incomplete = run && (['failed', 'interrupted'].includes(run.status) || (run.feedback && run.status === 'stopped'))
   const continued = run && task.runs.find(r => r.retryOf === run.id)
-  const scopeChanged = run && run.cwd !== (project?.path ?? null)
+  const scopeChanged = run && (run.cwd ? run.sourceProjectId !== project?.id : !!project?.resources.length)
   const changedCode = scopeChanged && run.access
   const selected = selection && selection.runId === run?.id ? selection.id : undefined
   const viewing = run && selected !== undefined ? { ...run, release: run.releases?.find(item => item.id === selected) } : run
@@ -159,7 +159,7 @@ export function Board({
   const canRelease = !historical && delivery && action && !releaseBlock(run, receipts[run.id])
   // A long brief must not precede a decision, an answer or the stop control.
   const focused = !!(delivery || stoppable.length || questions.length || task.acceptedAt || task.canceledAt || phase === '需跟进')
-  const startFrom = delivery && project && run.cwd === project.path && run.access === 'develop' && run.revision
+  const startFrom = delivery && project && run.sourceProjectId === project.id && run.access === 'develop' && run.revision
     ? { taskId: task.id, runId: run.id, tree: run.revision } : undefined
   const related = task.consultations.filter(m => m.runId === run?.id ||
     executionRoot(task, m.runId) === run?.id || questions.some(e => e.runId === m.runId))
@@ -487,7 +487,7 @@ export function Board({
               </>}
               {delivery && connections}
               {!internal && delivery && <Reviews task={task} run={run} />}
-              {!delivery && run.revision && project && run.cwd === project.path && canAct && ['stopped','failed'].includes(run.status) &&
+              {!delivery && run.revision && project && run.sourceProjectId === project.id && canAct && ['stopped','failed'].includes(run.status) &&
                 <button onClick={() => show({ action: 'more', run })}>基于此版继续</button>}
               {(canReview || canRelease) && (
                 <footer className="line judgment">
@@ -777,8 +777,12 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
     unavailable || (!accept && !desk.agents.some(a => a.id === assignment.agentId)) || (more && !question.trim())
   const prior = more ? run : advance ? advanceFrom(task)
     : task.runs.find(r => r.id === run?.sourceRunId) ?? (task.cycle ? advanceFrom(task) : undefined)
-  const path = desk.projects.find(p => p.id === projectId)?.path
-  const revision = (path && prior?.cwd === path ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
+  const project = desk.projects.find(p => p.id === projectId)
+  const [resourceKey, selectResource] = useState('')
+  const pinned = more || run?.sourceRunId || (!task.startDetached && (task.startFrom || task.candidateStart))
+  const resource = pinned ? undefined : resourceChoice(project, resourceKey)
+  const path = pinned ? prior?.cwd ?? project?.path : project?.resources.find(r => r.id === resource?.id)?.path
+  const revision = (project && prior?.sourceProjectId === project.id ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
   async function submit(form: HTMLFormElement) {
     if (busy || disabled) return
     setBusy(true)
@@ -811,7 +815,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
           : run?.sourceRunId
             ? { question: run.question, sourceRunId: run.sourceRunId }
             : {}
-        const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, projectId, transferId: advance ? intent.transferId : undefined, requestId: request.current })
+        const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, projectId, resource: attach ? undefined : resource, transferId: advance ? intent.transferId : undefined, requestId: request.current })
         if (more) ask('')
         await refresh()
         if (origin === location.hash) location.hash = taskLink(task, advance ? undefined : id)
@@ -888,11 +892,12 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
                 </span>
               </label>}
             </> : <>
-              <small>{attach ? `启动时关联工作台项目：${attach.name} #${attach.id}` : path ? '项目目录：' + path : '独立工作 · 不访问项目目录'}
+              {project && !pinned && <ResourcePicker project={project} value={resourceKey} change={selectResource} />}
+              <small>{attach ? `启动时关联工作台项目：${attach.name} #${attach.id}` : path ? '项目目录：' + path : project ? `${project.name} · 不访问项目目录` : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
               <Assignment crew={task.crew} revision={revision}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
-                project={!!projectId} advancing={advance ? task.participantIds : undefined} />
+                project={!!path || !!revision} advancing={advance ? task.participantIds : undefined} />
             </>}
           </>
         )}

@@ -68,7 +68,7 @@ test('同库升级、回退再升级保留原信、指定交付、回执和读�
     assert.deepEqual(original.context, { taskId: 7 })
     const letters = [original]
     const before = database(dir)
-    const added = ['artifact_versions', 'outcome_batches', 'outcome_receipts', 'owner_answers']
+    const added = ['artifact_versions', 'outcome_batches', 'outcome_receipts', 'owner_answers', 'project_resources', 'run_resources']
     assert.deepEqual(before.tables.filter(name => added.includes(name)), [])
     const counts = productionRows(dir)
     const history = async () => {

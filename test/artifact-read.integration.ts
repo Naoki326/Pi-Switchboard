@@ -14,7 +14,7 @@ function seal(db: DatabaseSync, id: string, draft: object) {
   const manifest = JSON.stringify(draft)
   const digest = sha(manifest)
   db.prepare(`INSERT INTO artifacts SELECT r.id,r.taskId,r.cycle,r.executor,p.id,r.revision,?,?
-    FROM runs r LEFT JOIN projects p ON p.path=r.cwd WHERE r.id=?`).run(manifest, digest, id)
+    FROM runs r LEFT JOIN run_sources p ON p.runId=r.id WHERE r.id=?`).run(manifest, digest, id)
   return digest
 }
 
@@ -48,11 +48,12 @@ test('项目改注册后仍读原封存，不按当前项目、报告或其他�
   const folder = join(app.dir, 'artifacts', '1')
   mkdirSync(folder, { recursive: true })
   writeFileSync(join(folder, asset.digest), data)
-  db.prepare("INSERT INTO projects VALUES(1,'原项目',?)").run(app.project)
+  await app.request('/projects', { name: '原项目', path: app.project })
+  db.prepare('INSERT INTO run_resources VALUES(?,1,1,1,NULL)').run(codeId)
   const digest = seal(db, codeId, { formatVersion: 1, title: '作品', sections: [section], assets: [asset], summary })
   db.prepare('INSERT INTO artifact_assets VALUES(?,?,?)').run(codeId, asset.id, asset.digest)
-  db.prepare('UPDATE projects SET path=? WHERE id=1').run(app.second)
-  db.prepare("INSERT INTO projects VALUES(2,'重用旧路径',?)").run(app.project)
+  await app.request('/projects/1/resources', { id: 1, revision: 1, path: app.second })
+  await app.request('/projects', { name: '重用旧路径', path: app.project })
   db.exec('UPDATE tasks SET projectId=2 WHERE id=1')
   assert.equal(artifactFor(db, codeId)?.projectId, 1)
   const path = `/runs/${codeId}/artifact`

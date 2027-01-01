@@ -49,7 +49,7 @@ test('单图限定执行和输入；第二个会话即使改参数或上一次�
   const db = new DatabaseSync(':memory:')
   try {
     db.exec(`CREATE TABLE tasks(id INTEGER PRIMARY KEY); INSERT INTO tasks VALUES (1);
-      CREATE TABLE projects(id,path); INSERT INTO projects VALUES(4,'/p');
+      CREATE TABLE run_sources(id,runId); INSERT INTO run_sources VALUES(4,'r');
       CREATE TABLE runs(id,taskId,agentId,cwd,access,transferId,parentRunId,sourceRunId,consultants,autonomous,status);
       INSERT INTO runs VALUES('r',1,7,'/p','develop',null,null,null,'[]',0,'running')`)
     installSingleImages(db)

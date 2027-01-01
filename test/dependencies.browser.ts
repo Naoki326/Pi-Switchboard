@@ -324,6 +324,47 @@ test('停止、失败和取消保留证据，重新开启后的结果不能恢�
   assert.ok((await f.task(f.parent)).dependencies![0].withdrawn)
 })
 
+test('等待普通交付的安排不能在换仓后自动获得新根', { timeout: 30000 }, async t => {
+  const f = await family(t, true)
+  const projectId = (await f.task(f.source)).projectId
+  await f.plan({ inputs: [{ source: f.source, kind: 'delivery' }] })
+  await f.request(`/projects/${projectId}/resources`, { id: 1, revision: 1, path: f.app.second })
+  await f.run(f.source)
+  await t.waitFor(async () => {
+    const plan = (await f.task(f.parent)).dependencies![0]
+    assert.ok(plan.runId || plan.error)
+  })
+  assert.equal((await f.task(f.target)).runs.length, 0)
+  assert.match((await f.task(f.parent)).dependencies![0].error!, /资源/)
+})
+
+test('已选交付接入第二目录后仍从原树开发；接续不能将第二目录的输入标成第一目录', { timeout: 55000 }, async t => {
+  const f = await family(t, true)
+  const first = await f.run(await f.child('隔离发布演练：启用A'))
+  assert.ok(first.revision)
+  const projectId = (await f.task(f.source)).projectId
+  const { id } = await f.request('/tasks', { goal: '隔离发布演练：启用C', projectId,
+    startFrom: { taskId: first.taskId, runId: first.id, tree: first.revision } })
+  await f.transfer(id, f.agentId)
+  const second = await f.request(`/projects/${projectId}/resources`, { path: f.app.second })
+  const part = await f.request(`/tasks/${id}/children`, { goal: '隔离发布演练：启用B' })
+  const other = await f.run(part.id, { resource: { id: second.resources[1].id, revision: 1 } })
+  assert.ok(other.revision)
+  await f.request(`/tasks/${id}/dependencies`, { requestId: 'pinned', target: id, step: '另行开发', action: '对照',
+    inputs: [{ source: part.id, kind: 'version', runId: other.id }] })
+  await t.waitFor(async () => {
+    const result = (await f.task(id)).dependencies![0]
+    assert.ok(result.runId || result.error)
+  })
+  const task = await f.task(id)
+  assert.equal(task.runs.length, 0)
+  assert.match(task.dependencies![0].error!, /资源/)
+  const derived = await f.run(id)
+  const { changes } = await f.request(`/runs/${derived.id}/report`)
+  assert.equal(changes.base, first.revision)
+  assert.deepEqual(changes.files, ['src/featureC.ts'])
+})
+
 test('报告不解锁开发，重启后从交付树接续一次；实际交付含前置文件，差异只含本步', async t => {
   const f = await family(t, true)
   const { source, target, parent } = f

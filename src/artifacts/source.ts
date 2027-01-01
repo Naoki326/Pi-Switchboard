@@ -9,11 +9,11 @@ export class OriginalUnavailable extends Error {}
 // Internal snapshots have their own identity and never become a task delivery.
 export function sourceRecord(db: DatabaseSync, runId: string) {
   const row = db.prepare(`SELECT r.taskId,r.cycle,r.executor,r.revision,coalesce(r.endedAt,r.startedAt) AS createdAt,
-    t.goal,CASE WHEN v.versionId IS NULL THEN p.id ELSE v.projectId END AS projectId,r.feedback,o.basis,g.gaps,
+    t.goal,CASE WHEN v.versionId IS NULL THEN p.projectId ELSE v.projectId END AS projectId,r.feedback,o.basis,g.gaps,
     v.digest AS pinnedDigest,v.kind AS pinnedKind,v.author AS pinnedAuthor,v.taskId AS pinnedTask,
     (i.runId IS NOT NULL OR (r.parentRunId IS NOT NULL AND r.assignment IS NOT NULL)) AS internal,
     CASE WHEN a.runId IS NULL THEN r.output END AS output
-    FROM runs r JOIN tasks t ON t.id=r.taskId LEFT JOIN projects p ON p.path=r.cwd
+    FROM runs r JOIN tasks t ON t.id=r.taskId LEFT JOIN run_resources p ON p.runId=r.id
     LEFT JOIN internal_runs i ON i.runId=r.id LEFT JOIN artifact_versions v ON v.runId=r.id
     LEFT JOIN overall_deliveries o ON o.runId=r.id LEFT JOIN delivery_documentation g ON g.runId=r.id
     LEFT JOIN artifacts a ON a.runId=r.id WHERE r.id=? AND r.status='succeeded'

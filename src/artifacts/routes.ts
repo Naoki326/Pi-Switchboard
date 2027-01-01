@@ -62,7 +62,7 @@ export function mountArtifacts(app: Express, db: DatabaseSync, dir: string) {
     const { views, matches, issues, alternatives } = await deliveryViews(db, dir, art)
     let suggestion: string | undefined
     if (suggest && !views.length && alternatives.length) {
-      const recent = db.prepare(`SELECT d.id FROM deliveries d JOIN projects p ON p.path=d.cwd
+      const recent = db.prepare(`SELECT d.id FROM deliveries d JOIN run_sources p ON p.runId=d.id
         WHERE p.id=? AND d.taskId=? AND d.id<>? AND d.agentId IS NOT NULL AND length(d.output)<=524288
         ORDER BY d.startedAt DESC LIMIT 24`).all(art.projectId, art.taskId, art.runId)
       for (const { id } of recent) {

@@ -7,12 +7,14 @@ import { performer } from './profiles.ts'
 import type { Agent } from './model.ts'
 import { fieldEquals } from './events.ts'
 import { temporaryFailure } from './supervision.ts'
+import { selectResource, type ResourceChoice } from './project-resources.ts'
 import { isSqliteBusy } from './sqlite-lock.ts'
 
 
 export type Step = Static<typeof step>
 export type Workflow = Static<typeof schema> & { id: number; revision: number }
 export type Instance = {
+  resource?: ResourceChoice
   taskId: number; scope: string | null; definition: Workflow; revision: number; cursor: number; previous: string | null
   status: 'ready' | 'running' | 'paused' | 'approval' | 'question' | 'failed' | 'stopped' | 'completed'
   attempt?: number; retryAt?: string
@@ -72,12 +74,14 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     return row && JSON.parse(String(row.state))
   }
   function attach(flow: Workflow, taskId: number, input: object, origin: string, requestId: string | null) {
-    const project = db.prepare('SELECT path FROM projects JOIN tasks ON tasks.projectId=projects.id WHERE tasks.id=?').get(taskId)
+    const projectId = db.prepare('SELECT projectId FROM tasks WHERE id=?').get(taskId)!.projectId as number | null
+    const project = selectResource(db, projectId)
     if (flow.steps.some(s => s.kind === 'program')) {
-      if (!project) throw Error('本地程序步骤需要选择项目')
+      if (!project?.path) throw Error('本地程序步骤需要选择项目和唯一资源')
       if (Buffer.byteLength(JSON.stringify(input)) > 32768) throw Error('本地程序输入超过 32 KiB，请将大文件放在项目中')
     }
-    const item: Instance = { taskId, scope: project ? String(project.path) : null, definition: flow, revision: 1, status: 'ready', cursor: 0, previous: null, origin, log: [] }
+    const resource = project ? { id: project.id, revision: project.revision } : undefined
+    const item: Instance = { taskId, resource, scope: project?.path ?? null, definition: flow, revision: 1, status: 'ready', cursor: 0, previous: null, origin, log: [] }
     note(item, '启动 · ' + origin)
     db.prepare('INSERT INTO workflow_tasks(taskId,requestId,input,state) VALUES (?,?,?,?)')
       .run(taskId, requestId, JSON.stringify(input), JSON.stringify(item))
@@ -182,6 +186,12 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
     } else if (item.status === 'ready') {
       if (production) item.attempt = (item.attempt ?? 0) + 1
       delete item.retryAt
+      if (item.scope) {
+        const projectId = db.prepare('SELECT projectId FROM tasks WHERE id=?').get(item.taskId)!.projectId as number | null
+        if (!item.resource || selectResource(db, projectId, item.resource)?.path !== item.scope) {
+          throw Error('原工作流资源无法核实，未启动执行')
+        }
+      }
       const job = dispatch(item, current, input)
       item.runId = job.id
       item.status = 'running'

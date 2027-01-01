@@ -27,7 +27,7 @@ function reviewQuery(metadata = false) {
     AND later.runId=r.runId AND later.requirementId=r.requirementId AND later.id>r.id AND later.decision='supplement'
     ORDER BY later.id LIMIT 1)
   END AS needsReview FROM child_reviews r JOIN tasks c ON c.id=r.childTaskId JOIN tasks p ON p.id=r.parentTaskId
-  JOIN runs d ON d.id=r.runId LEFT JOIN projects project ON project.id=p.projectId
+  JOIN runs d ON d.id=r.runId LEFT JOIN run_sources project ON project.id=p.projectId AND project.runId=d.id
   WHERE p.id=${metadata ? ':id' : '?'} AND c.projectId IS p.projectId AND d.cwd IS project.path
     ${metadata ? `AND c.parentTaskId=p.id AND c.id IN (SELECT CAST(key AS INTEGER) FROM json_each(:cycles))
       AND r.createdAt<=:at AND d.taskId=c.id` : ''} ORDER BY r.id`
@@ -109,7 +109,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
     if (!task || task.ownerId !== (reviewer ? reviewer.agentId : null) || task.acceptedAt || task.canceledAt) throw Error('请由当前父任务负责人复核')
     const { runId, requirement, decision, content = '', purpose = '', evidence } = input
     const source = db.prepare(`SELECT d.id,d.revision,c.id AS childTaskId,c.cycle,d.rejectedAt FROM deliveries d
-      JOIN tasks c ON c.id=d.taskId JOIN tasks p ON p.id=c.parentTaskId LEFT JOIN projects project ON project.id=p.projectId
+      JOIN tasks c ON c.id=d.taskId JOIN tasks p ON p.id=c.parentTaskId LEFT JOIN run_sources project ON project.id=p.projectId AND project.runId=d.id
       WHERE p.id=? AND c.projectId IS p.projectId AND d.cwd IS project.path AND d.id=? AND d.agentId IS NOT NULL`).get(id, runId)
     if (!source) throw Error('请选择本项目下的子任务交付')
     const adopt = decision === 'full' || decision === 'part'
@@ -169,7 +169,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       const selection = read(id)
       const list = db.prepare(`SELECT d.id,d.executor,d.cycle,d.output,d.evidence,d.revision,d.rejectedAt,
         (SELECT json_extract(data,'$.files') FROM revisions WHERE runId=d.id) AS files FROM deliveries d
-        JOIN runs r ON r.id=d.id WHERE d.taskId=? AND d.agentId IS NOT NULL AND d.cwd IS (SELECT path FROM projects WHERE id=?)
+        JOIN runs r ON r.id=d.id WHERE d.taskId=? AND d.agentId IS NOT NULL AND d.cwd IS (SELECT path FROM run_sources WHERE id=? AND runId=d.id)
         ORDER BY r.rowid DESC`)
       return { ...selection, candidates: projectId ? integration.list(id) : undefined,
         original: original && { ...original, reviews: selection.reviews.filter(r => original.reviewIds.includes(r.id)) },
@@ -195,7 +195,7 @@ export function mountAdoptions(app: Express, db: DatabaseSync, current: ReturnTy
       ensureOwner()
       const child = db.prepare(`SELECT c.id FROM deliveries d JOIN tasks c ON c.id=d.taskId
         WHERE d.id=? AND d.agentId IS NOT NULL AND c.parentTaskId=? AND c.projectId IS ?
-        AND d.cwd IS (SELECT path FROM projects WHERE id=?)`).get(childRunId, id, projectId, projectId)
+        AND d.cwd IS (SELECT path FROM run_sources WHERE id=? AND runId=d.id)`).get(childRunId, id, projectId, projectId)
       if (!child) throw Error('请选择同一项目内的子任务交付')
       // Only forward the relevant issue. The child receives its own exact report and code via schedule().
       for (const r of history.all(id).map(decodeReview)) {

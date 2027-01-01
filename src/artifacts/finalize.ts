@@ -66,8 +66,8 @@ export function finalizeArtifact(db: DatabaseSync, runId: string, verified: Awai
     documentGaps: Number(row.gaps),
   })) return
   const saved = db.prepare(`INSERT INTO artifacts(runId,taskId,cycle,author,projectId,revision,manifest,digest)
-    SELECT d.id,d.taskId,d.cycle,d.executor,p.id,d.revision,s.manifest,s.digest
-    FROM ${source} d JOIN artifact_drafts s ON s.runId=d.id LEFT JOIN projects p ON p.path=d.cwd
+    SELECT d.id,d.taskId,d.cycle,d.executor,p.projectId,d.revision,s.manifest,s.digest
+    FROM ${source} d JOIN artifact_drafts s ON s.runId=d.id LEFT JOIN run_resources p ON p.runId=d.id
     WHERE d.id=? AND s.attempt=? AND s.digest=?`).run(runId,verified.attempt,verified.digest)
   if (!saved.changes) throw Error('作品草稿已改变，不能交付未经核对的版本')
   db.prepare('INSERT INTO artifact_deliveries(runId) VALUES (?)').run(runId)
