@@ -142,13 +142,15 @@ test('停止已发模型流立即撤销旧写者，拒绝追加和结束标记�
     received.resolve()
   })
   const pi = await open({ ...options, signal: AbortSignal.any([options.signal, stop.signal]) })
-  const result = pi.prompt({ text: '查价' })
+  const reports: string[] = []
+  const result = pi.prompt({ text: '查价' }, undefined, text => reports.push(text))
   await Promise.race([received.promise, result])
   stop.abort(Error('撤回'))
   await assert.rejects(result, error => error === stop.signal.reason)
   await assert.rejects(pi.send({ text: '迟到' }, 'followUp'))
   await assert.rejects(pi.append('switchboard.mail', 7))
   await Promise.all([pi.close(), pi.close()])
+  assert.deepEqual(reports, [])
   assert.equal(requests.length, 1)
   assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
 })
@@ -194,11 +196,31 @@ test('变更派发后不能借原位回执继续工具调用', darwin, async t =
       const attempt = db.prepare('SELECT status,state FROM outbound_attempts').get()!
       order.push(`${attempt.status} ${attempt.state}`)
     }
-  }), /任期失效/)
+  }, text => order.push(text)), /任期失效/)
   await pi.close()
   assert.deepEqual(order, ['Pi', 'HTTP', '200 finished'])
   assert.ok(!called)
   assert.equal(requests.length, 1)
+})
+
+test('工作在工具往返后过期，只保留已核实的末条答复，不含工具过程或续写权', darwin, async t => {
+  let current = true
+  const { open, options, requests } = await lab(t, (res, n) => {
+    if (n === 1) return requestTool(res, 'lookup', {})
+    current = false
+    reply(res, '旧版核算为 42')
+  })
+  const pi = await open({ ...options, owner: { kind: 'run', id: 'report' },
+    check() { if (!current) throw Error('要求已变') }, tools: [{
+      name: 'lookup', label: '查询', description: '查询', parameters: Type.Object({}),
+      async execute() { return { content: [{ type: 'text', text: '内部过程 7×6' }], details: undefined } },
+    }] })
+  const receipts: string[] = []
+  await assert.rejects(pi.prompt({ text: '按甲版核算' }, () => () => { receipts.push('甲版已收') },
+    text => receipts.push(text)), /要求已变/)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(receipts, ['甲版已收', '旧版核算为 42'])
+  await assert.rejects(pi.append('switchboard.run', 'report'))
 })
 
 test('只在当次请求投影最新职责，原生分支不保存动态查证页', darwin, async t => {
