@@ -55,6 +55,12 @@ export function verifyReport(db: DatabaseSync, runId: string, output: unknown) {
   if (digest && (typeof output !== 'string' || contentDigest(output) !== digest)) throw Error('报告原件缺失或已改变')
 }
 
+export function deliveryOutput(db: DatabaseSync, taskId: number, runId: string) {
+  const delivery = db.prepare('SELECT output FROM deliveries WHERE taskId=? AND id=?').get(taskId, runId)
+  if (delivery) verifyReport(db, runId, delivery.output)
+  return delivery?.output
+}
+
 export function submitDelivery(db: DatabaseSync, runId: string, handback: Handback, draft: Draft,
   items: Requirement[], overall?: OverallDelivery, documentation: string[] = []) {
   if (!db.isTransaction) throw Error('交付与原件必须一起保存')

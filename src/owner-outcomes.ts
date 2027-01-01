@@ -2,7 +2,7 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { OwnerFacts } from './owner-facts.ts'
 import type { Release, RunSummary, Task } from './model.ts'
 import type { Dependency } from './dependencies.ts'
-import { pendingSteps, progressOf, waiting } from './progress.ts'
+import { acceptanceDue, pendingSteps, progressOf, waiting } from './progress.ts'
 import { awaitingTeam } from './task-state.ts'
 import { isStage } from './delivery-facts.ts'
 import { adoptionMetadata } from './adoptions.ts'
@@ -74,7 +74,8 @@ const attempts = `SELECT r.id,d.kind AS delivered,r.revision,json_extract(r.comp
     CASE WHEN r.feedback IS NOT NULL THEN
       (SELECT json_group_array(json_extract(value,'$.status')) FROM json_each(r.feedback,'$.response.items')) END AS items,
     s.state,a.deletedAt IS NOT NULL AS deleted,g.gaps AS documentGaps,
-    json_array_length(o.basis,'$.gaps') AS gaps,json_extract(o.basis,'$.reviewIds') AS reviewIds,
+    (coalesce(json_array_length(o.basis,'$.gaps'),0) OR (d.kind='historical' AND json_array_length(d.fact,'$.gaps')>0)) AS gaps,
+    json_extract(o.basis,'$.reviewIds') AS reviewIds,
     json_extract(o.basis,'$.candidateId') AS candidateId,
     octet_length(r.output)>0 OR EXISTS (SELECT 1 FROM artifacts f
       WHERE f.runId=r.id AND f.taskId=r.taskId AND f.cycle=r.cycle) AS hasMaterial
@@ -87,6 +88,7 @@ const attempts = `SELECT r.id,d.kind AS delivered,r.revision,json_extract(r.comp
 function readTasks(db: DatabaseSync, facts: OwnerFacts, ids: string, at: string) {
   const scope = new Map(facts.tasks.map(t => [t.id, t]))
   const tasks = new Map<number, Task>()
+  const separate = db.prepare('SELECT 1 FROM separate_acceptance WHERE taskId=? AND workRevision=?')
   for (const row of db.prepare(`SELECT t.id,t.projectId,CASE WHEN t.canceledAt<=:at THEN t.canceledAt END AS canceledAt,
       json_extract(w.state,'$.status') AS workflowStatus,
       CASE WHEN json_extract(w.state,'$.status')='ready' AND json_extract(w.state,'$.retryAt') IS NOT NULL
@@ -100,7 +102,7 @@ function readTasks(db: DatabaseSync, facts: OwnerFacts, ids: string, at: string)
     // Only progressOf's inputs, never a full Task or a page payload.
     tasks.set(id, { id, projectId: row.projectId, ownerAgentId: task.ownerAgentId,
       cycle: row.beforeReopen ?? task.cycle, workRevision: row.beforeReopen ?? task.workRevision, startingRunId: row.startingRunId, canceledAt: row.canceledAt, workflowStatus: row.workflowStatus,
-      workflowRetryRunId: row.workflowRetryRunId,
+      workflowRetryRunId: row.workflowRetryRunId, separateAcceptance: !!separate.get(id, row.beforeReopen ?? task.workRevision),
       teamChanges: task.transferId ? [{ id: task.transferId, kind: 'transfer' }] : [],
       runs: [], reviews: [], board: [], consultations: [], dependencies: [] } as unknown as Task)
   }
@@ -159,19 +161,25 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
   const plans = db.prepare(`SELECT id,json_extract(plan,'$.target') AS target,json_extract(plan,'$.retryOf') AS retryOf,
       json_type(plan,'$.error') AS error,json_extract(plan,'$.agentId') AS agentId,runId,
       (SELECT json_group_array(json_object('source',json_extract(value,'$.source'),'kind',json_extract(value,'$.kind'),
-        'matched',json_type(value,'$.matched'),'releaseId',json_extract(value,'$.releaseId')))
+        'matched',json_type(value,'$.matched'),'runId',json_extract(value,'$.runId'),'releaseId',json_extract(value,'$.releaseId')))
         FROM json_each(plan,'$.inputs')) AS inputs
-    FROM task_dependencies WHERE json_extract(plan,'$.target') IN (SELECT value FROM json_each(:ids))
+    FROM task_dependencies WHERE (json_extract(plan,'$.target') IN (SELECT value FROM json_each(:ids)) OR
+      (runId IS NULL AND EXISTS (SELECT 1 FROM json_each(plan,'$.inputs') i WHERE json_extract(i.value,'$.kind')='acceptance'
+        AND json_extract(i.value,'$.source') IN (SELECT value FROM json_each(:ids)))))
       AND json_extract(plan,'$.createdAt')<=:at AND json_type(plan,'$.withdrawn') IS NULL ORDER BY id`).all({ ids, at })
   const replaced = new Set(plans.map(p => p.retryOf))
   for (const plan of plans) {
     if (replaced.has(plan.id) || plan.runId) continue
-    tasks.get(Number(plan.target))!.dependencies!.push({ ...plan, inputs: JSON.parse(String(plan.inputs)) } as unknown as Dependency)
+    const step = { ...plan, inputs: JSON.parse(String(plan.inputs)) } as unknown as Dependency
+    tasks.get(step.target)?.dependencies!.push(step)
+    for (const input of step.inputs) if (input.kind === 'acceptance') tasks.get(input.source)?.dependencies!.push(step)
   }
   const waits: OwnerStep[] = [], next: OwnerStep[] = []
   for (const task of tasks.values()) {
     if (task.canceledAt || task.closedAt) continue
     const taskId = task.id
+    const due = acceptanceDue(task)
+    if (due) waits.push({ taskId, ref: `run:${due.id}`, text: '按约定等待单独验收' })
     for (const q of waiting(task)) {
       if (!q.answer) {
         const signed = q.agentId && task.runs.some(r => r.id === q.runId && r.agentId === q.agentId)

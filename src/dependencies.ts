@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Revision, RunSummary } from './model.ts'
 import { codeDelivery, revisionFor } from './versions.ts'
-import type { Submission } from './submissions.ts'
+import { deliveryOutput, type Submission } from './submissions.ts'
 import type { Requirement } from './requirements.ts'
 import { requirementVersions } from './requirement-checks.ts'
 import { boundResource, selectResource } from './project-resources.ts'
@@ -390,6 +390,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
           !input.matched || input.matched.id !== matched?.id || input.matched.revision !== matched.revision || input.releaseId !== releaseId) {
         throw Error('接续输入或核查依据已变化')
       }
+      deliveryOutput(db, input.source, matched.id)
     }
   }
   function checkRevision(plan: Plan) {
@@ -422,7 +423,7 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
             const start = startingPoint(plan)
             const evidence = plan.inputs.map(i => ({ source: i.source, ...i.matched, condition: i.condition, check: i.checks?.at(-1),
               selection: i.selection, materials: i.selection ? host.materials(i.source, i.selection.runId) : undefined,
-              output: db.prepare('SELECT output FROM deliveries WHERE id=?').get(i.matched!.id)!.output }))
+              output: deliveryOutput(db, i.source, i.matched!.id) }))
             plan.satisfiedAt = new Date().toISOString()
             // Both retry entry points must reconcile the same action receipts and stage snapshot.
             db.exec('SAVEPOINT dependency_dispatch')

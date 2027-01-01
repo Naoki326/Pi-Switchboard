@@ -7,7 +7,7 @@ export const questionFor = (task: Task, run: RunSummary) =>
 export const deliveries = (task: Task) => task.runs.filter(r => r.submission && r.agentId)
 
 export const isStage = (run: Pick<RunSummary, 'overall' | 'documentGaps' | 'feedback' | 'submission'>) =>
-  run.submission?.kind === 'stage' || !!(run.overall?.gaps.length || run.documentGaps || remainingItems(run).length)
+  run.submission?.kind === 'stage' || !!(run.submission?.gaps?.length || run.overall?.gaps.length || run.documentGaps || remainingItems(run).length)
 
 export function runningServiceFor(task: Task) {
   return task.runs.find(r => r.runningService)?.runningService
