@@ -7,10 +7,10 @@
 在仓库根目录使用 Node 26、系统 Python 3 和已安装的仓库依赖。沿用工作台的 `SWITCHBOARD_MAC_BROWSERS`，指向已核实的离线浏览器资源目录。不要传 `CHROME`。测试不启动浏览器或真实模型。
 
 ```sh
-node --test --test-concurrency=1 --test-timeout=45000 experiments/order-trial/run.test.ts
+node --test --test-concurrency=1 --test-timeout=45000 experiments/order-trial/*.test.ts
 ```
 
-测试在临时目录生成原版 A 和合成方法包。本机夹具只列模型和返回纯文本拒答。即使执行状态为 `succeeded`，没有代码交付也必须报 `BLOCKED`。
+测试在临时目录生成原版 A 和合成方法包。本机夹具只列模型和返回纯文本拒答。即使执行状态为 `succeeded`，无动作拒答仍报 `BLOCKED`。负例另核阶段稿、提问、缺失报告和仅多一个 `click.csv` 的 A 树。测试不创建正式提交。
 
 ## 将来有免费离线推理时试用
 
@@ -25,7 +25,17 @@ node experiments/order-trial/run.ts "$A" "$PACKAGE" "$MANIFEST" "$BASE" "$LEAD" 
 
 本地条件不符时不联网。查不到模型时不建任务。启动后最多观察 10 分钟，脚本只读取工作和报告，不追加操作。
 
-- `BLOCKED` 退出 1。条件不符、超时或未交回正式代码版本。临时工作台会清理。
-- `UNVERIFIED` 退出 2。仅在正式提交和报告指向同一变更树时保留临时工作台。按输出的 `dir`、`historyRoot`、`lastRun` 和 `revision` 定位私有历史中的候选，另做实物验收。不要把工作台目录或 `orders-start` 当成修复版。
+- `BLOCKED` 退出 1。派发前缺少前提，或确认本次仅有一次无动作拒答。清理临时工作台。
+- `PENDING`、`STAGE` 或 `EVIDENCE` 退出 3。停止服务，保留 `dir` 指向的临时工作台。`PENDING` 列出待答复问题及原执行，`STAGE` 列出阶段提交编号及缺口，`EVIDENCE` 只供复核其他记录。都不进入试用采集。
+- 阶段交件还有下一步时继续等待。发出派发请求后，若回执丢失、查询中断或观察超过 10 分钟，按 `EVIDENCE` 保留原库。看 `reason`、`taskId`、`requestId` 和已知的 `runId`，不要将中间稿当成最终交付。
+- `UNVERIFIED` 退出 2。正式提交与报告指向同一变更树，且从私有历史取到了待审的三个文件。它们还没有通过业务核验。
+
+## 从固定版本审阅候选
+
+入口停止工作台后，从这次执行的私有快照读取原始字节，不执行代码。先核对最初输入树 `base` 的三个 A 摘要，再要求交付树 `revision` 中的 `index.html` 和 `data.js` 与 A 逐字节相同，`orders.js` 与 A 不同。其他文件保留在私有历史，不进入试用副本。只有测试文件改变、快照缺失或固定文件不符都报 `EVIDENCE`，没有试用候选。
+
+1. 独立保存输出 `review` 指向的 `order-review.json`。其中 `submission` 是提交编号，`runId` 是首次执行，`lastRun` 是交回执行，`inputTree` 是交回执行的直接输入，可能已经包含分工结果。`ordersSha256` 在写副本前取自交付树的 `orders.js`。
+2. 人工审阅 `copy` 中的三个只读文件。不要用工作台目录或 `orders-start` 代替。摘要只能证明字节一致，不能证明脚本安全。
+3. 仅在明确审阅后，按[独立采集器说明](../order-export/README.md)用支持 `--reviewed` 的版本取件。`$copy` 和 `$trusted_sha` 分别取自上述记录的 `copy` 和 `ordersSha256`。不要从待验目录重新计算可信摘要。保留生成 A 时的 `orders-original.json` 供独立核验。
 
 入口不返回验收通过。真实推理、专业判断、委派、浏览器操作和候选交接尚未由上述测试验证。

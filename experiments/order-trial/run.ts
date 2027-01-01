@@ -4,8 +4,11 @@ import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, mkd
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import type { Task } from '../../src/model.ts'
+import { isStage } from '../../src/delivery-facts.ts'
+import type { Revision, Task } from '../../src/model.ts'
+import { waiting } from '../../src/progress.ts'
 import type { serve } from '../../test/fixture.ts'
+import { original, reviewCopy, writeCopy } from './files.ts'
 
 function publicPath(path: string) {
   if (!isAbsolute(path) || lstatSync(resolve(path)).isSymbolicLink()) throw Error('请用独立公开材料的绝对路径，不能用链接')
@@ -21,11 +24,7 @@ function publicPath(path: string) {
 }
 
 function copyA(a: string, project: string) {
-  const original = {
-    'index.html': '078c64fa0126636efb3ad828af82034260e5572d4d83ba3c5fb189daa34bc18d',
-    'data.js': '91b708c941c156efd981eb42bd1ce899b8c9f1a532173bcb71b404b835b50934',
-    'orders.js': '156b4f82e94934ce836d76c43c8971b7e396df10600ad64700c9e038417fba9c',
-  }
+  const bytesByName = new Map<string, Buffer>()
   const files = readdirSync(a)
   if (files.length !== 3 || files.some(name => !Object.hasOwn(original, name))) throw Error('仅接收原版 A 的三个文件')
   mkdirSync(project)
@@ -35,9 +34,9 @@ function copyA(a: string, project: string) {
     if (!stat.isFile() || stat.nlink !== 1) throw Error(`原版 A 不能是链接：${name}`)
     const bytes = readFileSync(path)
     if (hash('sha256', bytes) !== digest) throw Error(`不是原版 A：${name}`)
-    writeFileSync(join(project, name), bytes, { flag: 'wx', mode: 0o400 })
+    bytesByName.set(name, bytes)
   }
-  chmodSync(project, 0o500)
+  writeCopy(project, bytesByName)
 }
 
 async function pin(dir: string, root: string, manifest: string, roles: Record<string, string>) {
@@ -78,27 +77,55 @@ async function checkListing(baseUrl: string, models: string[]) {
   } finally { await direct.destroy() }
 }
 
-async function observe(app: Awaited<ReturnType<typeof serve>>, taskId: number, runId: string) {
-  const deadline = Date.now() + 600_000
-  while (Date.now() < deadline) {
-    const tasks: Task[] = await app.request('/tasks')
-    const task = tasks.find(item => item.id === taskId)!
+type Reader = Pick<Awaited<ReturnType<typeof serve>>, 'request'>
+
+export async function observe(app: Reader, taskId: number, runId: string, timeout = 600_000) {
+  const deadline = Date.now() + timeout
+  async function get(path: string) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw Error('试用超时')
+    const expiry = Promise.withResolvers<never>()
+    const timer = setTimeout(() => expiry.reject(Error('试用超时')), remaining)
+    try { return await Promise.race([app.request(path), expiry.promise]) }
+    finally { clearTimeout(timer) }
+  }
+  try { return await poll(get, taskId, runId) }
+  catch (error) { return { kind: 'EVIDENCE', taskId, runId, reason: `未核实交付：${error}` } as const }
+}
+
+async function poll(get: Reader['request'], taskId: number, runId: string) {
+  while (true) {
+    const tasks: Task[] = await get('/tasks')
+    const task = tasks.find(item => item.id === taskId)
+    const origin = task?.runs.find(r => r.id === runId)
+    if (!task || !origin) throw Error('找不到本次派发的执行')
     const latest = task.runs[0]
-    if (latest.status === 'running' || (latest.status === 'succeeded' && latest.nextStep)) {
+    const { status, submission, revision, error, method } = latest
+    const receipt = { taskId, runId, lastRun: latest.id, status, error, method, submission: submission?.id ?? null,
+      reviews: task.reviews.length, revision }
+    const questions = waiting(task).filter(q => !q.answer).map(({ id, runId, text }) => ({ id, runId, text }))
+    if (status !== 'running' && questions.length) return { ...receipt, kind: 'PENDING', questions } as const
+    if (status === 'running' || (status === 'succeeded' && latest.nextStep)) {
       await wait(250)
       continue
     }
-    const { changes, events } = await app.request(`/runs/${latest.id}/report`)
-    const { status, submission, revision, error, method } = latest
-    const receipt = { taskId, runId, lastRun: latest.id, status, error, method, submission: submission?.id ?? null,
-      reviews: task.reviews.length, events: events.length, revision }
-    if (status !== 'succeeded' || submission?.kind !== 'formal' || !revision || submission.versions.tree !== revision ||
-        changes?.tree !== revision || changes.base === revision) {
-      throw Error('未交回代码，不能视为修复 ' + JSON.stringify(receipt))
+    if (submission && isStage(latest)) return { ...receipt, kind: 'STAGE', gaps: submission.gaps } as const
+    let report
+    try { report = await get(`/runs/${latest.id}/report`) }
+    catch (error) { return { ...receipt, kind: 'EVIDENCE', reason: `无法核实执行报告：${error}` } as const }
+    const { changes, events }: { changes?: Revision; events: unknown[] } = report
+    const record = { ...receipt, events: events.length }
+    if (status === 'succeeded' && submission?.kind === 'formal' && submission.id && !latest.rejectedAt &&
+        revision && submission.versions.tree === revision && changes?.tree === revision && changes.base !== revision &&
+        origin.inputTree === changes.base && latest.inputTree && task.projectId && latest.sourceProjectId === task.projectId) {
+      return { ...record, kind: 'SUBMITTED', projectId: task.projectId, historyRoot: changes.root,
+        base: changes.base, inputTree: latest.inputTree, revision, deliveryCommit: latest.deliveryCommit } as const
     }
-    return { ...receipt, historyRoot: changes.root, base: changes.base }
+    if (status !== 'succeeded' || submission || revision || events.length || task.reviews.length || task.runs.length > 1) {
+      return { ...record, kind: 'EVIDENCE', reason: '未核实本次正式代码交付' } as const
+    }
+    return { ...record, kind: 'BLOCKED' } as const
   }
-  throw Error('试用超时，未核实交付')
 }
 
 async function trial(args: string[]) {
@@ -124,7 +151,8 @@ async function trial(args: string[]) {
   const temp = mkdtempSync(join(scratch, 'order-trial-'))
   const dir = join(temp, 'workbench')
   const agentDir = join(temp, 'pi')
-  let retain = false
+  let sent: { taskId: number; requestId: string; runId?: string } | undefined
+  let receipt: Awaited<ReturnType<typeof observe>> | undefined
   try {
     mkdirSync(dir)
     mkdirSync(agentDir)
@@ -139,7 +167,6 @@ async function trial(args: string[]) {
     writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }), { mode: 0o600 })
     const { serve } = await import('../../test/fixture.ts')
     const app = await serve(dir, agentDir, true)
-    let receipt
     try {
       const [selected] = await app.request('/methods')
       if (selected?.name !== method.name || selected.revision !== method.revision) throw Error('方法修订不符')
@@ -156,15 +183,35 @@ async function trial(args: string[]) {
         goal: '修复订单导出，交回可试用的副本。订单列表每页 4 条，按下单时间降序，同一时刻按订单编号升序。导出当前筛选的全部记录，保持原列和顺序，不漏、不重、不替换。空结果只留列名。保留按当前页导出的旧接口。B7 导出宽度 390 的原行，保留表头与顺序。',
         criteria: '只在隔离副本中修复和试用，不改数据，不联网，不合入，不推送，不上线。' })
       const team = await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
+      sent = { taskId: id, requestId: crypto.randomUUID() }
       const run = await app.request(`/tasks/${id}/runs`, { agentId, transferId: team.teamChanges[0].id,
-        requestId: crypto.randomUUID(), method })
+        requestId: sent.requestId, method })
+      sent.runId = run.id
       receipt = await observe(app, id, run.id)
     } finally { await app.close() }
-    retain = true
-    console.log('UNVERIFIED', JSON.stringify({ dir, ...receipt, lead, developer, reviewer }))
-    process.exitCode = 2
+    if (receipt.kind === 'BLOCKED') throw Error('未交回代码，不能视为修复 ' + JSON.stringify(receipt))
+    const record = { dir, requestId: sent.requestId, ...receipt, lead, developer, reviewer }
+    if (receipt.kind === 'SUBMITTED') {
+      try {
+        const { historyRoot: root, revision: tree, base, lastRun } = receipt
+        const selected = await reviewCopy(dir, scratch, { root, tree, base }, lastRun)
+        const review = join(temp, 'order-review.json')
+        const json = JSON.stringify({ ...record, kind: 'UNVERIFIED', ...selected, review })
+        writeFileSync(review, json + '\n', { flag: 'wx', mode: 0o400 })
+        console.log('UNVERIFIED', json)
+        process.exitCode = 2
+        return
+      } catch (error) {
+        console.log('EVIDENCE', JSON.stringify({ ...record, kind: 'EVIDENCE', reason: String(error) }))
+      }
+    } else console.log(receipt.kind, JSON.stringify(record))
+    process.exitCode = 3
+  } catch (error) {
+    if (!sent || receipt?.kind === 'BLOCKED') throw error
+    console.log('EVIDENCE', JSON.stringify({ dir, ...sent, kind: 'EVIDENCE', reason: `派发后未核实结果：${error}` }))
+    process.exitCode = 3
   } finally {
-    if (!retain) {
+    if (!sent || receipt?.kind === 'BLOCKED') {
       for (const item of readdirSync(temp, { recursive: true, withFileTypes: true })) {
         if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
       }
@@ -173,8 +220,10 @@ async function trial(args: string[]) {
   }
 }
 
-try { await trial(process.argv.slice(2)) }
-catch (error) {
-  console.error('BLOCKED', error instanceof Error ? error.message : '试用中断')
-  process.exitCode = 1
+if (import.meta.main) {
+  try { await trial(process.argv.slice(2)) }
+  catch (error) {
+    console.error('BLOCKED', error instanceof Error ? error.message : '试用中断')
+    process.exitCode = 1
+  }
 }
