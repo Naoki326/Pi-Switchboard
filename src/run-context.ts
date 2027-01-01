@@ -32,6 +32,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const boardKey = (entry: BoardEntry) => 'board:' + entry.id
 const boardVersion = (entry: BoardEntry) => digest(boardRecord(entry))
 type Receipt = { hash: string; changes: Record<string, string> }
+export type MethodInput = { name: string; entry: string } | { prefix: string }
 
 export function boardResult(text: string, entries: BoardEntry[]) {
   const changes = Object.fromEntries(entries.map(e => [boardKey(e), boardVersion(e)]))
@@ -102,22 +103,26 @@ function messageText(entry: SessionEntry) {
 function matchAttempt(entries: SessionEntry[], index: number) {
   const marker = entries[index]
   if (marker?.type !== 'custom' || marker.customType !== 'switchboard.attempt') return
-  const receipt = marker.data as Receipt & { id: string; invocation?: { name: string; entry: string } }
+  const receipt = marker.data as Receipt & { id: string; method?: MethodInput }
   for (let i = index + 1; i < entries.length; i++) {
     const entry = entries[i]
     if (entry.type === 'custom' && entry.customType === 'switchboard.attempt') return
     if (entry.type === 'message' && entry.message.role === 'user') {
       const text = messageText(entry)
       if (text === undefined) return
-      if (receipt.invocation) {
+      let original = text
+      const { method } = receipt
+      if (method && 'prefix' in method) {
+        if (!text.startsWith(method.prefix)) return
+        original = text.slice(method.prefix.length)
+      } else if (method) {
         const block = parseSkillBlock(text)
-        if (!block || block.name !== receipt.invocation.name || block.location !== receipt.invocation.entry ||
-            digest(block.userMessage ?? '') !== receipt.hash) return
-        // The board projection compares against the native message, not the command argument.
-        return { receipt: { ...receipt, hash: digest(text) }, messageId: entry.id }
+        if (!block || block.name !== method.name || block.location !== method.entry) return
+        original = block.userMessage ?? ''
       }
-      if (digest(text) === receipt.hash) return { receipt, messageId: entry.id }
-      return
+      if (digest(original) !== receipt.hash) return
+      // Board projection checks the native message, while delivery records the original request.
+      return { receipt: method ? { ...receipt, hash: digest(text) } : receipt, messageId: entry.id }
     }
   }
 }

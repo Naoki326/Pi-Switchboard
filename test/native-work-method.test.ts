@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { parseSkillBlock } from '@earendil-works/pi-coding-agent'
 import { registerMethods } from '../src/method-catalog.ts'
-import { bindRunMethod } from '../src/team-rounds.ts'
+import type { Task } from '../src/model.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 function register(dir: string, version: string) {
@@ -21,32 +21,36 @@ function register(dir: string, version: string) {
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
-test('待执行时换包，明确调用只展开原修订，原生回执仍指向原要求', { timeout: 30000 }, async t => {
-  const held = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+async function setup(t: TestContext, beforeReply?: () => Promise<void>) {
   const app = await launch(undefined, {
     preload: new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'),
-    async beforeReply() { held.resolve(); await release.promise },
+    beforeReply,
   })
   const { dir } = app
-  const db = new DatabaseSync(join(dir, 'board.sqlite'), { timeout: 1500 })
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true, timeout: 1500 })
   t.after(async () => {
     db.close()
-    release.resolve()
     await app.close()
     for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
       if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
     }
     for (const path of [dir, dir + '-samples']) rmSync(path, { recursive: true, force: true })
   })
+  const receipt = (id: string) => db.prepare('SELECT hash FROM run_input_receipts WHERE runId=?').get(id)?.hash
+  return { app, dir, receipt, method: register(dir, 'alpha') }
+}
+
+test('待执行时换包，明确调用只展开原修订，原生回执仍指向原要求', { timeout: 30000 }, async t => {
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  t.after(() => release.resolve())
+  const { app, dir, receipt, method } = await setup(t, async () => { held.resolve(); await release.promise })
   const { agentId } = await prepare(app)
   await app.request('/tasks', { goal: '私信回执核对' })
   await app.request('/tasks/1/runs', { agentId, requestId: 'hold' })
   await held.promise
-  const method = register(dir, 'alpha')
   await app.request('/tasks', { goal: '检查工具名单。先不上线。引用 /skill:check' })
-  const { id } = await app.request('/tasks/2/runs', { agentId, requestId: 'first' })
-  bindRunMethod(db, id, method)
+  const { id } = await app.request('/tasks/2/runs', { agentId, requestId: 'first', method })
   register(dir, 'beta')
   release.resolve()
   const run = await waitRun(app, id, r => r.status === 'succeeded')
@@ -57,5 +61,45 @@ test('待执行时换包，明确调用只展开原修订，原生回执仍指�
   assert.match(block.content, /核对手册 alpha/)
   assert.doesNotMatch(input, /beta/)
   assert.match(block.userMessage!, /先不上线。引用 \/skill:check/)
-  assert.equal(db.prepare('SELECT hash FROM run_input_receipts WHERE runId=?').get(id)?.hash, sha(block.userMessage!))
+  assert.equal(receipt(id), sha(block.userMessage!))
+})
+
+test('独立接手只加本箱工作者约定和入口，保留原限制，回报续原分支不再展开', { timeout: 30000 }, async t => {
+  const { app, dir, receipt, method } = await setup(t)
+  const { agentId, projectId } = await prepare(app, app.second, 'lead')
+  await app.request('/agents', { name: '开发者', role: '协作', provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal: '开发分工起点', criteria: '先不上线。只引用 /skill:check', projectId })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const { id } = await app.request('/tasks/1/runs', { agentId, transferId: team.teamChanges[0].id, requestId: 'owner', method })
+  const origin = await waitRun(app, id, r => r.status === 'succeeded')
+  register(dir, 'beta')
+  const resumed = await t.waitFor(async () => {
+    const [task]: Task[] = await app.request('/tasks')
+    const run = task.runs.find(r => r.resumedFrom === id)
+    assert.ok(run)
+    return run
+  }, { timeout: 12000 })
+  const next = await waitRun(app, resumed.id, r => r.status === 'succeeded')
+  assert.equal(next.sessionId, origin.sessionId)
+  const [task]: Task[] = await app.request('/tasks')
+  const [child] = task.reviews
+  assert.deepEqual(child.method, { ...method, invoke: false })
+  const wire = calls(dir)
+  assert.deepEqual(wire.map(c => c.model), ['lead', 'scout', 'lead'])
+  const [start, worker, report] = wire.map(c => c.input as string)
+  const parent = parseSkillBlock(start)!
+  assert.match(parent.content, /核对手册 alpha/)
+  const [first, entry, ...rest] = worker.split('\n')
+  const match = /^Read (\/.+\/skills\/check)\/worker\.md before anything else\.$/.exec(first)
+  assert.ok(match, first)
+  assert.ok(entry.includes(`${match[1]}/SKILL.md`))
+  assert.notEqual(`${match[1]}/SKILL.md`, parent.location)
+  const raw = rest.join('\n')
+  assert.match(raw, /先不上线。只引用 \/skill:check/)
+  assert.ok(raw.includes('接续版本：' + origin.inputTree))
+  assert.equal(receipt(child.id), sha(raw))
+  assert.equal(receipt(next.id), sha(report))
+  assert.doesNotMatch(worker + report, /<skill name=|核对手册/)
+  assert.match(report, /按计划继续/)
+  assert.doesNotMatch(report, /工作目标：开发分工起点|before anything else/)
 })

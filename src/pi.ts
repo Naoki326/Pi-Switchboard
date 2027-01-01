@@ -5,12 +5,12 @@ import { completionTool } from './completion.ts'
 import { artifactInstructions, artifactTools } from './artifacts/tools.ts'
 import { feedbackTool, feedbackCheckTool } from './feedback-tools.ts'
 import { actionJournal, type ActionJournal } from './run-actions.ts'
-import { preparePiBusiness } from './pi-business.ts'
+import { preparePiBusiness, type PiExecution } from './pi-business.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
 import { runMethod } from './team-rounds.ts'
 import { recordWorkInput } from './work-input.ts'
-import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
+import { receivedAttempt, runContext, workReader, type MethodInput, type WorkContext } from './run-context.ts'
 import { piImageTool, projectImageTool } from './image-gen.ts'
 import { imageTicket, type ImageTicket } from './single-image.ts'
 import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
@@ -94,6 +94,16 @@ export function developmentTools(cwd: string, workspace: Workspace, runtime?: Aw
   ]
   if (runtime?.getProviderAuthStatus('openai-codex').configured) tools.push(projectImageTool(workspace, runtime, undefined, ticket, journal))
   return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
+}
+
+function methodInput(method: ReturnType<typeof runMethod>, box: PiExecution['method']): MethodInput | undefined {
+  if (!method) return
+  if (!box) throw Error('未核实本次工作的方法入口')
+  if (method.invoke) return { name: method.choice.name, entry: box.entry }
+  if (method.worker) {
+    const first = box.worker ? `Read ${box.worker} before anything else.\n` : ''
+    return { prefix: `${first}方法入口：${box.entry}\n` }
+  }
 }
 
 export async function investigate({ received, progress, db, dir, id, prompt, work, agent, cwd: project, signal, team, workspace, inspection, access, control, checkpoint }: Investigation): Promise<'succeeded' | 'stopped'> {
@@ -242,14 +252,16 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       const { entries } = await execution.entries()
       const branch = SessionManager.inMemory(cwd, undefined, [opened.manager.getHeader()!, ...entries])
       const context = runContext(branch, work, prompt)
-      const invocation = method?.invoke ? { name: method.choice.name, entry: execution.method!.entry } : undefined
-      const marker = await execution.append('switchboard.attempt', { id, ...context.receipt, ...invocation && { invocation } })
+      const input = methodInput(method, execution.method)
+      const prefix = input && 'prefix' in input ? input.prefix : ''
+      const skill = input && 'name' in input ? input.name : undefined
+      const marker = await execution.append('switchboard.attempt', { id, ...context.receipt, ...input && { method: input } })
       const pending = db.prepare(`UPDATE runs SET promptDeliveryState='unknown' WHERE id=? AND status='running'
         AND promptDeliveryState='unsent'`).run(id)
       if (!pending.changes) throw Error('工作投递状态已变化，不能重复投递')
-      await execution.prompt({ text: context.prompt, skill: invocation?.name }, snapshot => {
+      await execution.prompt({ text: prefix + context.prompt, skill }, snapshot => {
         check()
-        if (snapshot.input.text !== context.prompt || snapshot.input.skill !== invocation?.name) throw Error('本次工作原始要求不符')
+        if (snapshot.input.text !== prefix + context.prompt || snapshot.input.skill !== skill) throw Error('本次工作原始要求不符')
         recordWorkInput(db, id, opened.manager.getSessionId(), marker, context.receipt.hash, snapshot)
         confirmRequirements = received
       })
