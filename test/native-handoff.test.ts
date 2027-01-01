@@ -85,6 +85,20 @@ for (const field of ['environment', 'method']) test(`${field} 修订已换，旧
   assert.match(readFileSync(old.file, 'utf8'), /demo.plugin/)
 })
 
+test('只切自动压缩的预设能接续，但移交后改预设不能回写', async t => {
+  const { db, first, open, peer } = setup(t)
+  const set = db.prepare('UPDATE mail SET choice=? WHERE id=?')
+  const base = JSON.stringify({ id: 'base', name: '基础', options: { flags: {} } })
+  set.run(base, 1)
+  await first()
+  set.run(JSON.stringify({ id: 'keep', name: '保留原文', options: { flags: {}, compaction: false } }), 2)
+  const next = open(2)
+  assert.equal(next.inherited?.id, 1)
+  const lease = next.handoff(() => {})
+  set.run(base, 2)
+  await assert.rejects(lease.reclaim(peer(lease.session, 2)), /写入者/)
+})
+
 test('未收回就关闭失败，不能依据成功状态复用旧材料', async t => {
   const { open, peer, db } = setup(t)
   const opened = open(1)

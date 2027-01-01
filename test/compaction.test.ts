@@ -49,8 +49,8 @@ test('摘要未写入的要求、指定成果和既往执行可按需核实，�
 })
 
 test('未配置压缩时不改变已保存的重试；工作台、成员和预设的显式选择在重启后仍生效', async t => {
-  const app = await launch(undefined, { contextWindow: windowSize })
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t, { contextWindow: windowSize })
+  const app = await launchWorkbench()
   await setup(app)
   const defaults = await app.request('/capabilities')
   assert.equal(defaults.settings.retry, false)
@@ -64,9 +64,9 @@ test('未配置压缩时不改变已保存的重试；工作台、成员和预�
   await app.request('/capabilities', { revision: inherited.revision, section: 'settings',
     settings: { ...inherited.settings, compaction: false } })
   const a = await run(app)
+  assert.equal(a.status, 'succeeded', a.error ?? undefined)
   await app.close()
-  const next = await launch(app.dir, { contextWindow: windowSize })
-  t.after(next.close)
+  const next = await launchWorkbench()
   assert.equal((await next.request('/capabilities')).settings.retry, true)
   const b = await run(next, a.id, recent)
   assert.equal(b.output, '近期进度已核实')
@@ -76,6 +76,9 @@ test('未配置压缩时不改变已保存的重试；工作台、成员和预�
     presets: [{ id: 'off', name: '保留原文', description: '', options: { compaction: false } }] })
   const c = await run(next, b.id, '压缩后继续', 'off')
   assert.equal(c.status, 'succeeded')
+  const history = JSON.stringify(calls(next.dir).at(-1)!.messages)
+  assert.match(history, /早期交付原文/)
+  assert.match(history, /近期意见标记/)
   assert.equal(summaries(next).length, 0)
   const d = await run(next, c.id, '压缩后继续', 'base')
   assert.equal(d.status, 'succeeded')
@@ -88,9 +91,13 @@ test('摘要失败保留原文；窗口可用时接续，溢出时明确失败�
   await setup(app, '模拟摘要失败')
   const a = await run(app)
   const b = await run(app, a.id, recent)
-  assert.equal(b.status, 'succeeded')
+  assert.equal(b.status, 'succeeded', b.error ?? undefined)
   assert.equal(b.output, '近期进度已核实')
   assert.equal(summaries(app).length, 1)
+  assert.match(summaries(app)[0].input, /早期交付原文/)
+  const attempts = (await app.request(`/usage/run/${b.id}`)).requests
+  assert.equal(attempts.filter((r: { status: number }) => r.status === 400).length, 1)
+  assert.ok(attempts.every((r: { state: string }) => r.state === 'finished'))
   const c = await run(app, b.id, '压缩后继续')
   assert.equal(c.output, '按新意见交付')
   const continued = calls(app.dir).find(c => c.input.endsWith('压缩后继续'))!

@@ -209,9 +209,9 @@ test('只在当次请求投影最新职责，原生分支不保存动态查证�
   assert.doesNotMatch(JSON.stringify(await pi.entries()), /报价截至/)
 })
 
-test('原生压缩也走受管出口，摘要留在分支并能继续下一轮', darwin, async t => {
+for (const autoCompaction of [true, false]) test(`自动压缩${autoCompaction ? '开' : '关'}时手动原生压缩也走受管出口，摘要留在分支并能继续下一轮`, darwin, async t => {
   const { open, options, requests, db } = await lab(t, (res, n) => reply(res, `回环${n}`))
-  const pi = await open(options)
+  const pi = await open({ ...options, autoCompaction })
   await pi.prompt({ text: '最初报价' })
   await pi.prompt({ text: 'a'.repeat(90000) })
   await pi.compact()

@@ -2,7 +2,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
-import type { Api, AssistantMessage, Context, ImageContent, Model, Usage } from '@earendil-works/pi-ai'
+import { isContextOverflow, type Api, type AssistantMessage, type Context, type ImageContent, type Model, type Usage } from '@earendil-works/pi-ai'
 import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentToolUpdateCallback,
   type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
@@ -35,6 +35,7 @@ export type PiExecutionOptions = {
   codemode?: boolean
   skill?: { name: string; content: string }
   methodPackage?: MethodPackage
+  autoCompaction?: boolean
   maxRetries?: number
   context?(messages: Context['messages']): Context['messages']
   onEvent?(event: JsonAgentSessionEvent): void
@@ -76,7 +77,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const { db, provider, systemPrompt, check, session, context: project, onEvent, maxRetries, model: modelId, verifyModel } = options
   const owner = { ...options.owner }
   const skill = options.skill && { ...options.skill }
-  const { methodPackage } = options
+  const { methodPackage, autoCompaction = true } = options
   const selected = methodPackage ?? skill
   const stop = new AbortController()
   const signal = AbortSignal.any([options.signal, stop.signal])
@@ -107,6 +108,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const jobs = new Set<Promise<void>>()
     let turn: Turn | undefined
     let compacting = false
+    let compactionError: string | undefined
     let inFlightUsage: Usage | undefined
     function failedUsage() {
       return signal.aborted && inFlightUsage ? structuredClone(inFlightUsage) : undefined
@@ -141,8 +143,10 @@ export async function openPiExecution(options: PiExecutionOptions) {
         return
       }
       if (event.type === 'extension_error') throw Error('Pi 受管扩展执行失败')
-      if (event.type === 'compaction_end' && event.errorMessage && event.reason !== 'manual')
+      if (event.type === 'compaction_end' && event.errorMessage && event.reason !== 'manual') {
+        compactionError = event.errorMessage
         void rpc({ type: 'set_auto_compaction', enabled: false }).catch(fail)
+      }
       if (turn && event.type === 'agent_start') turn.streaming = true
       if (event.type === 'agent_settled') {
         if (!turn || event.aborted !== false || calls.size || turn.queued.steer.length || turn.queued.followUp.length)
@@ -200,32 +204,35 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const stream = runtime.streamSimple(target, context, { signal, maxRetries })
       for await (const event of stream) {
         signal.throwIfAborted()
-        if (event.type === 'done') {
-          inFlightUsage = undefined
-          const result = await stream.result()
-          const history = outbound(db).history(owner).slice(attempts)
-          const last = history.at(-1)
-          if (result.stopReason !== event.reason || last?.status !== 200 || history.some(attempt =>
-            attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== source))
-            throw Error('Pi 模型请求缺少受管出口回执')
-          current()
-          if (active && !summary) active.answer = event.message
-        } else {
+        if (event.type !== 'done') {
           // Pi reports cumulative usage, sometimes only on the error that never reaches RPC.
           const usage = event.type === 'error' ? event.error.usage : event.partial.usage
           if (usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0 || usage.cost.totalFromProvider)
             inFlightUsage = usage
-          if (event.type === 'error') throw Error('Pi 回环模型流中断')
+        }
+        if (event.type === 'done' || event.type === 'error') {
+          const result = await stream.result()
+          const history = outbound(db).history(owner).slice(attempts)
+          const last = history.at(-1)
+          // Only a completed HTTP rejection can reach Pi's compaction recovery. EOF is still fatal.
+          if (event.type === 'error' && (event.reason !== 'error' || (last?.status ?? 0) < 400 ||
+              last?.state !== 'finished' || (!summary && !isContextOverflow(result)))) throw Error('Pi 回环模型流中断')
+          if (!last || result.stopReason !== event.reason || (event.type === 'done' && last.status !== 200) ||
+              history.some(a => a.requestId !== last.requestId || a.state !== 'finished' || a.source !== source))
+            throw Error('Pi 模型请求缺少受管出口回执')
+          current()
+          if (event.type === 'done') inFlightUsage = undefined
+          if (active && !summary) active.answer = result
         }
         await write(box.bridge, { type: 'model', event })
-        if (event.type === 'done') return
+        if (event.type === 'done' || event.type === 'error') return
       }
       throw Error('Pi 模型缺少终态')
     }
     async function execute({ name, params, id, parentToolCallId }: ToolCall) {
       current()
       const tool = tools.get(name)
-      const content = turn?.answer?.content
+      const content = turn?.answer?.stopReason === 'toolUse' ? turn.answer.content : undefined
       const requested = parentToolCallId === undefined
         ? content?.some(p => p.type === 'toolCall' && p.name === name && p.id === id)
         : codemode && content?.some(p => p.type === 'toolCall' && p.name === 'codemode' && p.id === parentToolCallId)
@@ -313,6 +320,10 @@ export async function openPiExecution(options: PiExecutionOptions) {
         const command = input.skill ? { message: `/skill:${input.skill} ${input.text}`, images: input.images }
           : { message: '/sb-input ' + JSON.stringify({ text: input.text, images: input.images }) }
         const [response] = await Promise.all([rpc({ type: 'prompt', ...command }), active.settled.promise])
+        if (active.answer?.stopReason === 'error') {
+          const cause = compactionError ? `压缩失败：${compactionError}。` : ''
+          throw Error(cause + (active.answer.errorMessage ?? 'Pi 模型请求失败'))
+        }
         if (response.data.disposition !== (input.skill ? 'started' : 'handled') || active.answer?.stopReason !== 'stop')
           throw Error('Pi 未取得完整回答')
         await idle()
@@ -333,7 +344,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
         promptSnippet, promptGuidelines }))
       await write(box.bridge, { type: 'configure', systemPrompt, tools: declarations, codemode,
         model: { input, contextWindow, maxTokens, reasoning, cost } })
+      if (!autoCompaction) await rpc({ type: 'set_auto_compaction', enabled: false })
       const state = await idle()
+      if (state.autoCompactionEnabled !== autoCompaction) throw Error('Pi 自动压缩设置未生效')
       if (methodPackage) {
         const { data } = await rpc({ type: 'get_commands' })
         const skills = data.commands.filter(c => c.source === 'skill')
