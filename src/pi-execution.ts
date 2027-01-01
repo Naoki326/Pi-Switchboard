@@ -34,10 +34,12 @@ export type PiExecutionOptions = {
   onEvent?(event: JsonAgentSessionEvent): void
 }
 type Delivery = 'steer' | 'followUp'
+type OnInput = (snapshot: Reply<'get_entries'>['data']) => void
 type Turn = {
   settled: PromiseWithResolvers<void>
   streaming: boolean
   input: Input & { skill?: string }
+  onInput?: OnInput
   queued: Record<Delivery, Input[]>
   answer?: AssistantMessage
 }
@@ -166,6 +168,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         // Project fresh host facts only into this request, never into the private branch or its summary.
         if (project) context.messages = project(context.messages)
         verifyInput(context, active)
+        if (!active.answer && active.onInput) active.onInput(await entries())
         current()
       }
       const attempts = outbound(db).history(owner).length
@@ -270,12 +273,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
       if (response.data.disposition !== 'handled') throw Error('Pi 未接收追加消息')
     }
-    async function prompt(input: Input & { skill?: string }) {
+    async function prompt(input: Input & { skill?: string }, onInput?: OnInput) {
       current()
       checkImages(input)
       if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
       if (turn || compacting) throw Error('Pi 正在处理上一条消息')
-      const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }
+      const active: Turn = { settled: Promise.withResolvers<void>(), input, onInput, streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {
         const command = input.skill ? { message: `/skill:${input.skill} ${input.text}`, images: input.images }
