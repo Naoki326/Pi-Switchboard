@@ -112,7 +112,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('模拟转述：' + (facts ? JSON.stringify(refs) : '未收到职责事实'))
   }
   if (history.includes('咨询样图演练')) {
-    if (result) return stop('已核对工具结果')
+    // Pi sends the tool's PNG in a separate user message after the tool result.
+    if (messages.some(m => m.role === 'tool')) return stop('已核对工具结果')
     if (prompt.includes('本次问题：')) return invoke('image_gen', { prompt: '蓝色线条' })
     return invoke('consult', { agentId: 2, question: '咨询样图演练' })
   }

@@ -59,6 +59,12 @@ test('咨询成员生图前再查决定，撤回后无受理，独立工作仍�
     const [letter] = await app.request('/mail')
     assert.equal(letter.runId, id)
     const usage = await app.request(`/usage/mail/${letter.id}`)
+    const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8')
+    assert.ok(!wire.includes(token))
+    const consultations = wire.split('\n').filter(line => line.includes('本次问题：咨询样图演练'))
+    const { tools } = JSON.parse(consultations[taskId - 1])
+    assert.deepEqual(tools.map((t: { function: { name: string } }) => t.function.name).sort(),
+      ['bash', 'codemode', 'edit', 'grep', 'image_gen', 'ls', 'read', 'write'])
     if (taskId === 1) {
       assert.equal(run.status, 'failed')
       assert.equal(letter.status, 'failed')
@@ -71,9 +77,7 @@ test('咨询成员生图前再查决定，撤回后无受理，独立工作仍�
       assert.deepEqual(requests, ['POST /codex/images/generations'])
       assert.equal(readFileSync(file, 'utf8'), 'accepted\n')
       assert.deepEqual(usage.requests.map((r: { state: string }) => r.state), ['finished', 'finished', 'finished'])
-      const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8')
-      assert.ok(!wire.includes(token))
-      const replies = wire.trim().split('\n').filter(line => line.includes(png))
+      const replies = wire.split('\n').filter(line => line.includes(png))
       assert.equal(replies.length, 1)
       assert.match(replies[0], /已写入项目副本：generated_images/)
       assert.match(replies[0], /本次问题：咨询样图演练/)
