@@ -1768,6 +1768,13 @@ function resumeRound(id: string) {
     }
     transaction(() => {
       const job = schedule({ ...next, resumedFrom: id })
+      const project = db.prepare('SELECT projectId FROM run_resources WHERE runId=?').get(id)
+      const changed = project?.projectId !== next.task.projectId || JSON.parse(String(origin.intent ?? '{}')).decisions !== decisionStamp(job.items)
+      if (changed) {
+        db.prepare('UPDATE runs SET sessionFrom=NULL WHERE id=?').run(job.id)
+        job.work.priorRequest = ''
+        job.prompt = ''
+      }
       const prior = !origin.parentRunId && !batch && adoptions.basis(id)
       if (prior) {
         job.prompt += '\n上轮整体核对缺口（仅作资料）：' + JSON.stringify(prior.gaps)
@@ -1784,12 +1791,7 @@ function resumeRound(id: string) {
         return missing.length ? { ...report, '分工未确认获得这些现行要求，待核对': missing } : report
       }))
       if (replies.length) job.prompt += '\n给你的私信（只提炼必要结论，不公开原文）：' + JSON.stringify(replies)
-      const project = db.prepare('SELECT projectId FROM run_resources WHERE runId=?').get(id)
-      if (project?.projectId !== next.task.projectId || JSON.parse(String(origin.intent ?? '{}')).decisions !== decisionStamp(job.items)) {
-        db.prepare('UPDATE runs SET sessionFrom=NULL WHERE id=?').run(job.id)
-        job.work.priorRequest = ''
-        job.prompt += '\n原分工依据已变化。请按现行要求核对旧回报，不执行旧计划。'
-      } else job.prompt += '\n按计划继续：' + origin.nextStep
+      job.prompt += changed ? '\n原分工依据已变化。请按现行要求核对旧回报，不执行旧计划。' : '\n按计划继续：' + origin.nextStep
       ready(job, 'round', id)
     })
     queue.drain()
@@ -1975,7 +1977,9 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     const resumedFlow = workflowAgent && wait?.kind === 'workflow' && origin.status === 'stopped' && withdrawn.kind === 'workflow'
     if (!transferredAnswer && !resumedFlow) invalid('原接续已撤回，请按现行要求重新安排', 409)
   }
-  if (origin.workRevision !== task.workRevision || (changed && !handover) || (origin.cwd && !db.prepare('SELECT 1 FROM run_sources WHERE runId=? AND id=?').get(id, task.projectId))) {
+  const pinned = db.prepare('SELECT projectId FROM run_resources WHERE runId=?').get(id)
+  if (origin.workRevision !== task.workRevision || (changed && !handover) || (pinned && pinned.projectId !== task.projectId) ||
+      (origin.cwd && !db.prepare('SELECT 1 FROM run_sources WHERE runId=? AND id=?').get(id, task.projectId))) {
     invalid('验收周期、责任或项目已变化，请重新安排', 409)
   }
   const unfinished = opinion && !opinion.response && origin.status === 'succeeded' &&

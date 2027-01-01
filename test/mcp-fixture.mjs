@@ -18,14 +18,18 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (recovery && method === 'tools/call') {
     if (params.name === 'publish') {
-      if (!existsSync('status')) continue // write committed, no response
-      result = existsSync('async-receipt')
-        ? { content: [], structuredContent: { operationId: params.arguments.operationId, state: 'running' } }
+      if (!existsSync('status')) {
+        appendFileSync('publisher-pids', process.pid + '\n')
+        continue // write committed, no response
+      }
+      const state = existsSync('async-receipt') ? readFileSync('async-receipt', 'utf8') : null
+      result = state !== null
+        ? { content: [], structuredContent: { operationId: params.arguments.operationId, state: state === 'id-only' ? undefined : state || 'running' } }
         : { isError: true, content: [{ type: 'text', text: '回执丢失' }] }
     } else {
       const { operationId } = params.arguments
       const found = readFileSync('calls.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l))
-        .some(c => c.name === 'publish' && c.arguments.operationId === operationId)
+        .some(c => c.name === 'publish' && (c.arguments.operationId ?? c.arguments.request_id) === operationId)
       result = { content: [], structuredContent: { operationId, state: found ? readFileSync('status', 'utf8') : 'unknown' } }
     }
   }
