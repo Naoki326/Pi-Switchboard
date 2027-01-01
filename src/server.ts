@@ -1575,7 +1575,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       JSON.stringify(consultants), replyTo ?? null, transferId, review?.parentRunId ?? assignment?.parentRunId ?? null,
       Number(autonomous), assignment?.question ?? instruction ?? null, resumedFrom ?? null, access, JSON.stringify(agent.choice ?? null),
       transfer?.id ?? null, sessionFrom, task.workRevision)
-  investRun(db, id, taskId, { resume: retryOf ?? resumedFrom, branch: assignment?.parentRunId ?? review?.parentRunId, exclusive, timing })
+  const resume = replyTo ? sessionFrom ?? undefined : retryOf ?? resumedFrom
+  investRun(db, id, taskId, { resume, branch: assignment?.parentRunId ?? review?.parentRunId, exclusive, timing })
   pinResource(db, id, projectId, selectedResource)
   bindImage(db, taskId, id)
   const job: Job = { id, items, prompt, work, agent, cwd, access, prior, priorRunId, relocateFrom: acceptedFork, review, assignment: assignment?.question }
