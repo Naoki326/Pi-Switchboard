@@ -1,22 +1,24 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { IsolationError, snapshotEntries } from './extension-snapshot.ts'
 
-function fixed(path: string) {
+function fixed(path: string, kind: 'file' | 'directory' = 'file') {
   if (realpathSync(path) !== path) throw new IsolationError('运行时路径不能是链接')
+  const info = statSync(path)
+  if (kind === 'file' ? !info.isFile() : !info.isDirectory()) throw new IsolationError('固定运行时文件类型不符')
   return path
 }
 
 function dependencies() {
-  const modules = fixed(join(import.meta.dirname, '../node_modules'))
+  const modules = fixed(join(import.meta.dirname, '../node_modules'), 'directory')
   const names = new Set(['@earendil-works/pi-coding-agent'])
   const manifest = fixed(join(modules, '../package.json'))
   const dirs: string[] = []
   for (const name of names) {
     if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(name)) throw new IsolationError('Pi 依赖名无效')
-    const dir = fixed(join(modules, name))
+    const dir = fixed(join(modules, name), 'directory')
     const pkg = JSON.parse(readFileSync(fixed(join(dir, 'package.json')), 'utf8'))
     if (name === '@earendil-works/pi-coding-agent' && (pkg.name !== name || pkg.version !== '1.11.0')) {
       throw new IsolationError('Pi 运行时版本不符')
