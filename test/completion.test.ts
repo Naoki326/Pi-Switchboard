@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { ownerOutcomes } from '../src/owner-outcomes.ts'
 import { ownerFacts } from '../src/owner-facts.ts'
+import { feedbackFixture } from './feedback-fixture.ts'
 
 export async function commission(app: Awaited<ReturnType<typeof launch>>, goal = '履约演练：复算两种付款的差额') {
   const { request } = app
@@ -92,4 +93,12 @@ test('从指定的早版继续，重投不重复派发，过期修订拒绝，�
   assert.equal(owner(completed).phase, '已完成')
   assert.deepEqual(owner().deliveries.filter(d => d.currentCycle).map(d => d.runId), [next.id])
   await assert.rejects(resume({ ...body, requestId: 'stale' }), /已变化/)
+})
+
+test('两条意见只处理一条时，验收原版不能抹去余项', async t => {
+  const { app, original, review, run, task } = await feedbackFixture(t, false, '分开交回稿件与说明', '编辑')
+  const stage = await run('first', { sourceRunId: original.id, question: '换作清晨\n加上鸟鸣', review })
+  assert.deepEqual(stage.feedback?.response?.items?.map(i => i.status), ['verified', 'pending'])
+  await assert.rejects(app.request('/tasks/1/accept', { runId: original.id }), /意见/)
+  assert.ok(!(await task()).closedAt)
 })

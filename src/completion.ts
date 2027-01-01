@@ -43,10 +43,19 @@ export function completionTool(db: DatabaseSync, work: WorkContext) {
   })
 }
 
+// A new starting point does not cancel a promise to respond to an earlier delivery.
+export function owesFeedback(db: DatabaseSync, taskId: number) {
+  return !!db.prepare(`SELECT 1 FROM runs f WHERE f.taskId=? AND f.feedback IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.taskId=f.taskId AND d.rejectedAt IS NULL
+      AND json_extract(d.feedback,'$.id')=json_extract(f.feedback,'$.id') AND json_extract(d.feedback,'$.response') IS NOT NULL)
+    LIMIT 1`).get(taskId)
+}
+
 export function finishCommitment(db: DatabaseSync, runId: string, work: WorkContext, versions: string) {
   const { owner, completion } = work
   if (!completion || !owner || completion.submission !== work.submission || completion.report !== work.feedback?.report) return
   if (!stillResponsible(db, owner)) throw Error('负责人已变更，原完成判断失效')
+  if (owesFeedback(db, owner.taskId)) return
   const row = db.prepare(`SELECT s.fact FROM delivery_submissions s JOIN runs r ON r.id=s.runId JOIN tasks t ON t.id=r.taskId
     WHERE r.id=? AND t.id=? AND r.agentId=? AND r.transferId=? AND r.ownerChangeId=r.transferId
     AND r.workRevision=t.workRevision AND r.parentRunId IS NULL AND r.revokedAt IS NULL AND r.rejectedAt IS NULL
@@ -55,11 +64,10 @@ export function finishCommitment(db: DatabaseSync, runId: string, work: WorkCont
     AND NOT EXISTS (SELECT 1 FROM pending_rounds WHERE taskId=t.id)
     AND NOT EXISTS (SELECT 1 FROM runs WHERE taskId=t.id AND status='running')
     AND NOT EXISTS (SELECT 1 FROM separate_acceptance WHERE taskId=t.id AND workRevision=t.workRevision)
-    AND NOT EXISTS (SELECT 1 FROM task_dependencies WHERE (organizer=t.id OR json_extract(plan,'$.target')=t.id)
-      AND runId IS NULL AND json_extract(plan,'$.withdrawn') IS NULL)
-    AND NOT EXISTS (SELECT 1 FROM runs f WHERE f.taskId=t.id AND f.feedback IS NOT NULL AND f.workRevision=t.workRevision
-      AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.taskId=t.id AND d.rejectedAt IS NULL
-        AND json_extract(d.feedback,'$.id')=json_extract(f.feedback,'$.id') AND json_extract(d.feedback,'$.response') IS NOT NULL))`)
+    AND NOT EXISTS (SELECT 1 FROM task_dependencies p WHERE p.runId IS NULL AND json_extract(p.plan,'$.withdrawn') IS NULL
+      AND (p.organizer=t.id OR json_extract(p.plan,'$.target')=t.id OR EXISTS (
+        SELECT 1 FROM json_each(p.plan,'$.inputs') i WHERE json_extract(i.value,'$.source')=t.id
+          AND json_extract(i.value,'$.kind')='acceptance' AND json_type(i.value,'$.matched') IS NULL)))`)
     .get(runId, owner.taskId, owner.agentId, owner.transferId)
   if (!row) return
   const submission: Submission = JSON.parse(String(row.fact))

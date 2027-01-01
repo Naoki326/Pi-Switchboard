@@ -52,7 +52,7 @@ import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { contentDigest, hasArtifact, installArtifacts, type Snapshot } from './artifacts/store.ts'
 import { installSubmissions, submitDelivery, verifyReport } from './submissions.ts'
-import { finishCommitment, installCompletion } from './completion.ts'
+import { finishCommitment, installCompletion, owesFeedback } from './completion.ts'
 import { finalizeArtifact, retryArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
 import { artifactFor, mountArtifacts } from './artifacts/routes.ts'
@@ -1234,6 +1234,7 @@ function acceptDelivery(id: number, body: AcceptanceRequest, verified: Snapshot 
     }
     invalid('该任务已验收，不能更换成果', 409)
   }
+  if (owesFeedback(db, id)) invalid('尚有未回应的正式意见，请先补齐', 409)
   const current = sealedDelivery(id, runId)
   if (current?.digest !== verified?.digest) invalid('封存作品已变化，请重新核对。', 409)
   if (current) checkAssetReferences(current)

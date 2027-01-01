@@ -196,12 +196,20 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     if (![step,action,requestId].every(text => typeof text === 'string' && text.trim()) || !Array.isArray(inputs) || !inputs.length) {
       throw Error('请填写步骤、输入和接续安排')
     }
-    const existing = db.prepare('SELECT id FROM task_dependencies WHERE organizer=? AND requestId=?').get(organizer, requestId)
-    if (existing) return { id: existing.id }
     const owner = task(organizer), next = task(target)
+    const agentId = order.agentId ?? next.responsible
+    const existing = db.prepare('SELECT id,plan FROM task_dependencies WHERE organizer=? AND requestId=?').get(organizer, requestId)
+    if (existing) {
+      const previous: Plan = JSON.parse(String(existing.plan))
+      const terms = (list: Input[]) => JSON.stringify(list.map(i => [i.source, i.kind, i.runId, i.sourceStep?.trim() || undefined, i.condition?.trim() || undefined]))
+      if (previous.origin !== origin || previous.retryOf !== retryOf || previous.agentId !== agentId || previous.target !== target ||
+          previous.step !== step.trim() || previous.action !== action.trim() || terms(previous.inputs) !== terms(inputs)) {
+        throw Error('该接续请求已提交，执行者或内容不同')
+      }
+      return { id: existing.id }
+    }
     if (owner.canceledAt || next.canceledAt || owner.closedAt || next.closedAt ||
       (target !== organizer && next.parentTaskId !== organizer) || owner.projectId !== next.projectId) throw Error('请选择尚在推进的当前工作或子任务')
-    const agentId = order.agentId ?? next.responsible
     const executor = db.prepare('SELECT name FROM active_agents WHERE id=?').get(agentId)?.name
     if (!executor) throw Error('请选择接续执行者')
     const conditions = inputs.map(({ source, kind, runId, sourceStep, condition }) => {
@@ -434,7 +442,11 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
       if (op === 'reference') return reference(id,target,questionId)
       if (op === 'retry') return retry(id,planId,order.requestId,origin)
       if (op === 'pause' && !origin) return withdraw(p => p.organizer === id, `#${id} 暂停接续`, after)
-      if (op === 'withdraw') return withdraw(p => p.id === planId && (p.organizer === id || p.target === id), '撤下安排', after)
+      if (op === 'withdraw') return withdraw(p => {
+        if (p.id !== planId || (p.organizer !== id && p.target !== id)) return false
+        if (origin && p.inputs.some(i => i.kind === 'selection' || i.kind === 'acceptance')) throw Error('请保留用户约定的选择或验收')
+        return true
+      }, '撤下安排', after)
       if (op && op !== 'arrange') throw Error('未知的接续操作')
       return create(id,order,undefined,origin)
     })
