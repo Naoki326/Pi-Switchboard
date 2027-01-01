@@ -10,7 +10,10 @@ import './library.css'
 
 type OpenVersion = Awaited<ReturnType<typeof openVersion>>
 const link = ({ artifactId, versionId }: VersionRef) => `#artifacts/${artifactId}/${versionId}`
-const label = (v: ArtifactVersion) => `${v.parentVersionId ? '候选' : '原版'} · ${v.versionId.slice(0, 8)}`
+function label(v: ArtifactVersion) {
+  const kind = v.parentVersionId ? '候选' : v.kind === 'legacy' ? '报告' : v.kind === 'snapshot' ? '作品快照' : '原版'
+  return `${kind} · ${v.versionId.slice(0, 8)}`
+}
 
 function DocumentEditor({ from, projectId, close }: { from?: OpenVersion; projectId: number | null; close: () => void }) {
   const [saving, setSaving] = useState(false)
@@ -43,9 +46,10 @@ function DocumentEditor({ from, projectId, close }: { from?: OpenVersion; projec
   </form>
 }
 
-export function ArtifactLibrary({ projects, route, add, mail }: {
-  projects: Desk['projects']; route: string[]; add: (context: MailContext) => void; mail?: Mail[]
+export function ArtifactLibrary({ desk, route, add, mail, returnToChat }: {
+  desk: Pick<Desk, 'projects' | 'tasks'>; route: string[]; add: (context: MailContext) => void; mail?: Mail[]; returnToChat?: () => void
 }) {
+  const { projects, tasks } = desk
   const [, key, sub, side, mailId, index] = route
   const letter = side && mail?.find(m => m.id === Number(mailId))
   const target = letter && (side === 'reply' ? letter.citations : letter.context?.references)?.[Number(index)]
@@ -70,6 +74,12 @@ export function ArtifactLibrary({ projects, route, add, mail }: {
   const reading = !!key && !scoped
   const items = versions?.filter(v => reading ? v.artifactId === key : scope === undefined || v.projectId === scope)
   const source = current && items?.find(v => v.versionId === current.parentVersionId)
+  const task = current?.runId ? tasks.find(t => t.id === current.taskId) : undefined
+  const submission = task?.runs.find(r => r.id === current?.runId)?.submission
+  const originalId = submission?.versions.originalRunId
+  const original = originalId && task?.runs.find(r => r.id === originalId)?.submission?.versions.document
+  const intro = current?.kind === 'legacy' ? current.draft.sections[0] : undefined
+  const reportBody = intro?.blocks[0]?.kind === 'markdown' || intro?.blocks[0]?.kind === 'text' ? intro : undefined
   const block = ref && current?.draft.sections.find(s => s.id === ref.sectionId)?.blocks.find(b => b.id === ref.blockId)
   const matched = block && 'text' in block && ref && block.text.startsWith(ref.excerpt, ref.start)
   useEffect(() => {
@@ -79,17 +89,18 @@ export function ArtifactLibrary({ projects, route, add, mail }: {
     ? `./api/runs/${encodeURIComponent(current.runId)}/artifact/${path}?taskId=${current.taskId}&digest=${current.digest}` : undefined
   return <section className="version-library">
     <header>
-      <div>
+      <div className="flex">
         <div className="line">
-          <a href="#home">我的一天</a>
+          {returnToChat ? <button className="chat-return" aria-label="回到原话题" onClick={returnToChat}>← 回到原话题</button> : <a href="#home">我的一天</a>}
           <a href="#artifacts">全部作品</a>
           {!reading && <a href="#artifacts/project/none">独立作品</a>}
           {scope != null && <a href={`#project/${scope}`}>返回项目</a>}
+          {!editing && current && !current.gaps.length &&
+            <button className="end" onClick={() => edit(true)}><Plus/>从这版另存</button>}
         </div>
         <h1>{current?.title ?? (reading ? '作品版本' : scope === undefined ? '作品' : project(scope))}</h1>
       </div>
-      {!editing && (!reading || current && !current.gaps.length) &&
-        <button className="primary" onClick={() => edit(true)}><Plus/>{reading ? '从这版另存' : '新建文稿'}</button>}
+      {!editing && !reading && <button className="primary" onClick={() => edit(true)}><Plus/>新建文稿</button>}
     </header>
     {error && <p role="alert">{error}</p>}
     {side && mail && !ref && <p role="alert">这份引用与当前版本没有可核对的对应位置。</p>}
@@ -100,12 +111,13 @@ export function ArtifactLibrary({ projects, route, add, mail }: {
       : reading ? <div className="version-spread">
         {current && <article data-artifact-id={current.artifactId} data-version-id={current.versionId} data-order={order}>
           <div className="version-info">
-            <b>{label(current)}</b> · {current.author} · {time(current.createdAt)} · {project(current.projectId)}
+            <b>{submission?.kind === 'formal' && '正式交付 · '}{label(current)}</b> · {current.author} · {time(current.createdAt)} · {project(current.projectId)}
             {source && <> · 来自 <a href={link(source)}>{label(source)}</a></>}
             {current.runId && <> · <a href={`#desk/${current.taskId}/${encodeURIComponent(current.runId)}`}>原工作记录</a></>}
           </div>
           {current.gaps.map((gap, i) => <p role="alert" key={current.missingAssetIds[i]}>{gap}</p>)}
           {current.runId && <div className="line version-files">
+            {original && <a href={link(original)}>回应原件 · 文稿 {original.versionId.slice(0, 8)} ↗</a>}
             {!current.gaps.length && <a download href={download('export')}>导出作品</a>}
             {current.draft.assets.map(asset => !current.missingAssetIds.includes(asset.id) &&
               <a key={asset.id} data-asset-id={asset.id} download={asset.caption} href={download('assets/' + encodeURIComponent(asset.id))}>
@@ -113,7 +125,7 @@ export function ArtifactLibrary({ projects, route, add, mail }: {
               </a>)}
           </div>}
           {current.draft.sections.map(section => <section key={section.id} data-section={section.id}>
-            <h2>{section.title}</h2>
+            {section !== reportBody && <h2>{section.title}</h2>}
             {section.blocks.map(b => <Fragment key={b.id}>
               {'text' in b && <DocumentChoices add={add} text={b.text} block={{ kind: 'document',
                 artifactId: current.artifactId, versionId: current.versionId, sectionId: section.id, blockId: b.id, order }}/>}
