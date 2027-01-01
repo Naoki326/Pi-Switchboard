@@ -1,0 +1,163 @@
+import { spawn } from 'node:child_process'
+import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import type { Duplex } from 'node:stream'
+import { commandIdentity } from './macos-sandbox-members.ts'
+import { piArgs } from './pi-launch.ts'
+
+// The reaper must remain in the sandbox through the final two identity scans.
+// Only Pi keeps the bridge. Only the reaper and its waiter keep the control pipe.
+const supervise = `
+echo ready >&3
+read -r start <&3 && [[ $start == start ]] || exit 93
+exec 4<&0
+(
+  "$@" <&4 3<&- 4<&- &
+  main=$!
+  exec 4<&- 5<&- 0<&- 1>&- 2>&-
+  wait "$main"
+  echo "$?" >&3
+) &
+exec 4<&- 5<&- 0<&- 1>&- 2>&-
+while read -r pid <&3; do
+  if [[ $pid =~ ^[1-9][0-9]*$ && $pid -gt 1 && $pid != $$ ]]; then
+    kill -KILL "$pid" 2>/dev/null
+  fi
+done
+exit 0
+`
+
+function runtime(root: string) {
+  function fixed(path: string) {
+    if (realpathSync(path) !== path) throw Error('Pi 运行时路径不能是链接')
+    return path
+  }
+  const node = fixed(process.execPath)
+  const modules = join(import.meta.dirname, '../node_modules')
+  const agent = join(modules, '@earendil-works/pi-coding-agent')
+  const bundle = join(agent, 'dist/bundle')
+  const chunks = fixed(join(bundle, 'chunks'))
+  const cli = join(bundle, 'cli.js')
+  const bridge = join(import.meta.dirname, 'pi-bridge.mjs')
+  const manifest = join(agent, 'package.json')
+  const jiti = join(modules, 'jiti')
+  const loader = join(jiti, 'package.json')
+  const files = [bridge, manifest, cli, join(bundle, 'cli-runtime.js'), loader,
+    join(jiti, 'lib/jiti.cjs'), join(jiti, 'dist/jiti.cjs'), join(jiti, 'dist/babel.cjs'),
+    ...readdirSync(chunks).filter(file => file.endsWith('.js')).map(file => join(chunks, file))]
+  for (const path of files) {
+    if (!statSync(fixed(path)).isFile()) throw Error('Pi 运行时需要普通文件')
+  }
+  const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
+  const dep = JSON.parse(readFileSync(loader, 'utf8'))
+  if (pkg.name !== '@earendil-works/pi-coding-agent' || pkg.version !== '1.11.0'
+    || dep.name !== 'jiti' || dep.version !== pkg.dependencies.jiti) throw Error('Pi 运行时版本不符')
+  const cwd = join(root, 'work')
+  const home = join(root, 'home')
+  mkdirSync(cwd)
+  mkdirSync(home)
+  const ancestors = new Set<string>()
+  for (const file of [node, ...files, cwd]) {
+    for (let dir = dirname(file); dir !== '/'; dir = dirname(dir)) ancestors.add(dir)
+  }
+  const params: string[] = []
+  function param(path: string) {
+    const name = `PI${params.length}`
+    params.push('-D', `${name}=${path}`)
+    return `(param "${name}")`
+  }
+  const profile = `
+    (version 1)
+    (deny default)
+    (import "dyld-support.sb")
+    (allow process-fork)
+    (allow signal (target same-sandbox))
+    (allow mach-lookup (global-name (param "POSITIVE")))
+    (deny mach-lookup (global-name (param "NEGATIVE")))
+    (allow sysctl-read (sysctl-name-prefix "hw.pagesize") (sysctl-name "hw.machine")
+      (sysctl-name "kern.ostype") (sysctl-name "kern.osrelease") (sysctl-name "kern.version")
+      (sysctl-name "kern.hostname") (sysctl-name "kern.osversion"))
+    (allow process-exec file-read* file-map-executable (literal ${param(node)}) (literal "/bin/bash"))
+    (allow file-read* file-map-executable (subpath "/usr/lib") (subpath "/System/Library"))
+    (allow file-read-metadata ${[...ancestors].map(path => `(literal ${param(path)})`).join(' ')})
+    (allow file-read* ${files.map(path => `(literal ${param(path)})`).join(' ')})
+    (allow file-read* file-write* (literal "/dev/null") (subpath ${param(home)}) (subpath ${param(cwd)}))`
+  const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
+    PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
+  return { cwd, env, args: [...params, '-p', profile, '/bin/bash', '--noprofile', '--norc', '-c', supervise,
+    'supervisor', node, cli, ...piArgs(bridge)] }
+}
+
+function notify(message: string | number) {
+  if (process.connected) process.send!(message, () => {})
+}
+
+function run(root: string) {
+  const { cwd, env, args } = runtime(root)
+  const identity = commandIdentity()
+  const child = spawn('/usr/bin/sandbox-exec', [...identity.params, ...args], {
+    cwd, env, stdio: [0, 1, 2, 'pipe', 'ignore', 5],
+  })
+  closeSync(5)
+  const control = child.stdio[3] as Duplex
+  return new Promise<void>((resolve, reject) => {
+    let phase: 'starting' | 'running' | 'stopping' = 'starting'
+    let failure: unknown
+    const timer = setTimeout(() => stop(Error('Pi 沙盒启动超时')), 5000)
+    function stop(error?: unknown) {
+      if (phase === 'stopping') return
+      failure = error
+      clearTimeout(timer)
+      const started = phase === 'running'
+      phase = 'stopping'
+      try {
+        if (!started || !child.pid) return
+        let empty = false
+        for (let pass = 0; pass < 8; pass++) {
+          const members = identity.members(child.pid)
+          if (empty && !members.length) return
+          empty = !members.length
+          if (!empty) control.write(members.join('\n') + '\n')
+        }
+        throw Error('Pi 沙盒进程回收未能确认')
+      } catch (error) { failure = error }
+      finally { control.end() }
+    }
+    child.once('error', stop)
+    control.on('error', stop)
+    createInterface({ input: control }).on('error', stop).on('line', line => {
+      if (phase === 'stopping' || !child.pid) return
+      if (phase === 'starting' && line === 'ready') {
+        try {
+          if (identity.members(child.pid).length) throw Error('Pi 沙盒身份不唯一')
+          clearTimeout(timer)
+          phase = 'running'
+          control.write('start\n')
+          notify('ready')
+        } catch (error) { stop(error) }
+      } else if (phase === 'running' && /^\d+$/.test(line)) {
+        notify(Number(line))
+        stop()
+      } else stop(Error('Pi 沙盒控制通道异常'))
+    })
+    child.once('close', code => {
+      clearTimeout(timer)
+      if (failure || phase !== 'stopping' || code !== 0) reject(failure ?? Error('Pi 沙盒守护异常退出'))
+      else resolve()
+    })
+    process.once('disconnect', () => stop())
+    if (!process.connected) stop()
+  })
+}
+
+try {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sb-pi-')))
+  try { await run(root) } finally { rmSync(root, { recursive: true, force: true }) }
+} catch (error) {
+  process.exitCode = 1
+  notify(`Pi 隔离不可用：${error instanceof Error ? error.message : error}`)
+} finally {
+  if (process.connected) process.disconnect()
+}
