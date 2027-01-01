@@ -24,9 +24,9 @@ async function provider(t: TestContext, handle: RequestListener) {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 }
 
-function studio(t: TestContext, path = ':memory:') {
+function studio(t: TestContext, path = ':memory:', limit = 1) {
   const previous = process.env.SWITCHBOARD_MODEL_LIMIT
-  process.env.SWITCHBOARD_MODEL_LIMIT = '1'
+  process.env.SWITCHBOARD_MODEL_LIMIT = String(limit)
   t.after(() => {
     if (previous === undefined) delete process.env.SWITCHBOARD_MODEL_LIMIT
     else process.env.SWITCHBOARD_MODEL_LIMIT = previous
@@ -107,10 +107,14 @@ async function chat(t: TestContext, db: DatabaseSync, baseUrl: string, network: 
     { messages: [{ role: 'user', content: 'test', timestamp: 1 }] }, { signal, maxRetries }).result()
 }
 
-test('Pi 终态写入遇读锁时报告失败，落账后只放行已排队的下一包', { timeout: 5000 }, async t => {
+function ledgerPath(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'outbound-lock-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const path = join(dir, 'board.sqlite')
+  return join(dir, 'board.sqlite')
+}
+
+test('Pi 终态写入遇读锁时报告失败，落账后只放行已排队的下一包', { timeout: 5000 }, async t => {
+  const path = ledgerPath(t)
   const db = studio(t, path)
   const ledger = outbound(db)
   const finish = Promise.withResolvers<void>()
@@ -143,9 +147,7 @@ test('Pi 终态写入遇读锁时报告失败，落账后只放行已排队的�
 })
 
 test('回包头遇锁，撤销不补发，重开后仍要核对原请求编号才解除占位', { timeout: 5000 }, async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'outbound-unknown-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const path = join(dir, 'board.sqlite')
+  const path = ledgerPath(t)
   const db = studio(t, path)
   const ledger = outbound(db)
   const reply = Promise.withResolvers<void>()
@@ -183,6 +185,28 @@ test('回包头遇锁，撤销不补发，重开后仍要核对原请求编号�
   assert.equal(reopened.confirmEnd(old.attemptId, url, 'wrong'), false)
   assert.equal(reopened.confirmEnd(old.attemptId, url, 'still-running'), true)
   assert.deepEqual(received, ['/chat/completions'])
+})
+
+test('响应头写锁导致断流，解锁后即使有空位也不重投 SDK 的同次请求', { timeout: 5000 }, async t => {
+  const path = ledgerPath(t)
+  const db = studio(t, path, 2)
+  let received = 0
+  const url = await provider(t, (req, res) => {
+    req.resume()
+    if (++received === 1) {
+      const reader = new DatabaseSync(path, { readOnly: true })
+      reader.exec('BEGIN; SELECT count(*) FROM outbound_attempts')
+      res.once('close', () => reader.close())
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.flushHeaders()
+      return
+    }
+    res.end('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  const call = await chat(t, db, url)
+  await assert.rejects(call(AbortSignal.timeout(3000), 1), isSqliteBusy)
+  assert.equal(received, 1)
+  await t.waitFor(() => assert.deepEqual(outbound(db).history(run).map(row => row.state), ['unknown']))
 })
 
 for (const status of [504, 200]) {
