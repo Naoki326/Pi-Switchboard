@@ -778,11 +778,13 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
   const prior = more ? run : advance ? advanceFrom(task)
     : task.runs.find(r => r.id === run?.sourceRunId) ?? (task.cycle ? advanceFrom(task) : undefined)
   const project = desk.projects.find(p => p.id === projectId)
-  const [resourceKey, selectResource] = useState('')
   const pinned = more || run?.sourceRunId || (!task.startDetached && (task.startFrom || task.candidateStart))
-  const resource = pinned ? undefined : resourceChoice(project, resourceKey)
+  const [snapshot] = useState(!advance && !pinned && prior?.isolatedAcceptance ? prior : undefined)
+  const [resourceKey, selectResource] = useState(snapshot && project?.resources.length === 1 ? 'inspect' : '')
+  const inspection = resourceKey === 'inspect' ? snapshot : undefined
+  const resource = pinned || inspection ? undefined : snapshot ? null : resourceChoice(project, resourceKey)
   const path = pinned ? prior?.cwd ?? project?.path : project?.resources.find(r => r.id === resource?.id)?.path
-  const revision = (project && prior?.sourceProjectId === project.id ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
+  const revision = snapshot ? undefined : (project && prior?.sourceProjectId === project.id ? prior.revision : null) ?? (task.startDetached ? undefined : task.startFrom?.tree)
   async function submit(form: HTMLFormElement) {
     if (busy || disabled) return
     setBusy(true)
@@ -815,7 +817,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
           : run?.sourceRunId
             ? { question: run.question, sourceRunId: run.sourceRunId }
             : {}
-        const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, projectId, resource: attach ? undefined : resource, transferId: advance ? intent.transferId : undefined, requestId: request.current })
+        const { id } = await api(`/tasks/${task.id}/runs`, { ...assignment, ...source, projectId, resource: attach ? undefined : resource, inspectAcceptedRunId: inspection?.id, transferId: advance ? intent.transferId : undefined, requestId: request.current })
         if (more) ask('')
         await refresh()
         if (origin === location.hash) location.hash = taskLink(task, advance ? undefined : id)
@@ -892,10 +894,13 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
                 </span>
               </label>}
             </> : <>
-              {project && !pinned && <ResourcePicker project={project} value={resourceKey} change={selectResource} />}
+              {snapshot ? <label>本次执行资源<select value={resourceKey} onChange={e => selectResource(e.target.value)}>
+                <option value="">只讨论，不使用目录</option>
+                <option value="inspect">只读核对旧验收版本 {snapshot.revision?.slice(0, 12)}</option>
+              </select></label> : project && !pinned && <ResourcePicker project={project} value={resourceKey} change={selectResource} />}
               <small>{attach ? `启动时关联工作台项目：${attach.name} #${attach.id}` : path ? '项目目录：' + path : project ? `${project.name} · 不访问项目目录` : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
-              <Assignment crew={task.crew} revision={revision}
+              <Assignment crew={task.crew} revision={revision} inspection={!!inspection}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
                 project={!!path || !!revision} advancing={advance ? task.participantIds : undefined} />
             </>}

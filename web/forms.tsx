@@ -50,7 +50,8 @@ function crewAgents(agents: Agent[], crew: Crew) {
   return agents.filter(a => crew.members.some(m => m.agentId === a.id))
 }
 
-export function Assignment({ agents, crew, checkBy, value, onChange, lab, project, advancing, revision }: {
+export function Assignment({ agents, crew, checkBy, value, onChange, lab, project, advancing, revision, inspection }: {
+  inspection?: boolean
   crew?: Crew
   checkBy?: number | null
   project: boolean
@@ -91,12 +92,12 @@ export function Assignment({ agents, crew, checkBy, value, onChange, lab, projec
         {colleagues.map(a => <p key={a.id}>{a.name} · {modelName(a)}{advancing?.includes(a.id) && ' · 持续参与'}</p>)}
       </details>}
       <div className="sb-scope"><LockKeyhole/><div>
-        {project ? <>
+        {inspection ? '只读核对旧验收版本的隔离副本，不开发、不运行命令。' : project ? <>
           {revision ? `从版本 ${revision.slice(0, 12)} 的独立副本继续。` : '在项目独立副本中工作，包含未提交和未忽略的新文件。请先移走敏感信息。'}
           可修改文件、断网运行命令，不会改原目录、合并或部署。
         </> : '独立工作不访问本机目录。'}
         {advancing && '负责人可并行分工、收齐反馈后自动继续。'}
-        工作材料{project && '和代码'}会发给执行者{colleagues.length > 0 && '及参与协作的成员'}使用的模型。
+        工作材料{(project || inspection) && '和代码'}会发给执行者{!inspection && colleagues.length > 0 && '及参与协作的成员'}使用的模型。
         {lab ? '模拟模型，不计费。' : <strong>启动后可能多次调用模型并产生费用。</strong>}
       </div></div>
     </>}

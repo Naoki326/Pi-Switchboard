@@ -355,6 +355,7 @@ export interface RunSummary {
   provider: string | null
   model: string | null
   cwd: string | null
+  isolatedAcceptance?: boolean
   resourceId?: number | null
   resourceRevision?: number | null
   inputTree?: string | null
