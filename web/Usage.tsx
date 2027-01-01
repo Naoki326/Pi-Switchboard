@@ -52,7 +52,10 @@ function SourceUsage({ name, attempts }: { name: string; attempts: Attempt[] }) 
   const remaining = latest?.remaining ?? null
   const reported = remaining !== null && Number.isSafeInteger(remaining) && remaining >= 0 ? number(remaining) : '未知'
   return <div role="group" aria-label={name}>
-    <strong>{name} · 出口尝试 {attempts.length} 次 · 已发送 {sent} 次</strong>
+    <div className="usage-heading">
+      <strong>出口尝试 {attempts.length} 次 · 已发送 {sent} 次</strong>
+      <span>{name}</span>
+    </div>
     <div>{states.join(' · ')}</div>
     {limited && <div>上次 429 退避{limited.retryAt ? `至 ${new Date(limited.retryAt).toLocaleString('zh-CN', { hour12: false })}` : '截止时间未知'}</div>}
     <div>提供方{latest && '（最近发送）'} · 剩余请求 {reported} · 刷新 {resetSignal(latest?.reset)}</div>
@@ -63,8 +66,10 @@ function Outbound({ requests }: { requests: Attempt[] }) {
   if (!requests.length) return <p>本次未记录出口尝试，提供方额度与刷新未知。</p>
   const sources = Map.groupBy(requests, attempt => attempt.source)
   return <div className="usage-outbound">
-    {Array.from(sources.values(), (attempts, index) =>
-      <SourceUsage key={index} name={`来源 ${index + 1}`} attempts={attempts} />)}
+    {Array.from(sources, ([source, attempts], index) => {
+      const name = /^[a-f0-9]{12}$/.test(source) ? `来源 ${source}` : `本次来源 ${index + 1}`
+      return <SourceUsage key={name} name={name} attempts={attempts} />
+    })}
     仅含本次受管请求。剩余请求数和用量不代表订阅余额。
   </div>
 }

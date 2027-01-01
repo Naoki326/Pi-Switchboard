@@ -78,22 +78,23 @@ test('本次出口区分排队、发送、在途和远端未知，不把本次�
 
 test('退避只归本来源，最近发送的额度信号保留零值，不沿用旧值或显示任意响应头', { timeout: 15000 }, async t => {
   const { page, summary } = await usagePage(t, [
-    { source: 'A', state: 'finished', sentAt: 3, status: 429, retryAt: Date.UTC(2027, 5, 1, 12, 23, 45), remaining: 0, reset: '1m30s' },
-    { source: 'A', state: 'waiting', sentAt: null },
-    { source: 'B', state: 'finished', sentAt: 2, status: 200, remaining: null, reset: '30s /private/key' },
-    { source: 'B', state: 'finished', sentAt: 1, status: 200, remaining: 99, reset: '20s' },
-    { source: 'C', state: 'finished', sentAt: 4, status: 429, retryAt: null, remaining: 3, reset: null },
+    { source: 'd4f5b39aa600', state: 'finished', sentAt: 3, status: 429, retryAt: Date.UTC(2027, 5, 1, 12, 23, 45), remaining: 0, reset: '1m30s' },
+    { source: 'd4f5b39aa600', state: 'waiting', sentAt: null },
+    { source: '1045ea268cde', state: 'finished', sentAt: 2, status: 200, remaining: null, reset: '30s /private/key' },
+    { source: '1045ea268cde', state: 'finished', sentAt: 1, status: 200, remaining: 99, reset: '20s' },
+    { source: 'b79a00dc3443', state: 'finished', sentAt: 4, status: 429, retryAt: null, remaining: 3, reset: null },
   ])
   await summary.click()
   await page.getByText('107', { exact: true }).waitFor()
   const body = page.locator('body')
-  const first = page.getByRole('group', { name: '来源 1', exact: true })
-  const second = page.getByRole('group', { name: '来源 2', exact: true })
+  assert.match(await body.innerText(), /来源 d4f5b39aa600/)
+  const first = page.getByRole('group', { name: '来源 d4f5b39aa600' })
+  const second = page.getByRole('group', { name: '来源 1045ea268cde' })
   assert.match(await first.innerText(), /429 退避至 .*12:23:45/)
   assert.match(await first.innerText(), /提供方.*剩余请求 0.*刷新 1m30s/)
   assert.match(await second.innerText(), /剩余请求 未知.*刷新 未知/)
   assert.doesNotMatch(await second.innerText(), /429|99|20s/)
-  const third = page.getByRole('group', { name: '来源 3', exact: true })
+  const third = page.getByRole('group', { name: '来源 b79a00dc3443' })
   assert.match(await third.innerText(), /429 退避截止时间未知/)
   assert.match(await third.innerText(), /剩余请求 3.*刷新 未知/)
   assert.doesNotMatch(await body.innerHTML(), /private|key/)
