@@ -119,7 +119,8 @@ export function checkHandbook(pkg: MethodPackage, playbook: string, available: M
   const blockers = reasons.map(reason => {
     if (typeof reason === 'string') return `${playbook} ${reason}`
     const label = reason.kind === 'roles' ? '角色模型' : '依赖'
-    return `${playbook} 需要${label} ${reason.name} ${reason.expected}，实际 ${reason.actual ?? '不可用'}`
+    const status = reason.actual === undefined ? '（未核实）' : `，实际 ${reason.actual}`
+    return `${playbook} 需要${label} ${reason.name} ${reason.expected}${status}`
   })
   return { book: playbook, reasons, blockers }
 }
