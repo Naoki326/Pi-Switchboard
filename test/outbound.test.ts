@@ -176,6 +176,27 @@ for (const status of [407, 429, 202]) {
   })
 }
 
+test('慢 307 的正文被丢弃也不锁死同源后续调用', { timeout: 5000 }, async t => {
+  const db = studio(t)
+  const paths: string[] = []
+  const url = await provider(t, (req, res) => {
+    paths.push(req.url!)
+    req.resume()
+    if (paths.length === 1) {
+      res.writeHead(307, { location: '/redirect' })
+      res.write('redirect')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  const call = await chat(t, db, url)
+  assert.equal((await call(AbortSignal.timeout(1500))).stopReason, 'error')
+  assert.equal((await call(AbortSignal.timeout(500))).stopReason, 'stop')
+  assert.deepEqual(paths, ['/chat/completions', '/chat/completions'])
+  assert.deepEqual(outbound(db).history(run).map(r => [r.status, r.state]), [[307, 'finished'], [200, 'finished']])
+})
+
 test('供应商 307 不把生产会话的原文转交给另一个来源', async t => {
   const db = studio(t)
   const accepted: string[] = []
