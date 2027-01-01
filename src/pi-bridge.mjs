@@ -1,0 +1,84 @@
+import { Socket } from 'node:net'
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
+
+// This extension is loaded alone from the read-only Pi package. No named listener or fallback provider.
+export default function install(pi) {
+  let used = false
+  pi.registerCommand('literal', {
+    description: '发送本次试单原文',
+    handler(args) {
+      const { message } = JSON.parse(args)
+      if (typeof message !== 'string' || !message.trim()) throw Error('试单内容为空')
+      pi.sendUserMessage(message)
+    },
+  })
+  pi.registerProvider('switchboard', {
+    apiKey: 'local-placeholder', api: 'switchboard-trial', baseUrl: 'http://unused.invalid',
+    models: [{ id: 'trial', name: '试单', reasoning: false, input: ['text'], contextWindow: 128000,
+      maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+    streamSimple(model, context, { signal } = {}) {
+      const [user] = context.messages
+      const parts = user?.content
+      const question = typeof parts === 'string' ? parts : parts?.length === 1 && parts[0].type === 'text' && parts[0].text
+      if (used || pi.getActiveTools().length || context.tools?.length || context.messages.length !== 1 ||
+          user.role !== 'user' || typeof question !== 'string') throw Error('只允许一次无工具试单')
+      used = true
+      return trialStream(model, question, signal)
+    },
+  })
+}
+
+function trialStream(model, question, signal) {
+  const pipe = new Socket({ fd: 5, readable: true, writable: true })
+  const stream = createAssistantMessageEventStream()
+  const text = { type: 'text', text: '' }
+  const partial = { role: 'assistant', model: model.id, provider: model.provider, api: model.api,
+    timestamp: Date.now(), content: [text], stopReason: 'stop', usage: {
+      input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    } }
+  function finish(reason) {
+    if (stream.done) return
+    signal?.removeEventListener('abort', cancel)
+    if (reason === 'stop') {
+      stream.push({ type: 'text_end', contentIndex: 0, content: text.text, partial })
+      stream.push({ type: 'done', reason, message: partial })
+      pipe.unref()
+    } else {
+      stream.push({ type: 'error', reason, error: { ...partial, stopReason: reason, errorMessage: '试单流中断' } })
+      pipe.destroy()
+    }
+    stream.end()
+  }
+  const cancel = () => finish('aborted')
+  let pending = ''
+  pipe.setEncoding('utf8').on('data', chunk => {
+    pending += chunk
+    while (!stream.done) {
+      const end = pending.indexOf('\n')
+      if (end < 0) {
+        if (pending.length > 4_194_304) finish('error')
+        return
+      }
+      let event
+      try { event = JSON.parse(pending.slice(0, end)) } catch { return finish('error') }
+      pending = pending.slice(end + 1)
+      if (event?.type === 'done' && event.usage && text.text.trim()) {
+        partial.usage = event.usage
+        return finish('stop')
+      }
+      if (event?.type !== 'text_delta' || typeof event.delta !== 'string') return finish('error')
+      text.text += event.delta
+      stream.push({ type: 'text_delta', contentIndex: 0, delta: event.delta, partial })
+    }
+  })
+  pipe.on('error', () => finish('error')).on('close', () => finish('error'))
+  if (signal?.aborted) cancel()
+  else {
+    signal?.addEventListener('abort', cancel, { once: true })
+    stream.push({ type: 'start', partial })
+    stream.push({ type: 'text_start', contentIndex: 0, partial })
+    pipe.write(JSON.stringify({ type: 'trial', question }) + '\n')
+  }
+  return stream
+}
