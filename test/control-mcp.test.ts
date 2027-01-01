@@ -1,7 +1,7 @@
 import test from 'node:test'
 import { join } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { taskTeam } from '../src/team.ts'
 import { bindRun, registration } from './project-resource-fixture.ts'
@@ -61,6 +61,13 @@ test('真实工作经内置 MCP 一次确认完成建员、配置回读和无工
   assert.equal((await request('/agents/2/profile')).base.instructions, '先核实复现步骤')
   assert.equal((await request('/desk')).agents[1].name, '模拟维护员')
   assert.equal(calls(app.dir).length, 2)
+  const observed = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  const recorded = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  try {
+    const attempts = recorded.prepare("SELECT kind,owner FROM outbound_attempts WHERE state='finished'").all()
+    assert.equal(attempts.length, observed.length)
+    assert.equal(attempts.filter(r => r.kind === 'trial' && r.owner !== run.id).length, 1)
+  } finally { recorded.close() }
   const other = await chat(app, '内置管理测试，再试一次', { confirmTools: true })
   const approval = await poll(async () => (await request('/desk')).approvals?.[0])
   assert.equal(approval.mailId, other.id)
