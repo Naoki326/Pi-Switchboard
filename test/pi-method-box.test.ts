@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test, { type TestContext } from 'node:test'
 import { openPiIsolation } from '../src/pi-isolate.ts'
-import { openMethodPackage, pinMethodPackage } from '../src/method-package.ts'
+import { openMethodPackage, pinMethodPackage, type MethodPackage } from '../src/method-package.ts'
 
 const darwin = { skip: process.platform !== 'darwin' && '需要 macOS 原生沙盒', timeout: 12000 }
 
@@ -31,9 +33,7 @@ function fixture(t: TestContext) {
   return { store: join(store, 'pins'), source: { kind: 'directory' as const, source: 'test', version: '1', root, entry } }
 }
 
-test('只发现选定入口，标准 RPC 显式命令展开到箱内原层级，交回工作者绝对路径', darwin, async t => {
-  const { store, source } = fixture(t)
-  const methodPackage = pinMethodPackage(store, source)
+async function nativeInput(t: TestContext, methodPackage: MethodPackage, message: string) {
   const box = await openPiIsolation(t.signal, { kind: 'execution', methodPackage })
   t.after(() => box.close())
   const lines = createInterface({ input: box.output, signal: t.signal })
@@ -51,22 +51,54 @@ test('只发现选定入口，标准 RPC 显式命令展开到箱内原层级，
     assert.ok(box.method && isAbsolute(box.method.root))
     assert.notEqual(box.method.root, methodPackage.root)
     assert.equal(box.method.entry, join(box.method.root, methodPackage.entry))
-    assert.equal(box.method.worker, join(dirname(box.method.entry), 'worker.md'))
-    box.input.write('{"type":"prompt","message":"/skill:check 今日订单"}\n')
+    box.input.write(JSON.stringify({ type: 'prompt', message }) + '\n')
     for await (const frame of frames) {
       const { type, context } = JSON.parse(frame)
       assert.equal(type, 'model')
       const text = context.messages.at(-1).content[0].text
-      assert.ok(text.includes(`<skill name="check" location="${box.method.entry}">`), text)
-      assert.match(text, /按原表核对。\n<\/skill>\n\n今日订单$/)
       assert.ok(!frame.includes(methodPackage.root))
       await box.close()
       assert.ok(!existsSync(box.method.root))
-      return
+      return { method: box.method, text }
     }
     assert.fail('未收到 Pi 展开后的输入')
   }
   assert.fail('未收到原生发现列表')
+}
+
+test('只发现选定入口，标准 RPC 显式命令展开到箱内原层级，交回工作者绝对路径', darwin, async t => {
+  const { store, source } = fixture(t)
+  const { method, text } = await nativeInput(t, pinMethodPackage(store, source), '/skill:check 今日订单')
+  assert.equal(method.worker, join(dirname(method.entry), 'worker.md'))
+  assert.ok(text.includes(`<skill name="check" location="${method.entry}">`), text)
+  assert.match(text, /按原表核对。\n<\/skill>\n\n今日订单$/)
+})
+
+test('封存单文件不生成 worker，普通输入引用手动命令时不展开', darwin, async t => {
+  const { store } = fixture(t)
+  const markdown = '---\nname: check\ndescription: 检查\ndisable-model-invocation: true\n---\n单文件内容。'
+  const pkg = pinMethodPackage(store, { kind: 'single', source: 'manual', version: '1', markdown })
+  const literal = '/skill:check 今日订单'
+  const { method, text } = await nativeInput(t, pkg, '/sb-input ' + JSON.stringify({ text: literal }))
+  assert.equal(method.worker, undefined)
+  assert.equal(text, literal)
+})
+
+test('双入口、调换入口和封存包丢失在派发前受阻，不把宿主路径带给调用者', darwin, async t => {
+  const { store, source } = fixture(t)
+  const methodPackage = pinMethodPackage(store, source)
+  const options = { kind: 'execution' as const, methodPackage }
+  await assert.rejects(openPiIsolation(t.signal, { ...options, skill: { name: 'old', content: '旧正文' } }), /一个方法入口/)
+  await assert.rejects(openPiIsolation(t.signal, {
+    ...options, methodPackage: { ...methodPackage, entry: 'tools/other/SKILL.md' },
+  }), /方法包/)
+  renameSync(store, store + '-offline')
+  await assert.rejects(openPiIsolation(t.signal, options), error => {
+    assert.ok(error instanceof Error)
+    assert.ok(!error.message.includes(store), error.message)
+    assert.ok(error.message.includes(methodPackage.revision))
+    return true
+  })
 })
 
 // Keep the production CLI and sandbox. Only the diagnostic install reports file access on fd 5.
@@ -81,7 +113,7 @@ async function diagnostic(t: TestContext) {
   }
   symlinkSync(join(app, 'src/pi-method-box.ts'), join(root, 'src/pi-method-box.ts'))
   writeFileSync(join(root, 'src/pi-bridge.mjs'), `
-    import { Socket } from 'node:net'
+    import { connect, Socket } from 'node:net'
     import { spawnSync } from 'node:child_process'
     import { readFileSync, writeFileSync, statSync, chmodSync, renameSync } from 'node:fs'
     import { dirname, join } from 'node:path'
@@ -98,8 +130,8 @@ async function diagnostic(t: TestContext) {
         try { action(); return 'allowed' } catch (error) { return error.code }
       }
       pi.on('session_start', () => {
-        createInterface({ input: bridge }).on('line', line => {
-          const { worker, host, outside } = JSON.parse(line)
+        createInterface({ input: bridge }).on('line', async line => {
+          const { worker, host, outside, port } = JSON.parse(line)
           const dir = dirname(worker)
           const read = path => readFileSync(path, 'utf8')
           const script = join(dir, 'check')
@@ -108,6 +140,10 @@ async function diagnostic(t: TestContext) {
             sibling: read(join(dir, '../other/SKILL.md')), data: [...readFileSync(join(dir, 'data.bin'))],
             writeBits: statSync(dir).mode & 0o222, executable: statSync(script).mode & 0o111,
             exec: spawnSync(script, [], { timeout: 1000 }).error?.code,
+            network: await new Promise(resolve => {
+              const socket = connect(port, '127.0.0.1', () => { socket.destroy(); resolve('allowed') })
+              socket.on('error', error => resolve(error.code))
+            }),
             denied: [attempt(() => read(host)), attempt(() => read(outside)),
               attempt(() => chmodSync(worker, 0o600)), attempt(() => writeFileSync(worker, '替换')),
               attempt(() => writeFileSync(join(dir, 'new'), '新增')), attempt(() => renameSync(worker, worker + '.old'))],
@@ -122,6 +158,13 @@ async function diagnostic(t: TestContext) {
 
 test('换源后原箱和重开分支只读原修订，不可改写、执行包内文件或读取宿主材料', darwin, async t => {
   const { store, source } = fixture(t)
+  const listener = createServer(socket => socket.destroy())
+  listener.listen(0, '127.0.0.1')
+  t.after(() => { listener.close() })
+  await once(listener, 'listening')
+  const address = listener.address()
+  assert.ok(address && typeof address !== 'string')
+  const { port } = address
   const open = await diagnostic(t)
   const original = pinMethodPackage(store, source)
   const live = await open(t.signal, { kind: 'execution', methodPackage: original })
@@ -132,7 +175,7 @@ test('换源后原箱和重开分支只读原修订，不可改写、执行包�
   async function verify(box: Awaited<ReturnType<typeof open>>, handbook: string) {
     try {
       const lines = createInterface({ input: box.bridge, signal: t.signal })
-      box.bridge.write(JSON.stringify({ worker: box.method?.worker, host: join(original.root, original.entry),
+      box.bridge.write(JSON.stringify({ port, worker: box.method?.worker, host: join(original.root, original.entry),
         outside: join(dirname(store), 'private') }) + '\n')
       for await (const line of lines) {
         const result = JSON.parse(line)
@@ -142,6 +185,7 @@ test('换源后原箱和重开分支只读原修订，不可改写、执行包�
         assert.deepEqual(result.data, [255, 0, 1])
         assert.equal(result.executable, 0o111)
         assert.equal(result.exec, 'EPERM')
+        assert.equal(result.network, 'EPERM')
         assert.equal(result.denied.length, 6)
         for (const code of result.denied) assert.match(code, /^(EPERM|EACCES)$/)
         assert.equal(result.writeBits, 0)
