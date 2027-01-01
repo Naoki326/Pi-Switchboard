@@ -53,3 +53,32 @@ test('单条意见联调失败后，按阶段树复验原意见，另交成功�
   assert.equal(final.submission.versions.tree, stage.revision)
   assert.equal((await app.request('/tasks')).find((task: { id: number }) => task.id === 1).completion.runId, final.id)
 })
+
+test('退回唯一完整代码回应，只有明确返修原号才结清，旧版和原退回原因不变', async t => {
+  const { app, run, submit, projectId, ownerChangeId, requests } = await submissionLab(t, '核对订单导出')
+  const a = await run({}, ['write', { path: 'result', content: '原始' }], submit)
+  const review = { ownerChangeId, projectId, revision: a.revision }
+  const b = await run({ sourceRunId: a.id, question: '补齐订单号', review }, ['write', { path: 'result', content: '001' }],
+    ['deliver_feedback', { kind: 'revision', evidence: '补了第一行' }])
+  assert.equal(b.submission?.kind, 'formal')
+  const repair = { sourceRunId: b.id, question: '按原意见返修', review: { ...review, revision: b.revision, remaining: true } }
+  const start = () => app.request('/tasks/1/runs', { ...repair, requestId: crypto.randomUUID(), agentId: 1 })
+  await assert.rejects(start(), /补齐/)
+  const { rejectedAt } = await app.request('/tasks/1/reject', { runId: b.id, revision: b.revision, reason: '缺第二行订单号' })
+  const other = await run({ transferId: ownerChangeId }, submit, ['complete_task', { conclusion: '另交不能替代返修' }])
+  assert.equal(other.submission?.kind, 'formal')
+  assert.ok(!other.completion)
+  const index = requests.length
+  const fixed = await run(repair, ['write', { path: 'result', content: '001\n002' }],
+    ['deliver_feedback', { kind: 'revision', evidence: '两行都有订单号' }], ['complete_task', { conclusion: '已复核两行' }])
+  const prompt = JSON.stringify(requests[index].messages.at(-1))
+  assert.match(prompt, /补齐订单号/)
+  assert.match(prompt, /缺第二行订单号/)
+  assert.equal(fixed.feedback?.id, b.id)
+  assert.equal(fixed.sourceRunId, b.id)
+  assert.equal(fixed.submission?.versions.originalRunId, a.id)
+  assert.notEqual(fixed.revision, b.revision)
+  const [task] = await app.request('/tasks')
+  assert.equal(task.completion.runId, fixed.id)
+  assert.equal(task.runs.find((r: { id: string }) => r.id === b.id).rejectedAt, rejectedAt)
+})
