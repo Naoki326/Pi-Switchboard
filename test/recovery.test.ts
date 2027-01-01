@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import type { Run } from '../src/model.ts'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import { mcpHttp } from './mcp-http.ts'
 import legacy from './legacy-run-input.json' with { type: 'json' }
 
 type App = Awaited<ReturnType<typeof launch>>
@@ -17,6 +18,18 @@ function publisher(app: App, state?: string) {
   if (state) writeFileSync(join(app.dir, 'status'), state)
   return () => readFileSync(join(app.dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).name)
 }
+function assertReconciled(service: Awaited<ReturnType<typeof mcpHttp>>, operationId: string, since = 1) {
+  const ledger = service.calls()
+  const [write, ...checks] = ledger
+  assert.equal(write?.name, 'publish')
+  assert.equal(write.arguments.operationId, operationId)
+  assert.ok(ledger.length > since, '未重新查证外部回执')
+  for (const check of checks) {
+    assert.equal(check.name, 'operation_status')
+    assert.deepEqual(check.arguments, { tool: 'publish', operationId })
+  }
+}
+
 async function approveWrites(app: App) {
   for (const approval of (await app.request('/desk')).approvals ?? []) {
     await app.request(`/approvals/${approval.id}`, { approved: true })
@@ -270,23 +283,23 @@ test('同轮重复发布：丢回执后不能再写，未知不能冒充交付�
   const app = await launch()
   t.after(app.close)
   await prepare(app)
-  const actions = publisher(app, 'unknown')
+  const service = await mcpHttp(t, app.dir, { state: 'unknown' })
   await app.request('/tasks', { goal: '同轮重复发布' })
   const { id } = await app.request(path, dispatch)
   const failed = await until(async () => {
     await approveWrites(app)
     return (await app.request('/tasks'))[0].runs.find((r: { status: string }) => r.status !== 'running')
   })
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
-  assert.ok(actions().includes('operation_status'))
+  assertReconciled(service, 'repeat')
   assert.ok(!failed.submission)
   assert.equal(failed.status, 'failed')
   assert.match(failed.error!, /publish.*待核对/)
   await assert.rejects(app.request('/tasks/1/accept', { runId: id }))
-  writeFileSync(join(app.dir, 'status'), 'completed')
+  const before = service.calls().length
+  service.setState('completed')
   const run = await app.request(`/runs/${id}/retry`, retry)
   await waitRun(app, run.id, r => r.status === 'succeeded')
-  assert.equal(actions().filter(a => a === 'publish').length, 1)
+  assertReconciled(service, 'repeat', before)
 })
 
 test('外部写入已生效但无回执：在用或未知时不唤醒，查证后模型再次要求同一操作也只发布一次', async t => {
