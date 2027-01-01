@@ -235,6 +235,8 @@ test('同一人使用独立工位时每次请求都不带负责人事实', async
   await app.request('/tasks', { projectId, goal: '总工作' })
   const child = await app.request(path + '/children', { goal: '子任务' })
   await app.request(`/tasks/${child.id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  await app.request(`/tasks/${child.id}/board`, { text: '独立工位不继承的黑板记录', kind: 'note', requestId: 'note' })
+  await app.request(path + '/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
   const { runId } = await app.request(`/tasks/${child.id}/internal-runs`, {
     label: '小样', agentId, instruction: '分开交回稿件与说明', files: { 'sample.txt': 'dGVzdA==' }, requestId: 'job',
   })
@@ -242,8 +244,12 @@ test('同一人使用独立工位时每次请求都不带负责人事实', async
     const job = await app.request(`/runs/${runId}/internal`)
     if (job.status !== 'running') {
       assert.equal(job.status, 'succeeded', job.error)
+      assert.equal(job.taskId, child.id)
+      assert.equal(job.agentId, agentId)
       const requests = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8')
       assert.match(requests, /本次独立分工/)
+      assert.match(requests, /分开交回稿件与说明/)
+      assert.doesNotMatch(requests, /独立工位不继承的黑板记录|complete_task/)
       assert.doesNotMatch(requests, facts)
       return
     }
