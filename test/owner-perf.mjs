@@ -190,7 +190,7 @@ async function main() {
             const response = await fetch(app.url + '/api/tasks' + (write ? `/${taskId}/board` : ''), write ? {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ kind: 'note', text: '核对记录', requestId }),
-            } : undefined)
+            } : { headers: { Connection: 'close' }, signal: AbortSignal.timeout(45000) })
             const data = await response.bytes()
             const ms = now() - start
             assert.equal(response.status, write ? 201 : 200)
