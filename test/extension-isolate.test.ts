@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
@@ -154,6 +154,31 @@ test('启动时取消保留停止原因，运行中取消立即断流，重复�
   assert.ok(box.input.destroyed && box.output.destroyed)
   await Promise.all([box.close(), box.close()])
   assert.ok(!alive(pid) && !existsSync(cwd))
+})
+
+test('监护暂停时关闭有上限，不把超时当作已回收，恢复后再清理', { skip, timeout: 12000 }, async t => {
+  const { openExtensionIsolation } = await install(t)
+  const box = await openExtensionIsolation(t.signal, [])
+  t.after(() => box.close().catch(() => {}))
+  box.input.write('{"hold":true}\n')
+  const { pid, keeper, cwd } = await line(box.output)
+  assert.ok(alive(keeper))
+  assert.equal(Number(execFileSync('/bin/ps', ['-p', String(keeper), '-o', 'ppid='], { timeout: 1000 })), process.pid)
+  const resume = () => { if (alive(keeper)) process.kill(keeper, 'SIGCONT') }
+  const fallback = setTimeout(resume, 7000)
+  try {
+    process.kill(keeper, 'SIGSTOP')
+    await assert.rejects(box.close(), /回收未能确认/)
+    assert.ok(box.input.destroyed && box.output.destroyed)
+    assert.ok(alive(pid) && existsSync(cwd))
+    await assert.rejects(box.close(), /回收未能确认/)
+  } finally {
+    clearTimeout(fallback)
+    resume()
+    await box.close().catch(() => {})
+    for (let n = 0; n < 150 && (alive(pid) || existsSync(cwd)); n++) await delay(25)
+    assert.ok(!alive(pid) && !existsSync(cwd))
+  }
 })
 
 test('强杀宿主后，守护独立回收不响应输入流关闭的插件', { skip, timeout: 10000 }, async t => {

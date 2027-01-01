@@ -24,7 +24,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (hold) {
     process.on('SIGTERM', () => {})
     setTimeout(() => process.exit(1), 8000)
-    console.log(JSON.stringify({ pid: process.pid, cwd }))
+    console.log(JSON.stringify({ pid: process.pid, keeper: process.ppid, cwd }))
     continue
   }
   const initial = [cwd, process.env.HOME, process.env.TMPDIR].map(dir => readdirSync(dir))
