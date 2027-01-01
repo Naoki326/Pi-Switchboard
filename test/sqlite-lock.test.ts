@@ -3,12 +3,25 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { isSqliteBusy } from '../src/sqlite-lock.ts'
 import { calls, launch, waitRun } from './fixture.ts'
 
-function readLock(dir: string) {
+async function readLock(dir: string) {
   const reader = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })
-  reader.exec('BEGIN; SELECT count(*) FROM runs')
-  return () => reader.close()
+  reader.exec('BEGIN')
+  // The provider can receive the body while the host is still committing its send record.
+  for (let retries = 0; ; retries++) {
+    try {
+      reader.exec('SELECT count(*) FROM runs')
+      return () => reader.close()
+    } catch (error) {
+      if (!isSqliteBusy(error) || retries === 10) {
+        reader.close()
+        throw error
+      }
+      await delay(1)
+    }
+  }
 }
 
 test('定时事件提交遇读锁先回滚，下次调度只建一项工作', { timeout: 10000 }, async t => {
@@ -16,7 +29,7 @@ test('定时事件提交遇读锁先回滚，下次调度只建一项工作', { 
   t.after(app.close)
   await app.request('/events', { name: '单次', enabled: true, projectId: null, goal: '核查输入',
     trigger: { kind: 'timer', start: new Date().toISOString(), every: null } })
-  const release = readLock(app.dir)
+  const release = await readLock(app.dir)
   try {
     await delay(1400)
     assert.equal((await app.request('/events')).history.length, 0)
@@ -31,7 +44,7 @@ test('负责人首次回复遇长锁，原执行收尾后不进入自动重发',
   let requests = 0
   const locked = Promise.withResolvers<() => void>()
   const app = await launch(undefined, { async beforeReply() {
-    if (++requests === 1) locked.resolve(readLock(app.dir))
+    if (++requests === 1) locked.resolve(await readLock(app.dir))
   } })
   t.after(app.close)
   const { id: agentId } = await app.request('/agents', { name: '甲', role: '分析', model: 'scout', provider: 'lab' })
@@ -56,7 +69,7 @@ test('私聊回信遇长读锁，释放后可以查询，信件不重发', { tim
   let requests = 0
   const locked = Promise.withResolvers<() => void>()
   const app = await launch(undefined, { async beforeReply() {
-    if (++requests === 1) locked.resolve(readLock(app.dir))
+    if (++requests === 1) locked.resolve(await readLock(app.dir))
   } })
   t.after(app.close)
   const { id: agentId } = await app.request('/agents', { name: '甲', role: '分析', model: 'scout', provider: 'lab' })
@@ -82,7 +95,7 @@ for (const long of [false, true]) {
     const locked = Promise.withResolvers<() => void>()
     const app = await launch(undefined, { async beforeReply() {
       if (++requests !== (long ? 2 : 1)) return
-      locked.resolve(readLock(app.dir))
+      locked.resolve(await readLock(app.dir))
     } })
     let release: (() => void) | undefined
     try {
