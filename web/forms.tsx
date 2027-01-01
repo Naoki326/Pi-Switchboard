@@ -135,9 +135,17 @@ function taskAssignment(crews: Crew[], crewId?: number | null) {
   return { crewId: crewId ?? null, crewRevision: crew?.revision, assignment: initialAssignment(crew?.leadId ?? null) }
 }
 
-export function resourceChoice(project: Project | undefined, key: string) {
+export function resourceKey({ id, revision }: Project['resources'][number]) {
+  return `${id}:${revision}`
+}
+
+export function selectedResource(project: Project | undefined, key: string) {
   const items = project?.resources ?? []
-  const item = items.length === 1 ? items[0] : items.find(r => `${r.id}:${r.revision}` === key)
+  return items.length === 1 ? items[0] : items.find(r => resourceKey(r) === key)
+}
+
+export function resourceChoice(project: Project | undefined, key: string) {
+  const item = selectedResource(project, key)
   return item ? { id: item.id, revision: item.revision } : null
 }
 
@@ -145,7 +153,7 @@ export function ResourcePicker({ project, value, change }: { project: Project; v
   if (project.resources.length < 2) return null
   return <label>本次执行资源<select value={value} onChange={e => change(e.target.value)}>
     <option value="">只讨论，不使用目录</option>
-    {project.resources.map(r => <option key={r.id} value={`${r.id}:${r.revision}`}>{r.path}</option>)}
+    {project.resources.map(r => <option key={r.id} value={resourceKey(r)}>{r.path}</option>)}
   </select></label>
 }
 
@@ -210,15 +218,8 @@ export function EditorDialog({ editor, desk, project, close, refresh, saved }: P
         })
         route = 'agents/' + id
       } else {
-        const added: Project | undefined = data.path !== undefined ? await api('/projects', { name: data.projectName, path: data.path }) : undefined
+        const added: Project | undefined = data.path !== undefined ? await api('/projects', { create: true, name: data.projectName, path: data.path }) : undefined
         const projectId = added ? added.id : Number(chosen) || null
-        if (editor.kind === 'task' && added?.defaultCrewId && !crew) {
-          await refresh()
-          choose(String(added.id))
-          setDraft(taskAssignment(crews, added.defaultCrewId))
-          setSubmission({ state: 'editing', error: '这个目录已登记，已带入项目常用团队。请按本次分工交办。' })
-          return
-        }
         if (editor.kind === 'project') route = 'project/' + projectId
         else {
           const { goal, context, criteria, priority } = data

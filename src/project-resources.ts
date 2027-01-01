@@ -64,12 +64,11 @@ export function projects(db: DatabaseSync): Project[] {
   })
 }
 
-export function registerProject(db: DatabaseSync, input: { name?: string; path?: string }) {
+export function registerProject(db: DatabaseSync, input: { name?: string; path?: string; create?: boolean }) {
   const path = input?.path?.trim() ? projectRoot(input.path.trim()) : undefined
   const name = input?.name?.trim() || (path && (basename(path) || path))
   if (!name) throw Error('请填写项目名称')
-  // Path-only clients can reopen a single registration, never pick between shared roots.
-  if (path && !input.name?.trim()) {
+  if (path && input.create !== true && input.name === undefined) {
     const matches = db.prepare('SELECT projectId FROM project_resources WHERE path=? AND removed=0').all(path)
     if (matches.length > 1) throw Error('目录关联多个项目，请按项目编号选择')
     if (matches.length) return Number(matches[0].projectId)

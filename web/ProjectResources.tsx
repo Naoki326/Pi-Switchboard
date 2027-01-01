@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Project, ProjectResource, Task } from '../src/model.ts'
-import { api, Modal } from './forms.tsx'
+import { api, Modal, resourceKey, selectedResource } from './forms.tsx'
 import { ProjectGit } from './ProjectGit.tsx'
 
 export function ProjectResources({ project, tasks, refresh }: {
@@ -9,16 +9,16 @@ export function ProjectResources({ project, tasks, refresh }: {
   const [open, show] = useState(false)
   const [choice, choose] = useState('')
   const resources = project.resources
-  const selected = resources.length === 1 ? resources[0] : resources.find(r => `${r.id}:${r.revision}` === choice)
+  const selected = selectedResource(project, choice)
   return <div className="project-resources">
     <button onClick={() => show(true)}>项目资源</button>
     {!resources.length ? <small>未接入目录，仍可讨论和记录工作</small> : resources.length === 1 ?
       <small title={resources[0].path}>{resources[0].path}</small> :
       <select aria-label="Git 资源" value={choice} onChange={e => choose(e.target.value)}>
         <option value="">选择 Git 仓库</option>
-        {resources.map(r => <option key={r.id} value={`${r.id}:${r.revision}`}>{r.path}</option>)}
+        {resources.map(r => <option key={r.id} value={resourceKey(r)}>{r.path}</option>)}
       </select>}
-    {selected && <ProjectGit key={`${selected.id}:${selected.revision}`} project={{ ...project, path: selected.path, resource: selected }}
+    {selected && <ProjectGit key={resourceKey(selected)} project={{ ...project, path: selected.path, resource: selected }}
       tasks={tasks.filter(t => t.projectId === project.id)} />}
     {open && <Resources project={project} refresh={refresh} close={() => show(false)} />}
   </div>
