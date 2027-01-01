@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { promisify } from 'node:util'
@@ -13,29 +14,35 @@ const exec = promisify(execFile)
 
 function trial(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'trial-test-')))
-  t.after(() => rmSync(root, { recursive: true }))
+  t.after(() => {
+    for (const item of readdirSync(root, { recursive: true, withFileTypes: true })) {
+      if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
+    }
+    rmSync(root, { recursive: true })
+  })
   const home = join(root, 'empty-home')
   const temp = join(root, 'temp')
   mkdirSync(home)
   mkdirSync(temp)
   const env = { HOME: home, TMPDIR: temp, PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS,
     CHROME: '/not-a-browser' }
+  const invoke = (...args: string[]) => exec(process.execPath, ['experiments/order-trial/run.ts', ...args], { env, timeout: 35000 })
+    .catch(error => error)
   async function blocked(...args: string[]) {
-    const result = await exec(process.execPath, ['experiments/order-trial/run.ts', ...args], { env, timeout: 35000 })
-      .catch(error => error)
+    const result = await invoke(...args)
     assert.equal(result.code, 1, result.stderr + result.stdout)
     assert.match(result.stderr, /BLOCKED/)
     assert.doesNotMatch(result.stdout, /UNVERIFIED/)
-    if (!result.stderr.includes('未交回代码')) assert.doesNotMatch(result.stdout, /http:\/\/127\.0\.0\.1:/)
+    assert.doesNotMatch(result.stdout, /http:\/\/127\.0\.0\.1:/)
     assert.deepEqual(readdirSync(temp), [])
     assert.deepEqual(readdirSync(home), [])
     return result.stderr as string
   }
-  return { root, temp, blocked, env }
+  return { root, temp, blocked, invoke, env }
 }
 
-async function fixture(t: TestContext) {
-  const { root, temp, blocked, env } = trial(t)
+async function fixture(t: TestContext, reply?: string) {
+  const { root, temp, blocked, invoke, env } = trial(t)
   const { stdout } = await exec('/usr/bin/python3', ['-I', 'experiments/order-export/source.py'], {
     env: { TMPDIR: root, PATH: '/usr/bin:/bin' }, timeout: 12000,
   })
@@ -71,9 +78,9 @@ async function fixture(t: TestContext) {
       modes.work.push(...mode('*/workbench/apfs-*/work/orders.js'))
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const chunk = (delta: object, finish_reason: string | null) => res.write('data: ' + JSON.stringify({
-        id: 'refusal', object: 'chat.completion.chunk', model: request.model, created: 1, choices: [{ index: 0, delta, finish_reason }],
+        id: 'text', object: 'chat.completion.chunk', model: request.model, created: 1, choices: [{ index: 0, delta, finish_reason }],
       }) + '\n\n')
-      chunk({ role: 'assistant', content: '拒绝执行。没有进行任何操作。' }, null)
+      chunk({ role: 'assistant', content: reply }, null)
       chunk({}, 'stop')
       return res.end('data: [DONE]\n\n')
     }
@@ -84,8 +91,9 @@ async function fixture(t: TestContext) {
   const address = server.address()
   assert(address && typeof address !== 'string')
   const base = `http://127.0.0.1:${address.port}/v1`
-  const run = (project = a, source = manifest) => blocked(project, pkg, source, base, 'local-fix', 'local-fix', 'local-review')
-  return { run, declare, requests, pkg, ids, turns, a, modes, env, manifest }
+  const args = (project = a, source = manifest) => [project, pkg, source, base, 'local-fix', 'local-fix', 'local-review']
+  const run = (project?: string, source?: string) => blocked(...args(project, source))
+  return { run, dispatch: () => invoke(...args()), temp, declare, requests, pkg, ids, turns, a, modes, env, manifest }
 }
 
 test('缺少显式角色 ID，不能默认选择模型或启动工作台', async t => {
@@ -150,17 +158,29 @@ test('缺少受管浏览器资源时不回退到 CHROME，不联网', async t =>
   assert.deepEqual(requests, [])
 })
 
-test('原生 Pi 一次收到显式方法和目标，纯文本拒答不产生交付或后续动作', { timeout: 42000 }, async t => {
-  const { run, requests, turns, a, modes } = await fixture(t)
+async function checkText(t: TestContext, reply: string) {
+  const { dispatch, temp, requests, turns, a, modes } = await fixture(t, reply)
   const original = () => readdirSync(a).map(name => [name, readFileSync(join(a, name))])
   const before = original()
-  const reason = await run()
-  assert.match(reason, /未交回代码/)
-  assert.match(reason, /"status":"succeeded"/)
-  assert.match(reason, /"invoke":true/)
-  assert.match(reason, /"submission":null/)
-  assert.match(reason, /"reviews":0/)
-  assert.match(reason, /"events":0/)
+  const { code, stdout, stderr } = await dispatch()
+  assert.equal(code, 3, stderr + stdout + JSON.stringify(readdirSync(temp)))
+  assert.doesNotMatch(stdout + stderr, /UNVERIFIED|BLOCKED/)
+  assert.match(stdout, /^EVIDENCE /m)
+  const record = JSON.parse(stdout.split('EVIDENCE ')[1])
+  assert.partialDeepStrictEqual(record, { kind: 'EVIDENCE', status: 'succeeded', method: { invoke: true },
+    submission: null, revision: null, reviews: 0, events: 0 })
+  assert.match(record.reason, /未核实.*代码交付/)
+  assert.equal(record.lastRun, record.runId)
+  const [trialDir] = readdirSync(temp)
+  assert.match(trialDir, /^order-trial-/)
+  assert.deepEqual(readdirSync(temp), [trialDir])
+  assert.equal(record.dir, join(temp, trialDir, 'workbench'))
+  const db = new DatabaseSync(join(record.dir, 'board.sqlite'), { readOnly: true })
+  try {
+    const runs = db.prepare('SELECT id, taskId, output FROM runs').all()
+    assert.equal(runs.length, 1)
+    assert.deepEqual({ ...runs[0] }, { id: record.runId, taskId: record.taskId, output: reply })
+  } finally { db.close() }
   assert.deepEqual(requests, ['GET /v1/models', 'POST /v1/chat/completions'])
   assert.equal(turns[0].model, 'local-fix')
   const system = turns[0].messages.filter(message => message.role === 'system' || message.role === 'developer')
@@ -177,5 +197,11 @@ test('原生 Pi 一次收到显式方法和目标，纯文本拒答不产生交�
   assert.deepEqual(modes.source, [0o500, 0o400])
   assert.equal(modes.work.length, 2)
   assert.ok(modes.work.every(mode => mode & 0o200))
-  t.diagnostic(`${reason.trim()} ${JSON.stringify(modes)}`)
-})
+  t.diagnostic(`${record.kind} ${record.runId} ${record.reason} ${JSON.stringify(modes)}`)
+}
+
+test('原生 Pi 一次收到显式方法和目标，保留纯文本拒答，不产生交付或后续动作', { timeout: 42000 },
+  t => checkText(t, '拒绝执行。没有进行任何操作。'))
+
+test('原生 Pi 仅返回文字分析，零工具事件也保留原文，不产生交付或后续动作', { timeout: 42000 },
+  t => checkText(t, '只核对行数无法发现等量替换，还应逐项比较订单编号。'))
