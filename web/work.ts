@@ -65,7 +65,8 @@ export function summarize(task: Task) {
   }
   const accepted = task.runs.find(r => r.id === task.acceptedRunId)
   const open = task.board.find(e => e.kind === 'question' && !e.answer && !e.environmentResolvedAt)
-  const detail = phase === '已验收' && accepted ? `${accepted.executor} 的${attempt(task, accepted.id)}成果`
+  const detail = phase === '已完成' && task.completion ? `已完成 · ${attempt(task, task.completion.runId)}交付`
+    : phase === '已验收' && accepted ? `${accepted.executor} 的${attempt(task, accepted.id)}成果`
     : phase === '待答复' && open ? `${description}：${open.remainingQuestion ?? open.text}` : description
   return { title: task.goal, phase, description: detail, rank: phases.indexOf(phase) }
 }

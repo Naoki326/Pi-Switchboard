@@ -259,7 +259,7 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
   const sheet = (
     <div className="today-sheet">
       {!count && <p className="today-clear">
-        待办已清空，{advancing ? `同事仍在推进 ${advancing} 件工作。` : '暂无自行推进的工作。'}可在上方查找全部工作。
+        待办已清空，{advancing ? `同事仍在推进 ${advancing} 件工作。` : '暂无自行推进的工作。'}{!completed.length && '可在上方查找全部工作。'}
       </p>}
       {choices.map(({ task, plan }, i) => <section className="today-decision" key={plan.id} id={i === 0 ? 'choices' : undefined}>
         <div className="today-about"><strong>待你选择</strong>
@@ -374,8 +374,12 @@ export function Today({ desk, refresh, letters, openChat, create, findWork }: Pr
       )}
 
       {!!completed.length && <section className="today-section"><h2>近期完成</h2>
-        {completed.map(task => <a className="today-review" key={task.id} href={taskLink(task, task.completion!.runId)}>
-          <strong>已完成 · {task.goal}</strong><span className="today-preview">{task.completion!.conclusion}</span>
+        {completed.map(task => <a className="today-entry today-completed" key={task.id} href={taskLink(task, task.completion!.runId)}>
+          <strong>已完成 · {task.goal}</strong>
+          <span className="today-preview">{task.completion!.conclusion}</span>
+          <span className="line">{attempt(task, task.completion!.runId)}交付 · 不自动上线
+            <span className="end">查看交付 <ArrowUpRight /></span>
+          </span>
         </a>)}
       </section>}
       {empty && (
