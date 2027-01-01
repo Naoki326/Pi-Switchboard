@@ -78,16 +78,19 @@ async function run(root: string) {
     '--import', `data:text/javascript,${encodeURIComponent(ready)}`, worker], {
     cwd, env, stdio: [0, 1, 'ignore', 'pipe'],
   })
-  const stop = () => { child.kill('SIGKILL') }
-  process.once('disconnect', stop)
-  if (!process.connected) stop()
-  child.stdio[3]!.once('data', () => notify(paths)).on('error', stop)
   await new Promise<void>((resolve, reject) => {
-    child.once('error', reject)
+    // A failed kill is not proof of exit. Only close releases the private directory.
+    let failure: Error | undefined
+    child.on('error', error => { failure = error })
     child.once('close', (code, signal) => {
-      if (code === 0 || !process.connected && signal === 'SIGKILL') resolve()
+      if (failure) reject(failure)
+      else if (code === 0 || !process.connected && signal === 'SIGKILL') resolve()
       else reject(new IsolationError('扩展进程异常退出'))
     })
+    const stop = () => { child.kill('SIGKILL') }
+    process.once('disconnect', stop)
+    if (!process.connected) stop()
+    child.stdio[3]?.once('data', () => notify(paths)).on('error', stop)
   })
 }
 
