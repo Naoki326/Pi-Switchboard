@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -35,6 +35,16 @@ export function readSession(file: string, id: unknown, cwd: string): string | Se
     }
     return raw.endsWith('\n') ? entries : '原会话末行不完整'
   } catch { return '原会话 JSONL 损坏' }
+}
+
+// Opening a file in Pi can migrate it in place. Only give Pi the validated
+// snapshot when the previous writer might still have the original open.
+export function copySession(cwd: string, folder: string, file: string, entries: SessionEntry[]) {
+  const copy = SessionManager.create(cwd, folder)
+  const header = { ...copy.getHeader(), parentSession: file }
+  const path = copy.getSessionFile()!
+  writeFileSync(path, [header, ...entries].map(row => JSON.stringify(row)).join('\n') + '\n', { flag: 'wx', mode: 0o600 })
+  return SessionManager.open(path, folder)
 }
 
 const transient = (error: unknown) => ['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'ETIMEDOUT', 'EACCES', 'EPERM']
@@ -115,7 +125,8 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
   if (typeof checked === 'string') return rebuild(checked)
   if (!source.sessionLeaf && !receivedAttempt(checked, String(source.id))) return rebuild('无法核实原执行的投递位置')
   const leaf = String(source.sessionLeaf ?? checked.at(-1)!.id)
-  const manager = SessionManager.open(file, folder)
+  const abandoned = db.prepare("SELECT 1 FROM runs WHERE status='interrupted' AND sessionId=?").get(source.sessionId)
+  const manager = abandoned || busy ? copySession(cwd, folder, file, checked) : SessionManager.open(file, folder)
   const end = manager.getEntry(leaf)
   const branch = manager.getBranch(leaf)
   // A stopped or failed snapshot can have a recorded prompt but no success marker.
@@ -126,9 +137,6 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
   if (!verified || !branch.some(e => e.type === 'message' && e.message.role === 'user')) {
     return rebuild('无法核实原会话或执行结束位置')
   }
-  if (manager.getLeafId() !== leaf || busy) {
-    manager.createBranchedSession(leaf)
-    return reserve(manager, 'fork')
-  }
-  return reserve(manager, 'resume')
+  if (manager.getLeafId() !== leaf) manager.createBranchedSession(leaf)
+  return reserve(manager, manager.getSessionId() === source.sessionId ? 'resume' : 'fork')
 }

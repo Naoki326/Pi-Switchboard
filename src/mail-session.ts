@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import type { Mail } from './mail.ts'
-import { readSession } from './run-session.ts'
+import { copySession, readSession } from './run-session.ts'
 
 export function installMailSessions(db: DatabaseSync) {
   for (const column of ['sessionFile', 'sessionLeaf', 'sessionMode', 'recovery']) {
@@ -37,7 +37,8 @@ export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail
   const file = String(source.sessionFile)
   const checked = readSession(file, parent.sessionId, cwd)
   if (typeof checked === 'string') return rebuild(checked)
-  const manager = SessionManager.open(file, folder)
+  const separate = db.prepare("SELECT 1 FROM mail WHERE sessionId=? AND status IN ('running','interrupted')").get(parent.sessionId!)
+  const manager = separate ? copySession(cwd, folder, file, checked) : SessionManager.open(file, folder)
   const leaf = interrupted ? manager.getLeafId() : String(source.sessionLeaf)
   if (!leaf) return rebuild('没有原会话记录')
   if (interrupted) {
@@ -61,9 +62,6 @@ export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail
     path.some(e => e.type === 'custom' && ['switchboard.mail', 'switchboard.mail.begin'].includes(e.customType) && !expected.has(Number(e.data)))) {
     return rebuild('会话记录与回信分支不符')
   }
-  if (manager.getLeafId() !== leaf || db.prepare("SELECT 1 FROM mail WHERE sessionId=? AND status='running'").get(parent.sessionId!)) {
-    manager.createBranchedSession(leaf)
-    return reserve(manager, 'fork', parent)
-  }
-  return reserve(manager, 'resume', parent)
+  if (manager.getLeafId() !== leaf) manager.createBranchedSession(leaf)
+  return reserve(manager, manager.getSessionId() === parent.sessionId ? 'resume' : 'fork', parent)
 }
