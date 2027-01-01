@@ -2,7 +2,7 @@
 
 一项工作可以还没启动执行，也可以经历多次分工、交付和验收。判断工作走到哪一步，先看**哪件事发生了变化，下一步由谁做**。最后一次执行的结果只能回答其中一部分。
 
-本文对照[当前实现](#实现依据)说明操作后果。术语见[领域词表](../GLOSSARY.md)。关于正式意见的交付要求，见[持续跟进和交付](collaboration.md#持续跟进和交付)。
+**现行实现。** 本文对照[当前实现](#实现依据)说明操作后果，包括验收周期和重开行为。目标设计按 [ADR-0015](adr/0015-completion-without-routine-acceptance.md) 区分工作完成与人工判断，不再要求通用验收。术语见[领域词表](../GLOSSARY.md)。关于正式意见的交付要求，见[持续跟进和交付](collaboration.md#持续跟进和交付)。
 
 ## 哪些记录属于同一件事
 
@@ -83,7 +83,7 @@
 
 上线记录按交付分别列出。用 `runningService` 和每条记录的 `relation` 核对实际运行软件，不能用最近一次上线成功、正式集成提交或推送结果代替。证据不足时显示待核实。构建后运行 `node --test test/delivery-facts.test.ts test/delivery-facts.browser.ts test/delivery-service.integration.ts`，对照[进度查询](../test/delivery-facts.test.ts)、[桌面和手机](../test/delivery-facts.browser.ts)与[隔离服务切换](../test/delivery-service.integration.ts)。切换测试加载并核验完整快照，模拟发布工作进程的请求和 Git 回执，不推送。
 
-为什么按选定交付验收，见 [ADR-0004](adr/0004-accept-specific-delivery.md)。目前答疑也可能被列为交付，见[公会大厅的实例与改进方向](work-continuity.md#哪些结果算交付)。
+现有周期机制的历史背景见[已替代的 ADR-0004](adr/0004-accept-specific-delivery.md)。目前答疑也可能被列为交付，见[公会大厅的实例与改进方向](work-continuity.md#哪些结果算交付)。
 
 ## 实现依据
 

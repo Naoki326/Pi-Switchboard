@@ -8,4 +8,4 @@ status: accepted
 
 代价是负责人要核对文档产出，后续成员要读取本次项目版本中的有效依据。只保存在交付副本里的修订，不能当作其他版本已经具备的知识。当前工作仍按已明确的决定推进，不必等待文档集成。
 
-这是产品的目标行为。依据见[沉淀规则](../collaboration.md#工作决定怎样成为项目知识)和[讨论索引](../collaboration.md#讨论索引)。沿用 [ADR-0002](0002-task-blackboard.md) 的共享范围、[ADR-0006](0006-effective-requirements.md) 的现行要求和 [ADR-0007](0007-project-docs-across-studios.md) 的文档归属。
+这是产品的目标行为。依据见[沉淀规则](../collaboration.md#工作决定怎样成为项目知识)和[讨论索引](../collaboration.md#讨论索引)。沿用 [ADR-0002](0002-task-blackboard.md) 的共享范围、[ADR-0006](0006-effective-requirements.md) 的现行要求和 [ADR-0016](0016-project-and-resources.md) 的项目归属。词表和 ADR 是软件项目的做法。动画设定集、研究结论等也由项目按采用的版本维护，原始证据另存，不要求各领域沿用软件文档结构。

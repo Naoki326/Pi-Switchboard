@@ -1,5 +1,7 @@
 # Pi Switchboard 架构草案
 
+本文保留原始设计和既有实现记录，包括目录式项目、验收周期和旧的运行建议。产品目标以[设计入口](design/README.md)及[有效 ADR](design/decisions.md#已接受的决定与提案)为准。[系统架构提案](design/system.md)与[现状评估](design/assessment.md)不代表技术选型已获批准。
+
 [产品定义](../README.md) · [领域词表](../GLOSSARY.md) · [验收计划](roadmap.md)
 
 [协作模型](collaboration.md)记录已确认的产品行为。本文提出一种可验证的实现，不是已批准的技术选型。核心判断：**把工作责任、一次执行、会话写入权分开管理。** 转交任务时不必搬迁进程；停止执行时不必取消工作；接管会话时必须知道谁还能写它。
@@ -119,4 +121,4 @@ Switchboard 保存任务和协作事实、执行摘要、Session 引用及成果
 
 以上是工程建议，不代表交接流程已实现。P0 分别验证了私有会话移入默认目录后可发现、默认目录中的两轮会话在旧进程退出后可续写。未验证热接管、反向收回或崩溃中的原子交接。
 
-[既有 SDK 实验](../../teach-pi-sdk/learning-records/0001-create-session.md) 只覆盖内存会话。[Symphony 调度研究](../../teach-pi-sdk/reference/symphony.md) 可供状态核对参考，工作和待决事实仍由 Switchboard 保存。
+原草案还引用了仓库外的两份材料。`../../teach-pi-sdk/learning-records/0001-create-session.md` 只覆盖内存会话，`../../teach-pi-sdk/reference/symphony.md` 供状态核对参考。当前仓库中的依据见[技术证据](design/evidence.md)。
