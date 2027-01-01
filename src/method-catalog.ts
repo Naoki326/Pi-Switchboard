@@ -1,0 +1,74 @@
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { Type, type Static } from 'typebox'
+import { Value } from 'typebox/value'
+import { openMethodPackage, pinMethodPackage, type MethodPackage, type MethodSource } from './method-package.ts'
+
+const revision = Type.String({ pattern: '^[a-f0-9]{64}$' })
+const choiceSchema = Type.Object({
+  name: Type.String({ pattern: /^[^/\\\s<>"\0]+$/.source }), revision,
+}, { additionalProperties: false })
+export type MethodChoice = Static<typeof choiceSchema>
+const catalogSchema = Type.Object({ current: Type.Array(choiceSchema), revisions: Type.Array(revision) })
+
+const store = 'method-packages'
+const catalog = 'methods.json'
+
+function registry(dir: string): Static<typeof catalogSchema> {
+  const file = join(dir, catalog)
+  if (!existsSync(file)) return { current: [], revisions: [] }
+  let saved: unknown
+  try { saved = JSON.parse(readFileSync(file, 'utf8')) }
+  catch { throw Error('无法读取已登记的方法清单') }
+  if (!Value.Check(catalogSchema, saved)) throw Error('已登记的方法清单无效')
+  return saved
+}
+
+function describe({ name, revision, source, version, kind, disableModelInvocation }: MethodPackage) {
+  return { name, revision, source, version, kind, disableModelInvocation }
+}
+
+export function registerMethods(dir: string, sources: readonly MethodSource[]) {
+  const methods = sources.map(source => describe(pinMethodPackage(join(dir, store), source)))
+  const names = new Set<string>()
+  const current = methods.map(({ name, revision }) => {
+    if (!Value.Check(choiceSchema, { name, revision })) throw Error('方法入口名称无效')
+    if (names.has(name)) throw Error(`同名方法 ${name}，请保留一个入口`)
+    names.add(name)
+    return { name, revision }
+  })
+  const revisions = [...new Set([...registry(dir).revisions, ...current.map(item => item.revision)])]
+  const file = join(dir, catalog)
+  const temp = file + '.' + crypto.randomUUID()
+  try {
+    writeFileSync(temp, JSON.stringify({ current, revisions }), { mode: 0o600, flag: 'wx' })
+    renameSync(temp, file)
+  } finally { rmSync(temp, { force: true }) }
+  return methods
+}
+
+export function listMethods(dir: string) {
+  return registry(dir).current.map(choice => describe(open(dir, choice)))
+}
+
+export function selectMethod(dir: string, choice: MethodChoice): MethodPackage {
+  if (!Value.Check(choiceSchema, choice)) throw Error('方法选择无效，请提供名称和完整修订')
+  const selected = registry(dir).current.find(item => item.name === choice.name)
+  if (!selected) throw Error(`当前没有方法 ${choice.name}`)
+  if (selected.revision !== choice.revision) throw Error(`方法 ${choice.name} 修订已变化，请刷新后重新选择`)
+  return open(dir, choice)
+}
+
+export function restoreMethod(dir: string, choice: MethodChoice): MethodPackage {
+  if (!Value.Check(choiceSchema, choice)) throw Error('方法选择无效，请提供名称和完整修订')
+  if (!registry(dir).revisions.includes(choice.revision)) throw Error(`方法 ${choice.name} 没有登记过该修订`)
+  return open(dir, choice)
+}
+
+function open(dir: string, choice: MethodChoice): MethodPackage {
+  let pkg: MethodPackage
+  try { pkg = openMethodPackage(join(dir, store), choice.revision) }
+  catch { throw Error(`无法核实方法 ${choice.name} 的修订 ${choice.revision}`) }
+  if (pkg.name !== choice.name) throw Error(`方法 ${choice.name} 与封存修订不符`)
+  return pkg
+}
