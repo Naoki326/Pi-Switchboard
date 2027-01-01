@@ -3,7 +3,7 @@ import { defineTool, type InlineExtension } from '@earendil-works/pi-coding-agen
 import { Type } from 'typebox'
 import type { Mail } from './mail.ts'
 import { ownerReading, stillResponsible, type OwnerBinding } from './control-host.ts'
-import { ownerScope, wantsEvidence } from './owner-scope.ts'
+import { ownerScope, recallsAnswer, wantsEvidence } from './owner-scope.ts'
 import { ownerWindow } from './owner-view.ts'
 
 export function installOwnerAnswers(db: DatabaseSync) {
@@ -68,8 +68,7 @@ export function ownerTurn(db: DatabaseSync, mail: Mail, branch: Mail[]) {
   const binding: OwnerBinding = { taskId: scope.taskId, agentId: mail.agentId, transferId: scope.transferId, cycle: scope.cycle, focus: scope.focus }
   if (!row) db.prepare('INSERT INTO owner_answers(mailId,taskId,transferId,cycle,via,focusJson) VALUES(?,?,?,?,?,?)')
     .run(mail.id, binding.taskId, binding.transferId, binding.cycle, scope.via, focusJson)
-  if (/(?:上一次|上次|上一封|之前的|当时的).{0,5}(?:回信|答复|回答|回复)/.test(mail.question) &&
-      /当时|原文|回看|不要报最新|原样/.test(mail.question)) {
+  if (recallsAnswer(mail.question)) {
     // The stored reading identifies a displayed answer, not a time-travel query over today's database.
     const prior = branch[0]
     if (!stillResponsible(db, binding)) return expired

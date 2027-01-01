@@ -67,6 +67,12 @@ const inquiries = [
 ]
 const progress = (text: string) => inquiries.some(pattern => pattern.test(text))
 export const wantsEvidence = /逐条|逐笔|逐项查证|证据页|原始凭据|列出.{0,8}(?:依据|出处|引用|明细)|有哪些依据/
+export function recallsAnswer(question: string) {
+  const text = questionText(question)
+  if (!/(?:上一次|上次|上一封|之前的|当时的).{0,5}(?:回信|答复|回答|回复|你说)/.test(text)) return false
+  return /当时|原文|回看|不要报最新|原样/.test(text) ||
+    !/(?:之后|以来|回信后|答复后|回答后|回复后|变化|现在|目前|当前|最近|最新)/.test(text)
+}
 const continuation = /详细点|具体点|说详细|详细说|展开说|再说说|细说|我问的是你(?:自己|本人|个人)|(?:你自己|你本人|你个人|团队|然后|依据|证据|那现在)呢|哪几[个项次]|有变化吗|查一下啊/
 const operation = /^(?:启动|开工|执行|归档|取消|转交|委派|分派|派发|重试|重开|验收|上线|发布|修改|修复|创建|新建|交办|停止|暂停|推进|恢复|重启|更新|写|做一下)(?!了|到哪|过)/
 function command(text: string) {
@@ -75,7 +81,7 @@ function command(text: string) {
   return address.split(/[，,。；;]|然后|顺便|并且/).some(part => operation.test(part.replace(
     /^(?:请|帮我|麻烦|你|先|马上|现在|直接|把|将|给我|去|再|继续|立即|\s)+/, '')))
 }
-const unrelated = /进度条|翻译|用英语|怎么(?:写|读|说)|是什么意思|举例|造句|天气|(?:切换|换|另起|另开)(?:一?个)?新?话题|另一个话题|说点别的|不聊工作/
+const unrelated = /进度条|翻译|用英语|怎么(?:写|读|说)|是什么意思|举例|造句|天气|(?:切换|换|另起|另开)(?:一?个)?新?话题|另一个话题|(?:聊|说|谈)(?:点|一?点|些)?别的|不(?:聊|谈|说)(?:这(?:个|件|项)?|工作)/
 const followTitle = /^(?:换成|换到|我问的是|我是说)|(?:怎么样|如何|呢|情况|状态|怎样了|到哪了)[？?。]*$/
 
 function direct(m: Mail) {
@@ -112,17 +118,19 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   const none = { kind: 'none' } as const
   const stale = { kind: 'stale' } as const
   const text = questionText(mail.question)
-  // An overall question from the work desk may carry its selected delivery. An actual inquiry never changes scope.
+  // Reading a delivery must not supersede an explicitly named child or widen a quoted selection.
+  let attached: Responsibility | undefined
   if (!direct(mail)) {
     if (mail.taskId !== null || mail.runId !== null || mail.fromId !== null || mail.anchor || !mail.context?.runId ||
-        mail.context.selection || !/整体|整个工作|整个任务|这项工作|这个任务/.test(text) || !progress(text) || command(text) || unrelated.test(text)) return none
+        mail.context.selection || !/整体|整个工作|整个任务|这项工作|这个任务|子任务|子项/.test(text) || !progress(text) || command(text) || unrelated.test(text)) return none
     const source = responsibilities(db, mail.agentId).find(t => t.taskId === mail.context?.taskId && t.active)
     if (!source || !isMailContext(db, mail.context)) return none
-    return resolve([source], 'context')
+    if (!/子任务|子项/.test(text)) return resolve([source], 'context')
+    attached = source
   }
   if (!text || command(text) || unrelated.test(text)) return none
   const inquiry = progress(text)
-  const follow = continuation.test(text) || wantsEvidence.test(text)
+  const follow = continuation.test(text) || wantsEvidence.test(text) || recallsAnswer(text)
   const clarification = branch.length > 0 && progress(branch[0].question)
   if (!inquiry && !follow && !followTitle.test(text) && !clarification) return none
 
@@ -130,7 +138,7 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
   if (!tasks.length) return none
   const byId = new Map(tasks.map(t => [t.taskId, t]))
   let childTasks: Candidate[] | undefined
-  const focused = () => childTasks ??= children(db, byId)
+  const focused = () => childTasks ??= children(db, attached ? new Map([[attached.taskId, attached]]) : byId)
   function selection(m: Mail, question: string): Scope | undefined {
     const prior = m === mail ? undefined : m
     const { ids } = workReference(question, undefined, () => undefined)
@@ -139,7 +147,7 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
       const selected = ids.map(id => {
         const own = byId.get(id)
         if (!child) return own
-        return focused().find(t => t.focus?.taskId === id) ?? (own?.parentTaskId ? own : undefined)
+        return focused().find(t => t.focus?.taskId === id) ?? (!attached && own?.parentTaskId ? own : undefined)
       }).filter((t): t is Candidate => !!t?.active)
       if (selected.length !== ids.length) return stale
       return resolve(selected, prior ? 'branch' : 'number', prior)
@@ -152,7 +160,7 @@ export function ownerScope(db: DatabaseSync, mail: Mail, branch: Mail[]): Scope 
       const all = [...candidates, ...tasks.filter(t => t.parentTaskId !== null && !ids.has(t.taskId))]
       const matches = title ? all.filter(t => t.goal === title) : named(question, all)
       if (title || matches.length) return resolve(matches, prior ? 'branch' : 'title', prior)
-      if (/(?:只|仅)(?:问|看)子(?:任务|项)/.test(question)) return stale
+      if (attached || /(?:只|仅)(?:问|看)子(?:任务|项)/.test(question)) return stale
     }
     const titles = named(question, tasks)
     if (titles.length) return resolve(titles, prior ? 'branch' : 'title', prior)

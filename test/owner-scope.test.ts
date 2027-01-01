@@ -111,7 +111,7 @@ test('负责人私聊只读定位', { timeout: 30000 }, async t => {
     const unbound = letter(overview, { id: 4 })
     selected(ask(other, [unbound]), 100)
     selected(ask(follow, [letter(other, { id: 5, replyTo: 4 }), unbound]), 100)
-    for (const change of ['换个话题', '另起话题', '换一个话题', '切换话题', '另起一个新话题', '说点别的']) {
+    for (const change of ['换个话题', '另起话题', '换一个话题', '切换话题', '另起一个新话题', '说点别的', '聊点别的', '先不谈这个工作', '先不说这个了']) {
       assert.deepEqual(ask(`${change}，你最近做了什么？`, [source]), none, change)
       assert.deepEqual(ask(follow, [letter(change, { id: 4 }), source]), none, change)
     }
