@@ -347,6 +347,69 @@ test('同轮重复发布：丢回执后不能再写，未知不能冒充交付�
   assertReconciled(service, 'repeat', before)
 })
 
+test('首包前等待 MCP 查账时，同源私信借闲；查证后等私信收尾才发模型请求', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const service = await mcpHttp(t, app.dir, { flag: 'hold-status' })
+  await app.request('/tasks', { goal: '核对发布回执' })
+  const { id } = await app.request(path, dispatch)
+  await t.waitFor(async () => {
+    await approveWrites(app)
+    assert.equal(service.calls().length, 1)
+  }, { timeout: 6000 })
+  await app.close()
+  service.setState('completed')
+  const releaseMail = Promise.withResolvers<void>()
+  const received = () => readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  const before = received().length
+  let active = 0, peak = 0
+  const next = await launch(app.dir, {
+    preload: new URL('data:text/javascript,process.env.SWITCHBOARD_MODEL_LIMIT="1";process.env.SWITCHBOARD_SLOTS="1"'),
+    async beforeReply() {
+      peak = Math.max(peak, ++active)
+      await releaseMail.promise
+      active--
+    },
+  })
+  t.after(async () => { releaseMail.resolve(); await next.close() })
+  const { request } = next
+  const run = await request(`/runs/${id}/retry`, retry)
+  await t.waitFor(() => assertReconciled(service, 'release-61'), { timeout: 5000 })
+  const attempts = async () => (await request(`/usage/run/${run.id}`)).requests
+  assert.deepEqual(await attempts(), [])
+  const letter = await request('/mail', { requestId: 'borrow', agentId, question: '先聊聊借闲' })
+  await request(`/mail/${letter.id}/wake`, {})
+  const mail = async () => (await request(`/usage/mail/${letter.id}`)).requests
+  await t.waitFor(async () => {
+    assert.equal((await mail())[0]?.state, 'sent')
+    assert.equal(active, 1)
+  }, { timeout: 4000 })
+  assert.equal(received().length, before + 1)
+  assert.match(received()[before], /先聊聊借闲/)
+  assert.deepEqual(await attempts(), [])
+  service.releaseStatus()
+  await t.waitFor(async () => assert.equal((await attempts())[0]?.state, 'waiting'), { timeout: 5000 })
+  const [queued] = await attempts()
+  assert.equal(queued.sentAt, null)
+  assert.equal(active, 1)
+  releaseMail.resolve()
+  const done = await waitRun(next, run.id, r => r.status === 'succeeded', 7000)
+  assert.match(done.output, /未重复发布/)
+  assertReconciled(service, 'release-61')
+  const [first] = await attempts()
+  assert.equal(first.attemptId, queued.attemptId)
+  assert.equal(first.state, 'finished')
+  const [borrowed] = await mail()
+  assert.equal(borrowed.state, 'finished')
+  assert.equal(first.source, borrowed.source)
+  assert.ok(first.sentAt >= borrowed.endedAt)
+  assert.equal(peak, 1)
+  const order = received().slice(before).map(line => line.includes('先聊聊借闲') ? 'mail' : 'run')
+  assert.deepEqual(order, ['mail', ...(await attempts()).map(() => 'run')])
+  t.diagnostic(JSON.stringify({ mcp: service.calls().map(c => c.name), peak, order }))
+})
+
 test('外部写入已生效但无回执：在用或未知时不唤醒，查证后模型再次要求同一操作也只发布一次', async t => {
   const app = await launch()
   t.after(app.close)
