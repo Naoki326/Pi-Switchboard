@@ -64,12 +64,13 @@ test('模型返回 503 后自动接续，不会把失败当交付', async t => {
 })
 
 test('退避期间停止、接回、取消再重开或归档，均不会再次唤醒', async t => {
-  const app = await launch(undefined, { beforeReply: async () => { throw Error('ETIMEDOUT') } })
+  const app = await launch(undefined, { async beforeReply() { throw new Response('busy', { status: 503 }) } })
   t.after(app.close)
   const start = await setup(app)
   for (const action of ['stop', 'transfer', 'cancel', 'archive']) {
     const { id, runId } = await start(action)
     const first = await waitRun(app, runId, r => r.status === 'failed')
+    assert.match(first.error!, /HTTP 503/)
     assert.equal(first.supervision?.state, 'retry')
     if (action === 'stop') assert.equal((await app.request('/runs/' + runId + '/stop', {})).requested, true)
     if (action === 'cancel') {

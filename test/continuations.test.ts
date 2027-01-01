@@ -199,13 +199,14 @@ for (const action of ['停止整轮', '取消再重开', '接回', '停止私信
 
 test('轮次监督重试已派发后失联，不再自动追加尝试', { timeout: 35000 }, async t => {
   const f = await crashAt(t, 'SELECT 1 FROM runs WHERE retryOf IS NOT NULL', 'after', launch, dir => {
-    if (calls(dir).length === 4) throw Error('ECONNRESET')
+    if (calls(dir).length === 4) throw new Response('busy', { status: 503 })
   })
   await round(f.app)
   await f.crashed()
   await f.restart()
   const [task]: Task[] = await f.app.request('/tasks')
   assert.ok(task.runs[0].retryOf)
+  assert.match(task.runs.find(run => run.id === task.runs[0].retryOf)!.error!, /HTTP 503/)
   assert.equal(task.runs[0].status, 'interrupted')
   assert.equal(task.runs[0].supervision?.state, 'blocked')
 })

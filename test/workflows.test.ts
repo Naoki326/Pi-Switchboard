@@ -178,10 +178,10 @@ test('单次定时事件自动启动两位成员，工作流接续项目版本�
   assert.equal((await app.request('/events')).history[0].taskId, task.id)
 })
 
-test('程序与成员混排，成员暂时断线后沿动作回执续作，不重做上步', { timeout: 35000 }, async t => {
+test('程序与成员混排，模型返回 503 后沿动作回执续作，不重做上步', { timeout: 35000 }, async t => {
   let responses = 0
   const app = await launch(undefined, { async beforeReply() {
-    if (++responses === 2) throw Error('ECONNRESET')
+    if (++responses === 2) throw new Response('busy', { status: 503 })
   } })
   t.after(app.close)
   const { projectId, agentId } = await prepare(app)
@@ -195,6 +195,7 @@ test('程序与成员混排，成员暂时断线后沿动作回执续作，不�
   const [task] = await app.request('/tasks')
   assert.deepEqual(task.runs.map((r: {status: string}) => r.status), ['succeeded','succeeded','failed','succeeded'])
   assert.equal(task.runs[1].retryOf, task.runs[2].id)
+  assert.match(task.runs[2].error, /HTTP 503/)
   assert.equal(task.board.filter((e: {text: string}) => e.text === '已保存第一步').length, 1)
   assert.equal(end.previous, task.runs[0].id)
   assert.match(task.runs[0].output, /核验通过/)
