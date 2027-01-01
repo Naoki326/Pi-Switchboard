@@ -36,6 +36,7 @@ function register(dir: string, version: string, requirements?: MethodSource['req
     writeFileSync(join(root, 'rules/check.md'), '核对原件')
     writeFileSync(join(root, 'rules/report.md'), '交回报告')
     writeFileSync(join(root, 'rules/notes.md'), '普通手册')
+    writeFileSync(join(root, 'rules/export.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
     writeFileSync(join(root, 'rules/two\nlines.md'), '跨行文件名')
   }
   const [{ name, revision }] = registerMethods(dir, [{ kind: 'directory', root, entry, source: 'examples/check', version, requirements }])
@@ -87,8 +88,10 @@ test('待执行时换包，明确调用只展开原修订，原生回执仍指�
   release.resolve()
   const run = await waitRun(app, id, r => r.status === 'succeeded')
   assert.equal(run.promptDeliveryState, 'received')
-  const [, { input, messages }] = calls(dir)
+  const [plain, { input, messages }] = calls(dir)
+  assert.doesNotMatch(JSON.stringify(plain.messages), /本轮只读方法入口|手册缺口|未记录手册要求/)
   const system = messages.find((m: { role: string }) => m.role === 'system').content
+  assert.match(system, /未记录手册要求，无法核实运行条件/)
   assert.match(system, /尚未核实/)
   assert.match(system, /不要代替用户验收/)
   assert.doesNotMatch(system, /先给结论|再逐项对照验收要求/)
@@ -519,6 +522,28 @@ test('独立接手只加本箱工作者约定和入口，保留原限制，回�
 test('父分支接回后从本轮可见入口重读旧修订，不改历史展开或回报', { timeout: 30000 }, t => checkReturn(t, false))
 test('两份手册指定同一异位约定，换版后子执行首读和父分支重读都取原修订', { timeout: 30000 }, t => checkReturn(t, true))
 
+test('父首投、换版后子接手与父恢复只在系统提示看到原修订的手册缺口', { timeout: 30000 }, async t => {
+  const { kickoffs, results, history, requests, revision } = await handoff(t, {
+    'rules/check.md': { dependencies: { engine: 'v18' }, executables: ['rules/export.sh'] },
+    'rules/report.md': { roles: { auditor: 'independent-v2' }, executables: ['missing.sh', 'rules/notes.md'] },
+    'rules/notes.md': { files: ['rules/export.sh'] },
+  }, 'worker.md')
+  assert.equal(requests, 7)
+  assert.deepEqual(results.slice(0, 2), ['工作者约定 alpha', '工作者约定 alpha'])
+  assert.doesNotMatch(history, /手册缺口|independent-v2|rules\/export\.sh/)
+  assert.deepEqual(kickoffs.map(k => k.model), ['lead', 'scout', 'lead'])
+  for (const { system, content } of kickoffs) {
+    assert.ok(system.includes(revision))
+    assert.doesNotMatch(content, /手册缺口|independent-v2|rules\/export\.sh/)
+    assert.match(system, /rules\/check\.md.*依赖.*engine.*v18.*未核实/)
+    assert.match(system, /rules\/check\.md.*rules\/export\.sh 已封存，当前 Pi 沙盒不能直接运行/)
+    assert.match(system, /rules\/report\.md.*角色模型.*auditor.*independent-v2.*未核实/)
+    assert.match(system, /rules\/report\.md.*缺少脚本 missing\.sh/)
+    assert.match(system, /rules\/report\.md.*脚本 rules\/notes\.md 无执行位/)
+    assert.doesNotMatch(system, /未记录手册要求|method-packages|models\.json|实际 不可用/)
+  }
+})
+
 async function checkReturn(t: TestContext, declared: boolean) {
   const { results, reads, childEntry, resourceAt, original } = await handoff(t, declared ? {
     'rules/check.md': { worker: 'rules/review.md' },
@@ -554,14 +579,19 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
   const reads: string[] = []
   const results: string[] = []
   const parentInputs: string[] = []
+  const kickoffs: { model: string; system: string; content: string }[] = []
+  let requests = 0
   let childEntry: string | undefined
   let current = ''
   let original = ''
   const server = createServer(async (req, res) => {
     type Message = { role: string; content: string | { text: string }[] }
     const { model, messages } = await json(req) as { model: string; messages: Message[] }
+    requests++
     const { role, content: parts } = messages.at(-1)!
+    const system = String(messages.find(m => m.role === 'system')?.content)
     const content = typeof parts === 'string' ? parts : parts.map(p => p.text).join('')
+    if (role === 'user') kickoffs.push({ model, system, content })
     const tool = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{
       index: 0, id: crypto.randomUUID(), type: 'function', function: { name, arguments: JSON.stringify(args) },
     }] })
@@ -579,7 +609,7 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
           register(dir, 'beta', requirements ? {} : undefined)
           return tool('dispatch_team', { requests: [{ agentId: 2, question: '核对工作者约定' }], nextStep: '重读约定' })
         }
-        current = String(messages.find(m => m.role === 'system')?.content)
+        current = system
         const entry = current.match(/\/[^\n"]+\/skills\/check\/SKILL\.md/)?.[0] ?? original
         reads.push(resourceAt(entry))
       } else {
@@ -621,5 +651,6 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
   assert.equal(users.length, 2)
   assert.ok(JSON.stringify(users[0]).includes(original))
   const [task]: Task[] = await app.request('/tasks')
-  return { child: task.reviews[0], results, reads, childEntry, resourceAt, original }
+  return { child: task.reviews[0], results, reads, childEntry, resourceAt, original,
+    kickoffs, requests, history: JSON.stringify(branch), revision: method.revision }
 }
