@@ -172,7 +172,7 @@ function transaction<T>(write: () => T) {
 }
 
 interface Job {
-  direct?: 'task'
+  direct?: 'task' | 'delegate'
   program?: Program
   items: Requirement[]
   work: WorkContext
@@ -2059,7 +2059,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], { instructi
     bindRunMethod(db, job.id, method)
   }
   // Only a fresh user dispatch supplies this provenance, never an inherited job.
-  if (!review && body.transferId == null && !instruction) job.direct = 'task'
+  if (!review && body.transferId == null) job.direct = instruction ? 'delegate' : 'task'
   if (review) attachFeedback(job, taskId, { ...review, passage })
   if (relocateFrom) job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })

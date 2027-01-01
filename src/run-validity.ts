@@ -5,6 +5,20 @@ import type { Requirement, requirements } from './requirements.ts'
 
 export class RequirementsChanged extends Error {}
 
+// For runs AS r. Only startRun records direct provenance. A round or a resumed
+// job can also have an assignment, but cannot carry it across a transfer.
+export const directDelegation = `(
+  r.revokedAt IS NULL AND r.transferId IS NULL AND r.parentRunId IS NULL AND r.autonomous=0
+  AND r.feedback IS NULL AND r.retryOf IS NULL AND r.replyTo IS NULL AND r.resumedFrom IS NULL
+  AND json_type(r.intent,'$.decisions')='text'
+  AND ((json_extract(r.intent,'$.direct')='task' AND r.assignment IS NULL)
+    OR (json_extract(r.intent,'$.direct')='delegate' AND length(trim(r.assignment))>0))
+  AND (r.ownerChangeId IS NULL OR EXISTS (SELECT 1 FROM team_changes c
+    WHERE c.id=r.ownerChangeId AND c.taskId=r.taskId AND c.kind='transfer'))
+  AND NOT EXISTS (SELECT 1 FROM continuations WHERE runId=r.id)
+  AND NOT EXISTS (SELECT 1 FROM internal_runs WHERE runId=r.id)
+)`
+
 export function decisionStamp(items: Requirement[]) {
   return items.map(item => `${item.key}@${item.decision}`).sort().join(',')
 }
