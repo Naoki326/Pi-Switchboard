@@ -8,7 +8,7 @@ import { json } from 'node:stream/consumers'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { parseSkillBlock, SessionManager } from '@earendil-works/pi-coding-agent'
-import { registerMethods } from '../src/method-catalog.ts'
+import { type listMethods, registerMethods } from '../src/method-catalog.ts'
 import type { MethodSource } from '../src/method-package.ts'
 import type { Task } from '../src/model.ts'
 import { recordWorkInput } from '../src/work-input.ts'
@@ -37,6 +37,7 @@ function register(dir: string, version: string, requirements?: MethodSource['req
     writeFileSync(join(root, 'rules/check.md'), '核对原件')
     writeFileSync(join(root, 'rules/report.md'), '交回报告')
     writeFileSync(join(root, 'rules/notes.md'), '普通手册')
+    writeFileSync(join(root, 'rules/data.txt'), `原始数据 ${version}`)
     writeFileSync(join(root, 'rules/export.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
     writeFileSync(join(root, 'rules/two\nlines.md'), '跨行文件名')
   }
@@ -630,6 +631,40 @@ test('父首投、换版后子接手与父恢复只在系统提示看到原修�
   }
 })
 
+test('同名方法换版互换受阻手册，旧分支与新委托各按本版提示和实读', { timeout: 30000 }, async t => {
+  const check = 'rules/check.md'
+  const report = 'rules/report.md'
+  const read = { files: ['rules/data.txt'] }
+  const needs = (tag: string) => ({ executables: [`${tag}.sh`], dependencies: { engine: tag }, roles: { auditor: tag } })
+  const { kickoffs, results, catalogs, revision, child } = await handoff(t,
+    { [check]: needs('old'), [report]: read }, '../../rules/data.txt', { [check]: read, [report]: needs('new') })
+  const [before, after] = catalogs
+  assert.equal(before.revision, revision)
+  assert.equal(child.method?.revision, revision)
+  assert.equal(after.name, before.name)
+  assert.notEqual(after.revision, revision)
+  assert.deepEqual(kickoffs.map(k => k.model), ['lead', 'scout', 'lead', 'lead'])
+  assert.deepEqual(results.slice(0, 3), ['工作者约定 alpha', '原始数据 alpha', '原始数据 alpha'])
+  assert.match(results[3], /本次方法包内的绝对路径/)
+  assert.equal(results[4], '原始数据 beta')
+  for (const [row, book, other, tag, starts] of [
+    [before, check, after, 'old', kickoffs.slice(0, 3)],
+    [after, report, before, 'new', kickoffs.slice(3)],
+  ] as const) {
+    assert.deepEqual(row.handbookGaps, [{ book, reasons: [
+      `缺少脚本 ${tag}.sh`, { kind: 'dependencies', name: 'engine', expected: tag }, { kind: 'roles', name: 'auditor', expected: tag },
+    ] }])
+    const facts = [`缺少脚本 ${tag}.sh`, `需要依赖 engine ${tag}（未核实）`, `需要角色模型 auditor ${tag}（未核实）`]
+    for (const { system } of starts) {
+      assert.ok(system.includes(row.revision))
+      assert.ok(!system.includes(other.revision))
+      const lines = system.split('\n').filter(line => line.includes(check) || line.includes(report))
+      assert.deepEqual(lines, facts.map(fact => JSON.stringify([book, fact])))
+    }
+    assert.deepEqual(row.blockers, facts.map(fact => `${book} ${fact}`))
+  }
+})
+
 async function checkReturn(t: TestContext, declared: boolean) {
   const { results, reads, childEntry, resourceAt, original } = await handoff(t, declared ? {
     'rules/check.md': { worker: 'rules/review.md' },
@@ -658,7 +693,8 @@ for (const [problem, worker] of [['缺失', 'rules/missing.md'], ['冲突', 'rul
   })
 }
 
-async function handoff(t: TestContext, requirements: MethodSource['requirements'], relativePath: string) {
+async function handoff(t: TestContext, requirements: MethodSource['requirements'], relativePath: string,
+  replacement?: MethodSource['requirements']) {
   const dir = temporaryRoot('method-return-')
   const method = register(dir, 'alpha', requirements)
   const resourceAt = (entry: string) => join(dirname(entry), relativePath)
@@ -684,15 +720,20 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
     function respond() {
       if (role === 'tool') {
         if (reads.length) results.push(content)
+        if (replacement && model === 'scout' && results.length === 1 && childEntry) {
+          reads.push(resourceAt(childEntry))
+          return tool('read', { path: reads.at(-1) })
+        }
         if (model === 'lead' && current && results.length === reads.length) return tool('read', { path: resourceAt(original) })
         return { role: 'assistant', content: reads.length ? '已回报读取结果' : '等待核对' }
       }
       if (model === 'lead') {
         parentInputs.push(content)
         const skill = parseSkillBlock(content)
+        if (skill && original && replacement) return tool('read', { path: resourceAt(skill.location) })
         if (skill) {
           original = skill.location
-          register(dir, 'beta', requirements ? {} : undefined)
+          register(dir, 'beta', replacement ?? (requirements ? {} : undefined))
           return tool('dispatch_team', { requests: [{ agentId: 2, question: '核对工作者约定' }], nextStep: '重读约定' })
         }
         current = system
@@ -723,6 +764,7 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
   const app = await serve(dir, cfg, true, false, undefined, new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'))
   t.after(async () => { await app.close(); cleanup(dir) })
   for (const model of ['lead', 'scout']) await app.request('/agents', { name: model, role: '核对', provider: 'lab', model })
+  const catalogs: ReturnType<typeof listMethods> = replacement ? await app.request('/methods') : []
   await app.request('/tasks', { goal: '核对工作者约定' })
   const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
   const { id } = await app.request('/tasks/1/runs', { agentId: 1, transferId: team.teamChanges[0].id, requestId: 'first', method })
@@ -737,6 +779,14 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
   assert.equal(users.length, 2)
   assert.ok(JSON.stringify(users[0]).includes(original))
   const [task]: Task[] = await app.request('/tasks')
-  return { child: task.reviews[0], results, reads, childEntry, resourceAt, original,
+  if (replacement) {
+    const [latest] = await app.request('/methods')
+    catalogs.push(latest)
+    const { name, revision } = latest
+    const { id } = await app.request('/tasks', { goal: '核对新修订' })
+    const fresh = await app.request(`/tasks/${id}/runs`, { agentId: 1, requestId: 'fresh', method: { name, revision } })
+    await waitRun(app, fresh.id, r => r.status === 'succeeded')
+  }
+  return { catalogs, child: task.reviews[0], results, reads, childEntry, resourceAt, original,
     kickoffs, requests, history: JSON.stringify(branch), revision: method.revision }
 }

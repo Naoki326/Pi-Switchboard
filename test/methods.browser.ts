@@ -130,7 +130,7 @@ test('同名手册按目录区分，供应方的其他要求保留原文', { tim
   await capture(page, 'same-name')
 })
 
-test('旧目录只带 blockers 时照常列出全部缺口', { timeout: 20000 }, async t => {
+test('目录只带 blockers 时照常列出全部未核实条件', { timeout: 20000 }, async t => {
   const { app, page } = await open(t, 390)
   longCatalog(app.dir)
   await page.route('**/api/methods', async route => {
@@ -143,9 +143,9 @@ test('旧目录只带 blockers 时照常列出全部缺口', { timeout: 20000 },
   const region = page.getByRole('region', { name: '专业方法' })
   await region.getByText(/pstack-poteto-mode.*完整包/).waitFor()
   const text = await region.innerText()
-  assert.match(text, /bug-fix.md.*reviewer independent-proof（不可用）/)
-  assert.match(text, /opening-a-pr.md.*bun 1.3.5（不可用）/)
-  assert.match(text, /opening-a-pr.md.*childTmp verified（不可用）/)
+  assert.match(text, /bug-fix.md.*reviewer independent-proof（未核实）/)
+  assert.match(text, /opening-a-pr.md.*bun 1.3.5（未核实）/)
+  assert.match(text, /opening-a-pr.md.*childTmp verified（未核实）/)
 })
 
 for (const width of [390, 1360]) test(`目录和委派区分脚本缺失、无执行位和沙盒限制 · ${width}`, { timeout: 20000 }, async t => {
@@ -197,7 +197,7 @@ for (const width of [390, 1360]) test(`在技能页核对方法修订和各手�
   await methods.getByText(/check.md.*bun 1.3.5/).waitFor()
   const text = await methods.innerText()
   assert.match(text, /export-guide.*完整包.*仅手动/s)
-  assert.match(text, /手册缺口：check.md.*bun 1.3.5/)
+  assert.match(text, /手册缺口：check.md.*bun 1.3.5（未核实）/)
   assert.doesNotMatch(text, /实际 不可用|其余.*可用/)
   assert.match(text, /proof.*仅单文件/s)
   for (const method of [guide, proof]) {
@@ -246,7 +246,7 @@ for (const width of [390, 1360]) test(`委派时引用不代选，有手册受�
   await picker.selectOption({ label: await option.innerText() })
   await dialog.getByText(/check.md.*bun 1.3.5/).waitFor()
   const selection = await dialog.getByRole('status').filter({ hasText: 'check.md' }).innerText()
-  assert.match(selection, /手册缺口：check.md.*bun 1.3.5/)
+  assert.match(selection, /手册缺口：check.md.*bun 1.3.5（未核实）/)
   assert.doesNotMatch(selection, /实际 不可用|其余.*可用/)
   assert.ok(selection.includes(guide.source))
   assert.ok(selection.includes(guide.revision.slice(0, 8)))
