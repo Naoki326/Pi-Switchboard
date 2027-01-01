@@ -17,7 +17,14 @@ export type PiExecutionOptions = {
   systemPrompt: string
   onEvent?(event: JsonAgentSessionEvent): void
 }
-type Turn = { settled: PromiseWithResolvers<void>; input: Input; answer?: AssistantMessage }
+type Delivery = 'steer' | 'followUp'
+type Turn = {
+  settled: PromiseWithResolvers<void>
+  streaming: boolean
+  input: Input
+  queued: Record<Delivery, Input[]>
+  answer?: AssistantMessage
+}
 type Input = { text: string; images?: ImageContent[] }
 type Reply<T extends RpcCommand['type']> = Extract<RpcResponse, { command: T; success: true }>
 
@@ -90,8 +97,11 @@ export async function openPiExecution(options: PiExecutionOptions) {
         return
       }
       if (event.type === 'extension_error') throw Error('Pi 受管扩展执行失败')
+      if (turn && event.type === 'agent_start') turn.streaming = true
       if (event.type === 'agent_settled') {
-        if (!turn || event.aborted !== false) throw Error('Pi 会话未正常收束')
+        if (!turn || event.aborted !== false || turn.queued.steer.length || turn.queued.followUp.length)
+          throw Error('Pi 会话未正常收束')
+        turn.streaming = false
         turn.settled.resolve()
       }
       options.onEvent?.(event)
@@ -99,10 +109,12 @@ export async function openPiExecution(options: PiExecutionOptions) {
     async function relay(context: Context) {
       current()
       if (!turn) throw Error('Pi 未绑定本轮派发')
-      if (!turn.answer) {
-        const user = context.messages.at(-1)
-        const { text, images = [] } = turn.input
-        if (user?.role !== 'user' || !isDeepStrictEqual(user.content, [{ type: 'text', text }, ...images]))
+      const users = context.messages.slice(context.messages.findLastIndex(m => m.role === 'assistant') + 1)
+        .filter(m => m.role === 'user')
+      if (!turn.answer && users.length !== 1) throw Error('Pi 首条输入不符')
+      for (const user of users) {
+        const expected = !turn.answer ? turn.input : turn.queued.steer.shift() ?? turn.queued.followUp.shift()
+        if (!expected || !isDeepStrictEqual(user.content, [{ type: 'text', text: expected.text }, ...expected.images ?? []]))
           throw Error('Pi 待发送内容或附件不符')
       }
       const attempts = outbound(db).history(owner).length
@@ -134,10 +146,17 @@ export async function openPiExecution(options: PiExecutionOptions) {
           data.isStreaming || data.isCompacting || data.pendingMessageCount) throw Error('Pi 执行会话状态不符')
       return data
     }
+    async function send(input: Input, deliverAs: Delivery) {
+      current()
+      if (!turn?.streaming) throw Error('当前无法追加消息')
+      turn.queued[deliverAs].push(input)
+      const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
+      if (response.data.disposition !== 'handled') throw Error('Pi 未接收追加消息')
+    }
     async function prompt(input: Input) {
       current()
       if (turn) throw Error('Pi 正在处理上一条消息')
-      const active: Turn = { settled: Promise.withResolvers<void>(), input }
+      const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }
       turn = active
       try {
         const [response] = await Promise.all([rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify(input) }), active.settled.promise])
@@ -161,7 +180,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         stop.abort()
         return closing ??= Promise.all([box.close(), runtime.dispose()]).then(() => {})
       }
-      return { prompt, entries, close }
+      return { prompt, send, entries, close }
     } catch (error) {
       fail(error)
       await box.close()

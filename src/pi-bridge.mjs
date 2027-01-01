@@ -57,12 +57,20 @@ async function execution(pi) {
     }
   }
   const { model, systemPrompt } = await config.promise
-  pi.on('before_agent_start', () => ({ systemPrompt }))
+  let armed = false
+  pi.on('before_agent_start', () => {
+    // A late steering message must not start a fresh model turn after settlement.
+    if (!armed) return disconnected()
+    armed = false
+    return { systemPrompt }
+  })
   pi.registerCommand('sb-input', {
     description: '发送本次消息原文',
-    handler(args) {
-      const { text, images = [] } = JSON.parse(args)
-      pi.sendUserMessage([{ type: 'text', text }, ...images], { expandPromptTemplates: false })
+    handler(args, ctx) {
+      const { text, images = [], deliverAs } = JSON.parse(args)
+      if (ctx.isIdle() !== !deliverAs) throw Error('Pi 消息已错过本轮')
+      if (!deliverAs) armed = true
+      pi.sendUserMessage([{ type: 'text', text }, ...images], { expandPromptTemplates: false, deliverAs })
     },
   })
   pi.registerProvider('switchboard', {

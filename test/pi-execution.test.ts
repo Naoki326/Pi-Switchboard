@@ -47,6 +47,28 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   return { requests, db, options, events, open: openPiExecution }
 }
 
+test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，收束后不可另起一轮', darwin, async t => {
+  const started = Promise.withResolvers<void>()
+  let first: ServerResponse
+  const { open, options, requests } = await lab(t, (res, n) => {
+    if (n > 1) return reply(res, '继续')
+    first = res
+    delta(res, '首段')
+  })
+  const pi = await open({ ...options, onEvent(event) {
+    if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') started.resolve()
+  } })
+  t.after(() => pi.close())
+  const result = pi.prompt({ text: '核对订单' })
+  await Promise.race([started.promise, result])
+  await pi.send({ text: '/skill:quote 排队' }, 'followUp')
+  await pi.send({ text: '/skill:quote 纠偏' }, 'steer')
+  reply(first!, '完成')
+  await result
+  await assert.rejects(pi.send({ text: '迟到' }, 'steer'))
+  assert.deepEqual(requests.map(r => r.messages.at(-1).content[0].text), ['核对订单', '/skill:quote 纠偏', '/skill:quote 排队'])
+})
+
 test('受管会话把命令字面发往选定回环，第二轮继承原生回答，两次出站均有账本', darwin, async t => {
   const { open, options, requests, db, events } = await lab(t, (res, n) => reply(res, `第${n}次报价`))
   const pi = await open(options)
