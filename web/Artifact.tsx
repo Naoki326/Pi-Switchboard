@@ -70,7 +70,7 @@ function Summary({ artifact, text, run, compact, go, files }: {
   if (artifact.kind === 'visual') return <ArtifactVisual visual={artifact.visual}/>
   if (tree) return compact ? <p className="art-lead">{clip(tree.name)} · {tree.children.length} 个主分支</p> : <MindMapView root={tree} runId={run.id}/>
   if (artifact.kind === 'markdown') {
-    if (artifact.short) return <div className="report"><Formatted text={text} runId={live ? undefined : run.id} files={files}/></div>
+    if (artifact.short) return <div className="report"><Formatted selectable text={text} runId={live ? undefined : run.id} files={files}/></div>
     if (artifact.excerpts.length) return <div className="art-excerpts report">
       {artifact.excerpts.map((item, i, all) => <button key={item.line} disabled={live} data-context-line={item.line}
         aria-label={item.cells ? `${item.label} · ${item.text} · 原文 L${item.line}` : undefined}
