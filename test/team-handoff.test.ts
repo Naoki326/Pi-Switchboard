@@ -1,11 +1,64 @@
 import assert from 'node:assert/strict'
 import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { bindRunMethod, runMethod } from '../src/team-rounds.ts'
 import type { Task } from '../src/model.ts'
 import { calls, launch, prepare, temporaryRoot, waitRun } from './fixture.ts'
 
 const crash = new URL('./continuation-crash.mjs', import.meta.url)
+
+test('只给原委托标记显式调用，独立接手和父分支重启仍用同一修订，新委派不继承', { timeout: 35000 }, async t => {
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let app = await launch(undefined, {
+    preload: new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'),
+    async beforeReply() { held.resolve(); await release.promise },
+  })
+  const dir = app.dir
+  const file = join(dir, 'board.sqlite')
+  t.after(async () => {
+    release.resolve()
+    await app.close()
+    for (const path of [dir, dir + '-samples']) rmSync(path, { recursive: true, force: true })
+  })
+  const { agentId, projectId } = await prepare(app, app.second, 'lead')
+  await app.request('/agents', { name: '开发者', role: '协作', provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal: '开发分工起点', projectId })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  await app.request('/tasks', { goal: '私信回执核对' })
+  await app.request('/tasks/2/runs', { agentId: 2, requestId: 'occupy' })
+  await held.promise
+  const { id } = await app.request('/tasks/1/runs', { agentId, transferId: team.teamChanges[0].id, requestId: 'owner' })
+  const choice = { name: 'sample', revision: 'a'.repeat(64) }
+  const db = new DatabaseSync(file, { timeout: 1500 })
+  try {
+    bindRunMethod(db, id, choice)
+    bindRunMethod(db, id, choice)
+    assert.deepEqual(runMethod(db, id), { choice, originRunId: id, invoke: true, worker: false })
+    assert.throws(() => bindRunMethod(db, id, { ...choice, revision: 'b'.repeat(64) }), /方法/)
+  } finally { db.close(); release.resolve() }
+  const resumed = await t.waitFor(async () => {
+    const tasks: Task[] = await app.request('/tasks')
+    const run = tasks.find(task => task.id === 1)!.runs.find(run => run.resumedFrom === id)
+    assert.ok(run)
+    return run
+  }, { timeout: 15000 })
+  await waitRun(app, resumed.id, r => r.status === 'succeeded')
+  await app.close()
+  app = await launch(dir)
+  const tasks: Task[] = await app.request('/tasks')
+  const [child] = tasks.find(task => task.id === 1)!.reviews
+  const fresh = await app.request('/tasks/1/runs', { agentId, requestId: 'fresh' })
+  await waitRun(app, fresh.id, r => r.status === 'succeeded')
+  const reopened = new DatabaseSync(file, { readOnly: true, timeout: 1500 })
+  try {
+    assert.deepEqual(runMethod(reopened, child.id), { choice, originRunId: id, invoke: false, worker: true })
+    assert.deepEqual(runMethod(reopened, resumed.id), { choice, originRunId: id, invoke: false, worker: false })
+    assert.equal(runMethod(reopened, fresh.id), undefined)
+  } finally { reopened.close() }
+})
 
 test('单工位：父安排和子回报分别落库后退出，原分支只收到一次署名、分歧及实际版本', { timeout: 55000 }, async t => {
   const dir = temporaryRoot('team-handoff-')

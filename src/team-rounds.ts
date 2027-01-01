@@ -1,5 +1,40 @@
 import type { DatabaseSync } from 'node:sqlite'
 
+export function installRunMethods(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS run_methods (
+    runId TEXT PRIMARY KEY REFERENCES runs, name TEXT NOT NULL, revision TEXT NOT NULL
+  ) STRICT`)
+}
+
+// The host selects and verifies the package before scheduling. Never persist a mount path.
+export function bindRunMethod(db: DatabaseSync, runId: string, choice: { name: string; revision: string }) {
+  if (!choice.name.trim() || !/^[0-9a-f]{64}$/.test(choice.revision)) throw Error('请核对方法名称和修订')
+  const bound = db.prepare(`INSERT INTO run_methods(runId,name,revision)
+    SELECT id,?,? FROM runs WHERE id=? AND status='running' AND promptDeliveryState='unsent'
+      AND sessionId IS NULL AND parentRunId IS NULL AND resumedFrom IS NULL AND retryOf IS NULL AND replyTo IS NULL
+    ON CONFLICT(runId) DO NOTHING`).run(choice.name, choice.revision, runId)
+  if (!bound.changes && !db.prepare('SELECT 1 FROM run_methods WHERE runId=? AND name=? AND revision=?')
+    .get(runId, choice.name, choice.revision)) throw Error('只能在首次派发前绑定本次委托的方法，不能改换修订')
+}
+
+export function runMethod(db: DatabaseSync, runId: string) {
+  // A prior delivery or session can be consulted by unrelated work. Only follow
+  // the actual assignment, continuation, retry or answer within this term.
+  const row = db.prepare(`WITH RECURSIVE lineage(id) AS (
+    VALUES (:runId)
+    UNION SELECT p.id FROM lineage l JOIN runs r ON r.id=l.id
+      LEFT JOIN board q ON q.id=r.replyTo AND q.taskId=r.taskId AND q.kind='question'
+      JOIN runs p ON p.id=coalesce(r.resumedFrom,r.retryOf,q.runId,
+        CASE WHEN r.assignment IS NOT NULL THEN r.parentRunId END)
+        AND p.taskId=r.taskId AND p.workRevision=r.workRevision AND p.ownerChangeId IS r.ownerChangeId
+        AND (p.id=r.parentRunId OR p.agentId=r.agentId)
+  ) SELECT m.*,r.parentRunId IS NOT NULL AND r.resumedFrom IS NULL AS worker
+    FROM lineage l JOIN run_methods m ON m.runId=l.id JOIN runs r ON r.id=:runId`).get({ runId })
+  if (!row) return
+  return { choice: { name: String(row.name), revision: String(row.revision) },
+    originRunId: String(row.runId), invoke: row.runId === runId, worker: !!row.worker }
+}
+
 // WorkSlots bounds live Runs and queued round mail. Also bound the number of
 // reservations made before any of those jobs gets a slot, across sibling plans.
 export const roundWidth = 8

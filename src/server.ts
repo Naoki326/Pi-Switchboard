@@ -20,7 +20,7 @@ import { taskTeam } from './team.ts'
 import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
 import { backfillInvestments, exclusiveKeys, investRun, investTask, modelQueued, readExclusive, readInvestment, sourceGate, type Investment } from './investment.ts'
-import { checkRound, finalReports } from './team-rounds.ts'
+import { checkRound, finalReports, installRunMethods } from './team-rounds.ts'
 import { continuations, installContinuations, type WorkWait } from './continuations.ts'
 import { supervision } from './supervision.ts'
 import { workPlans } from './work-plan.ts'
@@ -545,6 +545,7 @@ app.post('/api/tasks/:id/codex-fast', (req, res) => {
 })
 transaction(() => installCompletion(db))
 installResources(db)
+installRunMethods(db)
 const needs = requirements(db)
 const workInfo = currentWork(db, needs, teams, taskSummary)
 app.post('/api/tasks/:id/requirements', (req, res) => {
