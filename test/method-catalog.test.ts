@@ -175,6 +175,11 @@ test('本机导入只留下扫描记录，旧工具只能取已启用单文件�
     assert.match(tool.description, /单文件/)
     const result = await load('check')
     assert.match(JSON.stringify(result.content), /逐项检查/)
+    await app.request('/capabilities', { ...add, revision: saved.revision, markdown: single.replace('name: check', 'name: guide') })
+    const [conflict] = sessionPreferences(dir).tools
+    assert.doesNotMatch(conflict.description, /guide/)
+    await assert.rejects(conflict.execute('call', { name: 'guide' }, undefined, undefined, {} as never), /同名.*guide/)
+    assert.equal(selectMethod(dir, choice(manual)).disableModelInvocation, true)
     assert.deepEqual(sessionPreferences(dir, {}, true).tools, [])
   } finally { await app.close() }
 })
