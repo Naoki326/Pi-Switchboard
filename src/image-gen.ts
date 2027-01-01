@@ -15,13 +15,29 @@ type Network = Pick<Awaited<ReturnType<typeof sessionRuntime>>, 'withNetwork'>
 export function projectImageTool(workspace: Workspace, network: Network, provider = imageGenTool, ticket?: ImageTicket) {
   return defineTool({
     name: 'image_gen', label: '生成图片', executionMode: 'sequential',
-    description: '通过 Pi 的 ChatGPT 登录生成或编辑 PNG，会消耗订阅额度。仅按任务授权使用。参考图用副本相对路径，最多 5 张。返回副本中的新文件路径和图片，按需移动到交付位置。',
+    description: ticket?.fromPacket
+      ? '仅限本单。读过 input.json 与全部参考图后只调用一次 image_gen，传 {"prompt":"@input.json"}。执行器直接读取已绑定的原文与有序参考并核验摘要，不转抄、不追加参数、不重试。'
+      : '通过 Pi 的 ChatGPT 登录生成或编辑 PNG，会消耗订阅额度。仅按任务授权使用。参考图用副本相对路径，最多 5 张。返回副本中的新文件路径和图片，按需移动到交付位置。',
     parameters: Type.Object({
       prompt: Type.String(),
       transparent_background: Type.Optional(Type.Boolean()),
       referenced_image_paths: Type.Optional(Type.Array(Type.String(), { maxItems: 5 })),
     }),
     async execute(id, { prompt, transparent_background = false, referenced_image_paths = [] }, signal, update, ctx) {
+      if (ticket?.fromPacket && prompt === '@input.json') {
+        if (transparent_background || referenced_image_paths.length) throw Error('固定输入不能附加参考或更改底色')
+        signal?.throwIfAborted()
+        await workspace.access('input.json')
+        const bytes = await workspace.readFile('input.json')
+        if (bytes.byteLength > 32768) throw Error('单图参数文件过大')
+        const input = JSON.parse(Buffer.from(bytes).toString('utf8'))
+        const refs = input?.referenced_image_paths
+        if (typeof input?.prompt !== 'string' || !Array.isArray(refs) || refs.length > 5 ||
+            refs.some((s,i) => s !== 'ref-' + (i+1) + '.png') || Object.keys(input).length !== 2)
+          throw Error('单图参数文件格式无效')
+        prompt = input.prompt
+        referenced_image_paths = refs
+      }
       const temp = referenced_image_paths.length ? await mkdtemp(join(tmpdir(), 'switchboard-image-')) : undefined
       try {
         const references: Buffer[] = []

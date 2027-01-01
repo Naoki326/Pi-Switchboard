@@ -179,7 +179,7 @@ export function Board({
       setBusy(false)
     }
   }
-  const archive = (
+  const archive = !historical && (
     <button className="archive-work" disabled={busy}
       onClick={() => void send(`/tasks/${task.id}/archive`, { archived: !task.archivedAt })}>
       {task.archivedAt ? <><ArchiveRestore />移出归档</> : <><Archive />归档工作</>}
@@ -296,8 +296,8 @@ export function Board({
               <button className="discussion-link" onClick={() => blackboard.current?.scrollIntoView()}>
                 <span>讨论<span className="discussion-detail">与决定</span> · {task.board.length}</span><ChevronDown />
               </button>
-              {!reviewActions && cancel}
-              <button className="move-project" onClick={() => move(true)}><FolderInput />更改所属项目</button>
+              {!historical && !reviewActions && cancel}
+              {!historical && <button className="move-project" onClick={() => move(true)}><FolderInput />更改所属项目</button>}
             </div>
           </header>
           {error && <div role="alert">{error}</div>}

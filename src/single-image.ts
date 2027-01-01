@@ -38,6 +38,7 @@ export function imageTicket(db: DatabaseSync, runId: string) {
   if (!row) return
   const expires = Number(row.expires)
   return {
+    fromPacket: !!internal,
     expires,
     claim(prompt: string, references: Buffer[], transparent: boolean) {
       const request = JSON.stringify({ prompt: sha(prompt), references: references.map(sha) })

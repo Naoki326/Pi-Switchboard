@@ -6,10 +6,44 @@ import { type AddressInfo } from 'node:net'
 import { createServer as http } from 'node:http'
 import { once } from 'node:events'
 import { bindImage, imageTicket, installSingleImages, singleImage } from '../src/single-image.ts'
+import { projectImageTool } from '../src/image-gen.ts'
+import type { Workspace } from '../src/development.ts'
 import { sessionRuntime } from '../src/network.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
 const hash = (text:string) => createHash('sha256').update(text).digest('hex')
 const order = {prompt:hash('a'), references:[hash('b')]}
+
+test('内部单图直接读取固定输入：逐字保留、拒绝换图和改写，仍只允许一次传输', async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  db.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,status TEXT); INSERT INTO runs VALUES('r','running')")
+  installSingleImages(db)
+  const prompt='原始  提示。'
+  const fixed={prompt,referenced_image_paths:['ref-1.png']}
+  const files = new Map([['input.json',JSON.stringify(fixed)],['ref-1.png','原件']])
+  db.prepare("INSERT INTO internal_images(runId,request,expires) VALUES('r',?,?)").run(
+    JSON.stringify({prompt:hash(prompt),references:[hash('原件')]}),Date.now()+30000)
+  const workspace={access:async()=>{},mkdirParent:async()=>{},write:async()=>{},
+    readFile:async (path:string)=>Buffer.from(files.get(path)!)} as unknown as Workspace
+  let sent=0
+  const tool=projectImageTool(workspace,{withNetwork:fn=>fn()},{async execute(_id,params){
+    sent++
+    assert.equal(params.prompt,prompt)
+    assert.equal(params.referenced_image_paths.length,1)
+    return {content:[{type:'image',data:'YWJj',mimeType:'image/png'}],details:{}}
+  }},imageTicket(db,'r'))
+  const invoke=()=>tool.execute('once',{prompt:'@input.json'},undefined,undefined,{} as never)
+  files.set('ref-1.png','替换')
+  await assert.rejects(invoke,/输入|指定/)
+  files.set('ref-1.png','原件')
+  files.set('input.json',JSON.stringify({...fixed,prompt:prompt.replace('  ',' ')}))
+  await assert.rejects(invoke,/指定/)
+  files.set('input.json',JSON.stringify(fixed))
+  await invoke()
+  await assert.rejects(invoke,/禁止重发/)
+  assert.equal(sent,1)
+  assert.equal(db.prepare('SELECT digest FROM internal_images').get()!.digest,hash('abc'))
+})
 
 test('单图限定执行和输入；第二个会话即使改参数或上一次送达不明也不能重领', () => {
   const db = new DatabaseSync(':memory:')
