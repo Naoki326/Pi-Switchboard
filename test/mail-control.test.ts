@@ -158,6 +158,55 @@ test('非负责人话题：跨卡并发与同卡重放、答复与继续只启�
   assert.deepEqual(await task(), reopened)
 })
 
+test('排队时从私信转交，委派首投带现任和公开限制，不带给接手人的私信', async t => {
+  const occupied = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let hold = false
+  const app = await setup(t, 'scout', async () => {
+    if (!hold) return
+    occupied.resolve()
+    await release.promise
+  })
+  const { request, agentId, contact, task } = app
+  const original = (await task()).teamChanges.find(c => c.kind === 'transfer')!
+  const mail = await app.ask('把工作 #1 交给青禾。仅给青禾的私信：客户代号蓝鲸。')
+  const ledger = () => readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n')
+  assert.match(ledger().join('\n'), /客户代号蓝鲸/)
+  const start = (id: number) => request(`/tasks/${id}/runs`, {
+    agentId, requestId: key(), exclusive: ['订单编辑台'], collaborate: false,
+  })
+  const note = '给订单执行者：只调查，不改代码。'
+  hold = true
+  const busy = await start(2)
+  await occupied.promise
+  const queued = await start(1)
+  try {
+    const [run] = (await task()).runs
+    assert.ok(run.slot?.queued && !run.sessionId && run.promptDeliveryState === 'unsent')
+    await (await app.card(mail))({ action: 'transfer', ownerAgentId: contact, note })
+    await request('/tasks/1/board', { kind: 'decision', text: '禁止导出原始订单', requestId: key() })
+  } finally { release.resolve() }
+  await waitRun(app, busy.id, r => r.status === 'succeeded')
+  const done = await waitRun(app, queued.id, r => r.status === 'succeeded')
+  assert.equal(done.submission?.kind, 'formal')
+  assert.equal(done.submission.agentId, agentId)
+  assert.equal(done.submission.ownerChangeId, original.id)
+  assert.equal(done.transferId, null)
+  const current = await task()
+  assert.equal(current.ownerAgentId, contact)
+  const sent = ledger().filter(line => line.includes('工作目标：订单优化'))
+  assert.ok(sent.length > 0)
+  assert.doesNotMatch(sent.join('\n'), /客户代号蓝鲸|本人署名成功|complete_task/)
+  const first = JSON.parse(sent[0]).messages
+  assert.deepEqual(first.map((m: { role: string }) => m.role), ['system', 'user'])
+  const input = JSON.stringify(first[1].content)
+  assert.match(input, /禁止导出原始订单/)
+  assert.match(input, /委派后发生转交，原委派不变。当前负责人：青禾。持续参与：无/)
+  assert.doesNotMatch(input, /负责人：北辰。持续参与：青禾/)
+  assert.ok(input.includes(note))
+  assert.ok(input.includes(current.teamChanges.findLast(c => c.kind === 'transfer')!.createdAt))
+})
+
 test('私信明确委派在转交后仍按原指令署名交付，不移交私信或执行过程', async t => {
   let handoff: (() => Promise<void>) | undefined
   const app = await setup(t, 'scout', async () => { await handoff?.() })

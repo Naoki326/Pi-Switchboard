@@ -1396,6 +1396,7 @@ interface Dispatch {
   relocated?: boolean
   task: ReturnType<typeof openTask>
   requestId: string
+  direct?: Job['direct']
   agent: Performer
   consultants: Agent[]
   collaborate: boolean
@@ -1426,7 +1427,7 @@ function openTask(taskId: number) {
   return task
 }
 
-function schedule({ task, requestId, agent, consultants, collaborate, question, answerOnly, source, replyTo, scope, resource, relocated, inspectAcceptedRunId, exclusive, timing,
+function schedule({ task, requestId, direct, agent, consultants, collaborate, question, answerOnly, source, replyTo, scope, resource, relocated, inspectAcceptedRunId, exclusive, timing,
   transferId = null, review, instruction, autonomous = false, assignment, resumedFrom, retryOf, develop = !review && !assignment, prior, priorRunId, candidateId }: Dispatch): Job {
   // 复核、分工和继续执行会沿用旧快照，不能据此重新唤醒已删除的成员。
   if (review || assignment || replyTo || resumedFrom) {
@@ -1473,18 +1474,30 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   if (basis.length) brief += '\n现行要求与出处（text 为准，空表示已取消，原文仅作依据）：' + JSON.stringify(basis)
   let prompt = ''
   const members = teams.read(taskId)
-  const handovers = members.teamChanges.filter(c => c.kind === 'transfer')
-  const transfer = handovers.at(-1)
+  const transfer = members.teamChanges.findLast(c => c.kind === 'transfer')
   if (autonomous && !transferId) throw Error('自主分工需要当前负责人的授权')
   if (transferId !== null && (transfer?.id !== transferId || (!assignment && members.ownerAgentId !== agent.id) || !collaborate)) {
     throw Error('负责人或授权已变更，请由当前负责人重新安排')
   }
-  const participants = members.participantIds.map(id => {
-    const name = teams.member(id).name
-    return consultants.some(member => member.id === id) ? `${name}（成员 #${id}）` : name
-  })
   const crew = crews.read(taskId)
   const duties = crew?.members.filter(m => m.duty && (m.agentId === agent.id || consultants.some(a => a.id === m.agentId)))
+  function publicTeam(current: typeof members) {
+    const participants = current.participantIds.map(id => {
+      const name = teams.member(id).name
+      return consultants.some(member => member.id === id) ? `${name}（成员 #${id}）` : name
+    })
+    const history = current.teamChanges.filter(c => c.kind === 'transfer')
+    const changed = history.at(-1)?.id !== transfer?.id
+    const handovers = history.map(c => ({ owner: c.name, note: c.note,
+      afterDispatchAt: c.id > (transfer?.id ?? 0) ? c.createdAt : undefined }))
+    const title = changed ? '委派后发生转交，原委派不变。当前负责人' : '负责人'
+    return {
+      team: `${title}：${current.owner}。持续参与：${participants.join('、') || '无'}。` + (crew
+        ? `\n交办团队：${crew.name}。你是成员 #${agent.id}。组内分工：${JSON.stringify(duties)}。协作习惯（以本工作现行要求为准）：${crew.habit || '由负责人安排'}`
+        : ''),
+      handovers: handovers.length ? '交接记录：' + JSON.stringify(handovers) : '',
+    }
+  }
   const work: WorkContext = {
     answerOnly,
     // Round members carry the owner's transferId for cancellation, not for reading the owner's facts.
@@ -1492,10 +1505,8 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
       ? { taskId, agentId: agent.id, transferId, cycle: Number(task.workRevision) } : undefined,
     brief, requirements: '现行要求（优先于摘要，空表示已取消）：' + JSON.stringify(items.map(({ key, decision, text }) => ({ key, decision, text }))),
     materials: review || assignment ? '' : dependencies.context(taskId),
-    team: `负责人：${members.owner}。持续参与：${participants.join('、') || '无'}。` + (crew
-      ? `\n交办团队：${crew.name}。你是成员 #${agent.id}。组内分工：${JSON.stringify(duties)}。协作习惯（以本工作现行要求为准）：${crew.habit || '由负责人安排'}`
-      : ''),
-    handovers: handovers.length ? '交接记录：' + JSON.stringify(handovers.map(c => ({ owner: c.name, note: c.note }))) : '',
+    ...publicTeam(members),
+    teamAtInput: direct ? () => publicTeam(teams.read(taskId)) : undefined,
     board: () => board(taskId), selected: source, requestEntry: replyTo, priorRequest: '',
   }
   let acceptedFork: string | undefined
@@ -1596,7 +1607,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   investRun(db, id, taskId, { resume, branch: assignment?.parentRunId ?? review?.parentRunId, exclusive, timing })
   pinResource(db, id, projectId, selectedResource)
   bindImage(db, taskId, id)
-  const job: Job = { id, items, prompt, work, agent, cwd, access, prior, priorRunId, relocateFrom: acceptedFork, review, assignment: assignment?.question }
+  const job: Job = { id, direct, items, prompt, work, agent, cwd, access, prior, priorRunId, relocateFrom: acceptedFork, review, assignment: assignment?.question }
   const { team, overall } = connect(task, job, consultants, collaborate, autonomous, transferId, source, selected)
   job.team = team
   job.overall = overall
@@ -2049,6 +2060,8 @@ function startRun(taskId: number, body: StartInput, after: Effect[], { instructi
   if (project && !canReview(db, taskId)) invalid('请先处理原工作中的待答复或进行中的执行')
   if (project && !task.projectId) attachDevelopment(db, taskId, project.id)
   const job = schedule({ task: project ? openTask(taskId) : task, agent, consultants, collaborate, question, requestId, prior, resource: body.resource, inspectAcceptedRunId: body.inspectAcceptedRunId, relocated: !!relocateFrom,
+    // Only a fresh user dispatch supplies this provenance, never an inherited job.
+    direct: !review && body.transferId == null ? (instruction ? 'delegate' : 'task') : undefined,
     // Only the addressed parent Owner may coordinate revisions. This is still a direct follow-up, not a new round.
     transferId: body.transferId ?? (review && collaborate && review.ownerChangeId &&
       teams.read(taskId).ownerAgentId === agent.id ? review.ownerChangeId : null),
@@ -2058,8 +2071,6 @@ function startRun(taskId: number, body: StartInput, after: Effect[], { instructi
     selectMethod(dir, method)
     bindRunMethod(db, job.id, method)
   }
-  // Only a fresh user dispatch supplies this provenance, never an inherited job.
-  if (!review && body.transferId == null) job.direct = instruction ? 'delegate' : 'task'
   if (review) attachFeedback(job, taskId, { ...review, passage })
   if (relocateFrom) job.relocateFrom = relocateFrom
   after.push(() => { void execute(job) })
