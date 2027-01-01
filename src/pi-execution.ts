@@ -1,0 +1,232 @@
+import { isDeepStrictEqual } from 'node:util'
+import type { DatabaseSync } from 'node:sqlite'
+import type { Readable, Writable } from 'node:stream'
+import type { AssistantMessage, Context, ImageContent } from '@earendil-works/pi-ai'
+import { parseSkillBlock, stripFrontmatter, type JsonAgentSessionEvent, type RpcCommand, type RpcResponse } from '@earendil-works/pi-coding-agent'
+import { sessionRuntime } from './network.ts'
+import { outbound, type RequestOwner } from './outbound.ts'
+import { openPiIsolation } from './pi-isolate.ts'
+
+export type PiExecutionOptions = {
+  db: DatabaseSync
+  owner: RequestOwner
+  signal: AbortSignal
+  check(): void
+  provider: string
+  model: string
+  systemPrompt: string
+  session?: string
+  skill?: { name: string; content: string }
+  maxRetries?: number
+  onEvent?(event: JsonAgentSessionEvent): void
+}
+type Delivery = 'steer' | 'followUp'
+type Turn = {
+  settled: PromiseWithResolvers<void>
+  streaming: boolean
+  input: Input & { skill?: string }
+  queued: Record<Delivery, Input[]>
+  answer?: AssistantMessage
+}
+type Input = { text: string; images?: ImageContent[] }
+type Reply<T extends RpcCommand['type']> = Extract<RpcResponse, { command: T; success: true }>
+
+// Only LF separates frames. In particular U+2028 is valid inside user text.
+function observe<T>(input: Readable, frame: (value: T) => void, fail: (error: unknown) => void) {
+  let pending = ''
+  const lost = () => fail(Error('Pi 执行通道已关闭'))
+  input.on('error', fail).once('end', lost).once('close', lost)
+  input.setEncoding('utf8').on('data', chunk => {
+    try {
+      const lines = (pending + chunk).split('\n')
+      pending = lines.pop()!
+      if (pending.length > 64 * 1024 * 1024) throw Error('Pi 执行帧过长')
+      for (const line of lines) frame(JSON.parse(line))
+    } catch (error) { fail(error) }
+  })
+}
+
+function write(pipe: Writable, value: unknown) {
+  const line = JSON.stringify(value) + '\n'
+  return new Promise<void>((resolve, reject) => pipe.write(line, e => e ? reject(e) : resolve()))
+}
+
+export async function openPiExecution(options: PiExecutionOptions) {
+  const { db, owner, provider, systemPrompt, check } = options
+  const stop = new AbortController()
+  const signal = AbortSignal.any([options.signal, stop.signal])
+  signal.throwIfAborted()
+  check()
+  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
+  const runtime = await sessionRuntime({ mode: 'direct' }, db, owner, signal)
+  try {
+    const model = runtime.getModel(provider, options.model)
+    if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
+      throw Error('Pi 执行仅开放本地回环验证')
+    const auth = await runtime.getAuth(model, { signal })
+    if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl) throw Error('回环模型不可用')
+    const target = model
+    const skill = options.skill && { ...options.skill }
+    const { session } = options
+    const box = await openPiIsolation(signal, { kind: 'execution', session, skill })
+    const fail = (error: unknown) => stop.abort(error)
+    const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
+    let turn: Turn | undefined
+    function current() {
+      signal.throwIfAborted()
+      check()
+    }
+    signal.addEventListener('abort', () => {
+      for (const waiting of pending.values()) waiting.reject(signal.reason)
+      pending.clear()
+      turn?.settled.reject(signal.reason)
+    }, { once: true })
+    box.exited.then(() => fail(Error('Pi 执行提前退出')), fail)
+    async function rpc<T extends RpcCommand['type']>(command: RpcCommand & { type: T }) {
+      current()
+      const id = crypto.randomUUID()
+      const waiting = Promise.withResolvers<RpcResponse>()
+      pending.set(id, waiting)
+      void write(box.input, { ...command, id }).catch(fail)
+      const response = await waiting.promise
+      current()
+      if (!response.success || response.command !== command.type) throw Error(`Pi 未完成 ${command.type}`)
+      return response as Reply<T>
+    }
+    observe(box.output, (event: JsonAgentSessionEvent | RpcResponse | { type: 'extension_error' }) => {
+      if (signal.aborted) return
+      if (event.type === 'response') {
+        if (!event.id || !pending.has(event.id)) throw Error('Pi 未知命令回执')
+        pending.get(event.id)!.resolve(event)
+        pending.delete(event.id)
+        return
+      }
+      if (event.type === 'extension_error') throw Error('Pi 受管扩展执行失败')
+      if (turn && event.type === 'agent_start') turn.streaming = true
+      if (event.type === 'agent_settled') {
+        if (!turn || event.aborted !== false || turn.queued.steer.length || turn.queued.followUp.length)
+          throw Error('Pi 会话未正常收束')
+        turn.streaming = false
+        turn.settled.resolve()
+      }
+      options.onEvent?.(event)
+    }, fail)
+    async function relay(context: Context) {
+      current()
+      if (!turn) throw Error('Pi 未绑定本轮派发')
+      const users = context.messages.slice(context.messages.findLastIndex(m => m.role === 'assistant') + 1)
+        .filter(m => m.role === 'user')
+      if (!turn.answer && users.length !== 1) throw Error('Pi 首条输入不符')
+      for (const user of users) {
+        const expected = !turn.answer ? turn.input : turn.queued.steer.shift() ?? turn.queued.followUp.shift()
+        if (!expected) throw Error('Pi 未登记的追加消息')
+        let text = expected.text
+        if (!turn.answer && turn.input.skill && skill) {
+          const part = user.content[0]
+          const block = typeof part !== 'string' && part?.type === 'text' && parseSkillBlock(part.text)
+          if (!block || block.name !== skill.name || !block.location.endsWith(`/skills/${skill.name}/SKILL.md`) ||
+              !block.content.endsWith('\n\n' + stripFrontmatter(skill.content).trim()) || (block.userMessage ?? '') !== text.trim())
+            throw Error('Pi 未展开选定的方法修订')
+          text = part.text
+        }
+        if (!isDeepStrictEqual(user.content, [{ type: 'text', text }, ...expected.images ?? []]))
+          throw Error('Pi 待发送内容或附件不符')
+      }
+      const attempts = outbound(db).history(owner).length
+      const stream = runtime.streamSimple(target, context, { signal, maxRetries: options.maxRetries })
+      for await (const event of stream) {
+        signal.throwIfAborted()
+        if (event.type === 'error') throw Error('Pi 回环模型流中断')
+        if (event.type === 'done') {
+          const result = await stream.result()
+          const history = outbound(db).history(owner).slice(attempts)
+          const last = history.at(-1)
+          if (result.stopReason !== event.reason || last?.status !== 200 || history.some(attempt =>
+            attempt.requestId !== last.requestId || attempt.state !== 'finished' || attempt.source !== new URL(target.baseUrl).origin))
+            throw Error('Pi 模型请求缺少受管出口回执')
+          current()
+          turn.answer = event.message
+        }
+        await write(box.bridge, { type: 'model', event })
+        if (event.type === 'done') return
+      }
+      throw Error('Pi 模型缺少终态')
+    }
+    observe(box.bridge, (frame: { type: 'model'; context: Context }) => {
+      if (frame.type !== 'model') throw Error('Pi 执行桥协议不符')
+      void relay(frame.context).catch(fail)
+    }, fail)
+    const entries = async () => (await rpc({ type: 'get_entries' })).data
+    const stats = async () => (await rpc({ type: 'get_session_stats' })).data
+    async function append(customType: string, data: unknown) {
+      if (turn) throw Error('Pi 会话尚未收束')
+      const message = '/sb-append ' + JSON.stringify({ customType, data })
+      const response = await rpc({ type: 'prompt', message })
+      const snapshot = await entries()
+      const last = snapshot.entries.at(-1)
+      if (response.data.disposition !== 'handled' || last?.type !== 'custom' || last.id !== snapshot.leafId ||
+          last.customType !== customType || !isDeepStrictEqual(last.data, data)) throw Error('Pi 会话标记未写入')
+      return last.id
+    }
+    async function idle() {
+      const { data } = await rpc({ type: 'get_state' })
+      if (data.model?.id !== 'execution' || data.model.provider !== 'switchboard' || !data.sessionFile ||
+          data.isStreaming || data.isCompacting || data.pendingMessageCount) throw Error('Pi 执行会话状态不符')
+      return data
+    }
+    async function send(input: Input, deliverAs: Delivery) {
+      current()
+      if (!turn?.streaming) throw Error('当前无法追加消息')
+      turn.queued[deliverAs].push(input)
+      const response = await rpc({ type: 'prompt', message: '/sb-input ' + JSON.stringify({ ...input, deliverAs }) })
+      if (response.data.disposition !== 'handled') throw Error('Pi 未接收追加消息')
+    }
+    async function prompt(input: Input & { skill?: string }) {
+      current()
+      if (input.skill !== undefined && (!skill || input.skill !== skill.name)) throw Error('本次未装载指定的方法')
+      if (turn) throw Error('Pi 正在处理上一条消息')
+      const active: Turn = { settled: Promise.withResolvers<void>(), input, streaming: false, queued: { steer: [], followUp: [] } }
+      turn = active
+      try {
+        const command = input.skill ? { message: `/skill:${input.skill} ${input.text}`, images: input.images }
+          : { message: '/sb-input ' + JSON.stringify({ text: input.text, images: input.images }) }
+        const [response] = await Promise.all([rpc({ type: 'prompt', ...command }), active.settled.promise])
+        if (response.data.disposition !== (input.skill ? 'started' : 'handled') || active.answer?.stopReason !== 'stop')
+          throw Error('Pi 未取得完整回答')
+        await idle()
+        const last = (await entries()).entries.findLast(e => e.type === 'message')
+        if (last?.type !== 'message' || last.message.role !== 'assistant' || last.message.stopReason !== 'stop' ||
+            !isDeepStrictEqual(last.message.content, active.answer.content)) throw Error('Pi 原生回答与模型回执不符')
+        return last.message
+      } catch (error) {
+        fail(error)
+        throw error
+      } finally { turn = undefined }
+    }
+    try {
+      const { input, contextWindow, maxTokens, reasoning, cost } = model
+      await write(box.bridge, { type: 'configure', systemPrompt, model: { input, contextWindow, maxTokens, reasoning, cost } })
+      const state = await idle()
+      if (session !== undefined) {
+        const [header, ...branch] = session.trimEnd().split('\n').map(line => JSON.parse(line))
+        const snapshot = await entries()
+        if (header.id !== state.sessionId || !isDeepStrictEqual(snapshot.entries.slice(0, branch.length), branch) ||
+            snapshot.entries.some((e, i, all) => e.parentId !== (all[i - 1]?.id ?? null)) ||
+            snapshot.leafId !== (snapshot.entries.at(-1)?.id ?? null)) throw Error('Pi 未接续选定的原生分支')
+      }
+      let closing: Promise<void> | undefined
+      function close() {
+        stop.abort()
+        return closing ??= Promise.all([box.close(), runtime.dispose()]).then(() => {})
+      }
+      return { prompt, send, entries, append, stats, close }
+    } catch (error) {
+      fail(error)
+      await box.close()
+      throw error
+    }
+  } catch (error) {
+    await runtime.dispose()
+    throw error
+  }
+}
