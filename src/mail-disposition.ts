@@ -66,7 +66,7 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
     }
     return at
   }
-  const inspected = new Map<string, Inspection>()
+  const inspected = new Map<string, { input: Inspection; taskId: number; runId?: string }>()
   function target(input: Inspection) {
     let { task: taskId, runId } = input
     let anchor: Anchor | undefined
@@ -109,17 +109,23 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
     if (!input.reference && (!input.task || !allowed.has(input.task) && !targets.explicit.has(input.task) && !branch.some(m => m.dispositions?.some(r => r.taskId === input.task))))
       throw Error('只能核对本话题指定、承接或检索的工作')
     const { task, runId, stamp, progress } = target(input)
-    inspected.set(stamp, input)
+    inspected.set(stamp, { input, taskId: task.id, runId })
     return { stamp, taskId: task.id, runId, goal: task.goal, owner: task.owner, ...progress,
       requirements: task.requirements?.map(({ key, decision, text }) => ({ key, decision, text })) }
   }
-  function dispose({ scope, start, action }: { scope: string; start?: number; action: Action }) {
+  async function dispose({ scope, start, action }: { scope: string; start?: number; action: Action }, signal: AbortSignal) {
     const at = locate(scope, start, action.kind === 'discuss')
     const end = at + scope.length
+    const overlaps = db.prepare('SELECT * FROM mail_dispositions WHERE mailId=? AND start<? AND end>?')
+    // Verify the inspected original outside the write transaction. Recheck receipt and stamp inside it.
+    if (action.kind === 'feedback' && !overlaps.get(source.id, end, at)) {
+      const selected = inspected.get(action.stamp)
+      if (selected?.runId) await host.verifyMaterials(selected.taskId, selected.runId)
+      signal.throwIfAborted()
+    }
     let launch: (() => void) | undefined
     const result = host.transaction(() => {
       const signature = digest(action)
-      const overlaps = db.prepare('SELECT * FROM mail_dispositions WHERE mailId=? AND start<? AND end>?')
       const prior = overlaps.get(source.id, end, at)
       if (prior) {
         if (prior.start === at && prior.end === end && prior.signature === signature) return JSON.parse(String(prior.receipt)) as Disposition
@@ -154,7 +160,7 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
       }
       if (action.kind === 'clarify') receipt.message = '待决问题：' + action.question
       if ('stamp' in action) {
-        const input = inspected.get(action.stamp)
+        const input = inspected.get(action.stamp)?.input
         if (!input) throw Error('请先用 mail_inspect 核对')
         const { task, runId, stamp, anchor, passage } = target(input)
         if (action.stamp !== stamp) throw Error('工作已变化，请重读')

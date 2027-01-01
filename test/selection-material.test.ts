@@ -5,6 +5,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { pixel, white } from './version-fixture.ts'
+import { correction, reply as mailReply } from './quote-journey.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
@@ -176,11 +177,68 @@ test('验收后的原图丢失，继续不能改写原判断；恢复后从甲�
   assert.equal((await read(2)).runs.length, 2)
 })
 
-for (const mode of ['选样', '继续']) test(`${mode}后排队期间原件丢失，取得工位时不能把缺件交给成员`, async t => {
+for (const accepted of [true, false]) test(`原话题要求复算${accepted ? '已验收' : '未结'}样片，缺图或等长替换不产生意见，原图恢复后只接续一次`, async t => {
+  const { app, file, a, read } = await picture(t)
+  await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+  if (accepted) await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+  const original = await read(2)
+  const context = { references: [{ kind: 'evidence', part: 'output', taskId: 2, runId: a.id, start: 0, excerpt: a.output.slice(0, 14) }] }
+  const send = (requestId: string) => app.request('/mail', { agentId: 1, requestId, question: '复算差额并交回', context })
+  renameSync(file, file + '.original')
+  for (const fault of ['missing', 'replaced']) {
+    if (fault === 'replaced') writeFileSync(file, white)
+    const before = calls(app.dir).length
+    const mail = await mailReply(app, (await send(fault)).id)
+    assert.match(mail.answer!, /缺失|损坏/)
+    assert.ok(!mail.dispositions?.length)
+    const current = await read(2)
+    assert.equal(current.closedAt, original.closedAt)
+    assert.equal(current.acceptedRunId, original.acceptedRunId)
+    assert.equal(current.workRevision, original.workRevision)
+    assert.deepEqual(current.board, original.board)
+    assert.deepEqual(current.runs, original.runs)
+    assert.equal(calls(app.dir).length, before + 1, '仅回复原信')
+  }
+  renameSync(file + '.original', file)
+  const mail = await mailReply(app, (await send('restored')).id)
+  const receipt = mail.dispositions?.[0]
+  assert.ok(receipt?.runId, mail.answer!)
+  assert.equal(receipt.sourceRunId, a.id)
+  const run = await waitRun(app, receipt.runId, r => r.status === 'succeeded')
+  assert.equal(run.sourceRunId, a.id)
+  assert.ok(run.feedback)
+  assert.equal(run.inputTree, a.submission!.versions.tree)
+  if (accepted) assert.equal((await read(2)).startingRunId, a.id)
+  renameSync(file, file + '.original')
+  assert.deepEqual((await send('restored')).dispositions, mail.dispositions)
+  assert.equal((await read(2)).runs.length, 2)
+})
+
+test('同一原信中缺图挡住复算，不影响独立的退出费用调查', async t => {
+  const { app, file, a, read } = await picture(t)
+  await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+  await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+  const prices = '2026-12-01，华东区，人民币含税。青山渲染月付 621 元，或包年 6,120 元，中途退出不退款。云桥按月 591 元，退出另收一次性 120 元。均无超量用量。'
+  const first = await mailReply(app, (await app.request('/mail', { agentId: 1, requestId: 'prices', question: '这两家有什么区别？',
+    context: { references: [{ kind: 'clip', excerpt: prices }] } })).id)
+  renameSync(file, file + '.original')
+  const mail = await mailReply(app, (await app.request('/mail', { agentId: 1, requestId: 'both', question: correction, replyTo: first.id,
+    context: { references: [{ kind: 'evidence', part: 'output', taskId: 2, runId: a.id, start: 0, excerpt: a.output.slice(0, 14) }] } })).id)
+  assert.match(mail.answer!, /缺失|损坏/)
+  assert.deepEqual(mail.dispositions?.map(d => d.kind), ['create'])
+  const other = await waitRun(app, mail.dispositions![0].runId!, r => r.status === 'succeeded')
+  assert.match(other.output, /3546 \+ 120 = 3666/)
+  assert.equal((await read(2)).acceptedRunId, a.id)
+  assert.equal((await read(2)).runs.length, 1)
+})
+
+for (const mode of ['选样', '继续', '原话题已验收', '原话题未结']) test(`${mode}后排队期间原件丢失，取得工位时不能把缺件交给成员`, async t => {
   let occupied = false
   const slot = Promise.withResolvers<void>()
   const { app, a, file, arrange, read } = await picture(t, async () => {
-    if (occupied) await slot.promise
+    if (!occupied) return
+    occupied = false
+    await slot.promise
   })
   const { id } = await app.request('/tasks', { goal: '可独立检查字幕' })
   occupied = true
@@ -192,6 +250,13 @@ for (const mode of ['选样', '继续']) test(`${mode}后排队期间原件丢�
       const choose = await arrange()
       await choose()
       runId = (await read(3)).dependencies[0].runId
+    } else if (mode.startsWith('原话题')) {
+      await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+      if (mode === '原话题已验收') await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+      const sent = await app.request('/mail', { agentId: 1, requestId: 'queued', question: '复算差额并交回',
+        context: { references: [{ kind: 'evidence', part: 'output', taskId: 2, runId: a.id, start: 0, excerpt: a.output.slice(0, 14) }] } })
+      const mail = await mailReply(app, sent.id)
+      runId = mail.dispositions![0].runId!
     } else {
       await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
       await app.request('/tasks/2/accept', { runId: a.id, revision: null })
@@ -208,10 +273,11 @@ for (const mode of ['选样', '继续']) test(`${mode}后排队期间原件丢�
   const result = await waitRun(app, runId, r => r.status !== 'running')
   assert.equal(result.status, 'failed')
   assert.match(result.error!, /缺失|损坏/)
-  assert.equal(calls(app.dir).length, 2)
+  const requests = mode.startsWith('原话题') ? 3 : 2
+  assert.equal(calls(app.dir).length, requests)
   renameSync(file + '.original', file)
   const retry = await app.request(`/runs/${runId}/retry`, { requestId: 'restored' })
   const restored = await waitRun(app, retry.id, r => r.status === 'succeeded')
   assert.equal(restored.inputTree, a.submission!.versions.tree)
-  assert.equal(calls(app.dir).length, 3)
+  assert.equal(calls(app.dir).length, requests + 1)
 })
