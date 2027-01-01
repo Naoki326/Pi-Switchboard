@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { calls, launch, prepare } from './fixture.ts'
 import type { Mail } from '../src/mail.ts'
 
@@ -28,6 +30,40 @@ test('私聊逐项核对版本和消息范围，同号换材料拒绝，不建�
   }
   assert.deepEqual(await app.request('/tasks'), [])
   assert.deepEqual(calls(app.dir), [])
+})
+
+test('同一负责人按新引用切换工作，只读核对原件并回指另一处', { timeout: 30000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  for (const goal of ['甲的旧进度', '乙的进度']) {
+    const { id } = await app.request('/tasks', { goal })
+    await app.request(`/tasks/${id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  }
+  async function ask(question: string, context: object, replyTo?: number) {
+    const { id } = await app.request('/mail', { agentId, requestId: crypto.randomUUID(), question, context, replyTo })
+    await app.request(`/mail/${id}/wake`, {})
+    return t.waitFor(async () => {
+      const latest = (await app.request('/mail'))[0]
+      assert.equal(latest.status, 'succeeded', latest.error)
+      return latest
+    }, { timeout: 9000 })
+  }
+  const prior = await ask('进度呢？', { taskId: 1 })
+  const { artifactId, versionId } = await app.request('/artifacts', { title: '条款', text: '月付\n退出期为九天', requestId: 'terms' })
+  const doc = { kind: 'document', artifactId, versionId, sectionId: 'body', blockId: 'text', start: 0, excerpt: '月付' }
+  const work = { kind: 'work', taskId: 2, excerpt: '乙的进度' }
+  const reply = await ask('进度呢？查原稿的退出期', { references: [work, doc] }, prior.id)
+  const last = JSON.parse(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!)
+  const system = JSON.stringify(last.messages[0])
+  assert.match(system, /本轮工作事实：.*乙的进度/)
+  assert.doesNotMatch(system, /甲的旧进度/)
+  assert.deepEqual(last.tools.map((tool: { function: { name: string } }) => tool.function.name).sort(),
+    ['cite_reference', 'read_owner_evidence', 'read_reference', 'read_work_records'])
+  assert.deepEqual(reply.citations, [{ ...doc, start: 3, excerpt: '退出期为九天' }])
+  const ambiguous = await ask('进度呢？', { references: [work, { ...work, taskId: 1, excerpt: '甲的旧进度' }] }, reply.id)
+  assert.match(ambiguous.answer, /哪一项/)
+  assert.equal((await app.request('/tasks')).length, 2)
 })
 
 test('成员读取本分支原件，回指另一处，越界不留链接', { timeout: 30000 }, async t => {
