@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import { canReview } from './board.ts'
 import type { Acceptance } from './model.ts'
-import { Type } from 'typebox'
+import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
 
 // Runs own the complete report and snapshot. The decision points to that immutable
@@ -34,7 +34,7 @@ export function acceptanceHistory(db: DatabaseSync) {
     checks: snapshot ? JSON.parse(String(snapshot)) : undefined })) as unknown as Acceptance[]
 }
 
-type Start = (taskId: number, transferId: number, source: string, question: string, requestId: string, entryId: number) => {
+type Start = (taskId: number, transferId: number, source: string, question: string, requestId: string, entryId: number, feedback?: { anchor?: unknown }) => {
   id: string; start: () => void
 }
 
@@ -50,28 +50,29 @@ function startFrom(db: DatabaseSync, taskId: number, runId: string | null, entry
 
 export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction: <T>(write: () => T) => T,
   versions: (taskId: number) => string, schedule: Start) {
-  app.post('/api/tasks/:id/continue', (req, res) => {
-    const taskId = Number(req.params.id)
-    if (!Value.Check(continuation, req.body)) return res.status(400).send('请核对起点、要求和负责人')
-    const { runId, requestId, text, transferId, projectId, workRevision } = req.body
-    const stamp = JSON.stringify([runId, text, transferId, projectId, workRevision, req.body.versions])
-    const result = transaction(() => {
+  function continueTask(taskId: number, body: Static<typeof continuation>, feedback?: { anchor?: unknown }) {
+      const { runId, requestId, text, transferId, projectId, workRevision } = body
+      const stamp = JSON.stringify([runId, text, transferId, projectId, workRevision, body.versions, ...feedback ? [feedback] : []])
       const previous = db.prepare(`SELECT r.id,b.continuation FROM runs r LEFT JOIN board b ON b.taskId=r.taskId AND b.requestId=r.requestId
         WHERE r.taskId=? AND r.requestId=?`).get(taskId, requestId)
       if (previous) {
         if (previous.continuation !== stamp) throw Error('该请求已提交，操作或内容不同')
-        return { id: previous.id }
+        return { id: String(previous.id) }
       }
       const selected = db.prepare(`SELECT 1 FROM tasks t JOIN deliveries d ON d.taskId=t.id
         WHERE t.id=? AND d.id=? AND d.rejectedAt IS NULL AND t.projectId IS ? AND t.workRevision=?
           AND t.canceledAt IS NULL AND t.closedAt IS NOT NULL`).get(taskId, runId, projectId, workRevision)
-      if (!selected || versions(taskId) !== req.body.versions) return
+      if (!selected || versions(taskId) !== body.versions) return
       const entryId = Number(db.prepare(`INSERT INTO board(taskId,runId,author,kind,text,createdAt,requestId,continuation)
         VALUES (?,?,'我','decision',?,?,?,?)`).run(taskId, runId, `从指定交付继续：${text.trim()}`, new Date().toISOString(), requestId, stamp).lastInsertRowid)
       startFrom(db, taskId, runId, entryId)
       if (!canReview(db, taskId)) throw Error('仍有待处理的执行或问题')
-      return schedule(taskId, transferId, runId, text.trim(), requestId, entryId)
-    })
+      return schedule(taskId, transferId, runId, text.trim(), requestId, entryId, feedback)
+  }
+  app.post('/api/tasks/:id/continue', (req, res) => {
+    const taskId = Number(req.params.id)
+    if (!Value.Check(continuation, req.body)) return res.status(400).send('请核对起点、要求和负责人')
+    const result = transaction(() => continueTask(taskId, req.body))
     if (!result) return res.status(409).send('工作、交付或要求已变化，请重新核对')
     if ('start' in result) result.start()
     res.json({ id: result.id })
@@ -119,4 +120,5 @@ export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction
     result.start?.()
     res.json({ entryId: result.entryId, id: result.id })
   })
+  return continueTask
 }

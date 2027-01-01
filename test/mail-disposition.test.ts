@@ -1,21 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setTimeout as delay } from 'node:timers/promises'
+import { quoteJourney, reply } from './quote-journey.ts'
 import { launch, prepare, waitRun, calls } from './fixture.ts'
-import type { Mail } from '../src/mail.ts'
 import type { Task } from '../src/model.ts'
 
-type App = Awaited<ReturnType<typeof launch>>
-async function reply(app: App, id: number) {
-  await app.request(`/mail/${id}/wake`, {})
-  for (let i = 0; i < 300; i++) {
-    const mail = (await app.request('/mail') as Mail[]).find(m => m.id === id)!
-    if (mail.status === 'succeeded') return mail
-    assert.ok(['running','queued'].includes(mail.status), mail.error ?? '')
-    await delay(50)
-  }
-  throw Error('未收到回信')
-}
+test('同信按选段复算已完成的报价、另查退出费，中断换人只补原意见', { timeout: 45000 }, async t => { await quoteJourney(t) })
+
+test('引文不可拼接成指令，原信坐标和对象共同防重，两个同名对象分别保留', async t => {
+  const app = await launch()
+  t.after(app.close)
+  const { agentId } = await prepare(app)
+  const question = '请看“交办印刷”说明。分别核算甲组运费，分别核算乙组运费。附上甲组资料。'
+  const mail = await reply(app, (await app.request('/mail', { agentId, requestId: 'same', question,
+    context: { references: [{ kind: 'clip', excerpt: '甲组报价' }, { kind: 'clip', excerpt: '乙组报价' }] } })).id)
+  assert.deepEqual(mail.dispositions?.map(r => [r.scope, r.reference]), [['分别核算甲组',1],['分别核算乙组',2]], mail.answer!)
+  const tasks: Task[] = await app.request('/tasks')
+  assert.deepEqual(tasks.map(t => t.goal), ['运费对照','运费对照'])
+})
 
 test('原信的两处明确交代各有一次承接，只有引用和含糊答复不写工作', async t => {
   const app = await launch()

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { defineTool } from '@earendil-works/pi-coding-agent'
-import { Type, type Static } from 'typebox'
+import { Type } from 'typebox'
+import { brief as schema, type Brief } from './handoff-schema.ts'
 import { Value } from 'typebox/value'
 import type { Agent } from './model.ts'
 import type { Mail } from './mail.ts'
@@ -10,17 +11,7 @@ import { performer } from './profiles.ts'
 import type { Decision } from './handoff-command.ts'
 
 const id = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
-const ids = Type.Array(id, { uniqueItems: true })
-export const schema = Type.Object({
-  goal: Type.String({ pattern: '\\S', maxLength: 240 }),
-  context: Type.String({ maxLength: 2000 }),
-  criteria: Type.String({ pattern: '\\S', maxLength: 1600 }),
-  projectId: Type.Union([id, Type.Null()]), ownerAgentId: id,
-  participantIds: ids, consultantIds: ids,
-  mode: Type.Union([Type.Literal('start'), Type.Literal('record')]),
-  presetId: Type.Optional(Type.String({ pattern: '\\S' })),
-}, { additionalProperties: false })
-export type Brief = Static<typeof schema>
+export type { Brief } from './handoff-schema.ts'
 export type Handoff = {
   revision: string; brief: Brief; signature: string; projectSignature: string
   owner: string; preset: string; provider: string; model: string; project: string
@@ -30,6 +21,8 @@ export type Handoff = {
 }
 export type HandoffHost = {
   transaction: <T>(write: () => T) => T
+  workInfo: import('./management.ts').ControlHost['workInfo']
+  respond: (task: import('./model.ts').Task, runId: string, text: string, requestId: string, anchor?: import('./artifacts/contract.ts').Anchor) => { id: string; launch: () => void }
   create: (mailId: number | string, brief: Brief, start: boolean) => { taskId: number; runId?: string; launch?: () => void }
 }
 

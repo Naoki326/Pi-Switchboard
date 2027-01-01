@@ -1,28 +1,38 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { Type, type Static } from 'typebox'
-import { schema as brief, type HandoffHost, type prepareHandoff } from './handoff.ts'
+import type { HandoffHost, prepareHandoff } from './handoff.ts'
+import { brief } from './handoff-schema.ts'
 import { digest } from './mail-control.ts'
 import type { Mail } from './mail.ts'
+import { readVersion } from './artifacts/versions.ts'
+import type { Anchor } from './artifacts/contract.ts'
+import { requirementVersions } from './requirement-checks.ts'
 
 const strict = { additionalProperties: false }
 const text = Type.String({ pattern: '\\S', maxLength: 600 })
+const id = Type.Integer({ minimum: 1 })
+export const inspection = {
+  reference: Type.Optional(id), task: Type.Optional(id), runId: Type.Optional(text),
+}
+type Inspection = { reference?: number; task?: number; runId?: string }
 export const disposition = {
-  scope: text,
+  scope: text, start: Type.Optional(Type.Integer({ minimum: 0 })),
   action: Type.Union([
     Type.Object({ kind: Type.Literal('discuss') }, strict),
-    Type.Object({ kind: Type.Literal('create'), brief }, strict),
+    Type.Object({ kind: Type.Literal('create'), brief, reference: Type.Optional(id) }, strict),
+    Type.Object({ kind: Type.Literal('feedback'), stamp: text, text }, strict),
   ]),
 }
 type Action = Static<typeof disposition.action>
 export type Disposition = {
-  scope: string; kind: Action['kind']; message: string; taskId?: number; runId?: string
+  scope: string; start: number; kind: Action['kind']; message: string; taskId?: number; runId?: string; sourceRunId?: string; reference?: number
 }
 
 export function installDispositions(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS mail_dispositions (
-    mailId INTEGER NOT NULL REFERENCES mail, scope TEXT NOT NULL, signature TEXT NOT NULL,
-    taskId INTEGER REFERENCES tasks, runId TEXT REFERENCES runs, receipt TEXT NOT NULL,
-    PRIMARY KEY(mailId,scope)
+    mailId INTEGER NOT NULL REFERENCES mail, start INTEGER NOT NULL, end INTEGER NOT NULL,
+    signature TEXT NOT NULL, target TEXT, taskId INTEGER REFERENCES tasks, runId TEXT REFERENCES runs, receipt TEXT NOT NULL,
+    PRIMARY KEY(mailId,start), UNIQUE(mailId,target)
   ) STRICT`)
 }
 
@@ -32,34 +42,97 @@ export function mailScopes(db: DatabaseSync, host: HandoffHost, handoff: ReturnT
     if (db.prepare('SELECT requestId FROM mail WHERE id=?').get(source.id)?.requestId !== 'continue-mail:' + prior.id) break
     source = prior
   }
-  const direct = source.question.replace(/^\s*>.*$/gm, '').replace(/```[\s\S]*?```|`[^`]*`|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/g, '')
-  function dispose({ scope, action }: { scope: string; action: Action }) {
-    scope = scope.trim()
-    if (!direct.includes(scope)) throw Error('范围必须逐字摘自当前用户原信，不得取自引用、历史答复或附件')
+  const quoted = [...source.question.matchAll(/^\s*>.*$|```[\s\S]*?(?:```|$)|`[^`]*`|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gm)]
+  const inspected = new Map<string, Inspection>()
+  function target(input: Inspection) {
+    let { task: taskId, runId } = input
+    let anchor: Anchor | undefined
+    if (input.reference) {
+      const ref = source.context?.references?.[input.reference - 1]
+      if (ref?.kind === 'document') {
+        const version = readVersion(db, ref)
+        if (!version.runId) throw Error('此作品不是工作交付')
+        taskId = version.taskId
+        runId = version.runId
+        const block = version.draft.sections.find(s => s.id === ref.sectionId)?.blocks.find(b => b.id === ref.blockId)
+        if (!block || !('text' in block) || !block.text.startsWith(ref.excerpt, ref.start)) throw Error('原件已变化')
+        const line = (end: number) => block.text.slice(0, end).split(/\r\n?|\n/).length
+        anchor = { runId, sectionId: ref.sectionId, blockId: ref.blockId, range: { kind: block.kind === 'code' ? 'code' : 'text',
+          startLine: line(ref.start), endLine: line(ref.start + ref.excerpt.length - 1) } }
+      } else if (ref?.kind === 'evidence' || ref?.kind === 'work') {
+        taskId = ref.taskId
+        runId = ref.kind === 'evidence' ? ref.runId : undefined
+      } else throw Error('引用没有对应工作')
+    }
+    if (!taskId) throw Error('请指明工作或选段')
+    const { task, progress } = host.workInfo.detail(taskId, runId)
+    const stamp = digest([source.id, taskId, runId, input.reference, task.projectId, task.teamChanges, task.workRevision,
+      task.closedAt, task.canceledAt, task.archivedAt, task.board.at(-1)?.id, requirementVersions(task.requirements!),
+      task.runs.map(r => [r.id,r.status,r.rejectedAt])])
+    return { stamp, task, runId, progress, anchor }
+  }
+  function inspect(input: Inspection, allowed: Set<number>) {
+    if (input.reference && (input.task || input.runId)) throw Error('引用与指定工作请分别核对')
+    if (!input.reference && (!input.task || !allowed.has(input.task) && !branch.some(m => m.dispositions?.some(r => r.taskId === input.task))))
+      throw Error('只能核对本话题指定、承接或检索的工作')
+    const { task, runId, stamp, progress } = target(input)
+    inspected.set(stamp, input)
+    return { stamp, taskId: task.id, runId, goal: task.goal, owner: task.owner, ...progress,
+      requirements: task.requirements?.map(({ key, decision, text }) => ({ key, decision, text })) }
+  }
+  function dispose({ scope, start, action }: { scope: string; start?: number; action: Action }) {
+    const at = start ?? source.question.indexOf(scope)
+    const end = at + scope.length
+    if (at < 0 || !source.question.startsWith(scope, at) || (start === undefined && source.question.lastIndexOf(scope) !== at) ||
+        quoted.some(m => at < m.index + m[0].length && m.index < end)) {
+      throw Error('请从当前原信逐字摘录连续的非引文范围。重名需注明 start（从 0 起的 UTF-16 位置）')
+    }
     let launch: (() => void) | undefined
     const result = host.transaction(() => {
       const signature = digest(action)
-      const rows = db.prepare('SELECT scope,signature,receipt FROM mail_dispositions WHERE mailId=?').all(source.id)
-      for (const row of rows) {
-        if (row.scope === scope && row.signature === signature) return JSON.parse(String(row.receipt)) as Disposition
-        if (scope.includes(String(row.scope)) || String(row.scope).includes(scope)) throw Error('该范围已有处置，请重读回执')
+      const prior = db.prepare(`SELECT * FROM mail_dispositions WHERE mailId=? AND start<? AND end>?`).get(source.id, end, at)
+      if (prior) {
+        if (prior.start === at && prior.end === end && prior.signature === signature) return JSON.parse(String(prior.receipt)) as Disposition
+        throw Error('该范围已有处置，请重读回执')
       }
-      const receipt: Disposition = { scope, kind: action.kind, message: '仅答复，未改工作' }
+      let identity: string | null = null
+      const receipt: Disposition = { scope, start: at, kind: action.kind, message: '仅答复，未改工作' }
       if (action.kind === 'create') {
         const { brief, owner } = handoff.prepare(action.brief)
+        const ref = action.reference && source.context?.references?.[action.reference - 1]
+        if (action.reference && !ref) throw Error('请核对原信材料编号')
+        receipt.reference = action.reference
+        identity = digest(['create', brief.projectId, brief.goal.trim(), ref])
+        if (db.prepare('SELECT 1 FROM mail_dispositions WHERE mailId=? AND target=?').get(source.id, identity))
+          throw Error('原信已承接此目标，请重读回执')
         const start = brief.mode === 'start'
-        const created = host.create(`${source.id}:${digest(scope)}`, brief, start)
+        const created = host.create(`${source.id}:${at}`, brief, start)
         launch = created.launch
         receipt.taskId = created.taskId
         receipt.runId = created.runId
         receipt.message = `${brief.goal} · ${start ? owner + '负责' : '仅建档'}`
       }
-      db.prepare('INSERT INTO mail_dispositions VALUES (?,?,?,?,?,?)')
-        .run(source.id, scope, signature, receipt.taskId ?? null, receipt.runId ?? null, JSON.stringify(receipt))
+      if (action.kind === 'feedback') {
+        const input = inspected.get(action.stamp)
+        if (!input) throw Error('请先用 mail_inspect 核对')
+        const { task, runId, stamp, anchor } = target(input)
+        if (action.stamp !== stamp) throw Error('工作已变化，请重读')
+        if (!runId || task.canceledAt || task.archivedAt || handoff.selection.recordOnly) throw Error('无法继续，请核对所读版本和当前状态')
+        identity = digest(['feedback', task.id, runId, anchor, action.text.trim()])
+        const job = host.respond(task, runId, action.text, `mail:${source.id}:${at}`, anchor)
+        launch = job.launch
+        receipt.taskId = task.id
+        receipt.runId = job.id
+        receipt.sourceRunId = runId
+        receipt.reference = input.reference
+        receipt.message = `已要求${task.owner}回应所选交付`
+      }
+      db.prepare('INSERT INTO mail_dispositions VALUES (?,?,?,?,?,?,?,?)')
+        .run(source.id, at, end, signature, identity, receipt.taskId ?? null, receipt.runId ?? null, JSON.stringify(receipt))
       return receipt
     })
     launch?.()
     return result
   }
-  return { dispose, source }
+  return { inspect, dispose, source }
 }

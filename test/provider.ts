@@ -86,7 +86,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
-  if (history.includes('两地印刷有什么区别')) return dispositionReply(prompt, history, turn.filter(m => m.role === 'tool').map(m => text(m.content)), invoke, stop)
+  if (dispositionReply(prompt, history, turn.filter(m => m.role === 'tool').map(m => text(m.content)), available, invoke, stop)) return
   // A continuation may send only the new request. Read the latest brief from the branch, but advance tools only in this turn.
   const brief = history.slice(history.lastIndexOf('\n工作目标：') + 1)
   if (brief.startsWith('工作目标：履约演练：') && available.has('submit_delivery')) return completionReply(brief, lastTool, available, invoke, stop)
