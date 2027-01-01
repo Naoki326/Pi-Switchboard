@@ -4,7 +4,7 @@ import { join, resolve, sep } from 'node:path'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
-import { methodBlockers, openMethodPackage, pinMethodPackage, type MethodPackage, type MethodSource } from './method-package.ts'
+import { checkHandbook, openMethodPackage, pinMethodPackage, type MethodPackage, type MethodSource } from './method-package.ts'
 
 const revision = Type.String({ pattern: '^[a-f0-9]{64}$' })
 const choiceSchema = Type.Object({
@@ -29,12 +29,14 @@ function registry(dir: string): Static<typeof catalogSchema> {
 function describe(pkg: MethodPackage) {
   const { name, revision, source, version, kind, disableModelInvocation } = pkg
   const books = Object.keys(pkg.requirements ?? {})
-  const blockers = books.flatMap(book => methodBlockers(pkg, book, {}))
+  const checks = books.map(book => checkHandbook(pkg, book, {}))
+  const blockers = checks.flatMap(check => check.blockers)
+  const handbookGaps = checks.filter(check => check.reasons.length).map(({ book, reasons }) => ({ book, reasons }))
   if (kind === 'directory' && !books.length) blockers.push('未记录手册要求，无法核实运行条件')
   if ([source, version, ...blockers].some(label => /[\\\r\n]|(?:^|[\s:=])(?:~|\.\.)?\//.test(label))) {
     throw Error('方法来源、版本和手册要求只能用公开标识，不能包含宿主路径')
   }
-  return { name, revision, source, version, kind, disableModelInvocation, blockers }
+  return { name, revision, source, version, kind, disableModelInvocation, blockers, handbookGaps }
 }
 
 function directoryPrefix(path: string) {

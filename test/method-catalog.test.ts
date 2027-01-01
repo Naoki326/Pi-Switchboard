@@ -132,7 +132,14 @@ test('工作台只公布预置入口和各手册的缺口，不接收客户指�
     } }])
     const rows = await app.request('/methods?root=' + encodeURIComponent(dir))
     assert.deepEqual(rows, [first])
-    const [{ blockers, ...entry }] = rows
+    const [{ blockers, handbookGaps, ...entry }] = rows
+    assert.deepEqual(handbookGaps, [
+      { book: 'check.md', reasons: [
+        { kind: 'dependencies', name: 'bun', expected: '1.3.5' },
+        { kind: 'roles', name: 'reviewer', expected: 'independent' },
+      ] },
+      { book: 'repair.md', reasons: ['无法读取手册 repair.md', '无法读取资源 missing.txt'] },
+    ])
     assert.deepEqual(entry, { name: 'guide', revision: first.revision, source: 'example/guide', version: 'v1',
       kind: 'directory', disableModelInvocation: true })
     assert.match(blockers.join('\n'), /check.md.*bun.*1.3.5/)

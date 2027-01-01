@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { chromium, type Page } from 'playwright-core'
 import { registerMethods } from '../src/method-catalog.ts'
-import { launch, waitRun } from './fixture.ts'
+import { launch, prepare, waitRun } from './fixture.ts'
 
 function catalog(dir: string, version: string, proofVersion = version) {
   const root = join(dir, 'export-guide')
@@ -20,6 +20,25 @@ function catalog(dir: string, version: string, proofVersion = version) {
   ])
 }
 
+const upstream = '3a2a029e85174b4feb2d1dfb17bdf700026d6b57a9f423e1bba366fe6d77a932'
+const books = 'skills/pstack-poteto-mode/playbooks'
+
+function longCatalog(dir: string, duplicate = false) {
+  const root = join(dir, 'bundle')
+  const entry = 'skills/pstack-poteto-mode/SKILL.md'
+  const requirements = {
+    [`${books}/bug-fix.md`]: { roles: { reviewer: 'independent-proof', ...(duplicate && { factCheck: 'cross-b' }) } },
+    [`${books}/opening-a-pr.md`]: { dependencies: { bun: '1.3.5', childTmp: 'verified' } },
+    ...(duplicate && { 'other/playbooks/bug-fix.md': { dependencies: { childTmp: 'vendor-check' }, roles: { reviewer: 'local-b' } } }),
+  }
+  for (const book of Object.keys(requirements)) {
+    mkdirSync(dirname(join(root, book)), { recursive: true })
+    writeFileSync(join(root, book), '核对要求。')
+  }
+  writeFileSync(join(root, entry), '---\nname: pstack-poteto-mode\ndescription: 核对方法\ndisable-model-invocation: true\n---\n查阅手册。')
+  return registerMethods(dir, [{ kind: 'directory', root, entry, source: 'pstack/skills + frozen commander', version: upstream, requirements }])[0]
+}
+
 async function capture(page: Page, step: string) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   if (process.env.METHOD_SHOTS) await page.screenshot({ path: join(process.env.METHOD_SHOTS, `${step}-${page.viewportSize()!.width}.png`) })
@@ -30,11 +49,101 @@ async function open(t: TestContext, width: number) {
   t.after(app.close)
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, isMobile: width === 390, hasTouch: width === 390 })
+  const height = width === 320 ? 480 : width === 390 ? 844 : 900
+  const page = await browser.newPage({ viewport: { width, height }, isMobile: width < 500, hasTouch: width < 500 })
   page.setDefaultTimeout(4500)
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   return { app, page, button }
 }
+
+for (const width of [390, 1360, 320]) test(`长版本和多手册缺口不挡委派 · ${width}`, { timeout: 25000 }, async t => {
+  const { app, page, button } = await open(t, width)
+  const guide = longCatalog(app.dir)
+  const { projectId, agentId } = await prepare(app)
+  const { id } = await app.request('/tasks', { projectId, goal: '仅计时：使用 read 只读本次指定方法入口旁的 worker.md，禁止修改文件。' })
+  await page.goto(`${app.url}/#desk/${id}`)
+  await button('安排工作').click()
+  const dialog = page.getByRole('dialog')
+  const executor = dialog.getByLabel('执行者', { exact: true })
+  const close = button('关闭')
+  const submit = button('委派工作')
+  await executor.selectOption(String(agentId))
+  await dialog.getByLabel('本次专业方法（可选）').selectOption(guide.revision)
+  const summary = dialog.getByRole('status').filter({ hasText: 'bug-fix.md' })
+  function unobstructed(el: Element) {
+    const r = el.getBoundingClientRect()
+    return [r.top + 4, r.bottom - 4].every(y => el.contains(document.elementFromPoint(r.x + r.width / 2, y)))
+  }
+  if (width !== 320) {
+    for (const control of [close, executor, submit, summary]) {
+      assert.ok(await control.evaluate(unobstructed), `首屏应可见 ${await control.getAttribute('aria-label') ?? await control.innerText()}`)
+    }
+  }
+  const text = await summary.innerText()
+  assert.match(text, /2 份手册受阻/)
+  assert.match(text, /bug-fix.md.*复核.*reviewer/)
+  assert.match(text, /opening-a-pr.md.*bun 1.3.5.*childTmp verified/)
+  assert.equal(text.match(/opening-a-pr.md/g)?.length, 1)
+  assert.ok(text.includes(upstream.slice(0, 8)) && text.includes(guide.revision.slice(0, 8)))
+  assert.doesNotMatch(text, /[a-f0-9]{64}|子进程临时目录|independent-proof|其余.*可用/)
+  await summary.getByText(/2 份手册受阻/).click()
+  assert.ok((await summary.innerText()).includes(`${books}/opening-a-pr.md`))
+  await summary.getByText(/来源 .*3a2a029e/).click()
+  const expanded = await summary.innerText()
+  assert.ok(expanded.includes(upstream) && expanded.includes(guide.revision))
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await dialog.evaluate(el => { el.scrollTop = el.scrollHeight })
+  assert.ok(await submit.evaluate(unobstructed))
+  await dialog.evaluate(el => { el.scrollTop = 0 })
+  assert.ok(await close.evaluate(unobstructed))
+  await close.click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual((await app.request('/tasks'))[0].runs, [])
+})
+
+test('同名手册按目录区分，供应方的其他要求保留原文', { timeout: 20000 }, async t => {
+  const { app, page } = await open(t, 390)
+  longCatalog(app.dir, true)
+  await page.goto(`${app.url}/#capabilities/skills`)
+  const region = page.getByRole('region', { name: '专业方法' })
+  await region.getByText(/pstack-poteto-mode.*完整包/).waitFor()
+  const summary = await region.innerText()
+  assert.match(summary, /3 份手册受阻/)
+  assert.match(summary, /pstack-poteto-mode\/playbooks\/bug-fix.md/)
+  assert.match(summary, /other\/playbooks\/bug-fix.md.*复核模型 reviewer/)
+  assert.match(summary, /factCheck cross-b/)
+  await capture(page, 'same-name-summary')
+  await region.getByText(/3 份手册受阻/).click()
+  const details = await region.innerText()
+  assert.ok(details.includes(`${books}/bug-fix.md`))
+  assert.match(details, /childTmp vendor-check/)
+  assert.match(details, /复核模型.*reviewer local-b/)
+  assert.match(details, /复核模型.*reviewer independent-proof/)
+  assert.match(details, /角色模型 factCheck cross-b/)
+  assert.match(details, /依赖 childTmp verified/)
+  assert.doesNotMatch(details, /子进程临时目录/)
+  assert.ok(!details.includes(app.dir))
+  await region.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await capture(page, 'same-name')
+})
+
+test('旧目录只带 blockers 时照常列出全部缺口', { timeout: 20000 }, async t => {
+  const { app, page } = await open(t, 390)
+  longCatalog(app.dir)
+  await page.route('**/api/methods', async route => {
+    const response = await route.fetch()
+    const [method] = await response.json()
+    delete method.handbookGaps
+    await route.fulfill({ response, json: [method] })
+  })
+  await page.goto(`${app.url}/#capabilities/skills`)
+  const region = page.getByRole('region', { name: '专业方法' })
+  await region.getByText(/pstack-poteto-mode.*完整包/).waitFor()
+  const text = await region.innerText()
+  assert.match(text, /bug-fix.md.*reviewer independent-proof（不可用）/)
+  assert.match(text, /opening-a-pr.md.*bun 1.3.5（不可用）/)
+  assert.match(text, /opening-a-pr.md.*childTmp verified（不可用）/)
+})
 
 for (const width of [390, 1360]) test(`在技能页核对方法修订和各手册缺口 · ${width}`, { timeout: 30000 }, async t => {
   const { app, page, button } = await open(t, width)
