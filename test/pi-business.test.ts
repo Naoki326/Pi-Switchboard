@@ -60,6 +60,27 @@ async function lab(t: TestContext, plugin?: string) {
   return { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider }
 }
 
+test('领取和启动之间更换同名模型，旧会话不出箱投递，换密钥不改变兼容性', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider } = await lab(t)
+  const original = await preparePiBusiness(input)
+  const save = () => writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
+  provider.apiKey = 'rotated-local'
+  save()
+  const same = await preparePiBusiness({ ...input, systemPrompt: '不同业务材料', cwd: join(dir, 'another') })
+  assert.deepEqual(original.pin, same.pin)
+  await same.close()
+  const opened = openMailSession(db, dir, dir, mail, [], original.pin)
+  provider.models[0].input.push('image')
+  save()
+  const changed = await preparePiBusiness(input)
+  assert.notDeepEqual(original.pin, changed.pin)
+  await changed.close()
+  try {
+    await assert.rejects(original.run(opened, [], async pi => pi.prompt({ text: mail.question })), /模型来源或能力已变更/)
+    assert.equal(requests.length, 0)
+  } finally { await original.close() }
+})
+
 test('工作插件只在隔离箱执行，业务动作记账，回收后可读原生记录', isolated, async t => {
   const { preparePiBusiness, input, db, dir, requests } = await lab(t, 'quote_check')
   const { openRunSession } = await import('../src/run-session.ts')
