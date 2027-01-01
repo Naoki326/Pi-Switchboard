@@ -77,8 +77,10 @@ function synthetic(): OwnerReplay {
         value: 'signed', ref: `signed-${n}/ledger:${signed}`, run: edit.key })
     }
   }
-  for (const [id, elapsed, passed, held] of [[17, 1800000, 65, 1], [26, 2700000, 8, 2], [55, 10178228, 185, 11]]) {
-    events.push({ t: start + elapsed, task: 7, kind: 'note', key: String(id),
+  for (const [id, time, passed, held] of [
+    [17, '08:13:30', 65, 1], [26, '08:28:30', 8, 2], [55, '10:33:08', 185, 11],
+  ] as const) {
+    events.push({ t: Date.parse(`2026-12-31T${time}Z`), task: 7, kind: 'note', key: String(id),
       value: [passed, held], ref: `board:${id}` })
   }
 
@@ -138,7 +140,7 @@ function temporaryBoard(dir: string) {
   for (const suffix of ['', '-journal', '-wal', '-shm']) {
     const stat = lstatSync(file + suffix, { throwIfNoEntry: false })
     if (suffix && !stat) continue
-    assert.ok(stat?.isFile() && stat.nlink === 1, 'Expected unlinked launch() database files')
+    assert.ok(stat?.isFile() && stat.nlink === 1, 'Expected regular, single-link launch() database files')
   }
   const config = JSON.parse(readFileSync(join(root, 'pi-config', 'models.json'), 'utf8'))
   assert.match(config.providers.lab.baseUrl, /^http:\/\/127\.0\.0\.1:\d+\/v1$/)
@@ -150,8 +152,10 @@ export function seedOwner(dir: string, size: 'S' | 'L' | 'empty' = 'S'): { taskI
   assert.ok(size === 'S' || size === 'L' || size === 'empty')
   const file = temporaryBoard(dir)
   const events = size === 'S' ? readOwnerReplay().events : []
-  const db = new DatabaseSync(file)
+  const db = new DatabaseSync(file, { timeout: 3000 })
   try {
+    // Keep the lab server's periodic readers unblocked until the large transaction commits.
+    if (size === 'L') db.exec('PRAGMA cache_spill=OFF')
     db.exec('BEGIN IMMEDIATE')
     assert.ok(!db.prepare('SELECT 1 FROM tasks UNION ALL SELECT 1 FROM agents UNION ALL SELECT 1 FROM projects LIMIT 1').get(),
       'Expected a fresh launch() database')
