@@ -98,11 +98,12 @@ for (const long of [false, true]) {
       locked.resolve(await readLock(app.dir))
     } })
     let release: (() => void) | undefined
+    let id: string
     try {
       const { id: agentId } = await app.request('/agents', { name: '甲', role: '分析', model: 'scout', provider: 'lab' })
       await app.request('/tasks', { goal: long ? '核查输入' : '可独立检查' })
       const input = { agentId, requestId: crypto.randomUUID(), collaborate: long }
-      const { id } = await app.request('/tasks/1/runs', input)
+      id = (await app.request('/tasks/1/runs', input)).id
       release = await Promise.race([locked.promise, delay(6000, undefined, { ref: false }).then(() => assert.fail('未收到预期请求'))])
       if (long) {
         await delay(1200)
@@ -133,5 +134,28 @@ for (const long of [false, true]) {
       release?.()
       await app.close()
     }
+    if (!long) return
+
+    // Inspect the closed board before a restart can reconcile unfinished attempts.
+    using db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+    const attempts = db.prepare(`SELECT status, state, sentAt, endedAt FROM outbound_attempts
+      WHERE kind='run' AND owner=? ORDER BY rowid`).all(id)
+    assert.deepEqual(attempts.map(a => a.status), [200, 200])
+    const [first, second] = attempts
+    assert.equal(first.state, 'finished')
+    assert.ok(second.state === 'unknown' || second.state === 'finished')
+    for (const attempt of attempts) {
+      assert.ok(attempt.sentAt)
+      if (attempt.state === 'unknown') assert.equal(attempt.endedAt, null)
+      else assert.ok(attempt.endedAt)
+    }
+    const row = db.prepare("SELECT sample FROM usage_samples WHERE kind='run' AND source=?").get(id)
+    assert.ok(row)
+    const sample = JSON.parse(String(row.sample))
+    assert.equal(sample.finished, true)
+    assert.equal(sample.missing, 2)
+    assert.equal(sample.reported, 0)
+    assert.equal(sample.priced, 0)
+    assert.ok(sample.replies === 1 || (second.state === 'finished' && sample.replies === 2))
   })
 }
