@@ -141,6 +141,41 @@ for (const status of [504, 200]) {
   })
 }
 
+for (const status of [407, 429, 202]) {
+  test(`HTTP 代理自行返回 ${status}，不把代理拒绝或报头当作提供方凭据`, { timeout: 5000 }, async t => {
+    const db = studio(t)
+    let received = 0
+    const target = await provider(t, (_, res) => { received++; res.writeHead(400).end() })
+    const paths: string[] = []
+    const proxy = await provider(t, (req, res) => {
+      paths.push(req.url!)
+      req.resume()
+      res.writeHead(status, { 'x-request-id': 'proxy-only', 'x-ratelimit-remaining-requests': '87',
+        'x-ratelimit-reset-requests': '9s', 'retry-after': '9999' }).end('proxy')
+    })
+    const call = await chat(t, db, target, { mode: 'custom', url: proxy, noProxy: '' })
+    assert.equal((await call(AbortSignal.timeout(1500))).stopReason, 'error')
+    const ledger = outbound(db)
+    const [attempt] = ledger.history(run)
+    if (status === 407) {
+      await call(AbortSignal.timeout(300))
+      assert.equal(paths.length, 2)
+      assert.equal(attempt.state, 'failed')
+      assert.equal(attempt.sentAt, null)
+    } else {
+      assert.equal(attempt.remaining, null)
+      assert.equal(attempt.reset, null)
+      if (status === 429) assert.ok(attempt.retryAt && attempt.retryAt <= attempt.endedAt! + 1000)
+      if (status === 202) {
+        assert.equal(attempt.state, 'unknown')
+        assert.equal(ledger.confirmEnd(attempt.attemptId, target, 'proxy-only'), false)
+      }
+    }
+    assert.equal(paths[0], target + '/chat/completions')
+    assert.equal(received, 0)
+  })
+}
+
 test('供应商 307 不把生产会话的原文转交给另一个来源', async t => {
   const db = studio(t)
   const accepted: string[] = []
