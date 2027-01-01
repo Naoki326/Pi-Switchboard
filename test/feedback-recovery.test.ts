@@ -142,6 +142,29 @@ for (const change of [false, true]) test(`按答复接续同一意见，不重�
   assert.equal((await task()).board.filter(e => e.kind === 'note').length, 1)
 })
 
+test('已认领的答复被转交撤回，新任仍能显式接手同一意见', async t => {
+  let hold = false
+  const { app, submit, task, member, transfer } = await setup(t, async () => {
+    if (hold) await new Promise(() => {})
+  })
+  const { id } = await submit('核查条件再修订')
+  await waitRun(app, id, r => r.status === 'succeeded')
+  const question = (await task()).board.find(e => e.kind === 'question')!
+  hold = true
+  const attempt = await app.request(`/board/${question.id}/answer`, { text: '只看已付款', resume: true })
+  const old = await waitRun(app, attempt.id, () => calls(app.dir).at(-1)?.input.includes('只看已付款'))
+  const ownerChangeId = await transfer(member.id)
+  await waitRun(app, attempt.id, r => r.status === 'stopped')
+  hold = false
+  const retry = `/runs/${attempt.id}/retry`
+  await assert.rejects(app.request(retry, { requestId: 'stale' }))
+  const next = await app.request(retry, { requestId: 'new', ownerChangeId })
+  const done = await waitRun(app, next.id, r => r.status === 'succeeded')
+  assert.notEqual(done.sessionId, old.sessionId)
+  assert.match(calls(app.dir).at(-1)!.input, /只看已付款/)
+  assert.equal(done.feedback?.id, id)
+})
+
 test('按答复处理到一半转交：接手人获得已记录的答复，不能丢在前任的接续请求里', async t => {
   let fail = false
   const { app, submit, task, member, transfer } = await setup(t, async () => {

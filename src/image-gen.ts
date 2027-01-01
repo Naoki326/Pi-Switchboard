@@ -5,6 +5,8 @@ import { imageGenTool } from '@buyong/pi-codex-image-gen'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import type { ImageTicket } from './single-image.ts'
+import { fingerprint, type ActionJournal } from './run-actions.ts'
+import { createHash } from 'node:crypto'
 import type { Workspace } from './development.ts'
 import type { sessionRuntime } from './network.ts'
 
@@ -12,7 +14,7 @@ type Network = Pick<Awaited<ReturnType<typeof sessionRuntime>>, 'withNetwork'>
 
 // Pi's extension accepts host filenames. Only give it copies of images read
 // through the same isolated filesystem as read, never a model-supplied host path.
-export function projectImageTool(workspace: Workspace, network: Network, provider = imageGenTool, ticket?: ImageTicket) {
+export function projectImageTool(workspace: Workspace, network: Network, provider = imageGenTool, ticket?: ImageTicket, journal?: ActionJournal) {
   return defineTool({
     name: 'image_gen', label: '生成图片', executionMode: 'sequential',
     description: ticket?.fromPacket
@@ -47,14 +49,22 @@ export function projectImageTool(workspace: Workspace, network: Network, provide
           const copy = join(temp!, String(paths.length))
           await workspace.access(reference)
           const bytes = Buffer.from(await workspace.readFile(reference))
-          if (ticket) references.push(bytes)
+          references.push(bytes)
           await writeFile(copy, bytes)
           paths.push(copy)
         }
         signal?.throwIfAborted()
-        ticket?.claim(prompt, references, transparent_background)
-        const result = await network.withNetwork(() => provider.execute(id,
-          { prompt, transparent_background, referenced_image_paths: paths }, signal, update, ctx), ticket?.expires)
+        const effect = fingerprint([prompt, transparent_background, references.map(bytes => createHash('sha256').update(bytes).digest('hex'))])
+        const key = fingerprint(['image_gen', effect])
+        let finish: ReturnType<ActionJournal['reserveExternal']> | undefined
+        const result = await network.withNetwork(() => {
+          signal?.throwIfAborted()
+          journal?.check(key)
+          ticket?.claim(prompt, references, transparent_background)
+          finish = journal?.reserveExternal(key, { server: 'Pi', tool: 'image_gen', connection: 'openai-codex', effect })
+          if (finish === null) throw Error('上次生图结果未知，待核对，未重复发送')
+          return provider.execute(id, { prompt, transparent_background, referenced_image_paths: paths }, signal, update, ctx)
+        }, ticket?.expires)
         if (result.isError) {
           const message = result.content.filter(c => c.type === 'text').map(c => c.text).join('\n')
           throw Error(temp ? message.replaceAll(temp, '参考图') : message)
@@ -67,6 +77,7 @@ export function projectImageTool(workspace: Workspace, network: Network, provide
         const png = Buffer.from(image.data, 'base64')
         ticket?.received(png)
         await workspace.write(path, png)
+        finish?.()
         return { content: [{ type: 'text', text: '已写入项目副本：' + path }, image], details: { path } }
       } finally {
         if (temp) await rm(temp, { recursive: true, force: true })

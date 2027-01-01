@@ -19,7 +19,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (recovery && method === 'tools/call') {
     if (params.name === 'publish') {
       if (!existsSync('status')) continue // write committed, no response
-      result = { isError: true, content: [{ type: 'text', text: '回执丢失' }] }
+      result = existsSync('async-receipt')
+        ? { content: [], structuredContent: { operationId: params.arguments.operationId, state: 'running' } }
+        : { isError: true, content: [{ type: 'text', text: '回执丢失' }] }
     } else {
       const { operationId } = params.arguments
       const found = readFileSync('calls.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l))

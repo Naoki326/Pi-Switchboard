@@ -105,6 +105,11 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     const refs = facts ? JSON.parse(facts).明细.filter((item: { ref?: string }) => item.ref) : []
     return stop('模拟转述：' + (facts ? JSON.stringify(refs) : '未收到职责事实'))
   }
+  if (history.includes('咨询样图演练')) {
+    if (result) return stop('已核对工具结果')
+    if (prompt.includes('本次问题：')) return invoke('image_gen', { prompt: '蓝色线条' })
+    return invoke('consult', { agentId: 2, question: '咨询样图演练' })
+  }
   if (history.includes('工作目标：子项交接演练')) {
     if (result) return stop('下属答复：' + text(result.content))
     return invoke('consult', { agentId: 2, question: '你负责的部分进展怎么样' })
@@ -700,6 +705,19 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (lastTool === 'codemode') return invoke('mcp_call', input)
     return stop(text(result.content))
   }
+  if (history.includes('重投旧反证')) {
+    if (owner) return stop('核对共享反证')
+    if (calls.length < 2) return invoke('post_board', { text: '反证：年价漏算了每席位费用' })
+    if (calls.length === 2) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'stale' } })
+    return stop('旧安排不能导出')
+  }
+  if (history.includes('回执字段演练')) {
+    if (result) return stop(text(result.content))
+    const number = crypto.randomUUID()
+    const args = history.includes('流水号') ? { request_id: number, report: '同一份' }
+      : { requestId: history.includes('第二份') ? '乙' : '甲', operationId: number, purpose: history.includes('存档') ? '存档' : '审阅' }
+    return invoke('mcp_call', { server: 'fixture', tool: 'publish', args })
+  }
   if (history.includes('换号导出报价')) {
     if (result) return stop(text(result.content))
     return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: {
@@ -1108,7 +1126,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       const members = consultants(messages)
       const a = members.find(m => m.name === '林深') ?? members[0]
       const b = members.find(m => m.id !== a.id)
-      if (!prompt.includes('\n按计划继续：')) {
+      const reassess = prompt.includes('请按现行要求核对旧回报')
+      if (!reassess && !prompt.includes('\n按计划继续：')) {
         if (!result) return invoke('post_board', { text: '分别调查离线运行与中断恢复，按同一标准对照结论。' })
         if (lastTool === 'dispatch_team') return stop('分工已确定，等待调查意见。')
         return invoke('dispatch_team', { requests: [
@@ -1116,9 +1135,9 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
           ...b ? [{ agentId: b.id, question: '核实状态保存与恢复方式' }] : [],
         ], nextStep: '对照运行依赖与恢复依据，解释选型分歧' })
       }
-      if (/"status":"(interrupted|stopped|failed)"/.test(prompt)) return stop('本轮反馈不完整。仅建议验证 LangGraph 和 AutoGen，不据此定案。')
+      if (!reassess && /"status":"(interrupted|stopped|failed)"/.test(prompt)) return stop('本轮反馈不完整。仅建议验证 LangGraph 和 AutoGen，不据此定案。')
       if (history.includes('工作目标：按完全离线')) return stop('建议优先验证 LangGraph 的中断恢复，再比较 AutoGen 的对话组织成本。尚未联网或实测。')
-      if (prompt.includes('按计划继续：对照')) {
+      if (reassess || prompt.includes('按计划继续：对照')) {
         if (!result) return invoke('post_board', { text: `分歧在于优先考虑成员对话还是重启恢复。先向${a.name}确认离线条件是否影响排序。` })
         if (lastTool === 'dispatch_team') return stop('等待定向回信。')
         return invoke('dispatch_team', { requests: [

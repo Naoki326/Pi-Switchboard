@@ -19,7 +19,7 @@ export function runValidity(db: DatabaseSync, needs: ReturnType<typeof requireme
   function assertDecisions(taskId: number, stamp: unknown) {
     if (stamp !== decisionStamp(needs.read(taskId))) throw Error('现行要求已变化，原安排失效，请按新决定重新安排')
   }
-  function assertRunCurrent(id: string, consultation = false) {
+  function assertRunCurrent(id: string, consultation = false, evidence = false) {
     const row = current.get(id)
     if (!row || row.revokedAt || row.canceledAt || row.expired ||
         (row.status !== 'running' && !(consultation && waiting.get(id)))) throw Error('原安排已停止或失效')
@@ -28,7 +28,7 @@ export function runValidity(db: DatabaseSync, needs: ReturnType<typeof requireme
     if (row.pinned) {
       if (row.relocated) throw Error('项目已变化，原安排失效')
       if (row.cwd) verifyInputRoot(db, id, String(row.cwd))
-      assertDecisions(Number(row.taskId), row.decisions)
+      if (!evidence) assertDecisions(Number(row.taskId), row.decisions)
     }
     const plan = dependency.get(id)
     if (plan) dependencies.requireInputs(Number(plan.id), String(plan.runId))
