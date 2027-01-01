@@ -157,6 +157,29 @@ test('溢出后按已送达重建，重复接续只执行一次', async t => {
   assert.equal(calls(app.dir).filter(c => c.input.includes(`接续执行 ${id}`)).length, 1)
 })
 
+test('用户亲自负责时的单独委派，首次转交后交回原署名且不继承会话', async t => {
+  let changed = false
+  const app = await launch(undefined, { async beforeReply() {
+    if (changed) return
+    changed = true
+    await transfer(app, 2)
+  } })
+  t.after(app.close)
+  for (const name of ['北辰', '林深']) await app.request('/agents', { name, role, provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal: '压缩演练' })
+  const late = await run(app, { agentId: 1 })
+  assert.equal(late.submission?.kind, 'formal')
+  assert.equal(late.submission.agentId, 1)
+  assert.equal(late.submission.ownerChangeId, null)
+  assert.ok(handoffRecord(app, late.id).receipt)
+  const [task]: Task[] = await app.request('/tasks')
+  assert.equal(task.ownerAgentId, 2)
+  const follow = await run(app, { agentId: 1 }, late.id, '压缩后继续')
+  assert.equal(follow.sessionMode, 'separate')
+  assert.notEqual(follow.sessionId, late.sessionId)
+  assert.doesNotMatch(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8'), facts)
+})
+
 test('单独委派在转交期间迟到，前任不读概要，接手人看见原署名', async t => {
   let handoff: (() => Promise<void>) | undefined
   const app = await launch(undefined, { beforeReply: async () => { await handoff?.() } })
