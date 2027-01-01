@@ -49,7 +49,7 @@ type Turn = {
   settled: PromiseWithResolvers<void>
   streaming: boolean
   input: Input & { skill?: string }
-  onStaleReply?: (text: string, cause: unknown) => void
+  onStaleReply?: (message: AssistantMessage, cause: unknown) => void
   onInput?: OnInput
   queued: Record<Delivery, Input[]>
   answer?: AssistantMessage
@@ -240,10 +240,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
           // The model saw the dispatched version even if it changed while the request was in flight.
           if (event.reason === 'stop' || event.reason === 'toolUse') confirmReceipt?.()
           try { current() } catch (error) {
-            if (!signal.aborted && owner.kind === 'run' && active?.onStaleReply && !summary && event.reason === 'stop' &&
-                !active.queued.steer.length && !active.queued.followUp.length) {
-              const text = event.message.content.filter(c => c.type === 'text').map(c => c.text).join('')
-              if (text.trim()) active.onStaleReply(text, error)
+            if (!signal.aborted && owner.kind === 'run' && active?.onStaleReply && !summary &&
+                (event.reason === 'stop' || event.reason === 'toolUse') && !active.queued.steer.length && !active.queued.followUp.length) {
+              active.onStaleReply(event.message, error)
             }
             throw error
           }
