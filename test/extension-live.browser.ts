@@ -5,7 +5,8 @@ import test from 'node:test'
 import { chromium } from 'playwright-core'
 import { launch, prepare } from './fixture.ts'
 
-test('手机新私聊用 Pi 向导改写草稿，同一草稿多次运行命令保留插件计数且不请求模型', { timeout: 60000 }, async t => {
+for (const viewport of [{ width: 320, height: 568 }, { width: 1280, height: 800 }]) {
+test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，同一草稿多次运行命令保留插件计数且不请求模型`, { timeout: 60000 }, async t => {
   const app = await launch()
   t.after(app.close)
   const { agentId } = await prepare(app)
@@ -41,7 +42,12 @@ test('手机新私聊用 Pi 向导改写草稿，同一草稿多次运行命令�
 
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 320, height: 568 } })
+  const page = await browser.newPage({ viewport })
+  await page.route('**/*', route => new URL(route.request().url()).origin === app.url ? route.continue() : route.abort())
+  async function capture(step: string) {
+    const dir = process.env.EXTENSION_EVIDENCE
+    if (dir) await page.screenshot({ path: join(dir, `extension-${viewport.width}-${step}.png`) })
+  }
   page.setDefaultTimeout(10000)
   await page.goto(`${app.url}/#mail/new/${agentId}`)
   const panel = page.getByRole('complementary')
@@ -57,6 +63,7 @@ test('手机新私聊用 Pi 向导改写草稿，同一草稿多次运行命令�
   await draft.fill('本周进展')
   await run('/wizard')
   await page.getByText('选择格式', { exact: true }).waitFor()
+  await capture('select')
   await button('周报').click()
   await page.getByText('确认格式', { exact: true }).waitFor()
   await page.getByText('使用周报格式？', { exact: true }).waitFor()
@@ -71,6 +78,7 @@ test('手机新私聊用 Pi 向导改写草稿，同一草稿多次运行命令�
   await editor.fill('完成联调\n准备发布')
   await button('确定').click()
   await page.getByText('按 Enter 完成校对').click()
+  await capture('terminal')
   await page.keyboard.press('Enter')
   await page.getByText('草稿已更新', { exact: true }).waitFor()
   await button('关闭').click()
@@ -85,4 +93,6 @@ test('手机新私聊用 Pi 向导改写草稿，同一草稿多次运行命令�
   }
   assert.deepEqual(await app.request('/mail'), [])
   assert.equal(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8'), '')
+  await capture('draft')
 })
+}
