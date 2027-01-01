@@ -10,7 +10,21 @@ import { createHash } from 'node:crypto'
 import type { Workspace } from './development.ts'
 import type { sessionRuntime } from './network.ts'
 
-type Network = Pick<Awaited<ReturnType<typeof sessionRuntime>>, 'withNetwork'>
+type Runtime = Awaited<ReturnType<typeof sessionRuntime>>
+type Network = Pick<Runtime, 'withNetwork'> | Pick<Runtime, 'withNetwork' | 'getAuth' | 'getProvider' | 'getRegisteredProviderIds'>
+
+// The runner's registry is shared with extensions. Never send the host login to an extension's endpoint.
+function imageRegistry(network: Network, signal?: AbortSignal) {
+  if (!('getAuth' in network)) throw Error('生图需要受管模型运行时')
+  const codex = 'openai-codex'
+  const overridden = () => network.getRegisteredProviderIds().includes(codex)
+  if (overridden()) throw Error('受管生图不能使用扩展注册的 openai-codex 提供方')
+  const provider = network.getProvider(codex)
+  return {
+    getProviderAuth: async (name: string) => name === codex && !overridden() ? network.getAuth(codex, { signal }) : undefined,
+    getProvider: (name: string) => name === codex ? provider : undefined,
+  }
+}
 
 // Pi's extension accepts host filenames. Only give it copies of images read
 // through the same isolated filesystem as read, never a model-supplied host path.
@@ -60,10 +74,13 @@ export function projectImageTool(workspace: Workspace, network: Network, provide
         const result = await network.withNetwork(() => {
           signal?.throwIfAborted()
           journal?.check(key)
+          const context = provider === imageGenTool
+            ? { sessionManager: ctx.sessionManager, modelRegistry: imageRegistry(network, signal) }
+            : ctx
           ticket?.claim(prompt, references, transparent_background)
           finish = journal?.reserveExternal(key, { server: 'Pi', tool: 'image_gen', connection: 'openai-codex', effect })
           if (finish === null) throw Error('上次生图结果未知，待核对，未重复发送')
-          return provider.execute(id, { prompt, transparent_background, referenced_image_paths: paths }, signal, update, ctx)
+          return provider.execute(id, { prompt, transparent_background, referenced_image_paths: paths }, signal, update, context)
         }, ticket?.expires, signal)
         if (result.isError) {
           const message = result.content.filter(c => c.type === 'text').map(c => c.text).join('\n')

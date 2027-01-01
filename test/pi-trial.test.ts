@@ -119,15 +119,25 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     assert.equal(arrivals, 0)
   })
 
-  await t.test('供应商只交半段然后关闭，不返回半截回答', async () => {
+  await t.test('供应商只交半段然后关闭，不返回半截回答', async t => {
     const before = requests.length
-    respond = res => {
+    // This source stays occupied. Other trials must not rely on a clean EOF releasing it.
+    const partial = createServer(async (req, res) => {
+      requests.push(await json(req) as typeof requests[number])
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       res.end('data: {"choices":[{"index":0,"delta":{"content":"半截"}}]}\n\n')
-    }
-    await assert.rejects(run(), /未完成|完整回答/)
+    }).listen(0, '127.0.0.1')
+    await once(partial, 'listening')
+    t.after(() => { partial.closeAllConnections(); partial.close() })
+    const target = partial.address()
+    assert.ok(target && typeof target !== 'string')
+    const baseUrl = `http://127.0.0.1:${target.port}/v1`
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: { ...lab, baseUrl } } }))
+    try { await assert.rejects(run(), /未完成|完整回答/) }
+    finally { writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } })) }
     assert.equal(requests.length, before + 1)
     assert.notEqual(ledger().at(-1)?.owner, attempt.owner)
+    assert.equal(ledger().at(-1)?.state, 'unknown')
   })
 
   await t.test('试单期间重配成员，旧回执不能验证新配置', async () => {

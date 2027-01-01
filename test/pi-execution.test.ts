@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
+import { setTimeout as delay } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
 import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
 
@@ -43,7 +44,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
     models: [{ id: 'selected', input: ['text', 'image'] }] }
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
   const env = process.env
-  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
   t.after(() => { process.env = env })
   const { openPiExecution } = await import('../src/pi-execution.ts')
   const events: JsonAgentSessionEvent[] = []
@@ -91,6 +92,18 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.ok(result && !result.isError)
   assert.deepEqual(result.result.structuredContent, { size: price.length })
   assert.deepEqual(result.result.details, { source: '本次报价' })
+})
+
+test('派发不借用试单身份，启动后修改配置不能把账本转给另一封信', darwin, async t => {
+  const { open, options, db, requests } = await lab(t, res => reply(res, '收到'))
+  await assert.rejects(open({ ...options, owner: { kind: 'trial', id: 'other' } }))
+  await assert.rejects(open({ ...options, provider: 'other' }))
+  const owner = { kind: 'mail' as const, id: 7 }
+  const pi = await open({ ...options, owner })
+  owner.id = 9
+  await pi.prompt({ text: '核对报价' })
+  assert.equal(requests.length, 1)
+  assert.equal(db.prepare('SELECT owner FROM outbound_attempts').get()!.owner, '7')
 })
 
 test('停止已发模型流立即撤销旧写者，拒绝追加和结束标记，账本保持未知', darwin, async t => {
@@ -205,6 +218,13 @@ test('原生标记随已选单枝交还，重开只继承该话题', darwin, asy
 
 const skill = { name: 'quote', content: '---\nname: quote\ndescription: 核对报价\ndisable-model-invocation: true\n---\n核对币种和地区。' }
 
+test('不把冒充图片的附件送达模型，也不改成纯文字继续', darwin, async t => {
+  const { open, options, requests } = await lab(t, res => reply(res, '收到'))
+  const pi = await open(options)
+  await assert.rejects(pi.prompt({ text: '这张图', images: [{ type: 'image', mimeType: 'image/png', data: 'YWJj' }] }))
+  assert.equal(requests.length, 0)
+})
+
 test('只有本次显式选择展开，引用和重放按原文发送，图片不丢失', darwin, async t => {
   const { open, options, requests } = await lab(t, res => reply(res, '收到'))
   const pi = await open({ ...options, skill })
@@ -235,6 +255,24 @@ test('503 后受管模型重试只结算当前 requestId 的成功终态', darwi
   assert.equal(ledger[1].state, 'finished')
 })
 
+test('504 留下未知占位，停止排队中的原生重试不产生第二次发送', darwin, async t => {
+  const stop = new AbortController()
+  const { open, options, db, requests } = await lab(t, res => {
+    res.writeHead(504, { 'retry-after-ms': '10' }).end('timeout')
+  })
+  const pi = await open({ ...options, maxRetries: 1, signal: AbortSignal.any([stop.signal, options.signal]) })
+  const attempt = pi.prompt({ text: '查价' })
+  const ledger = db.prepare('SELECT requestId, state FROM outbound_attempts ORDER BY rowid')
+  for (let i = 0; i < 100 && ledger.all().length < 2; i++) await Promise.race([delay(20), attempt])
+  stop.abort()
+  await assert.rejects(attempt)
+  await pi.close()
+  const rows = ledger.all()
+  assert.deepEqual(rows.map(e => e.state), ['unknown', 'cancelled'])
+  assert.equal(rows[0].requestId, rows[1].requestId)
+  assert.equal(requests.length, 1)
+})
+
 test('缺少终态的 SSE EOF 不产生交付或自动重发', darwin, async t => {
   const { open, options, db, requests } = await lab(t, res => {
     delta(res, '尚未结束')
@@ -255,7 +293,7 @@ test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，�
     first = res
     delta(res, '首段')
   })
-  const pi = await open({ ...options, onEvent(event) {
+  const pi = await open({ ...options, skill, onEvent(event) {
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') started.resolve()
   } })
   const result = pi.prompt({ text: '核对订单' })

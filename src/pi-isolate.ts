@@ -15,11 +15,22 @@ export type PiExecutionBox = {
   skill?: { name: string; content: string }
 }
 
+function preparation(options?: PiExecutionBox): 'trial' | PiExecutionBox {
+  if (options === undefined) return 'trial'
+  const { kind, session, skill } = options
+  if (kind !== 'execution' || (session !== undefined && typeof session !== 'string')) throw Error('Pi 执行参数无效')
+  if (skill === undefined) return { kind, session }
+  const { name, content } = skill
+  if (typeof name !== 'string' || typeof content !== 'string') throw Error('Pi 方法参数无效')
+  return { kind, session, skill: { name, content } }
+}
+
 export async function openPiIsolation(signal: AbortSignal, options?: PiExecutionBox): Promise<PiIsolation> {
   signal.throwIfAborted()
   if (process.platform !== 'darwin') {
     throw Error(`Pi 隔离不可用：${process.platform} 尚未通过原生沙盒与回收验证`)
   }
+  const request = preparation(options)
   const keeper = fork(new URL('./pi-keeper.ts', import.meta.url), [], {
     cwd: '/', env: {}, execArgv: [], detached: true,
     stdio: ['pipe', 'pipe', 'pipe', 'ipc', 'ignore', 'pipe'],
@@ -87,8 +98,8 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
     await ended.promise
     if (failure) throw failure
   }
+  try { keeper.send(request) } catch (error) { ready.reject(error) }
   try {
-    keeper.send(options ?? 'trial')
     await ready.promise
     signal.throwIfAborted()
     return { input, output, bridge, exited: ended.promise, close }
