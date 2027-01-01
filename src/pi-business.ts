@@ -16,7 +16,8 @@ import { piTools } from './pi-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 
 export type PiExecution = Awaited<ReturnType<typeof openPiExecution>>
-type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'autoCompaction' | 'maxRetries' | 'verifyModel' | 'codemode'> & {
+type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 'skill' | 'thinkingLevel' |
+  'autoCompaction' | 'maxRetries' | 'verifyModel' | 'codemode'> & {
   owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }
   dir: string
   cwd: string
@@ -48,8 +49,8 @@ function serviceIdentities(dir: string, options?: Options) {
 }
 
 function modelIdentity(target: Model<Api>) {
-  const { id, provider, input, inputLimits, contextWindow, maxTokens, reasoning, api, baseUrl } = target
-  return { model: { id, input, inputLimits, contextWindow }, provider, maxTokens, reasoning, api, baseUrl }
+  const { id, provider, input, inputLimits, contextWindow, maxTokens, reasoning, thinkingLevelMap, api, baseUrl } = target
+  return { model: { id, input, inputLimits, contextWindow }, provider, maxTokens, reasoning, thinkingLevelMap, api, baseUrl }
 }
 
 async function selectedModel(provider: string, id: string, signal: AbortSignal) {
@@ -109,7 +110,6 @@ export async function preparePiBusiness(input: BusinessOptions) {
   const settings = prefs.settingsManager
   const skill = selectedMethod(input)
   if (!skill && prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
-  if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
   if (!plugins || structured || interactive === false || dispatch.access === 'inspect') disabled.add('codemode')
@@ -157,7 +157,8 @@ export async function preparePiBusiness(input: BusinessOptions) {
         const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
         execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
           session: lease.session, skill, codemode, tools: [...selected, ...pluginTools], context: input.context,
-          autoCompaction: settings.getCompactionEnabled(), maxRetries: settings.getRetryEnabled() ? undefined : 0,
+          thinkingLevel: settings.getDefaultThinkingLevel(), autoCompaction: settings.getCompactionEnabled(),
+          maxRetries: settings.getRetryEnabled() ? undefined : 0,
           verifyModel(actual) {
             if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
           },

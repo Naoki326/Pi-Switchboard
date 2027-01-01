@@ -132,7 +132,7 @@ async function execution(pi) {
   pi.registerProvider('switchboard', {
     apiKey: 'local-placeholder', api: 'switchboard-execution', baseUrl: 'http://unused.invalid',
     models: [{ ...model, id: 'execution', name: '受管执行' }],
-    streamSimple(_, context) {
+    streamSimple(_, context, { reasoning } = {}) {
       const active = pi.getActiveTools()
       if (stream || active.length !== names.length || active.some(name => !names.includes(name))) throw Error('Pi 派发范围不符')
       if (codemode) {
@@ -146,7 +146,7 @@ async function execution(pi) {
         }
       }
       stream = createAssistantMessageEventStream()
-      pipe.write(JSON.stringify({ type: 'model', context, summary }) + '\n')
+      pipe.write(JSON.stringify({ type: 'model', context, summary, reasoning }) + '\n')
       return stream
     },
   })

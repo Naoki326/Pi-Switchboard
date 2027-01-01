@@ -138,9 +138,9 @@ function binding(db: DatabaseSync, owner: Owner, pin: SessionPin) {
       FROM mail m WHERE id=? AND status='running'`).get(owner.id)
   if (!row) throw Error('本次会话已停止或负责人任期已变更')
   const { sessionId, file, anchor, choice, ...scope } = row
-  // Compare the full choice during handoff, but not the preset label or per-turn compression across turns.
+  // Check the full choice during handoff. Only the preset label and Pi's per-turn controls may change between turns.
   const preset: Choice | undefined = choice == null ? undefined : JSON.parse(String(choice))
-  const { compaction, ...options } = preset?.options ?? {}
+  const { compaction, thinking, ...options } = preset?.options ?? {}
   return { sessionId, file, anchor, choice, scope: digest([pin.environment, pin.method, scope, options]) }
 }
 
