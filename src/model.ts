@@ -331,6 +331,7 @@ export interface FeedbackAttempt {
 
 export interface RunSummary {
   investment?: import('./investment.ts').Investment
+  exclusive?: string[]
   modelQueued?: boolean
   workRevision?: number
   completion?: import('./completion.ts').Completion
