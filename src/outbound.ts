@@ -150,7 +150,7 @@ class Outbound {
       const wire = { forward: false, refused: false }
       let settled = false
       let sent = false
-      let response: 'http' | 'unknown' | 'stream' = 'http'
+      let response: 'http' | 'unknown' | 'stream' | 'redirect' = 'http'
       let terminal: boolean | undefined
       let awaitingResult = false
       let connected: Dispatcher.DispatchController | undefined
@@ -204,7 +204,10 @@ class Outbound {
             else if (status >= 200 && status < 300 && /^text\/event-stream(?:\s*;|$)/i.test(String(headers['content-type']))) {
               response = stream ? 'stream' : 'unknown'
             }
-            if ([301, 302, 303, 307, 308].includes(status) && headers.location) redirected = true
+            if ([301, 302, 303, 307, 308].includes(status) && headers.location) {
+              redirected = true
+              response = 'redirect'
+            }
             const signals: IncomingHttpHeaders = wire.forward ? {} : headers
             const ref = signals['x-request-id'] ?? signals['request-id']
             const providerRef = typeof ref === 'string' && /^[\w.:-]{1,160}$/.test(ref) ? ref : null
@@ -219,14 +222,15 @@ class Outbound {
           },
           onResponseData(controller, chunk) { handler.onResponseData?.(controller, chunk) },
           onResponseEnd(controller, trailers) {
-            if (response !== 'stream') finish(response === 'http' ? 'finished' : 'unknown')
+            if (response !== 'stream') finish(response === 'unknown' ? 'unknown' : 'finished')
             else if (terminal === undefined) awaitingResult = true
             else finish(terminal ? 'finished' : 'unknown')
             handler.onResponseEnd?.(controller, trailers)
           },
           onResponseError(controller, error) {
             if (settled) return
-            finish(sent ? 'unknown' : cancelled ? 'cancelled' : 'failed')
+            if (response === 'redirect') finish('finished')
+            else finish(sent ? 'unknown' : cancelled ? 'cancelled' : 'failed')
             handler.onResponseError?.(controller, error)
           },
         }))
