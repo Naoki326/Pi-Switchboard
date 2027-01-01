@@ -1,21 +1,33 @@
 import { createHash } from 'node:crypto'
 import {
-  chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync,
+  accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { loadSkillsFromDir } from '@earendil-works/pi-coding-agent'
+import { Type, type Static } from 'typebox'
+import { Value } from 'typebox/value'
 
-type Provenance = { source: string; version: string }
-export type MethodSource = Provenance & (
+const text = Type.String({ pattern: '\\S' })
+const bindings = Type.Record(Type.String(), text, { propertyNames: text })
+const requirements = Type.Object({
+  worker: Type.Optional(text), files: Type.Optional(Type.Array(text)), executables: Type.Optional(Type.Array(text)),
+  dependencies: Type.Optional(bindings), roles: Type.Optional(bindings),
+}, { additionalProperties: false })
+const originSchema = Type.Object({
+  kind: Type.Enum(['directory', 'single']), source: text, version: text, entry: text,
+  requirements: Type.Optional(Type.Record(Type.String(), requirements)),
+}, { additionalProperties: false })
+type Origin = Static<typeof originSchema>
+export type MethodEnvironment = Pick<Static<typeof requirements>, 'dependencies' | 'roles'>
+export type MethodSource = Omit<Origin, 'kind' | 'entry'> & (
   | { kind: 'directory'; root: string; entry: string }
   | { kind: 'single'; markdown: string }
 )
-type Origin = Provenance & { kind: MethodSource['kind']; entry: string }
 type Skill = { name: string; entry: string; disableModelInvocation: boolean }
 const manifest = Symbol('method files')
 type Snapshot = { revision: string; [manifest]: ReadonlyMap<string, string> }
-export type MethodPackage = Origin & Skill & Snapshot & { root: string; skills: Skill[] }
+export type MethodPackage = Readonly<Origin & Skill & Snapshot & { root: string; skills: readonly Readonly<Skill>[] }>
 
 function file(path: string) {
   const stat = lstatSync(path)
@@ -35,6 +47,19 @@ function resourcePath(path: string) {
   return path
 }
 
+function parseOrigin(json: string): Origin {
+  const origin: unknown = JSON.parse(json, (_, value) => Object.freeze(value))
+  if (!Value.Check(originSchema, origin)) throw Error('方法来源、版本或手册要求无效')
+  resourcePath(origin.entry)
+  for (const [path, needs] of Object.entries(origin.requirements ?? {})) {
+    resourcePath(path)
+    if (needs.worker) resourcePath(needs.worker)
+    needs.files?.forEach(resourcePath)
+    needs.executables?.forEach(resourcePath)
+  }
+  return origin
+}
+
 function directory(path: string) {
   if (!isAbsolute(path) || !lstatSync(resolve(path)).isDirectory()) throw Error(`方法包目录无效：${path}`)
   return realpathSync(path)
@@ -51,6 +76,34 @@ export function readMethodResource(pkg: MethodPackage, path: string) {
   const bytes = file(full)
   if (fingerprint(lstatSync(full).mode & 0o7777, bytes) !== expected) throw Error(`方法修订不符：${path}`)
   return bytes
+}
+
+export function methodBlockers(pkg: MethodPackage, playbook: string, available: MethodEnvironment): string[] {
+  const failures: string[] = []
+  const needs = pkg.requirements && Object.hasOwn(pkg.requirements, playbook) ? pkg.requirements[playbook] : undefined
+  function check(path: string, label: string) {
+    try { readMethodResource(pkg, path) }
+    catch { failures.push(`${playbook} 无法读取${label} ${path}`) }
+  }
+  check(playbook, '手册')
+  if (!needs) return [...failures, `${playbook} 未记录手册要求`]
+  if (needs.worker) check(needs.worker, '工作者约定')
+  for (const path of needs.files ?? []) check(path, '资源')
+  for (const path of needs.executables ?? []) {
+    try {
+      readMethodResource(pkg, path)
+      accessSync(join(pkg.root, path), constants.X_OK)
+    } catch { failures.push(`${playbook} 缺少可执行脚本 ${path}`) }
+  }
+  for (const key of ['dependencies', 'roles'] as const) {
+    const label = key === 'roles' ? '角色模型' : '依赖'
+    for (const [name, expected] of Object.entries(needs[key] ?? {})) {
+      const values = available[key]
+      const actual = values && Object.hasOwn(values, name) ? values[name] : undefined
+      if (actual !== expected) failures.push(`${playbook} 需要${label} ${name} ${expected}，实际 ${actual ?? '不可用'}`)
+    }
+  }
+  return failures
 }
 
 function fingerprint(mode: number, bytes: Buffer) {
@@ -93,11 +146,11 @@ function discover(root: string, origin: Origin, pin: Snapshot): MethodPackage {
     const entry = relative(root, filePath)
     if (names.has(name)) throw Error(`同名技能 ${name}：${names.get(name)}、${entry}`)
     names.set(name, entry)
-    return { name, entry, disableModelInvocation }
+    return Object.freeze({ name, entry, disableModelInvocation })
   })
   const selected = skills.find(skill => skill.entry === origin.entry)
   if (!selected) throw Error(`Pi 未发现方法入口：${origin.entry}`)
-  return { ...origin, ...selected, ...pin, root, skills }
+  return Object.freeze({ ...origin, ...selected, ...pin, root, skills: Object.freeze(skills) })
 }
 
 export function openMethodPackage(store: string, revision: string): MethodPackage {
@@ -107,7 +160,7 @@ export function openMethodPackage(store: string, revision: string): MethodPackag
   const origin = file(join(dir, 'origin.json')).toString()
   const pin = snapshot(root, origin)
   if (pin.revision !== revision) throw Error(`方法修订不符：${revision}`)
-  return discover(root, JSON.parse(origin), pin)
+  return discover(root, parseOrigin(origin), pin)
 }
 
 function prepareStore(store: string, from?: string) {
@@ -124,15 +177,17 @@ function prepareStore(store: string, from?: string) {
 
 export function pinMethodPackage(store: string, input: MethodSource): MethodPackage {
   const { kind, source, version } = input
-  if (!source?.trim() || !version?.trim()) throw Error('方法包需要明确来源和版本')
-  const entry = kind === 'directory' ? resourcePath(input.entry) : 'SKILL.md'
+  const entry = kind === 'directory' ? input.entry : 'SKILL.md'
+  const json = JSON.stringify({ kind, source, version, entry, requirements: input.requirements }, (key, value) => {
+    if (!key || !value || typeof value !== 'object' || Array.isArray(value)) return value
+    return Object.fromEntries(Object.keys(value).sort().map(name => [name, value[name]]))
+  })
+  const origin = parseOrigin(json)
   const from = kind === 'directory' ? directory(input.root) : undefined
   const to = prepareStore(store, from)
   const stage = mkdtempSync(join(to, '.pin-'))
   const target = join(stage, 'package')
   try {
-    const origin = { kind, source, version, entry }
-    const json = JSON.stringify(origin)
     if (kind === 'single') {
       mkdirSync(target)
       const path = join(target, entry)
@@ -150,7 +205,7 @@ export function pinMethodPackage(store: string, input: MethodSource): MethodPack
       if (!existsSync(dir)) throw error
       return openMethodPackage(store, pin.revision)
     }
-    return { ...pkg, root: join(dir, 'package') }
+    return Object.freeze({ ...pkg, root: join(dir, 'package') })
   } finally {
     if (existsSync(stage)) {
       chmodSync(stage, 0o700)
