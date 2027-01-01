@@ -81,8 +81,8 @@ export function installSessionHandoffs(db: DatabaseSync) {
 // Only the normal failure transaction can persist this observation. It never releases the writer.
 export class MethodConfigRefusal extends Error {
   readonly claim: { runId: string; sessionId: string; file: string; scope: string }
-  constructor(claim: MethodConfigRefusal['claim']) {
-    super('回环模型不可用')
+  constructor(claim: MethodConfigRefusal['claim'], message = '回环模型不可用') {
+    super(message)
     this.claim = claim
   }
   record(db: DatabaseSync, id: string) {
@@ -265,9 +265,9 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
       if (!saved.changes) throw Error('会话写入者已变更')
       return snapshot(restored)
     }
-    const missingMethodConfig = owner.kind === 'run' ? () => {
+    const missingMethodConfig = owner.kind === 'run' ? (message?: string) => {
       verify(prefix.length ? 'resume' : 'issue')
-      return new MethodConfigRefusal({ runId: owner.id, sessionId: header.id, file, scope: current.scope })
+      return new MethodConfigRefusal({ runId: owner.id, sessionId: header.id, file, scope: current.scope }, message)
     } : undefined
     return { session, reclaim, missingMethodConfig }
   }

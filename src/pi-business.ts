@@ -11,6 +11,7 @@ import { extensionHost } from './extension-host.ts'
 import { observePiExecution } from './live.ts'
 import { restoreMethod, type MethodChoice } from './method-catalog.ts'
 import type { sessionHandoff, SessionPin } from './native-session.ts'
+import type { SessionOwner } from './network.ts'
 import { openPiExecution, piModelRestriction, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
 import { outboundSource } from './outbound-source.ts'
 import { isPiLabEndpoint, piLabEnabledFor, piLoopbackNetwork } from './pi-network.ts'
@@ -185,11 +186,15 @@ export async function preparePiBusiness(input: BusinessOptions) {
     try {
       try {
         const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
-        execution = await openPiExecution({ db, owner, signal, check, provider, model, network, systemPrompt,
+        const missingMethodConfig = methodPackage ? lease.missingMethodConfig : undefined
+        const sessionOwner: SessionOwner = missingMethodConfig
+          ? { ...owner, requiredModel: { provider, id: model, missing: () => missingMethodConfig(piModelRestriction) } }
+          : owner
+        execution = await openPiExecution({ db, owner: sessionOwner, signal, check, provider, model, network, systemPrompt,
           session: lease.session, skill, methodPackage, codemode, tools: [...selected, ...pluginTools], context: input.context,
           thinkingLevel: settings.getDefaultThinkingLevel(), autoCompaction: settings.getCompactionEnabled(),
           maxRetries: settings.getRetryEnabled() ? undefined : 0,
-          missingMethodConfig: methodPackage ? lease.missingMethodConfig : undefined,
+          missingMethodConfig,
           verifyModel(actual) {
             if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')
           },
