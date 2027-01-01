@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
@@ -44,11 +44,17 @@ function database(dir: string) {
 
 const base = process.env.OWNER_BASE
 
-test('同库升级、回退再升级保留原信、指定交付、回执和读取版本，不重发', {
-  skip: !base && '设置 OWNER_BASE 指向 a087684 旧版工作树', timeout: 90000,
+test('升级后拒绝不兼容的旧软件，重启仍保留原信、指定交付、回执和读取版本，不重发', {
+  timeout: 90000,
 }, async t => {
-  execFileSync('git', ['diff', '--exit-code', 'a087684', '--', 'src'], { cwd: base, timeout: 5000 })
-  const old: typeof import('./fixture.ts') = await import(pathToFileURL(resolve(base!, 'test/fixture.ts')).href)
+  mkdirSync('.scratch', { recursive: true })
+  const copy = mkdtempSync(resolve('.scratch/owner-old-'))
+  t.after(() => rmSync(copy, { recursive: true, force: true }))
+  const input = execFileSync('git', ['archive', 'a087684', 'package.json', 'src', 'web', 'test'], {
+    cwd: base, timeout: 15000, maxBuffer: 32 * 1024 * 1024,
+  })
+  execFileSync('tar', ['-xf', '-'], { input, cwd: copy, timeout: 15000 })
+  const old: typeof import('./fixture.ts') = await import(pathToFileURL(join(copy, 'test/fixture.ts')).href)
   const dir = temporaryRoot('owner-upgrade-')
   const preload = new URL('./owner-clock.mjs', import.meta.url)
   const start = (boot: typeof launch, step: number) => {
@@ -126,14 +132,25 @@ test('同库升级、回退再升级保留原信、指定交付、回执和读�
     assert.ok(reading.version && reading.footer && request.includes(reading.version.slice(0, 12)))
     t.diagnostic(JSON.stringify({ added, before: counts, after: productionRows(dir), mailId: report.id, version: reading.version }))
 
-    await restart(old.launch, 2)
+    const probe = join(copy, 'rollback')
+    mkdirSync(probe)
+    const db = new DatabaseSync(join(dir, 'board.sqlite'))
+    try { db.prepare('VACUUM INTO ?').run(join(probe, 'board.sqlite')) } finally { db.close() }
+    const rejected = spawnSync(process.execPath, ['src/server.ts'], { cwd: copy, timeout: 10000, encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: probe, PI_CODING_AGENT_DIR: join(probe, 'pi-config'),
+        SWITCHBOARD_DIR: probe, SWITCHBOARD_LAB: '1', PORT: '0' } })
+    assert.equal(rejected.status, 1, rejected.stderr)
+    assert.match(rejected.stderr, /no such column: project\.path/)
+    assert.doesNotMatch(rejected.stdout, /http:\/\//)
+    assert.deepEqual(database(dir), saved)
+    await restart(launch, 2)
     const query = await ask(app, `工作 #${id} 核对现行工作 task_get ${id} ${delivery.id}`, report.id)
     letters.push(query)
     const result = JSON.parse(JSON.parse(query.answer!).content[0].text)
     assert.equal(result.readingRunId, delivery.id)
     assert.equal(result.acceptedRunId, delivery.id)
     assert.deepEqual(database(dir), saved)
-    t.diagnostic(JSON.stringify({ rollback: { question: query.question, replyTo: query.replyTo,
+    t.diagnostic(JSON.stringify({ afterRejectedRollback: { question: query.question, replyTo: query.replyTo,
       readingRunId: result.readingRunId, acceptedRunId: result.acceptedRunId, phase: result.phase } }))
 
     await restart(launch, 3)
