@@ -1,13 +1,27 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { dirname, join } from 'node:path'
+import { json } from 'node:stream/consumers'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
-import { parseSkillBlock } from '@earendil-works/pi-coding-agent'
+import { parseSkillBlock, SessionManager } from '@earendil-works/pi-coding-agent'
 import { registerMethods } from '../src/method-catalog.ts'
 import type { Task } from '../src/model.ts'
-import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { recordWorkInput } from '../src/work-input.ts'
+import { calls, launch, prepare, serve, sessionFile, temporaryRoot, waitRun } from './fixture.ts'
+
+async function resumedRun(app: Awaited<ReturnType<typeof serve>>, id: string, t: TestContext) {
+  const resumed = await t.waitFor(async () => {
+    const [task]: Task[] = await app.request('/tasks')
+    const run = task.runs.find(r => r.resumedFrom === id)
+    assert.ok(run)
+    return run
+  }, { timeout: 12000 })
+  return waitRun(app, resumed.id, r => r.status === 'succeeded')
+}
 
 function register(dir: string, version: string) {
   const root = join(dir, 'source')
@@ -21,6 +35,13 @@ function register(dir: string, version: string) {
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
+function cleanup(dir: string) {
+  for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
+  }
+  rmSync(dir, { recursive: true, force: true })
+}
+
 async function setup(t: TestContext, beforeReply?: () => Promise<void>) {
   const app = await launch(undefined, {
     preload: new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'),
@@ -31,10 +52,8 @@ async function setup(t: TestContext, beforeReply?: () => Promise<void>) {
   t.after(async () => {
     db.close()
     await app.close()
-    for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-      if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
-    }
-    for (const path of [dir, dir + '-samples']) rmSync(path, { recursive: true, force: true })
+    cleanup(dir)
+    rmSync(dir + '-samples', { recursive: true, force: true })
   })
   const receipt = (id: string) => db.prepare('SELECT hash FROM run_input_receipts WHERE runId=?').get(id)?.hash
   return { app, dir, receipt, method: register(dir, 'alpha') }
@@ -68,6 +87,106 @@ test('待执行时换包，明确调用只展开原修订，原生回执仍指�
   assert.equal(receipt(id), sha(block.userMessage!))
 })
 
+test('原生消息匹配但 onInput 原话或调用名不符时不记送达，回收不能换掉已核对的展开', { timeout: 20000 }, async t => {
+  const { app, dir, method } = await setup(t)
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单。先不上线' })
+  const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'check', method })
+  const run = await waitRun(app, id, r => r.status === 'succeeded')
+  const session = run.sessionId!
+  const branch = SessionManager.open(sessionFile(dir, session)).getBranch()
+  const marker = branch.find(e => e.type === 'custom' && e.customType === 'switchboard.attempt')!
+  const index = branch.findIndex(e => e.type === 'message' && e.message.role === 'user')
+  const entries = branch.slice(0, index + 1)
+  const leafId = entries[index].id
+  const text = parseSkillBlock(calls(dir)[0].input)!.userMessage!
+  const expected = { text, skill: method.name }
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec('CREATE TABLE runs(id TEXT PRIMARY KEY,sessionId,status,promptDeliveryState,sessionLeaf)')
+  db.prepare("INSERT INTO runs VALUES(?,?,'running','unknown',NULL)").run(id, session)
+  const accept = (input: typeof expected) => recordWorkInput(db, id, session,
+    { markerId: marker.id, hash: sha(text), expected }, { entries, leafId, input })
+  assert.throws(() => accept({ ...expected, text: '允许上线' }), /原生输入/)
+  assert.throws(() => accept({ ...expected, skill: 'other' }), /原生输入/)
+  assert.equal(db.prepare('SELECT promptDeliveryState FROM runs').get()?.promptDeliveryState, 'unknown')
+  const matches = accept(expected)
+  assert.ok(matches(branch))
+  const altered = JSON.parse(JSON.stringify(branch).replace('核对手册 alpha', '核对手册 beta'))
+  assert.equal(matches(altered), false)
+})
+
+test('已选方法的执行中，纠偏和排队的同名命令都是原文，不改首条回执', { timeout: 20000 }, async t => {
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  t.after(() => release.resolve())
+  const { app, dir, receipt, method } = await setup(t, async () => { held.resolve(); await release.promise })
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '调查等待时间' })
+  const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'manual', method })
+  await held.promise
+  const original = parseSkillBlock(calls(dir)[0].input)!.userMessage!
+  assert.equal(receipt(id), sha(original))
+  const steer = '/skill:check 只看首屏'
+  const later = '/skill:check 再列证据'
+  await app.request(`/live/run/${id}`, { mode: 'followUp', requestId: 'later', text: later })
+  await app.request(`/live/run/${id}`, { mode: 'steer', requestId: 'now', text: steer })
+  release.resolve()
+  await waitRun(app, id, r => r.status === 'succeeded')
+  const updates = calls(dir).slice(1).map(c => c.input as string)
+  assert.deepEqual(updates.map(text => text.split('\n').at(-1)), [steer, later])
+  assert.doesNotMatch(updates.join('\n'), /<skill name=|核对手册/)
+  assert.equal(receipt(id), sha(original))
+})
+
+test('明确调用送达后模型拒绝，按回执重建时不再展开原方法', { timeout: 20000 }, async t => {
+  let reject = true
+  const { app, dir, receipt, method } = await setup(t, async () => { if (reject) throw Error('本地回环拒绝') })
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单。不要上线' })
+  const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'manual', method })
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  assert.equal(failed.promptDeliveryState, 'received')
+  const first = parseSkillBlock(calls(dir)[0].input)!
+  assert.equal(receipt(id), sha(first.userMessage!))
+  reject = false
+  register(dir, 'beta')
+  const retry = await app.request(`/runs/${id}/retry`, { requestId: 'retry' })
+  const next = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  assert.deepEqual(next.method, { ...method, invoke: false })
+  const wire = calls(dir)
+  assert.equal(wire.length, 2)
+  assert.match(wire[1].input, /不要上线/)
+  assert.doesNotMatch(wire[1].input, /<skill name=|核对手册/)
+  assert.equal(receipt(next.id), sha(wire[1].input))
+})
+
+test('关闭 read 在投递前挡住方法，重试保留修订但不展开字面命令', { timeout: 20000 }, async t => {
+  const { app, dir, receipt, method } = await setup(t)
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单。引用 /skill:check' })
+  async function read(enabled: boolean) {
+    const { revision } = await app.request('/capabilities')
+    await app.request('/capabilities', { revision, section: 'tools', name: 'read', enabled })
+  }
+  await read(false)
+  const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'manual', method })
+  const failed = await waitRun(app, id, r => r.status === 'failed')
+  assert.match(failed.error!, /check.*read/)
+  assert.equal(failed.promptDeliveryState, 'unsent')
+  assert.equal(calls(dir).length, 0)
+  await read(true)
+  register(dir, 'beta')
+  const retry = await app.request(`/runs/${id}/retry`, { requestId: 'retry' })
+  const next = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  assert.deepEqual(next.method, { ...method, invoke: false })
+  const wire = calls(dir)
+  assert.equal(wire.length, 1)
+  assert.match(wire[0].input, /引用 \/skill:check/)
+  assert.doesNotMatch(wire[0].input, /<skill name=|核对手册/)
+  assert.equal(receipt(next.id), sha(wire[0].input))
+})
+
 test('独立接手只加本箱工作者约定和入口，保留原限制，回报续原分支不再展开', { timeout: 30000 }, async t => {
   const { app, dir, receipt, method } = await setup(t)
   const { agentId, projectId } = await prepare(app, app.second, 'lead')
@@ -77,13 +196,7 @@ test('独立接手只加本箱工作者约定和入口，保留原限制，回�
   const { id } = await app.request('/tasks/1/runs', { agentId, transferId: team.teamChanges[0].id, requestId: 'owner', method })
   const origin = await waitRun(app, id, r => r.status === 'succeeded')
   register(dir, 'beta')
-  const resumed = await t.waitFor(async () => {
-    const [task]: Task[] = await app.request('/tasks')
-    const run = task.runs.find(r => r.resumedFrom === id)
-    assert.ok(run)
-    return run
-  }, { timeout: 12000 })
-  const next = await waitRun(app, resumed.id, r => r.status === 'succeeded')
+  const next = await resumedRun(app, id, t)
   assert.equal(next.sessionId, origin.sessionId)
   const [task]: Task[] = await app.request('/tasks')
   const [child] = task.reviews
@@ -106,4 +219,78 @@ test('独立接手只加本箱工作者约定和入口，保留原限制，回�
   assert.doesNotMatch(worker + report, /<skill name=|核对手册/)
   assert.match(report, /按计划继续/)
   assert.doesNotMatch(report, /工作目标：开发分工起点|before anything else/)
+})
+
+test('父分支接回后从本轮可见入口重读旧修订，不改历史展开或回报', { timeout: 30000 }, async t => {
+  const dir = temporaryRoot('method-return-')
+  const method = register(dir, 'alpha')
+  const reads: string[] = []
+  const results: string[] = []
+  const parentInputs: string[] = []
+  let current = ''
+  let original = ''
+  const server = createServer(async (req, res) => {
+    type Message = { role: string; content: string | { text: string }[] }
+    const { model, messages } = await json(req) as { model: string; messages: Message[] }
+    const { role, content: parts } = messages.at(-1)!
+    const content = typeof parts === 'string' ? parts : parts.map(p => p.text).join('')
+    const tool = (name: string, args: object) => ({ role: 'assistant', tool_calls: [{
+      index: 0, id: crypto.randomUUID(), type: 'function', function: { name, arguments: JSON.stringify(args) },
+    }] })
+    function respond() {
+      if (role === 'tool') {
+        if (reads.length) results.push(content)
+        if (model === 'lead' && results.length === 2) return tool('read', { path: join(dirname(original), 'worker.md') })
+        return { role: 'assistant', content: reads.length ? '已回报读取结果' : '等待核对' }
+      }
+      if (model === 'lead') {
+        parentInputs.push(content)
+        const skill = parseSkillBlock(content)
+        if (skill) {
+          original = skill.location
+          register(dir, 'beta')
+          return tool('dispatch_team', { requests: [{ agentId: 2, question: '核对工作者约定' }], nextStep: '重读约定' })
+        }
+        current = String(messages.find(m => m.role === 'system')?.content)
+        const entry = current.match(/\/[^\n"]+\/skills\/check\/SKILL\.md/)?.[0] ?? original
+        reads.push(join(dirname(entry), 'worker.md'))
+      } else {
+        reads.push(/^Read (\/.+\/worker\.md) before anything else\./.exec(content)?.[1] ?? '')
+      }
+      return tool('read', { path: reads.at(-1) })
+    }
+    const delta = respond()
+    const finish_reason = 'tool_calls' in delta ? 'tool_calls' : 'stop'
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n')
+    res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason }] }) + '\n\ndata: [DONE]\n\n')
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const cfg = join(dir, 'lab')
+  mkdirSync(cfg)
+  const lab = { api: 'openai-completions', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'synthetic',
+    models: [{ id: 'lead' }, { id: 'scout' }] }
+  writeFileSync(join(cfg, 'models.json'), JSON.stringify({ providers: { lab } }))
+  const app = await serve(dir, cfg, true, false, undefined, new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'))
+  t.after(async () => { await app.close(); cleanup(dir) })
+  for (const model of ['lead', 'scout']) await app.request('/agents', { name: model, role: '核对', provider: 'lab', model })
+  await app.request('/tasks', { goal: '核对工作者约定' })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [] })
+  const { id } = await app.request('/tasks/1/runs', { agentId: 1, transferId: team.teamChanges[0].id, requestId: 'first', method })
+  const origin = await waitRun(app, id, r => r.status === 'succeeded')
+  const next = await resumedRun(app, id, t)
+  assert.equal(next.sessionId, origin.sessionId)
+  assert.deepEqual(results.slice(0, 2), ['工作者约定 alpha', '工作者约定 alpha'])
+  assert.match(results[2], /本次方法包内的绝对路径/)
+  assert.equal(new Set([dirname(original), ...reads.map(path => dirname(path))]).size, 3)
+  assert.ok(current.includes(method.revision))
+  assert.ok(!current.includes(original))
+  assert.doesNotMatch(parentInputs[1], /<skill name=|SKILL\.md/)
+  const branch = SessionManager.open(sessionFile(dir, next.sessionId!)).getBranch()
+  const users = branch.filter(e => e.type === 'message' && e.message.role === 'user')
+  assert.equal(users.length, 2)
+  assert.ok(JSON.stringify(users[0]).includes(original))
 })

@@ -341,7 +341,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
       const declarations = [...tools.values()].map(({ name, label, description, parameters, outputSchema, executionMode,
         promptSnippet, promptGuidelines }) => ({ name, label, description, parameters, outputSchema, executionMode,
         promptSnippet, promptGuidelines }))
-      await write(box.bridge, { type: 'configure', systemPrompt, tools: declarations, codemode,
+      const methodLocation = methodPackage?.kind === 'directory' && method
+        ? `\n\n本轮只读方法入口（修订 ${methodPackage.revision}）：${method.entry}\n读取配套资料以此位置为准，历史路径已失效。` : ''
+      await write(box.bridge, { type: 'configure', systemPrompt: systemPrompt + methodLocation, tools: declarations, codemode,
         model: { input, contextWindow, maxTokens, reasoning, cost } })
       if (!autoCompaction) await rpc({ type: 'set_auto_compaction', enabled: false })
       const state = await idle()
