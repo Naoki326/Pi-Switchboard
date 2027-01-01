@@ -6,6 +6,7 @@ import { performer } from './profiles.ts'
 import { TrialBlocked } from './management.ts'
 import { sessionRuntime } from './network.ts'
 import { outbound } from './outbound.ts'
+import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
 import { trialRpc } from './pi-rpc.ts'
 
@@ -52,7 +53,7 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
       for await (const event of events) {
         if (event.type === 'done') {
           const attempt = outbound(db).history(owner).at(-1)
-          if (attempt?.state !== 'finished' || attempt.source !== new URL(model.baseUrl).origin || attempt.status !== 200)
+          if (attempt?.state !== 'finished' || attempt.source !== outboundSource(model.baseUrl) || attempt.status !== 200)
             throw Error('试单模型请求缺少受管出口回执')
         }
         yield event
