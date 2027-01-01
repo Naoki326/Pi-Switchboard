@@ -166,6 +166,31 @@ test('同一原生会话的两个选枝只读到各自输入，追加只落本�
   assert.ok(!untouched.includes('订单'))
 })
 
+test('订单和报价交替续写 20 次，回收后不留原生写者或跨题条目', { skip, timeout: 30000 }, async t => {
+  const open = await executionFixture(t)
+  const topics = ['订单', '报价'].map(name => {
+    const header = { type: 'session', version: 3, id: crypto.randomUUID(), timestamp: new Date().toISOString(), cwd: '/original' }
+    return { name, id: header.id, session: JSON.stringify(header) + '\n', history: [] as string[] }
+  })
+  for (let i = 0; i < 20; i++) {
+    const topic = topics[i % 2]
+    const { box, proof, state, rpc } = await open({ session: topic.session })
+    assert.equal(state.sessionId, topic.id)
+    const name = `${topic.name}-${i}`
+    await rpc('set_session_name', { name })
+    topic.history.push(name)
+    const { entries, leafId } = await rpc('get_entries')
+    const names = entries.filter((e: { type: string }) => e.type === 'session_info')
+    assert.deepEqual(names.map((e: { name: string }) => e.name), topic.history)
+    assert.equal(entries.at(-1).id, leafId)
+    const snapshot = readFileSync(state.sessionFile, 'utf8')
+    assert.deepEqual(snapshot.trimEnd().split('\n').slice(1).map(row => JSON.parse(row)), entries)
+    await box.close()
+    assert.ok(!alive(proof.pid) && !existsSync(dirname(proof.cwd)))
+    topic.session = snapshot
+  }
+})
+
 test('执行箱拒绝混入同级分支或损坏的 JSONL，不能按最近一条打开', { skip, timeout: 10000 }, async t => {
   const open = await executionFixture(t)
   const timestamp = '2026-12-31T00:00:00.000Z'
@@ -200,6 +225,9 @@ test('原生 Pi 只发现本次指定的手动方法，箱内不能改权限或�
   assert.equal(proof.method.chmod, 'EPERM')
   assert.ok(['EACCES', 'EPERM'].includes(proof.method.write))
   assert.equal(readFileSync(proof.method.file, 'utf8'), content)
+  await rpc('prompt', { message: '/skill:check-order 今日订单' })
+  const user = await line(box.bridge)
+  assert.match(user.content[0].text, /<skill name="check-order"[\s\S]*逐条核对。\n<\/skill>\n\n今日订单$/)
   await box.close()
   assert.ok(!existsSync(proof.method.file))
 })
