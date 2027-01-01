@@ -112,6 +112,9 @@ export function mountAfterAcceptance(app: Express, db: DatabaseSync, transaction
       if (!advance) return { entryId, id: null }
       if (projectId !== current.projectId || !current.runId || current.sourceRevision !== current.revision ||
           (current.revision && !projectId) || !canReview(db, taskId)) throw Error('请核对项目、工作状态和原交付')
+      if (!db.prepare('SELECT 1 FROM deliveries WHERE taskId=? AND id=? AND rejectedAt IS NULL').get(taskId, current.runId)) {
+        throw Error('原交付缺失、已退回或仍有缺口，不能作为完整起点')
+      }
       const job = schedule(taskId, transferId, String(current.runId), text.trim(), requestId, entryId)
       return { entryId, id: job.id, start: job.start }
     })
