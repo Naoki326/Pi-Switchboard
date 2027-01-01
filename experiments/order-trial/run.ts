@@ -78,7 +78,7 @@ async function checkListing(baseUrl: string, models: string[]) {
   } finally { await direct.destroy() }
 }
 
-async function observe(app: Awaited<ReturnType<typeof serve>>, taskId: number, runId: string) {
+export async function observe(app: Pick<Awaited<ReturnType<typeof serve>>, 'request'>, taskId: number, runId: string) {
   const deadline = Date.now() + 600_000
   while (Date.now() < deadline) {
     const tasks: Task[] = await app.request('/tasks')
@@ -173,8 +173,10 @@ async function trial(args: string[]) {
   }
 }
 
-try { await trial(process.argv.slice(2)) }
-catch (error) {
-  console.error('BLOCKED', error instanceof Error ? error.message : '试用中断')
-  process.exitCode = 1
+if (import.meta.main) {
+  try { await trial(process.argv.slice(2)) }
+  catch (error) {
+    console.error('BLOCKED', error instanceof Error ? error.message : '试用中断')
+    process.exitCode = 1
+  }
 }
