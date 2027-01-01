@@ -18,9 +18,11 @@ type Snapshot = Counters & { tokens: number | null; window: number | null; elaps
 function count(t: Counters, entry: SessionEntry) {
   let usage: Usage | undefined
   if (entry.type === 'message') {
-    if (entry.message.role === 'assistant') t.replies++
-    else if (entry.message.role !== 'toolResult' || !entry.message.usage) return
-    usage = entry.message.usage
+    const { message } = entry
+    if (message.role === 'assistant') {
+      if (message.content.some(part => part.type === 'toolCall' || (part.type === 'text' && part.text.trim()))) t.replies++
+    } else if (message.role !== 'toolResult' || !message.usage) return
+    usage = message.usage
   } else if (entry.type === 'compaction' || entry.type === 'branch_summary' || entry.type === 'usage') {
     if (entry.type === 'compaction') t.compactions++
     usage = entry.usage
