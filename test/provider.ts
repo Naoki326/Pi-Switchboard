@@ -11,7 +11,7 @@ import { documentationReply } from './documentation-lab.ts'
 
 const content = Type.Union([Type.String(), Type.Null(), Type.Array(Type.Object({ text: Type.Optional(Type.String()) }))])
 const tool = Type.Object({ name: Type.String() })
-const toolCall = Type.Object({ id: Type.String(), function: tool })
+const toolCall = Type.Object({ id: Type.String(), function: Type.Object({ name: Type.String(), arguments: Type.String() }) })
 const completion = Type.Object({
   model: Type.String(),
   tools: Type.Optional(Type.Array(Type.Object({ function: tool }))),
@@ -38,7 +38,11 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const history = messages.filter(m => m.role === 'user').map(m => text(m.content)).join('\n')
   const result = turn.findLast(m => m.role === 'tool')
   const calls = turn.flatMap(m => m.tool_calls ?? [])
-  const lastTool = calls.find(c => c.id === result?.tool_call_id)?.function.name
+  const lastCall = calls.find(c => c.id === result?.tool_call_id)?.function
+  const lastTool = lastCall?.name
+  if (lastTool === 'submit_delivery' && text(result?.content) !== '已记录本次提交，结束时核对原件。') {
+    throw Error(`提交未获确认：${text(result?.content)}`)
+  }
   const available = new Set(tools.map(t => t.function.name))
   const system = messages.filter(m => m.role === 'system').map(m => text(m.content)).join('\n')
   const owner = system.includes('你是当前负责人')
@@ -82,7 +86,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
 
   const submit = (report: string, evidence = '按演练材料对照工作要求', gaps: string[] = []) => available.has('submit_delivery')
     ? invoke('submit_delivery', { report, evidence, gaps }) : stop(report)
-  if (lastTool === 'submit_delivery') return stop('已提交，请查看原件。')
+  if (lastCall?.name === 'submit_delivery') return stop(JSON.parse(lastCall.arguments).report)
   if (system.includes('context summarization assistant')) return stop('模拟摘要：早期核对完毕')
   if (system.includes('本轮工作事实：') && !prompt.endsWith('进度呢？查原稿的退出期')) {
     if (!lastTool && available.has('read_owner_evidence') && prompt.includes('完整核算')) return invoke('read_owner_evidence', { category: 'summary' })
@@ -529,7 +533,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('已按记录核对')
   }
   if (prompt.includes('工作目标：压缩演练')) return submit('早期交付原文')
-  if (prompt.includes('近期意见标记')) return stop('近期进度已核实')
+  if (prompt.includes('近期意见标记')) return submit('近期进度已核实', '核对本轮意见')
   if (prompt.includes('压缩后继续')) return submit('按新意见交付')
   if (available.has('read_mail_attachment')) {
     const files = JSON.parse(history.split('\n').findLast(line => line.startsWith('{"current":'))!)
@@ -741,7 +745,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (!result) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'release-61' } })
     return stop(text(result.content).includes('已核实') ? '未重复发布，整理完毕' : '无法核对')
   }
-  if (history.includes('检查工具名单')) return stop([...available].sort().join(',') || '无工具')
+  if (history.includes('检查工具名单')) return submit([...available].sort().join(',') || '无工具', '逐项列出本轮提供的工具')
   if (prompt.includes('脚本外部操作')) {
     if (result) return stop(text(result.content))
     return invoke('codemode', { code: 'return await tools.mcp_call({server:"fixture",tool:"publish",args:{}})' })
@@ -821,7 +825,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   if (prompt.includes('工作目标：检查同步点') && model === 'scout') {
     if (!result) return invoke('read_board', {})
     if (lastTool === 'read_board') return invoke('post_board', { text: '本人已发布' })
-    return stop('已核实')
+    return submit('已核实', '已读取黑板并发布本轮记录')
   }
 
   if (history.includes('工作目标：核对原生网页截图')) {
@@ -1207,9 +1211,9 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
   const body = `**模拟摘录** · \`${path}\` · 仅按文本统计，未运行代码。\n\n` +
     '```\n' + lines.slice(0, 8).join('\n') + '\n```'
   if (supplement && lastTool === 'read') return invoke('deliver_feedback', { kind: 'report', evidence: path, artifact: summary + body })
-  if (available.has('submit_delivery') && model !== 'review') return submit(summary + body, `核对 ${path} 原文`)
   send({ role: 'assistant', content: summary })
   const timer = setTimeout(() => {
+    if (available.has('submit_delivery') && model !== 'review') return submit(summary + body, `核对 ${path} 原文`)
     send({ content: body })
     finish('stop')
   }, model === 'review' ? 8000 : 1500)
