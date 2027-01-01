@@ -130,10 +130,11 @@ test('无项目的本轮私信直调和脚本都不能发布，不登记外部�
   await prepare(app)
   const service = await mcpHttp(t, app.dir, { state: 'unknown' })
   const { id } = await startRound(app, '私信回执核对')
-  await until(async () => {
+  const resumed = await until(async () => {
     const [run] = (await app.request('/tasks'))[0].runs
-    return run.resumedFrom === id && run.status === 'succeeded'
+    return run.resumedFrom === id && run.status !== 'running' ? run : undefined
   })
+  assert.equal(resumed.status, 'succeeded', resumed.error)
   const results = await privateToolResults(app, id)
   assert.deepEqual(results.map(m => [m.toolName, m.isError]), [['mcp_call', true], ['codemode', true]])
   assert.match(JSON.stringify(results[0].content), /Tool mcp_call not found/)
@@ -142,7 +143,7 @@ test('无项目的本轮私信直调和脚本都不能发布，不登记外部�
   assert.deepEqual(service.calls(), [])
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
   t.after(() => db.close())
-  assert.equal(db.prepare('SELECT 1 FROM run_actions WHERE external IS NOT NULL').get(), undefined)
+  assert.equal(db.prepare('SELECT 1 FROM run_actions').get(), undefined)
   assert.equal(db.prepare('SELECT 1 FROM mail_actions').get(), undefined)
 })
 
@@ -162,6 +163,10 @@ test('项目中本轮私信的写入也要查证，私信正文与回执标识�
   assert.equal(calls(app.dir).length, 2)
   const results = await privateToolResults(app, id)
   assert.deepEqual(results.map(m => m.toolName), ['codemode'])
+  const [call] = results[0].nestedCalls.calls
+  assert.equal(call.name, 'mcp_call')
+  assert.deepEqual(call.arguments, { server: 'fixture', tool: 'publish', args: { operationId: 'private-receipt' } })
+  assert.match(call.error, /回执丢失/)
   assertReconciled(service, 'private-receipt')
   const before = service.calls().length
   service.setState('completed')

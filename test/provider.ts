@@ -775,10 +775,15 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     return stop('声称已经发布')
   }
   if (history.includes('私信回执核对')) {
-    if (result) return stop('已安排')
+    if (result && lastTool !== 'mcp_call') return stop('已安排')
     if (prompt.includes('按计划继续')) return stop('核对完成')
     if (owner) return invoke('dispatch_team', { requests: [{ agentId: 2, private: true, question: '私信回执核对：原信标记' }], nextStep: '收齐' })
-    if (prompt.includes('本次问题')) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'private-receipt' } })
+    if (prompt.includes('本次问题')) {
+      const input = { server: 'fixture', tool: 'publish', args: { operationId: 'private-receipt' } }
+      // 无项目时先故意直调未列出的工具，再试同一段脚本。
+      if (!result && !available.has('mcp_call')) return invoke('mcp_call', input)
+      return invoke('codemode', { code: `return await tools.mcp_call(${JSON.stringify(input)})` })
+    }
     return stop('独立调查')
   }
   if (history.includes('开发分工起点')) {
