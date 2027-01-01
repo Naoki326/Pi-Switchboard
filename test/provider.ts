@@ -1348,6 +1348,7 @@ export async function simulator(dir: string, unknownTool = false, beforeReply?: 
       reply(body, res, unknownTool, rehearsal)
       unknownTool = false
     } catch (error) {
+      if (error instanceof Response) return res.writeHead(error.status).end(await error.text())
       res.writeHead(400).end(String(error))
     }
   })
