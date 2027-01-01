@@ -345,6 +345,10 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
   function save({ id, runId, ...plan }: Plan) {
     db.prepare('UPDATE task_dependencies SET plan=?,runId=? WHERE id=?').run(JSON.stringify(plan),runId ?? null,id)
   }
+  function pendingCommitment(id: number) {
+    return all().some(p => !p.runId && !p.withdrawn && (p.target === id ||
+      (p.organizer === id && p.inputs.some(i => i.kind === 'selection' || i.kind === 'acceptance'))))
+  }
   function withdraw(test: (p: Plan) => boolean, reason: string, after: Effect[]) {
     const withdrawn: number[] = []
     for (const plan of all()) {
@@ -482,5 +486,5 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     }
     res.json(manage(id, req.body))
   })
-  return { list, reconcile, withdraw, withdrawFor, requireActive, requireInputs, questions, context, manage }
+  return { list, reconcile, withdraw, withdrawFor, pendingCommitment, requireActive, requireInputs, questions, context, manage }
 }
