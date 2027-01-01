@@ -25,7 +25,7 @@ function RequirementRow({ task, item, run, check, edit }: {
   const [panel, show] = useState<'history' | 'proof'>()
   const owned = item.sourceId === task.id
   const history = task.board.filter(entry => entry.requirementKey === item.key)
-  const status = check?.proof ? '成果已证明' : !check?.received ? '未确认收到' : task.completion ? '证据待核对' : '待核对'
+  const status = check?.proof ? '成果已证明' : !check?.received ? '未确认收到' : task.completion ? '暂无单项复核证据' : '待核对'
   const toggle = (value: 'history' | 'proof') => show(panel === value ? undefined : value)
   return <li className="req-row" data-context-section="requirements" data-context-label={`现行要求 · ${item.key}${item.decision ? ` · 决定 #${item.decision}` : ''}`}>
     <button className="req-title" aria-expanded={panel === 'history'} onClick={() => toggle('history')}>
@@ -51,7 +51,7 @@ function RequirementRow({ task, item, run, check, edit }: {
         <a href={taskLink(task, item.proof.runId)}>另有交付证据 · {attempt(task, item.proof.runId)}执行</a>}
     </div>}
     {panel === 'proof' && check && run && <div className="req-more">
-      <strong>{attempt(task, run.id)}执行 · {checkStatus(check)}</strong>
+      <strong>{attempt(task, run.id)}执行 · {task.completion ? status : checkStatus(check)}</strong>
       {check.proof && <p>{check.proof.reviewer} 复核：{check.proof.reason} · 「{check.proof.quote}」</p>}
       {check.previous && <p>旧版依据（不证明新要求）：{check.previous.reviewer} · {check.previous.reason} · 「{check.previous.quote}」</p>}
       {check.received && !check.proof && <p>本次执行已收到要求，尚无复核证据。</p>}
@@ -87,11 +87,12 @@ export function WorkPlan({ task, run, delivery, refresh }: {
         {p.taskId && p.requirements.map(i => <Evidence key={i.key} taskId={p.taskId!} item={i} />)}
       </div>)}
     </section>}
-    {!!items.length && <section className="task-family req-list" aria-label={heading} data-context-section="requirements" data-context-label="现行要求与验收标准">
+    {!!items.length && <section className="task-family req-list" data-completed={!!task.completion} aria-label={heading} data-context-section="requirements" data-context-label="现行要求与验收标准">
       <header>
         <h2>{heading}</h2>
         {run && <small>{attempt(task, run.id)}执行{delivery && '的交付'} · {run.executor}</small>}
       </header>
+      {task.completion && <small>单项证据供查阅，无需你逐项验收。</small>}
       <ul>{items.map(item => <RequirementRow key={`${item.key}:${item.decision}:${run?.id}`}
         task={task} item={item} run={run} check={checks.get(item.key)} edit={() => { fail(''); edit(item) }} />)}</ul>
     </section>}

@@ -15,6 +15,7 @@
 .req-row svg.lucide { color: var(--muted); width: 14px; height: 14px; align-self: flex-start; margin-top: 4px; }
 .req-row [aria-expanded=true] svg { transform: rotate(180deg); }
 .req-row .req-status { grid-column: 2; font-size: 13px; color: var(--amber); }
+.req-list[data-completed=true] .req-status[data-verified=false] { color: var(--muted); }
 .req-row .req-status[data-verified=true] { color: var(--green); }
 .req-row small.req-status { padding: 9px 5px; color: var(--muted); }
 .req-row .req-edit { color: var(--blue); font-size: 13px; grid-column: 3; }
