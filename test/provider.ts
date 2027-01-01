@@ -563,17 +563,6 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (requested || file) return invoke('read_mail_attachment', { id: requested ? Number(requested[1]) : file.id })
     return stop('收到附件：' + files.current.map((f: { name: string }) => f.name).join('、'))
   }
-  if (available.has('prepare_handoff') && (history.includes('验收的工作不能再改') || history.includes('工作台验收流程'))) {
-    const question = prompt.split('本次问题：').at(-1)!
-    if (question.includes('为什么') || question === '说说看') return stop('可以改进工作台的验收流程。')
-    if (result) return stop(text(result.content))
-    const brief = { goal: '推进工作台验收流程改进：验收只锁定当次交付版本，已验收工作可补充意见、重新打开或继续推进。',
-      context: '验收与推进分开', criteria: '覆盖重新打开', projectId: null }
-    if (question.includes('按交接推进')) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_start',
-      args: { taskId: 1, agentId: 2, transferId: 1, consultantIds: [] } })
-    if (question.includes('直接创建')) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_create', args: brief })
-    return invoke('prepare_handoff', { ...brief, mode: 'start', ownerAgentId: 2, participantIds: [1], consultantIds: [1] })
-  }
   if (prompt.startsWith('工作目标：推进工作台验收流程改进')) {
     if (!available.has('read')) {
       if (!result) return invoke('ask_human', { question: prompt.includes('一句混合') ? '请提供项目入口并确定默认保留天数？' : '请提供工作台仓库路径或项目入口？' })
@@ -629,6 +618,16 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (taskId && (followHandoff || followSearch || /^退回工作 #\d+ 版本 /.test(request))) {
       if (!result) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_get', args: { taskId } })
       return stop(JSON.parse(JSON.parse(text(result.content)).content[0].text).summary)
+    }
+    if (history.includes('验收的工作不能再改') || history.includes('工作台验收流程')) {
+      if (request.includes('为什么') || request === '说说看') return stop('可以改进工作台的验收流程。')
+      if (result) return stop(text(result.content))
+      const brief = { goal: '推进工作台验收流程改进：验收只锁定当次交付版本，已验收工作可补充意见、重新打开或继续推进。',
+        context: '验收与推进分开', criteria: '覆盖重新打开', projectId: null }
+      if (request.includes('按交接推进')) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_start',
+        args: { taskId: 1, agentId: 2, transferId: 1, consultantIds: [] } })
+      if (request.includes('直接创建')) return invoke('mcp_call', { server: 'pi-switchboard', tool: 'task_create', args: brief })
+      return invoke('prepare_handoff', { ...brief, mode: 'start', ownerAgentId: 2, participantIds: [1], consultantIds: [1] })
     }
     const recipient = Number(system.match(/你是收件成员 (\d+)/)?.[1])
     const members: { name: string; id: number }[] = JSON.parse(system.match(/在职成员（manager 表示总管）：(.*?)。本分支/)?.[1] ?? '[]')
