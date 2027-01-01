@@ -56,7 +56,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
     sessions.push(pi)
     return pi
   }
-  return { requests, db, options, events, open }
+  return { requests, db, options, events, open, baseUrl: provider.baseUrl }
 }
 
 function requestTool(res: ServerResponse, name: string, args: object) {
@@ -95,6 +95,31 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.ok(result && !result.isError)
   assert.deepEqual(result.result.structuredContent, { size: price.length })
   assert.deepEqual(result.result.details, { source: '本次报价' })
+})
+
+test('宿主先核实际模型来源，来源变化时不取认证也不发模型请求', darwin, async t => {
+  const { open, options, db, requests, baseUrl } = await lab(t, res => reply(res, '不应收到'))
+  let arrivals = 0
+  const other = createServer((_, res) => { arrivals++; res.end() }).listen(0, '127.0.0.1')
+  await once(other, 'listening')
+  t.after(() => { other.closeAllConnections(); other.close() })
+  const address = other.address()
+  assert.ok(address && typeof address !== 'string')
+  const changed = `http://127.0.0.1:${address.port}/v1`
+  // A missing lab key would mask the mismatch if authentication ran first.
+  const labModel = { api: 'openai-completions', baseUrl: changed, models: [{ id: options.model }] }
+  writeFileSync(join(process.env.HOME!, 'models.json'), JSON.stringify({ providers: { lab: labModel } }))
+  const mismatch = Error('本次选定的模型来源已变更')
+  await assert.rejects(open({ ...options, verifyModel(target) {
+    assert.equal(target.provider, 'lab')
+    assert.equal(target.id, 'selected')
+    assert.equal(target.api, 'openai-completions')
+    assert.equal(target.baseUrl, changed)
+    if (target.baseUrl !== baseUrl) throw mismatch
+  } }), error => error === mismatch)
+  assert.equal(arrivals, 0)
+  assert.equal(requests.length, 0)
+  assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
 })
 
 test('派发不借用试单身份，启动后修改配置不能把账本转给另一封信', darwin, async t => {
