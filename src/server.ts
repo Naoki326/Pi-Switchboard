@@ -1297,7 +1297,6 @@ function acceptDelivery(id: number, body: AcceptanceRequest, verified: Snapshot 
     invalid('该任务已验收，不能更换成果', 409)
   }
   if (owesFeedback(db, id)) invalid('尚有未回应的正式意见，请先补齐，再验收交付成果', 409)
-  if (dependencies.pendingCommitment(id)) invalid('尚有未完成的接续，请先核对选样与接续安排。', 409)
   const current = sealedDelivery(id, runId)
   if (current?.digest !== verified?.digest) invalid('封存作品已变化，请重新核对。', 409)
   if (current) checkAssetReferences(current)
@@ -1314,7 +1313,7 @@ function acceptDelivery(id: number, body: AcceptanceRequest, verified: Snapshot 
     VALUES (?,?,?,?,'我',?,'通过')`).run(id, Number(db.prepare('SELECT coalesce(max(cycle)+1,0) n FROM acceptances WHERE taskId=?').get(id)!.n), runId, revision, accepted.acceptedAt)
   const checks = requirementChecks(items, needs.receipts(runId))
   db.prepare('INSERT INTO acceptance_checks VALUES (?,?)').run(lastInsertRowid, JSON.stringify(checks))
-  dependencies.withdraw(p => !p.runId && p.organizer === id, `#${id} 本轮已验收`, [])
+  if (!dependencies.settleAcceptance(id)) invalid('尚有未完成的接续，请先核对选样与接续安排。', 409)
   flows.accepted(id)
   queueMicrotask(() => {
     try { dependencies.reconcile() } catch (error) {
