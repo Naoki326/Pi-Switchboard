@@ -161,8 +161,7 @@ function readSteps(db: DatabaseSync, tasks: Map<number, Task>, ids: string, at: 
       (SELECT json_group_array(json_object('source',json_extract(value,'$.source'),'kind',json_extract(value,'$.kind'),
         'matched',json_type(value,'$.matched'),'releaseId',json_extract(value,'$.releaseId')))
         FROM json_each(plan,'$.inputs')) AS inputs
-    FROM task_dependencies WHERE organizer IN (SELECT value FROM json_each(:ids))
-      AND json_extract(plan,'$.target') IN (SELECT value FROM json_each(:ids))
+    FROM task_dependencies WHERE json_extract(plan,'$.target') IN (SELECT value FROM json_each(:ids))
       AND json_extract(plan,'$.createdAt')<=:at AND json_type(plan,'$.withdrawn') IS NULL ORDER BY id`).all({ ids, at })
   const replaced = new Set(plans.map(p => p.retryOf))
   for (const plan of plans) {
