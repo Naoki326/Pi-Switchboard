@@ -78,6 +78,14 @@ for (const kind of ['mail', 'run']) test(`${kind} 写者中断后，早先同文
   assert.deepEqual(readFileSync(file), original)
 })
 
+test('工作写者持有私聊路径时，不把串错范围的文件当成可复制的普通分叉', t => {
+  const { db, dir, manager, reply } = setup(t)
+  db.prepare("INSERT INTO runs(id,status,sessionId,file) VALUES('other','running',?,?)")
+    .run(manager.getSessionId(), manager.getSessionFile()!)
+  assert.equal(reply().inherited, undefined)
+  assert.equal(commandHistory(db, dir, undefined, 7, mailBranch(db, 1)).length, 0)
+})
+
 test('成功标记归属之外的同级标签不进入分支', t => {
   const { manager, reply } = setup(t)
   const user = manager.getEntries().find(e => e.type === 'message')!

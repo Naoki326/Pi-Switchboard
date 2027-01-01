@@ -45,7 +45,7 @@ export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, a
       const origin = JSON.stringify([file, key])
       let entries = loaded.get(origin)
       if (!entries) {
-        if (sessionWriter(db, key, file) === 'unknown') continue
+        if (sessionWriter(db, 'mail', key, file) === 'unknown') continue
         const log = readSession(dir, file, key, dir)
         if (typeof log === 'string') throw Error(log)
         entries = new Map(log.map(e => [e.id, e]))

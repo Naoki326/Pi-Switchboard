@@ -115,9 +115,10 @@ test('Pi 全量压缩以自身为保留位置，核实回写后仍可接续', as
   assert.match(next.handoff(() => {}).session, /订单报价已核实/)
 })
 
-test('转交再转回不移交工作私有上下文，旧任期在关闭时失效', async t => {
+for (const change of ['转交再转回', '资源修订改变']) test(`${change}，原工作写者在关闭时失效`, async t => {
   const { db, dir } = setup(t)
-  db.exec(`INSERT INTO team_changes VALUES(1,3,'transfer'); INSERT INTO runs(id) VALUES('old')`)
+  db.exec(`INSERT INTO team_changes VALUES(1,3,'transfer'); INSERT INTO runs(id) VALUES('old');
+    INSERT INTO run_resources VALUES('old',12,2)`)
   const opened = await openRunSession(db, dir, dir, 'old', t.signal, pin)
   const lease = opened.handoff(() => {})
   const file = join(dir, 'work.jsonl')
@@ -128,9 +129,13 @@ test('转交再转回不移交工作私有上下文，旧任期在关闭时失�
   const leafId = manager.appendCustomEntry('switchboard.run', 'old')
   await assert.rejects(lease.reclaim({
     async entries() { return { entries: manager.getEntries(), leafId } },
-    async close() { db.exec("INSERT INTO team_changes VALUES(2,3,'transfer'),(3,3,'transfer')") },
-  }), /任期/)
+    async close() {
+      if (change === '转交再转回') db.exec("INSERT INTO team_changes VALUES(2,3,'transfer'),(3,3,'transfer')")
+      else db.exec('UPDATE run_resources SET revision=3')
+    },
+  }), /任期|写入者/)
   assert.equal(existsSync(String(db.prepare('SELECT file FROM runs').get()!.file)), false)
+  if (change !== '转交再转回') return
   db.exec(`UPDATE runs SET status='stopped';
     INSERT INTO runs(id,ownerChangeId,sessionFrom) VALUES('back',3,'old');
     INSERT INTO runs(id,agentId,ownerChangeId,sessionFrom) VALUES('new',8,3,'old')`)

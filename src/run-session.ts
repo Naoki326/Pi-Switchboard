@@ -103,7 +103,7 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string, 
   if (!['succeeded', 'failed', 'stopped'].includes(String(source.status))) return rebuild('原执行未确认结束')
   if (!source.sessionLeaf) return rebuild('旧执行未记录可靠会话位置')
   const file = String(source.file)
-  const writer = sessionWriter(db, String(source.sessionId), file)
+  const writer = sessionWriter(db, 'run', String(source.sessionId), file)
   if (writer === 'unknown') return rebuild('原会话写入者状态未知')
   if (writer === 'busy' && source.retryOf) throw Object.assign(Error('原会话仍有写入者'), { code: 'EBUSY' })
   const selected = selectSession(dir, cwd, file, String(source.sessionId), String(source.sessionLeaf), writer === 'busy')
