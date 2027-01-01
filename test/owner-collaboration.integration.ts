@@ -132,8 +132,24 @@ test('父项负责人只问一句，子项接手人能核实原交件和异常�
   assert.ok(!JSON.stringify(inquiry).includes(b.runId))
   assert.match(JSON.stringify(inquiry), /汇总差额待核/)
   assert.doesNotMatch(JSON.stringify(inquiry), /file:other|核实明细表|旁支明细内容/)
-  const forwarded = wire(app.dir)
+  const submissions: string[] = []
+  const forwarded = wire(app.dir).filter(messages => {
+    const receipt = messages.at(-1)
+    if (receipt.role !== 'tool') return true
+    const [call] = messages.at(-2).tool_calls
+    assert.equal(receipt.tool_call_id, call.id)
+    if (call.function.name !== 'submit_delivery') return true
+    assert.equal(receipt.content, '已记录本次提交，结束时核对原件。')
+    const request = messages.at(-3)
+    assert.equal(request.role, 'user')
+    const input = typeof request.content === 'string' ? request.content : request.content.map((part: { text: string }) => part.text).join('')
+    submissions.push(input.split('\n')[0])
+    return false
+  })
+  assert.deepEqual(submissions, ['工作目标：核实汇总表', '工作目标：核实明细表'])
   assert.equal(forwarded.length, 5)
+  assert.deepEqual(forwarded.map(messages => messages.at(-1).role), ['user', 'user', 'user', 'user', 'tool'])
+  assert.equal(forwarded.at(-1).at(-2).tool_calls[0].function.name, 'consult')
   assert.match(forwarded.at(-1)[0].content, /金额有差异 2/)
   assert.match(JSON.stringify(forwarded.at(-1).at(-1)), /file:overview/)
 })
