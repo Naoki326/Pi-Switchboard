@@ -57,7 +57,7 @@ test('工作和私信共用系统回环代理，直连不走系统代理，凭�
   const received = readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n')
   assert.equal(received.length, 4)
   assert.doesNotMatch(received.join('\n'), privateData)
-  const records = []
+  const records: { state: string; status: number; source: string; requestId: string }[] = []
   for (const [kind, entry, count] of [['run', run, 2], ['mail', system, 1], ['mail', direct, 1]] as const) {
     const { requests } = await request(`/usage/${kind}/${entry.id}`)
     assert.equal(requests.length, count)
