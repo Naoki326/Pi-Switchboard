@@ -82,7 +82,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
-  if (history.includes('两地印刷有什么区别')) return dispositionReply(prompt, history, turn.filter(m => m.role === 'tool').map(m => text(m.content)), invoke, stop)
+  if (dispositionReply(prompt, history, turn.filter(m => m.role === 'tool').map(m => text(m.content)), available, invoke, stop)) return
   if (history.includes('工作目标：履约演练')) return completionReply(history, lastTool, available, invoke, stop)
   const submit = (report: string, evidence: string, gaps: string[] = []) => available.has('submit_delivery')
     ? invoke('submit_delivery', { report, evidence, gaps }) : stop(report)

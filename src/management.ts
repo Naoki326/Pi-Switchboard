@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { answerProject, developmentProject, type Repair } from './environment.ts'
 import type { projectSelection } from './workbench-project.ts'
 import { workFact } from './mail-work.ts'
-import { disposition, type mailScopes } from './mail-disposition.ts'
+import { disposition, inspection, type mailScopes } from './mail-disposition.ts'
 import { checkStatus, requirementChecks, requirementVersions } from './requirement-checks.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { revisionFor } from './versions.ts'
@@ -233,6 +233,10 @@ export const commands = [
       return { ...row, snapshotMatches, releaseOrigin: origin, releaseMismatches: mismatches,
         releaseRegistration: registration, releaseRegistrationIssue: registrationIssue }
     }),
+  command('mail_inspect', '核对本封材料第 reference 项（从 1 起），或本话题的 task 工作编号和可选 runId。返回绑定原件与当前修订的 stamp，冲突时重读。', 'chat', inspection, (ctx, input) => {
+    if (ctx.kind !== 'chat' || !ctx.scopes) throw Error('只可核对用户独立来信')
+    return ctx.scopes.inspect(input, ctx.taskIds)
+  }),
   command('mail_dispose', '逐项处置本封用户原信。scope 逐字摘取一个范围，不能取自引用或历史。discuss 仅答复，create 只为明确的独立结果建档或启动。', 'chat', disposition, (ctx, input) => {
     if (ctx.kind !== 'chat' || !ctx.scopes) throw Error('只可处置用户独立来信')
     return ctx.scopes.dispose(input)
