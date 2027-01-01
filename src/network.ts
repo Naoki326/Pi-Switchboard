@@ -3,7 +3,7 @@ import { Agent, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher, typ
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Model } from './model.ts'
 import type { DatabaseSync } from 'node:sqlite'
-import { outbound, type RequestOwner } from './outbound.ts'
+import { outbound, type RequestOwner, type StreamReceipt } from './outbound.ts'
 
 export type Network = { mode: 'system' } | { mode: 'direct' } | { mode: 'custom'; url: string; noProxy: string }
 export type NetworkView = { mode: Network['mode']; address?: string; noProxy?: string; authenticated?: boolean }
@@ -77,29 +77,39 @@ export async function sessionRuntime(config: Network, db: DatabaseSync, owner: R
   const dispatcher = connection(config)
   const lifetime = new AbortController()
   const session = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
-  const managed = (request?: AbortSignal, expires?: number) => ledger.route(dispatcher, owner,
-    request ? AbortSignal.any([session, request]) : session, expires)
-  function modelRoute(api: string, options?: { signal?: AbortSignal; fetch?: unknown }) {
+  const managed = (request?: AbortSignal, expires?: number, receipt?: StreamReceipt) => ledger.route(dispatcher, owner,
+    request ? AbortSignal.any([session, request]) : session, expires, receipt)
+  type RequestOptions = { signal?: AbortSignal; fetch?: unknown }
+  function modelRoute(api: string, options?: RequestOptions, receipt?: StreamReceipt) {
     if (ledger.explicitLimit && (!fetchApis.has(api) || (options?.fetch && options.fetch !== globalThis.fetch))) {
       throw Error('此模型传输未接入受管出口，无法执行已设定的来源上限')
     }
-    return managed(options?.signal)
+    return managed(options?.signal, undefined, receipt)
+  }
+  function modelStream(api: string, options: RequestOptions | undefined, start: () => ReturnType<ModelRuntime['stream']>) {
+    const receipt: StreamReceipt = {}
+    const events = route.run(modelRoute(api, options, receipt), start)
+    // Observe the same result promise as Pi without consuming its event iterator.
+    void events.result().then(({ stopReason }) => {
+      receipt.onEnd?.(stopReason === 'stop' || stopReason === 'toolUse' || stopReason === 'length')
+    }, () => receipt.onEnd?.(false))
+    return events
   }
   const auth = runtime.getAuth.bind(runtime)
   runtime.getAuth = (target, options) => route.run(dispatcher, () =>
     typeof target === 'string' ? auth(target, options) : auth(target, options))
   const stream = runtime.streamSimple.bind(runtime)
-  runtime.streamSimple = (model, context, options) => route.run(modelRoute(model.api, options), () => {
+  runtime.streamSimple = (model, context, options) => modelStream(model.api, options, () => {
     // Codex 的自动 WebSocket 连接不使用 HTTP 请求选项。固定走同一条 SSE 通道。
     const env = config.mode === 'system' || model.api !== 'bedrock-converse-stream' ? options?.env : { ...options?.env, ...(config.mode === 'direct'
       ? { NO_PROXY: '*' } : { HTTP_PROXY: config.url, HTTPS_PROXY: config.url, NO_PROXY: config.noProxy }) }
     return stream(model, context, { ...options, env, transport: 'sse' })
   })
   const raw = runtime.stream.bind(runtime)
-  runtime.stream = (model, context, options) => route.run(modelRoute(model.api, options), () =>
+  runtime.stream = (model, context, options) => modelStream(model.api, options, () =>
     raw(model, context, Object.assign({}, options, { transport: 'sse' as const })))
   const deferred = runtime.streamDeferred.bind(runtime)
-  runtime.streamDeferred = (model, handle, options) => route.run(modelRoute(model.api, options), () => deferred(model, handle, options))
+  runtime.streamDeferred = (model, handle, options) => modelStream(model.api, options, () => deferred(model, handle, options))
   const cancel = runtime.cancelDeferred.bind(runtime)
   runtime.cancelDeferred = (model, handle, options) => route.run(modelRoute(model.api, options), () => cancel(model, handle, options))
   const images = runtime.generateImages.bind(runtime)

@@ -93,6 +93,130 @@ test('原生 Pi 同次调用内重试；图像与后台分类分别按服务端�
   assert.equal(new Set(rows.map(r => r.requestId)).size, 3)
 })
 
+async function chat(t: TestContext, db: DatabaseSync, baseUrl: string, network: Parameters<typeof sessionRuntime>[0] = direct) {
+  const runtime = await sessionRuntime(network, db, run)
+  t.after(() => runtime.dispose())
+  runtime.registerProvider('terminal-test', { baseUrl, apiKey: 'loopback-only', api: 'openai-completions', models: [
+    { id: 'probe', name: 'probe', input: ['text'], reasoning: false, contextWindow: 10000, maxTokens: 20,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+  ] })
+  const model = runtime.getModel('terminal-test', 'probe')!
+  assert.equal(model.baseUrl, baseUrl)
+  return (signal: AbortSignal, maxRetries = 0) => runtime.streamSimple(model,
+    { messages: [{ role: 'user', content: 'test', timestamp: 1 }] }, { signal, maxRetries }).result()
+}
+
+for (const status of [504, 200]) {
+  test(`HTTP ${status} 已收完但远端仍忙，不放行${status === 504 ? '自动重试' : '未终止 SSE 后的新调用'}`, { timeout: 5000 }, async t => {
+    const db = studio(t)
+    let busy = false, overlap = false, received = 0
+    const url = await provider(t, (req, res) => {
+      req.resume()
+      received++
+      if (busy) overlap = true
+      busy = true
+      if (status === 504) return res.writeHead(504, { 'retry-after-ms': '10', 'x-request-id': 'running' }).end('timeout')
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'x-request-id': 'running' })
+      res.end('data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n')
+    })
+    const call = await chat(t, db, url)
+    const stop = AbortSignal.timeout(1000)
+    const first = await call(stop, status === 504 ? 1 : 0)
+    if (status === 200) {
+      assert.equal(first.stopReason, 'error')
+      await call(AbortSignal.timeout(100))
+    }
+    assert.equal(overlap, false)
+    assert.equal(received, 1)
+    const ledger = outbound(db)
+    const [attempt, queued] = ledger.history(run)
+    assert.equal(attempt.status, status)
+    assert.equal(attempt.state, 'unknown')
+    assert.equal(attempt.endedAt, null)
+    assert.equal(queued.state, 'cancelled')
+    assert.equal(queued.sentAt, null)
+    assert.equal(attempt.requestId === queued.requestId, status === 504)
+    busy = false
+    assert.ok(ledger.confirmEnd(attempt.attemptId, url, 'running'))
+  })
+}
+
+test('Pi 认出的 SSE 终态不依赖 Content-Type 或 HTTP 尾包', { timeout: 5000 }, async t => {
+  const db = studio(t)
+  let received = 0
+  const url = await provider(t, (req, res) => {
+    req.resume()
+    if (++received === 1) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    } else {
+      res.end('data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n')
+    }
+  })
+  const call = await chat(t, db, url)
+  assert.equal((await call(AbortSignal.timeout(1500))).stopReason, 'stop')
+  assert.equal(outbound(db).history(run)[0].state, 'finished')
+  assert.equal((await call(AbortSignal.timeout(500))).stopReason, 'error')
+  assert.equal(received, 2)
+  assert.equal(outbound(db).history(run)[1].state, 'unknown')
+})
+
+for (const status of [407, 429, 202]) {
+  test(`HTTP 代理自行返回 ${status}，不把代理拒绝或报头当作提供方凭据`, { timeout: 5000 }, async t => {
+    const db = studio(t)
+    let received = 0
+    const target = await provider(t, (_, res) => { received++; res.writeHead(400).end() })
+    const paths: string[] = []
+    const proxy = await provider(t, (req, res) => {
+      paths.push(req.url!)
+      req.resume()
+      res.writeHead(status, { 'x-request-id': 'proxy-only', 'x-ratelimit-remaining-requests': '87',
+        'x-ratelimit-reset-requests': '9s', 'retry-after': '9999' }).end('proxy')
+    })
+    const call = await chat(t, db, target, { mode: 'custom', url: proxy, noProxy: '' })
+    assert.equal((await call(AbortSignal.timeout(1500))).stopReason, 'error')
+    const ledger = outbound(db)
+    const [attempt] = ledger.history(run)
+    if (status === 407) {
+      await call(AbortSignal.timeout(300))
+      assert.equal(paths.length, 2)
+      assert.equal(attempt.state, 'failed')
+      assert.equal(attempt.sentAt, null)
+    } else {
+      assert.equal(attempt.remaining, null)
+      assert.equal(attempt.reset, null)
+      if (status === 429) assert.ok(attempt.retryAt && attempt.retryAt <= attempt.endedAt! + 1000)
+      if (status === 202) {
+        assert.equal(attempt.state, 'unknown')
+        assert.equal(ledger.confirmEnd(attempt.attemptId, target, 'proxy-only'), false)
+      }
+    }
+    assert.equal(paths[0], target + '/chat/completions')
+    assert.equal(received, 0)
+  })
+}
+
+test('慢 307 的正文被丢弃也不锁死同源后续调用', { timeout: 5000 }, async t => {
+  const db = studio(t)
+  const paths: string[] = []
+  const url = await provider(t, (req, res) => {
+    paths.push(req.url!)
+    req.resume()
+    if (paths.length === 1) {
+      res.writeHead(307, { location: '/redirect' })
+      res.write('redirect')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  })
+  const call = await chat(t, db, url)
+  assert.equal((await call(AbortSignal.timeout(1500))).stopReason, 'error')
+  assert.equal((await call(AbortSignal.timeout(500))).stopReason, 'stop')
+  assert.deepEqual(paths, ['/chat/completions', '/chat/completions'])
+  assert.deepEqual(outbound(db).history(run).map(r => [r.status, r.state]), [[307, 'finished'], [200, 'finished']])
+})
+
 test('供应商 307 不把生产会话的原文转交给另一个来源', async t => {
   const db = studio(t)
   const accepted: string[] = []
