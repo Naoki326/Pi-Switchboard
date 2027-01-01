@@ -175,6 +175,7 @@ export interface Task {
   closedAt?: string | null
   workRevision?: number
   startingRunId?: string | null
+  advanceRunId?: string | null
   crew?: Crew
   candidates?: Candidate[]
   requirements?: import('./requirements.ts').Requirement[]

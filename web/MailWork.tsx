@@ -247,7 +247,7 @@ function Fields({ mode, mail, task, agents, lab, busy, error, confirm, close }: 
       {mode === 'answer' && origin && (mayResume(task, origin) ? <label className="line"><input type="checkbox" checked={resume} onChange={e => setResume(e.target.checked)}/>答复后继续执行</label> : <small>原授权已失效，只能记录答复。</small>)}
       {(mode === 'resume' || resume) && origin && <small>由{origin.executor}沿用提问时的模型、协作与文件范围继续。{lab ? '模拟演练。' : '可能产生费用。'}</small>}
       {mode === 'start' && <>
-        <strong>由{task.owner}推进 · {prior ? `接续${attempt(task, prior.id)}成果 · ${(prior.revision ?? prior.id).slice(0, 12)}` : '无交付起点'}</strong>
+        <strong>由{task.owner}推进 · {prior ? `接续${attempt(task, prior.id)}${prior.submission?.kind === 'stage' ? '阶段稿（有缺口）' : '成果'} · ${(prior.revision ?? prior.id).slice(0, 12)}` : '无交付起点'}</strong>
         <div>{task.crew ? `本轮协作 · ${task.crew.name}` : '本轮允许负责人咨询、分工（默认不授权其他成员）'}
           {people.filter(a => a.id !== task.ownerAgentId).map(a => <label className="line" key={a.id}><input type="checkbox" checked={consultants.includes(a.id)}
             onChange={e => allow(e.target.checked ? [...consultants, a.id] : consultants.filter(id => id !== a.id))}/>{a.name}</label>)}

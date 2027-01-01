@@ -708,9 +708,18 @@ app.post('/api/agents/:id/delete', (req, res) => {
 // 只关联实际改写要求的决定，不从自由格式的黑板文字猜测归属。
 const requirementDecisions = db.prepare(`SELECT c.decision, c.item FROM requirement_changes c
   JOIN board b ON b.id=c.decision WHERE b.taskId=?`)
+// Current stage work can be resumed, but it cannot replace a prior revision's chosen starting point.
+const advanceRun = `(SELECT r.id FROM runs r JOIN delivery_submissions s ON s.runId=r.id
+  WHERE r.taskId=t.id AND r.agentId IS NOT NULL AND r.rejectedAt IS NULL
+    AND (r.workRevision=t.workRevision OR r.id=t.startingRunId)
+    AND (t.closedAt IS NULL OR r.id=coalesce(t.acceptedRunId,t.completionRunId))
+    AND ((s.kind='stage' AND r.workRevision=t.workRevision AND t.closedAt IS NULL)
+      OR EXISTS (SELECT 1 FROM deliveries d WHERE d.id=r.id))
+  ORDER BY r.workRevision DESC,r.endedAt DESC,r.rowid DESC LIMIT 1)`
+
 function listTasks(summary: boolean, only?: number) {
   const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
-  const tasks = db.prepare(`SELECT t.*, root.codexFast AS taskFast, json_extract(w.state,'$.status') AS workflowStatus,
+  const tasks = db.prepare(`SELECT t.*, ${advanceRun} AS advanceRunId, root.codexFast AS taskFast, json_extract(w.state,'$.status') AS workflowStatus,
     json_extract(w.state,'$.runId') AS workflowRunId,
     coalesce(s.id,c.projectId) AS startProject FROM tasks t
     JOIN tasks root ON root.id=coalesce(t.parentTaskId,t.id)
@@ -1401,9 +1410,9 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const detachedParent = parent && db.prepare("SELECT 1 FROM runs WHERE id=? AND taskId=? AND access='inspect' AND cwd IS NULL").get(parent, taskId)
   // Resolve the accepted input before touching a possibly missing or replaced project directory.
   const latest = !assignment && !review && !prior && candidateId === undefined && !retryOf && !question && !replyTo && !resumedFrom && !source && (transferId || task.startingRunId)
-    ? db.prepare(`SELECT d.id,d.workRevision,d.executor,d.output,d.cwd,d.access,d.revision FROM runs d JOIN delivery_submissions s ON s.runId=d.id
-      WHERE d.taskId=? AND d.rejectedAt IS NULL AND (d.workRevision=? OR d.id=?)
-      ORDER BY d.workRevision DESC,d.endedAt DESC,d.rowid DESC LIMIT 1`).get(taskId, task.workRevision, task.startingRunId) : undefined
+    ? db.prepare(`SELECT d.id,d.workRevision,d.executor,d.output,d.cwd,d.access,d.revision,s.kind
+      FROM tasks t JOIN runs d ON d.id=${advanceRun} JOIN delivery_submissions s ON s.runId=d.id
+      WHERE t.id=?`).get(taskId) : undefined
   const legacy = latest && latest.workRevision !== task.workRevision && latest.revision && legacyAcceptance(db, String(latest.id), projectId)
   if (inspectAcceptedRunId !== undefined && (!legacy || inspectAcceptedRunId !== latest?.id || resource !== undefined)) {
     invalid('指定的旧验收版本或执行范围已变化，请重新核对', 409)
@@ -1473,9 +1482,11 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     if (develop && sameResource) prior ??= revisionFor(db, String(latest.id), taskId)
     if (latest.cwd && !sameResource) sessionFrom = null
     work.selected = String(latest.id)
-    work.delivery = `上次交付（${latest.executor}）：${latest.output}`
+    verifyReport(db, work.selected, latest.output)
+    const basis = latest.kind === 'stage' ? '阶段稿' : '交付'
+    work.delivery = `上次${basis}（${latest.executor}）：${latest.output}`
     if (latest.workRevision !== task.workRevision) work.materials += acceptedMaterials(taskId, work.selected)
-    prompt += `\n从指定交付 ${latest.id} 继续推进。`
+    prompt += `\n从指定${basis} ${latest.id} 继续推进。`
   }
   if (question) {
     const original = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND

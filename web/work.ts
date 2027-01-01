@@ -22,9 +22,7 @@ export function pendingSelections(task: Task) {
   return pendingSteps(task).filter(p => !p.error && p.inputs.some(i => i.kind === 'selection' && !i.selection && !i.matched))
 }
 export function advanceFrom(task: Task) {
-  const versions = deliveries(task).filter(r => !isStage(r) && !r.rejectedAt)
-  return versions.filter(r => r.workRevision === task.workRevision).sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''))[0]
-    ?? versions.find(r => r.id === task.startingRunId)
+  return task.runs.find(r => r.id === task.advanceRunId)
 }
 
 export function runLabel(task: Task, run: RunSummary) {

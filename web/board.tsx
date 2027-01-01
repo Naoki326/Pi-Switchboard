@@ -913,6 +913,7 @@ function Action({ task, desk, refresh, intent, close, receipt, released }: Work 
               </select></label> : project && !pinned && <ResourcePicker project={project} value={resourceKey} change={selectResource} />}
               <small>{attach ? `启动时关联工作台项目：${attach.name} #${attach.id}` : path ? '项目目录：' + path : project ? `${project.name} · 不访问项目目录` : '独立工作 · 不访问项目目录'}
                 {!advance && ` · 本次委派后仍由${task.owner}负责`}</small>
+              {advance && prior && isStage(prior) && <strong>接续{attempt(task, prior.id)}阶段稿，仍有缺口。</strong>}
               <Assignment crew={task.crew} revision={revision} inspection={!!inspection}
                 agents={desk.agents} lab={desk.lab} value={assignment} onChange={set}
                 project={!!path || !!revision} advancing={advance ? task.participantIds : undefined} />
