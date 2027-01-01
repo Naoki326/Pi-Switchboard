@@ -5,9 +5,10 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isStage } from '../../src/delivery-facts.ts'
-import type { Task } from '../../src/model.ts'
+import type { Revision, Task } from '../../src/model.ts'
 import { waiting } from '../../src/progress.ts'
 import type { serve } from '../../test/fixture.ts'
+import { original, reviewCopy, writeCopy } from './files.ts'
 
 function publicPath(path: string) {
   if (!isAbsolute(path) || lstatSync(resolve(path)).isSymbolicLink()) throw Error('请用独立公开材料的绝对路径，不能用链接')
@@ -23,11 +24,7 @@ function publicPath(path: string) {
 }
 
 function copyA(a: string, project: string) {
-  const original = {
-    'index.html': '078c64fa0126636efb3ad828af82034260e5572d4d83ba3c5fb189daa34bc18d',
-    'data.js': '91b708c941c156efd981eb42bd1ce899b8c9f1a532173bcb71b404b835b50934',
-    'orders.js': '156b4f82e94934ce836d76c43c8971b7e396df10600ad64700c9e038417fba9c',
-  }
+  const bytesByName = new Map<string, Buffer>()
   const files = readdirSync(a)
   if (files.length !== 3 || files.some(name => !Object.hasOwn(original, name))) throw Error('仅接收原版 A 的三个文件')
   mkdirSync(project)
@@ -37,9 +34,9 @@ function copyA(a: string, project: string) {
     if (!stat.isFile() || stat.nlink !== 1) throw Error(`原版 A 不能是链接：${name}`)
     const bytes = readFileSync(path)
     if (hash('sha256', bytes) !== digest) throw Error(`不是原版 A：${name}`)
-    writeFileSync(join(project, name), bytes, { flag: 'wx', mode: 0o400 })
+    bytesByName.set(name, bytes)
   }
-  chmodSync(project, 0o500)
+  writeCopy(project, bytesByName)
 }
 
 async function pin(dir: string, root: string, manifest: string, roles: Record<string, string>) {
@@ -96,11 +93,16 @@ export async function observe(app: Pick<Awaited<ReturnType<typeof serve>>, 'requ
       continue
     }
     if (submission && isStage(latest)) return { ...receipt, kind: 'STAGE', gaps: submission.gaps } as const
-    const { changes, events } = await app.request(`/runs/${latest.id}/report`)
+    const report = await app.request(`/runs/${latest.id}/report`).catch(() => null)
+    if (!report) return { ...receipt, kind: 'EVIDENCE', reason: '无法核实执行报告' } as const
+    const { changes, events }: { changes?: Revision; events: unknown[] } = report
     const record = { ...receipt, events: events.length }
-    if (status === 'succeeded' && submission?.kind === 'formal' && revision && submission.versions.tree === revision &&
-        changes?.tree === revision && changes.base !== revision) {
-      return { ...record, kind: 'UNVERIFIED', historyRoot: changes.root, base: changes.base } as const
+    const origin = task.runs.find(r => r.id === runId)
+    if (status === 'succeeded' && submission?.kind === 'formal' && submission.id && !latest.rejectedAt &&
+        revision && submission.versions.tree === revision && changes?.tree === revision && changes.base !== revision &&
+        origin?.inputTree === changes.base && latest.inputTree && task.projectId && latest.sourceProjectId === task.projectId) {
+      return { ...record, kind: 'SUBMITTED', projectId: task.projectId, historyRoot: changes.root,
+        base: changes.base, inputTree: latest.inputTree, revision, deliveryCommit: latest.deliveryCommit } as const
     }
     if (submission || revision || events.length || task.reviews.length) return { ...record, kind: 'EVIDENCE' } as const
     throw Error('未交回代码，不能视为修复 ' + JSON.stringify(record))
@@ -166,8 +168,22 @@ async function trial(args: string[]) {
         requestId: crypto.randomUUID(), method })
       receipt = await observe(app, id, run.id)
     } finally { await app.close() }
-    console.log(receipt.kind, JSON.stringify({ dir, ...receipt, lead, developer, reviewer }))
-    process.exitCode = receipt.kind === 'UNVERIFIED' ? 2 : 3
+    const record = { dir, ...receipt, lead, developer, reviewer }
+    if (receipt.kind === 'SUBMITTED') {
+      try {
+        const { historyRoot: root, revision: tree, base, lastRun } = receipt
+        const selected = await reviewCopy(dir, scratch, { root, tree, base }, lastRun)
+        const review = join(temp, 'order-review.json')
+        const json = JSON.stringify({ ...record, kind: 'UNVERIFIED', ...selected, review })
+        writeFileSync(review, json + '\n', { flag: 'wx', mode: 0o400 })
+        console.log('UNVERIFIED', json)
+        process.exitCode = 2
+        return
+      } catch (error) {
+        console.log('EVIDENCE', JSON.stringify({ ...record, kind: 'EVIDENCE', reason: String(error) }))
+      }
+    } else console.log(receipt.kind, JSON.stringify(record))
+    process.exitCode = 3
   } finally {
     if (!receipt) {
       for (const item of readdirSync(temp, { recursive: true, withFileTypes: true })) {
