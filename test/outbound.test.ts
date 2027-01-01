@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { managedFetch, sessionRuntime } from '../src/network.ts'
+import { managedFetch, sessionRuntime, withManagedNetwork } from '../src/network.ts'
 import { outbound } from '../src/outbound.ts'
 
 const run = { kind: 'run', id: 'job' } as const
@@ -93,6 +93,25 @@ test('原生 Pi 同次调用内重试；图像与后台分类分别按服务端�
   assert.equal(new Set(rows.map(r => r.requestId)).size, 3)
 })
 
+test('供应商 307 不把生产会话的原文转交给另一个来源', async t => {
+  const db = studio(t)
+  const accepted: string[] = []
+  const destination = await provider(t, (req, res) => { accepted.push(req.url!); res.writeHead(400).end() })
+  const source = await provider(t, (_, res) => { res.writeHead(307, { location: destination + '/other' }).end() })
+  const runtime = await sessionRuntime(direct, db, run)
+  t.after(() => runtime.dispose())
+  runtime.registerProvider('redirect-test', { baseUrl: source, apiKey: 'loopback-only', api: 'openai-completions', models: [
+    { id: 'probe', name: 'redirect', input: ['text'], reasoning: false, contextWindow: 10000, maxTokens: 20,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+  ] })
+  const model = runtime.getModel('redirect-test', 'probe')!
+  assert.equal(model.baseUrl, source)
+  const reply = await runtime.completeSimple(model, { messages: [{ role: 'user', content: 'private', timestamp: 1 }] }, { maxRetries: 0 })
+  assert.equal(reply.stopReason, 'error')
+  assert.deepEqual(accepted, [])
+  assert.deepEqual(outbound(db).history(run).map(r => r.status), [307])
+})
+
 test('明确限制下拒绝独立传输和替换 fetch，不把未见的请求当成已受管', async t => {
   const db = studio(t)
   const runtime = await sessionRuntime(direct, db, run)
@@ -141,6 +160,31 @@ test('模型返回首段不腾出名额。私信等到流结束，独立提供�
   assert.equal(entry.remaining, null)
   assert.equal(entry.reset, null)
   assert.ok(entry.sentAt && entry.endedAt && entry.sentAt >= entry.queuedAt)
+})
+
+test('提供方自己中止等待的 fetch，旧请求让位后也不补发', async t => {
+  const db = studio(t)
+  const observed: string[] = []
+  const url = await provider(t, (req, res) => {
+    observed.push(req.url!)
+    if (req.url === '/busy') res.writeHead(202, { 'x-request-id': 'busy' })
+    res.end('reply')
+  })
+  await (await managedFetch(db, run, direct, url + '/busy', { method: 'POST' })).text()
+  const ledger = outbound(db)
+  const [old] = ledger.history(run)
+  await withManagedNetwork(db, mail, direct, async () => {
+    const cancel = new AbortController()
+    const pending = fetch(url + '/cancelled', { method: 'POST', signal: cancel.signal })
+    assert.equal(ledger.history(mail)[0].state, 'waiting')
+    cancel.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    assert.equal(ledger.history(mail)[0].state, 'cancelled')
+    assert.ok(ledger.confirmEnd(old.attemptId, url, 'busy'))
+    assert.equal(await (await fetch(url + '/allowed', { method: 'POST' })).text(), 'reply')
+  })
+  assert.deepEqual(observed, ['/busy', '/allowed'])
+  assert.equal(ledger.history(mail)[0].sentAt, null)
 })
 
 test('HTTP 202 只代表受理，即使响应完整也不证明远端停止', async t => {
