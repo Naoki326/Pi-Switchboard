@@ -55,7 +55,7 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
   t.after(() => { process.env = env })
   const { controlHost } = await import('../src/control-host.ts')
-  const { commands } = await import('../src/management.ts')
+  const { commands, TrialBlocked } = await import('../src/management.ts')
   const { taskTeam } = await import('../src/team.ts')
   const { mountUsage } = await import('../src/usage.ts')
   const app = express()
@@ -137,6 +137,21 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     writeFileSync(join(dir, 'network.json'), '{')
     try { await assert.rejects(run(), /network.json/) }
     finally { writeFileSync(join(dir, 'network.json'), JSON.stringify({ mode: 'direct' })) }
+    assert.equal(requests.length, 1)
+  })
+
+  await t.test('试单区分模型缺失和协议未核实，两者都不派发', async () => {
+    const file = join(dir, 'models.json')
+    try {
+      for (const [change, message] of [
+        [{ models: [lab.models[0]] }, '目标模型不可用'],
+        [{ api: 'openai-responses' }, 'Pi 隔离试单仅开放本地回环验证'],
+      ] as const) {
+        writeFileSync(file, JSON.stringify({ providers: { lab: { ...lab, ...change } } }))
+        await assert.rejects(run(), error => error instanceof TrialBlocked && error.message === message)
+      }
+    } finally { writeFileSync(file, JSON.stringify({ providers: { lab } })) }
+    assert.equal(ledger().length, 1)
     assert.equal(requests.length, 1)
   })
 

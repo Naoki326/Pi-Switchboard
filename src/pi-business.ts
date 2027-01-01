@@ -13,7 +13,7 @@ import { restoreMethod, type MethodChoice } from './method-catalog.ts'
 import type { sessionHandoff, SessionPin } from './native-session.ts'
 import { openPiExecution, piModelRestriction, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
 import { outboundSource } from './outbound-source.ts'
-import { piLoopbackNetwork } from './pi-network.ts'
+import { isPiLabEndpoint, piLabEnabledFor, piLoopbackNetwork } from './pi-network.ts'
 import { piTools } from './pi-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 
@@ -58,12 +58,11 @@ function modelIdentity(target: Model<Api>) {
 }
 
 async function selectedModel(provider: string, id: string, signal: AbortSignal) {
-  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error(piModelRestriction)
+  if (!piLabEnabledFor(provider)) throw Error(piModelRestriction)
   const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
   try {
     const target = runtime.getModel(provider, id)
-    if (!target || target.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(target.baseUrl))
-      throw Error('未核实 Pi 本地回环模型来源')
+    if (!target || !isPiLabEndpoint(target)) throw Error('未核实 Pi 本地回环模型来源')
     return modelIdentity(target)
   } finally { await runtime.dispose() }
 }

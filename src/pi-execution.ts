@@ -10,7 +10,7 @@ import { sessionRuntime, type Network } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
-import { piLoopbackNetwork } from './pi-network.ts'
+import { isPiLabEndpoint, piLabEnabledFor, piLoopbackNetwork } from './pi-network.ts'
 import type { MethodPackage } from './method-package.ts'
 import { methodRead, readExecutionResource } from './pi-method-read.ts'
 import { imageType } from './report-image.ts'
@@ -91,7 +91,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const signal = AbortSignal.any([options.signal, stop.signal])
   signal.throwIfAborted()
   check()
-  if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error(piModelRestriction)
+  if (!piLabEnabledFor(provider)) throw Error(piModelRestriction)
   if (owner.kind !== 'mail' && owner.kind !== 'run') throw Error('Pi 执行未绑定工作或私聊')
   const tools = new Map(options.tools?.map(tool => [tool.name, { ...tool }]))
   const codemode = options.codemode === true
@@ -102,8 +102,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const runtime = await sessionRuntime(network, db, owner, signal)
   try {
     const model = runtime.getModel(provider, modelId)
-    if (!model || model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
-      throw Error(piModelRestriction)
+    if (!model || !isPiLabEndpoint(model)) throw Error(piModelRestriction)
     verifyModel?.(model)
     const levels = getSupportedThinkingLevels(model)
     if (thinkingLevel !== undefined && !levels.includes(thinkingLevel))

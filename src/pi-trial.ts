@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { clampThinkingLevel } from '@earendil-works/pi-ai/compat'
 import type { Agent } from './model.ts'
 import { networkConfig, sessionPreferences } from './capabilities.ts'
-import { piLoopbackNetwork } from './pi-network.ts'
+import { isPiLabEndpoint, piLabEnabledFor, piLoopbackNetwork } from './pi-network.ts'
 import { performer } from './profiles.ts'
 import { TrialBlocked } from './management.ts'
 import { sessionRuntime } from './network.ts'
@@ -25,8 +25,7 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
   caller.throwIfAborted()
   const target = performer(db, agent)
   // P10 is limited to the isolated local workbench until caller binding and recovery are verified.
-  if (process.env.SWITCHBOARD_LAB !== '1' || target.provider !== 'lab')
-    throw new TrialBlocked('Pi 隔离试单仅开放本地回环验证')
+  if (!piLabEnabledFor(target.provider)) throw new TrialBlocked('Pi 隔离试单仅开放本地回环验证')
   const config = piLoopbackNetwork(networkConfig(dir))
   if (!config) throw new TrialBlocked('Pi 隔离试单尚未验证非回环代理')
   const owner = { kind: 'trial', id: crypto.randomUUID() } as const
@@ -40,8 +39,7 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
       signal.throwIfAborted()
       const model = runtime.getModel(target.provider, target.model)
       if (!model) throw new TrialBlocked('目标模型不可用')
-      if (model.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl))
-        throw new TrialBlocked('Pi 隔离试单仅开放本地回环验证')
+      if (!isPiLabEndpoint(model)) throw new TrialBlocked('Pi 隔离试单仅开放本地回环验证')
       const auth = await runtime.getAuth(model, { signal }).catch(() => undefined)
       signal.throwIfAborted()
       if (!auth?.auth.apiKey || auth.auth.baseUrl && auth.auth.baseUrl !== model.baseUrl)
