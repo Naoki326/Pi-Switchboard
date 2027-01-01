@@ -226,7 +226,7 @@ async function execute(job: Job, parent?: AbortSignal) {
       })
       signal.throwIfAborted()
     }
-    await verifyStartingMaterials(id, selected)
+    await verifyStartingMaterials(id, selected, work.feedback?.originalArtifact)
     assertRunCurrent(id)
     let workspace: Workspace | undefined
     function save(result: Revision) {
@@ -1268,10 +1268,11 @@ async function verifyMaterials(id: number, runId: string) {
   return art
 }
 
-async function verifyStartingMaterials(id: string, selected: string | null | undefined) {
+async function verifyStartingMaterials(id: string, selected: string | null | undefined, original?: Snapshot) {
   const sample = dependencies.selectionFor(id)
   if (sample) await verifyMaterials(sample.taskId, sample.runId)
-  if (!selected) return
+  if (original) await verifyMaterials(original.taskId, original.runId)
+  if (!selected || selected === original?.runId) return
   const task = db.prepare(`SELECT t.id FROM runs r JOIN tasks t ON t.id=r.taskId
     WHERE r.id=? AND t.startingRunId=?`).get(id, selected)
   if (task) await verifyMaterials(Number(task.id), selected)
