@@ -210,7 +210,8 @@
 @container (max-width: 480px) {
   .mail-heading, .mail-branches { padding: 5px 8px; gap: 5px }
   .mail-heading h3 { flex: 1 1 80px }
-  .mail-heading h3 a { display: block; overflow: hidden; text-overflow: ellipsis }
+  .mail-heading:not(:has(.mail-inquiry-version)) h3 a { display: block; overflow: hidden; text-overflow: ellipsis }
+  .mail-inquiry-version { flex-basis: 100%; order: 1 }
   .mail-settings { padding: 1px 8px }
   .mail-picker { flex: 1 1 125px }
   .mail-settings:has(.mail-picker) .mail-permission span { display: none }

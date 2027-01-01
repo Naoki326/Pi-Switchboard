@@ -22,7 +22,8 @@ import { Formatted } from './history.tsx'
 import { Execution, Guide, TurnPicker, type TurnOptions } from './Execution.tsx'
 import { ProjectQuote } from './ProjectQuote.tsx'
 import { OpenSharedWork, Share } from './share.tsx'
-import { deliveries, mailStatus, taskLink, time } from './work.ts'
+import { deliveryFacts, isStage } from '../src/delivery-facts.ts'
+import { attempt, deliveries, mailStatus, taskLink, time } from './work.ts'
 import './mail.css'
 
 export type Chat = { kind: 'people' } | { kind: 'person'; id: number } | { kind: 'thread'; id: number }
@@ -855,8 +856,8 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
   const sideFrom = topic && sideOrigin(topic)
   const sourceMail = sideFrom ? index.byId.get(sideFrom) : undefined
   const branches = turns.filter(m => !index.children.has(m.id) || hasDraft(drafts[`thread:${m.id}`])).toReversed()
-  const versions = task ? deliveries(task) : []
-  const version = versions.findIndex(run => run.id === inquiry?.runId)
+  const versions = delivery?.submission?.versions
+  const version = versions?.tree ?? versions?.document?.versionId
   useLayoutEffect(() => {
     if (full && visible && chat.kind === 'people' && !context && index.topics.length) {
       select({ kind: 'thread', id: index.topics[0][1].id })
@@ -875,7 +876,12 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
               {taskMail && `${current.fromName} → `}
               {agent ? <a href={`#agents/${agent.id}`} title={agent.role}>{agent.name}{full && `（${agent.role}）`}</a> : current?.toName}
             </h3>
-            {inquiry && source ? <small>{version >= 0 && `第 ${versions.length - version} 版${version ? ' · 历史旧版' : ''} · `}<a href={source.href}>{inquiry.anchor ? '回到所读片段' : '回到原交付'}</a></small>
+            {inquiry && source && task && delivery ? <small className="mail-inquiry-version">
+              {attempt(task, delivery.id)}{isStage(delivery) ? '阶段稿（有缺口）' : '交付'}
+              {version && ` · ${version.slice(0, 8)}`}
+              {!isStage(delivery) && deliveryFacts(task).latestDeliveryRunId !== delivery.id && ' · 历史旧版'}
+              {' · '}<a href={source.href}>{inquiry.anchor ? '回到所读片段' : '回到原交付'}</a>
+            </small>
               : <small className="mail-tag">{taskMail ? `${taskTopic(current)} · 只读` : '独立咨询'}</small>}
             {current && !taskMail && <button aria-label="搜索历史" title="搜索本话题的所有分支" onClick={() => openHistory({ kind: 'search' })}><Search /></button>}
             {chat.kind === 'person' && agent && !draft.sending && <button aria-label="引用其他话题" title="引用其他话题" onClick={() => openHistory({ kind: 'other' })}><Quote /></button>}
