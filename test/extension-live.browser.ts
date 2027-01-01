@@ -10,6 +10,7 @@ test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，完整显示未�
   const app = await launch()
   t.after(app.close)
   const { agentId } = await prepare(app)
+  const other = await app.request('/agents', { name: '青禾', role: '整理报价', provider: 'lab', model: 'scout' })
   const dir = join(app.dir, 'extensions')
   mkdirSync(dir)
   writeFileSync(join(dir, 'live.ts'), String.raw`export default pi => {
@@ -113,7 +114,21 @@ test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，完整显示未�
   assert.equal(await button('插件').innerText(), '插件')
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
 
+  await page.goto(`${app.url}/#mail/new/${other.id}`)
+  await panel.getByRole('link', { name: /青禾/ }).waitFor()
+  assert.equal(await draft.inputValue(), '')
+  assert.equal(await receipt.count(), 0)
+  await page.goto(`${app.url}/#mail/new/${agentId}`)
+  await panel.getByRole('link', { name: /北辰/ }).waitFor()
+  assert.equal(await draft.inputValue(), updated)
+  assert.ok(await receipt.isVisible())
+
   if (viewport.width === 320) {
+    await panel.getByLabel('选择附件').setInputFiles({ name: '周报.txt', mimeType: 'text/plain', buffer: Buffer.from('联调') })
+    await button('移除 周报.txt').waitFor()
+    await capture('attachment')
+    assert.ok(await draft.evaluate(el => el.scrollHeight === el.clientHeight), '添加附件后仍能读完三行草稿')
+    assert.ok(await button('发送').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight))
     await draft.fill('改为明天发布')
     assert.equal(await receipt.count(), 0)
     await draft.fill(updated)
