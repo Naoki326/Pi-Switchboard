@@ -90,7 +90,17 @@ export async function preparePiBusiness(input: BusinessOptions) {
           value = await perform(execution, live.compact)
         } finally { await live.close() }
         check()
-        const restored = await lease.reclaim(execution)
+        const peer = execution
+        const restored = await lease.reclaim({
+          async entries() {
+            const snapshot = await peer.entries()
+            const last = snapshot.entries.at(-1)
+            if (last?.type !== 'custom' || last.customType !== `switchboard.${owner.kind}` || last.data !== owner.id)
+              throw Error('未核实本次派发结束')
+            return snapshot
+          },
+          close: peer.close,
+        })
         return { value, restored }
       } catch (error) {
         await execution?.close()

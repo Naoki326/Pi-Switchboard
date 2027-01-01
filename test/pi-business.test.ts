@@ -64,6 +64,42 @@ test('拿错另一封信的写者或模型时不启动投递', isolated, async t
   } finally { await business.close() }
 })
 
+test('缺少结束标记不能确认成功，也不能第二次调用', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const business = await preparePiBusiness(input)
+  const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+  try {
+    await assert.rejects(business.run(opened, [], async pi => {
+      await pi.append('switchboard.mail.begin', mail.id)
+      return pi.prompt({ text: mail.question })
+    }), /未核实本次派发结束/)
+    await assert.rejects(business.run(opened, [], async pi => pi.prompt({ text: mail.question })), /本次执行已结束/)
+    assert.equal(requests.length, 1)
+    assert.equal(db.prepare('SELECT receipt FROM session_handoffs').get()!.receipt, null)
+  } finally { await business.close() }
+})
+
+test('停止撤回派发，关闭后不接受原生叶也不能再发', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const controller = new AbortController()
+  const business = await preparePiBusiness({ ...input, signal: controller.signal })
+  const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+  let retry: (() => Promise<unknown>) | undefined
+  try {
+    await assert.rejects(business.run(opened, [], async pi => {
+      retry = () => pi.prompt({ text: '迟到的输入' })
+      await pi.append('switchboard.mail.begin', mail.id)
+      await pi.prompt({ text: mail.question })
+      await pi.append('switchboard.mail', mail.id)
+      controller.abort(Error('停止报价'))
+    }), /停止报价/)
+    assert.ok(retry)
+    await assert.rejects(retry())
+    assert.equal(requests.length, 1)
+    assert.equal(db.prepare('SELECT receipt FROM session_handoffs').get()!.receipt, null)
+  } finally { await business.close() }
+})
+
 test('私聊原文单投，原生标记写回后才返回叶和结果', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
   const events: string[] = []
