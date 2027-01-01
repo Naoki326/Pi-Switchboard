@@ -120,7 +120,10 @@ function imageTool(workspace: Workspace, network: Network, provider: typeof imag
         await workspace.mkdirParent('generated_images')
         const png = Buffer.from(image.data, 'base64')
         await workspace.write(path, png)
+        if (!png.equals(await workspace.readFile(path))) throw Error('项目副本中的图片与生图回执不符')
+        signal?.throwIfAborted()
         await checkpoint?.()
+        signal?.throwIfAborted()
         ticket?.received(png)
         finish?.()
         return { content: [{ type: 'text' as const, text: '已写入项目副本：' + path }, image], details: { path } }
