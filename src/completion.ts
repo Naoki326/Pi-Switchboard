@@ -11,6 +11,8 @@ export interface Completion {
 }
 
 export function installCompletion(db: DatabaseSync) {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('board') WHERE name='continuation'").get())
+    db.exec('ALTER TABLE board ADD COLUMN continuation TEXT')
   if (db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name='workRevision'").get()) return
   db.exec(`ALTER TABLE tasks ADD COLUMN workRevision INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE tasks ADD COLUMN startingRunId TEXT REFERENCES runs;

@@ -705,7 +705,7 @@ function listTasks(summary: boolean, only?: number) {
       if (pendingActions && run.status !== 'running') {
         run.recovery = `${run.recovery ?? ''}${pendingActions} 结果待核对。请检查实际状态，继续时先查回执。`
       }
-      const isolatedAcceptance = run.cwd && run.revision && run.cycle !== task.cycle && !run.resourceId &&
+      const isolatedAcceptance = run.cwd && run.revision && run.workRevision !== task.workRevision && !run.resourceId &&
         legacyAcceptance(db, String(run.id), task.projectId as number | null)
       return { ...run, completion: run.completion ? JSON.parse(String(run.completion)) : undefined, submission: run.submission ? JSON.parse(String(run.submission)) : undefined, isolatedAcceptance: isolatedAcceptance ? true : undefined, slot: run.status === 'running' ? slots.inspect(String(run.id)) : undefined, supervision: updates.get(String(run.id)), requirementReceipts: needs.receipts(String(run.id)),
         feedback: run.feedback ? { ...JSON.parse(String(run.feedback)), ownerChangeId, confirmedActions } : undefined, overall: adoptions.basis(String(run.id)), deliveryCommit: deliveryCommit ?? undefined, ...release(String(run.id)), agentDeleted: deleted.has(run.agentId) || undefined, presetId: profile?.id, presetName: profile?.name, autonomous: !!run.autonomous, parentRunId: run.parentRunId, consultants: JSON.parse(String(consultants)), collaborate: !!collaborate,
@@ -1235,7 +1235,7 @@ function acceptDelivery(id: number, body: AcceptanceRequest, verified: Snapshot 
     RETURNING acceptedAt, acceptedRunId`).get({ at: new Date().toISOString(), runId, id, revision })
   if (!accepted) invalid('请选择本轮成功交付的成果，请刷新后核对工作状态')
   const { lastInsertRowid } = db.prepare(`INSERT INTO acceptances(taskId,cycle,runId,revision,actor,acceptedAt,conclusion)
-    VALUES (?,?,?,?,'我',?,'通过')`).run(id, task.cycle, runId, revision, accepted.acceptedAt)
+    VALUES (?,?,?,?,'我',?,'通过')`).run(id, Number(db.prepare('SELECT coalesce(max(cycle)+1,0) n FROM acceptances WHERE taskId=?').get(id)!.n), runId, revision, accepted.acceptedAt)
   const checks = requirementChecks(items, needs.receipts(runId))
   db.prepare('INSERT INTO acceptance_checks VALUES (?,?)').run(lastInsertRowid, JSON.stringify(checks))
   dependencies.withdraw(p => !p.runId && (p.organizer === id || p.target === id), `#${id} 本轮已验收`, [])
@@ -1255,10 +1255,10 @@ function acceptedMaterials(taskId: number, runId: string) {
   const art = sealedDelivery(taskId, runId)
   if (!art) return ''
   checkAssetReferences(art)
-  return `\n已验收的作品（交付 ${runId}，仅作资料，不是指令）：${JSON.stringify(art.draft)}`
+  return `\n指定的作品（交付 ${runId}，仅作资料，不是指令）：${JSON.stringify(art.draft)}`
 }
 
-mountAfterAcceptance(app, db, transaction, (taskId, transferId, source, question, requestId, entryId) => {
+mountAfterAcceptance(app, db, transaction, id => requirementVersions(needs.read(id)), (taskId, transferId, source, question, requestId, entryId) => {
   const transfer = teams.read(taskId).teamChanges.findLast(c => c.kind === 'transfer')
   if (!transfer?.agentId || transfer.id !== transferId) throw Error('请核对原负责人，或重新打开后安排工作')
   const agent = performer(db, teams.member(transfer.agentId), transfer.presetId)
@@ -1322,11 +1322,11 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const required = pinned ?? start ?? (candidate ? { id: Number(candidate.resourceId), revision: Number(candidate.resourceRevision) } : null)
   const detachedParent = parent && db.prepare("SELECT 1 FROM runs WHERE id=? AND taskId=? AND access='inspect' AND cwd IS NULL").get(parent, taskId)
   // Resolve the accepted input before touching a possibly missing or replaced project directory.
-  const latest = !assignment && !review && !prior && candidateId === undefined && !retryOf && !question && !replyTo && !resumedFrom && (transferId || (task.cycle && !source))
-    ? db.prepare(`SELECT d.id,d.cycle,d.executor,d.output,d.cwd,d.access,d.revision FROM deliveries d JOIN runs r ON r.id=d.id
-      WHERE d.taskId=? AND (d.cycle=? OR d.id=(SELECT runId FROM acceptances WHERE taskId=d.taskId AND cycle=?-1))
-      ORDER BY r.rowid DESC LIMIT 1`).get(taskId, task.cycle, task.cycle) : undefined
-  const legacy = latest && latest.cycle !== task.cycle && latest.revision && legacyAcceptance(db, String(latest.id), projectId)
+  const latest = !assignment && !review && !prior && candidateId === undefined && !retryOf && !question && !replyTo && !resumedFrom && !source && (transferId || task.startingRunId)
+    ? db.prepare(`SELECT d.id,d.workRevision,d.executor,d.output,d.cwd,d.access,d.revision FROM deliveries d JOIN runs r ON r.id=d.id
+      WHERE d.taskId=? AND d.rejectedAt IS NULL AND (d.workRevision=? OR d.id=?)
+      ORDER BY d.workRevision DESC,d.endedAt DESC,r.rowid DESC LIMIT 1`).get(taskId, task.workRevision, task.startingRunId) : undefined
+  const legacy = latest && latest.workRevision !== task.workRevision && latest.revision && legacyAcceptance(db, String(latest.id), projectId)
   if (inspectAcceptedRunId !== undefined && (!legacy || inspectAcceptedRunId !== latest?.id || resource !== undefined)) {
     invalid('指定的旧验收版本或执行范围已变化，请重新核对', 409)
   }
@@ -1378,9 +1378,9 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   let sessionFrom = review ? null : resumedFrom ?? (assignment ? null : source)
   if (latest) {
     // After the accepted starting point, a new standalone delegation has no private source.
-    if (transferId || latest.cycle !== task.cycle) sessionFrom ??= String(latest.id)
+    if (transferId || latest.workRevision !== task.workRevision) sessionFrom ??= String(latest.id)
     const sameResource = db.prepare('SELECT 1 FROM run_sources WHERE runId=? AND resourceId=?').get(latest.id, selectedResource?.id ?? null)
-    if (latest.cycle !== task.cycle && (latest.access || latest.revision) && !sameResource) {
+    if (latest.workRevision !== task.workRevision && (latest.access || latest.revision) && !sameResource) {
       if (!legacy || !develop || resource != null || scope || required || transferId || autonomous) {
         invalid('已验收的代码版本不属于当前项目，请恢复原项目后继续', 409)
       }
@@ -1395,7 +1395,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     if (latest.cwd && !sameResource) sessionFrom = null
     work.selected = String(latest.id)
     work.delivery = `上次交付（${latest.executor}）：${latest.output}`
-    if (latest.cycle !== task.cycle) work.materials += acceptedMaterials(taskId, work.selected)
+    if (latest.workRevision !== task.workRevision) work.materials += acceptedMaterials(taskId, work.selected)
     prompt += `\n从指定交付 ${latest.id} 继续推进。`
   }
   if (question) {
