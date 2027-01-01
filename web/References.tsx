@@ -8,8 +8,15 @@ import './references.css'
 
 export function appendContext(current: MailContext | null | undefined, next: MailContext): MailContext {
   if (!current?.references && !current?.selection) return next
-  const parts = (context: MailContext): ContextReference[] => context.references ??
-    (context.selection ? [{ kind: 'clip', excerpt: context.selection.excerpt }] : [])
+  function parts({ references, taskId, runId, selection }: MailContext): ContextReference[] {
+    if (references) return references
+    if (!selection) return []
+    const { start, excerpt } = selection
+    if (taskId && runId && start !== undefined && selection.section === 'delivery') {
+      return [{ kind: 'evidence', part: 'output', taskId, runId, start, excerpt }]
+    }
+    return [{ kind: 'clip', excerpt }]
+  }
   return { references: [...parts(current), ...parts(next)] }
 }
 

@@ -117,17 +117,25 @@ function LocalFile({ insert }: Pick<Props, 'insert'>) {
 }
 
 function Excerpt({ source, insert }: { source: Source; insert: Props['insert'] }) {
-  const lines = useMemo(() => source.text.replace(/(?:\r\n?|\n)$/, '').split(/\r\n?|\n|\u2028|\u2029/), [source.text])
+  const lines = useMemo(() => {
+    const starts = [0]
+    for (const match of source.text.matchAll(/\r\n?|[\n\u2028\u2029]/g)) {
+      const next = match.index + match[0].length
+      if (next < source.text.length) starts.push(next)
+    }
+    return starts
+  }, [source.text])
   const [start, setStart] = useState('1')
   const [end, setEnd] = useState(String(Math.min(8, lines.length)))
   const first = Number(start), last = Number(end)
   const valid = Number.isInteger(first) && Number.isInteger(last) && first >= 1 && first <= last && last <= lines.length && last - first < 40
-  const selected = valid ? lines.slice(first - 1, last).join('\n') : ''
+  const selected = valid ? source.text.slice(lines[first - 1], lines[last]).replace(/(?:\r\n?|[\n\u2028\u2029])$/, '') : ''
   const excerpt = selected.slice(0, limit).toWellFormed()
-  const through = first + excerpt.split('\n').length - 1
+  const through = first + excerpt.split(/\r\n?|[\n\u2028\u2029]/).length - 1
   const label = `${source.label} · L${first}${through > first ? `-L${through}` : ''}${selected.length > limit ? ' · 已截断' : ''}`
   function add() {
-    const selection = { section: source.section, sourceLabel: label.slice(0, 120).toWellFormed(), excerpt }
+    const selection = { section: source.section, sourceLabel: label.slice(0, 120).toWellFormed(), excerpt,
+      start: source.runId ? lines[first - 1] : undefined }
     insert(source.taskId ? { taskId: source.taskId, runId: source.runId, selection } : { selection })
   }
   return <>

@@ -8,6 +8,7 @@ const selection = Type.Object({
     Type.Literal('delivery'), Type.Literal('requirements'), Type.Literal('blackboard'),
     Type.Literal('code'), Type.Literal('overview'),
   ]),
+  start: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
   sourceLabel: Type.String({ pattern: '\\S', maxLength: 120 }),
   excerpt: Type.String({ pattern: '\\S', maxLength: 600 }),
 }, { additionalProperties: false })
@@ -31,7 +32,12 @@ export function isMailContext(db: DatabaseSync, value: unknown, goal?: (id: numb
     try { return value.references.every(ref => matchesReference(db, ref, goal)) }
     catch { return false }
   }
-  const { taskId, runId } = value
+  const { taskId, runId, selection } = value
+  if (selection?.start !== undefined) {
+    return !!taskId && !!runId && selection.section === 'delivery' && matchesReference(db, {
+      kind: 'evidence', taskId, runId, part: 'output', start: selection.start, excerpt: selection.excerpt,
+    })
+  }
   if (taskId === undefined) return true
   if (runId === undefined) return !!db.prepare('SELECT 1 FROM tasks WHERE id=?').get(taskId)
   return !!db.prepare('SELECT 1 FROM deliveries WHERE taskId=? AND id=? AND agentId IS NOT NULL').get(taskId, runId)

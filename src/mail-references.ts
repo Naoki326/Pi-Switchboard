@@ -79,7 +79,7 @@ export function matchesReference(db: DatabaseSync, ref: ContextReference, goal?:
       return typeof text === 'string' && text.startsWith(excerpt, ref.start)
     }
     case 'evidence': {
-      const row = db.prepare('SELECT output,evidence FROM deliveries WHERE taskId=? AND id=?').get(ref.taskId, ref.runId)
+      const row = db.prepare('SELECT output,evidence FROM deliveries WHERE taskId=? AND id=? AND agentId IS NOT NULL').get(ref.taskId, ref.runId)
       const text = row?.[ref.part ?? 'output']
       return typeof text === 'string' && text.startsWith(excerpt, ref.start)
     }
