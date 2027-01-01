@@ -34,7 +34,7 @@ async function lab(t: TestContext, code: string) {
   const requests: Request[] = []
   const server = createServer(async (req, res) => {
     requests.push(await json(req) as Request)
-    const first = requests.length === 1
+    const first = requests.at(-1)!.messages.at(-1)?.role === 'user'
     const delta = first ? { tool_calls: [{ index: 0, id: 'script', type: 'function',
       function: { name: 'codemode', arguments: JSON.stringify({ code }) } }] } : { content: '核对结束' }
     res.setHeader('Content-Type', 'text/event-stream')
@@ -51,10 +51,13 @@ async function lab(t: TestContext, code: string) {
   const { openPiExecution } = await import('../src/pi-execution.ts')
   const events: JsonAgentSessionEvent[] = []
   const controller = new AbortController()
-  async function run(tools: PiExecutionTool[], codemode: boolean, observe?: (event: JsonAgentSessionEvent) => void) {
+  async function run(tools: PiExecutionTool[], codemode: boolean, options: {
+    session?: string; observe?(event: JsonAgentSessionEvent): void
+  } = {}) {
     const signal = AbortSignal.any([controller.signal, t.signal, AbortSignal.timeout(14000)])
-    const pi = await openPiExecution({ db, signal, tools, codemode, owner: { kind: 'run', id: 'run' },
-      provider: 'lab', model: 'selected', systemPrompt: '核对报价', check() {}, onEvent(event) { events.push(event); observe?.(event) } })
+    const pi = await openPiExecution({ db, signal, tools, codemode, session: options.session, owner: { kind: 'run', id: 'run' },
+      provider: 'lab', model: 'selected', systemPrompt: '核对报价', check() {},
+      onEvent(event) { events.push(event); options.observe?.(event) } })
     try {
       await pi.prompt({ text: '读取本次报价' })
       return (await pi.entries()).entries
@@ -85,12 +88,17 @@ test('Pi 安装缺少原生脚本 worker 或 QuickJS 时仅阻断 Codemode，开
 })
 
 test('禁用 Codemode 时不声明工具，也不执行模型沿用的旧调用', darwin, async t => {
-  const { requests, run } = await lab(t, `store('price', 42); return '已保存报价'`)
-  const entries = await run([], false)
-  assert.deepEqual(requests[0].tools ?? [], [])
-  assert.doesNotMatch(requests[1].messages.at(-1)!.content, /已保存报价/)
-  assert.equal(entries.some(e => e.type === 'custom' && e.customType === 'codemode-store'), false)
-  const result = entries.find(e => e.type === 'message' && e.message.role === 'toolResult')
+  const { home, requests, run } = await lab(t, `store('price', 42); return '已保存报价'`)
+  const { SessionManager } = await import('@earendil-works/pi-coding-agent')
+  const header = SessionManager.inMemory(home).getHeader()!
+  const previous = await run([], true, { session: JSON.stringify(header) + '\n' })
+  assert.match(requests[1].messages.at(-1)!.content, /已保存报价/)
+  const session = [header, ...previous].map(e => JSON.stringify(e)).join('\n') + '\n'
+  const entries = await run([], false, { session })
+  assert.deepEqual(requests[2].tools ?? [], [])
+  assert.doesNotMatch(requests[3].messages.at(-1)!.content, /已保存报价/)
+  assert.equal(entries.filter(e => e.type === 'custom' && e.customType === 'codemode-store').length, 1)
+  const result = entries.findLast(e => e.type === 'message' && e.message.role === 'toolResult')
   assert.ok(result?.type === 'message' && result.message.role === 'toolResult' && result.message.isError)
 })
 
@@ -133,9 +141,11 @@ test('中途停止脚本取消在途副本命令，不继续写文件或发送�
   const { workspace, tools } = await software(home)
   try {
     const stopped = Error('本次执行已停止')
-    await assert.rejects(run(piTools(tools), true, event => {
-      if (event.type === 'tool_execution_update' && event.toolName === 'bash' && event.parentToolCallId === 'script'
-        && JSON.stringify(event.partialResult.content).includes('started')) controller.abort(stopped)
+    await assert.rejects(run(piTools(tools), true, {
+      observe(event) {
+        if (event.type === 'tool_execution_update' && event.toolName === 'bash' && event.parentToolCallId === 'script'
+          && JSON.stringify(event.partialResult.content).includes('started')) controller.abort(stopped)
+      },
     }), error => error === stopped)
     await delay(2100, undefined, { signal: t.signal }) // Observe past the command's scheduled write.
     assert.equal(requests.length, 1)
