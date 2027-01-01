@@ -1,4 +1,5 @@
 import { sampleNow } from './sqlite-lock.ts'
+import { readInvestment } from './investment.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Usage } from '@earendil-works/pi-ai'
@@ -164,11 +165,13 @@ export function mountUsage(app: Express, db: DatabaseSync): void {
     PRIMARY KEY(kind, source)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS usage_by_session ON usage_samples(kind, session)`)
+  const invested = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='investments'").get()
   app.get('/api/usage/:kind/:id', (req, res) => {
     const { kind, id } = req.params
     const result = kind === 'mail' || kind === 'run' ? report(db, kind, id) : null
     res.set('Cache-Control', 'no-store')
     if (!result) return res.sendStatus(404)
-    res.json(result)
+    const investment = invested && (kind === 'mail' || kind === 'run') ? readInvestment(db, kind, id) : undefined
+    res.json({ ...result, investment })
   })
 }

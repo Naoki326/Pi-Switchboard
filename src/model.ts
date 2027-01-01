@@ -329,6 +329,7 @@ export interface FeedbackAttempt {
 }
 
 export interface RunSummary {
+  investment?: import('./investment.ts').Investment
   workRevision?: number
   completion?: import('./completion.ts').Completion
   submission?: import('./submissions.ts').Submission
