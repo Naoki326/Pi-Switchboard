@@ -36,7 +36,7 @@ export type PiExecutionOptions = {
   model: string
   network?: Network
   verifyModel?(target: Model<Api>): void
-  missingMethodConfig?(): Error
+  missingMethodConfig?(message?: string): Error
   systemPrompt: string
   session?: string
   tools?: readonly PiExecutionTool[]
@@ -104,7 +104,11 @@ export async function openPiExecution(options: PiExecutionOptions) {
   const runtime = await sessionRuntime(network, db, owner, signal)
   try {
     const model = runtime.getModel(provider, modelId)
-    if (!model || !isPiLabEndpoint(model)) throw Error(piModelRestriction)
+    if (model === undefined) {
+      if (options.missingMethodConfig && runtime.getError() === undefined) throw options.missingMethodConfig(piModelRestriction)
+      throw Error(piModelRestriction)
+    }
+    if (!isPiLabEndpoint(model)) throw Error(piModelRestriction)
     verifyModel?.(model)
     const levels = getSupportedThinkingLevels(model)
     if (thinkingLevel !== undefined && !levels.includes(thinkingLevel))
