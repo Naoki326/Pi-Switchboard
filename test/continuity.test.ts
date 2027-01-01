@@ -2,23 +2,11 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import test, { type TestContext } from 'node:test'
-import { calls, launch, prepare, serve, sessionFile, temporaryRoot, waitRun } from './fixture.ts'
-import { simulator } from './provider.ts'
+import test from 'node:test'
+import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import { sameProvider } from './work-provider.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
-
-// Restart only the workbench. Changing the provider port also changes the session binding.
-async function sameProvider(t: TestContext, beforeReply?: () => Promise<void>) {
-  const dir = temporaryRoot('switchboard-work-restart-')
-  const lab = await simulator(dir, false, beforeReply)
-  t.after(lab.close)
-  return async () => {
-    const app = await serve(dir, lab.agentDir, true)
-    t.after(app.close)
-    return { ...app, project: lab.project, second: lab.second }
-  }
-}
 
 async function setup(app: App) {
   const config = await prepare(app)
@@ -156,11 +144,11 @@ test('接续只追加未收到的工作材料；重启和分叉按各自结束�
 
 test('已读和自己发出的黑板材料不再追加；读取后的发言和旧问题答复在重启后只同步一次', async t => {
   let round = 0
-  const launchWorkbench = await sameProvider(t, async () => {
+  const launchWorkbench = await sameProvider(t, { async beforeReply() {
     if (!round) return
     const text = round++ === 1 ? '执行中已读' : '读取后才收到'
     await app.request('/tasks/1/board', { kind: 'note', text, requestId: text })
-  })
+  } })
   const app = await launchWorkbench()
   await prepare(app)
   await app.request('/agents', { name: '林深', role: '提问', provider: 'lab', model: 'lead' })
