@@ -2,10 +2,19 @@ import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
 import type { AssistantMessage, Context, ImageContent } from '@earendil-works/pi-ai'
-import { parseSkillBlock, stripFrontmatter, type JsonAgentSessionEvent, type RpcCommand, type RpcResponse } from '@earendil-works/pi-coding-agent'
+import { parseSkillBlock, stripFrontmatter, type AgentToolResult, type AgentToolUpdateCallback,
+  type JsonAgentSessionEvent, type RpcCommand, type RpcResponse, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { sessionRuntime } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
 import { openPiIsolation } from './pi-isolate.ts'
+
+export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'description' | 'parameters' | 'outputSchema' |
+  'executionMode' | 'promptSnippet' | 'promptGuidelines'> & {
+  execute(toolCallId: string, params: any, signal: AbortSignal, onUpdate: AgentToolUpdateCallback<unknown>): Promise<AgentToolResult<unknown>>
+}
+
+type ToolCall = { type: 'tool'; id: string; name: string; params: Record<string, unknown> }
+type Frame = ToolCall | { type: 'cancel'; id: string } | { type: 'model'; context: Context }
 
 export type PiExecutionOptions = {
   db: DatabaseSync
@@ -16,6 +25,7 @@ export type PiExecutionOptions = {
   model: string
   systemPrompt: string
   session?: string
+  tools?: readonly PiExecutionTool[]
   skill?: { name: string; content: string }
   maxRetries?: number
   onEvent?(event: JsonAgentSessionEvent): void
@@ -58,6 +68,8 @@ export async function openPiExecution(options: PiExecutionOptions) {
   signal.throwIfAborted()
   check()
   if (process.env.SWITCHBOARD_LAB !== '1' || provider !== 'lab') throw Error('Pi 执行仅开放本地回环验证')
+  const tools = new Map(options.tools?.map(tool => [tool.name, tool]))
+  if (tools.size !== (options.tools?.length ?? 0)) throw Error('Pi 工具名称重复')
   const runtime = await sessionRuntime({ mode: 'direct' }, db, owner, signal)
   try {
     const model = runtime.getModel(provider, options.model)
@@ -71,6 +83,9 @@ export async function openPiExecution(options: PiExecutionOptions) {
     const box = await openPiIsolation(signal, { kind: 'execution', session, skill })
     const fail = (error: unknown) => stop.abort(error)
     const pending = new Map<string, PromiseWithResolvers<RpcResponse>>()
+    const calls = new Map<string, AbortController>()
+    const invoked = new Set<string>()
+    const jobs = new Set<Promise<void>>()
     let turn: Turn | undefined
     function current() {
       signal.throwIfAborted()
@@ -104,7 +119,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
       if (event.type === 'extension_error') throw Error('Pi 受管扩展执行失败')
       if (turn && event.type === 'agent_start') turn.streaming = true
       if (event.type === 'agent_settled') {
-        if (!turn || event.aborted !== false || turn.queued.steer.length || turn.queued.followUp.length)
+        if (!turn || event.aborted !== false || calls.size || turn.queued.steer.length || turn.queued.followUp.length)
           throw Error('Pi 会话未正常收束')
         turn.streaming = false
         turn.settled.resolve()
@@ -152,9 +167,35 @@ export async function openPiExecution(options: PiExecutionOptions) {
       }
       throw Error('Pi 模型缺少终态')
     }
-    observe(box.bridge, (frame: { type: 'model'; context: Context }) => {
-      if (frame.type !== 'model') throw Error('Pi 执行桥协议不符')
-      void relay(frame.context).catch(fail)
+    async function execute({ name, params, id }: ToolCall) {
+      current()
+      const tool = tools.get(name)
+      const requested = turn?.answer?.content.some(p => p.type === 'toolCall' && p.name === name && p.id === id)
+      if (!requested || !tool || invoked.has(id)) throw Error('Pi 工具调用不属于本次派发')
+      invoked.add(id)
+      const cancel = new AbortController()
+      calls.set(id, cancel)
+      const child = AbortSignal.any([signal, cancel.signal])
+      const update: AgentToolUpdateCallback<unknown> = result => {
+        if (!child.aborted && calls.has(id)) void write(box.bridge, { type: 'update', id, result }).catch(fail)
+      }
+      let response
+      try {
+        const result = await tool.execute(id, params, child, update)
+        response = { type: 'result', id, result }
+      } catch (error) {
+        response = { type: 'failure', id, error: error instanceof Error ? error.message : '工具执行失败' }
+      } finally { calls.delete(id) }
+      current()
+      child.throwIfAborted()
+      await write(box.bridge, response)
+    }
+    observe(box.bridge, (frame: Frame) => {
+      if (frame.type === 'cancel') return calls.get(frame.id)?.abort()
+      if (frame.type !== 'model' && frame.type !== 'tool') throw Error('Pi 执行桥协议不符')
+      const job = (frame.type === 'model' ? relay(frame.context) : execute(frame)).catch(fail)
+      jobs.add(job)
+      void job.then(() => jobs.delete(job))
     }, fail)
     const entries = async () => (await rpc({ type: 'get_entries' })).data
     const stats = async () => (await rpc({ type: 'get_session_stats' })).data
@@ -205,7 +246,11 @@ export async function openPiExecution(options: PiExecutionOptions) {
     }
     try {
       const { input, contextWindow, maxTokens, reasoning, cost } = model
-      await write(box.bridge, { type: 'configure', systemPrompt, model: { input, contextWindow, maxTokens, reasoning, cost } })
+      const declarations = [...tools.values()].map(({ name, label, description, parameters, outputSchema, executionMode,
+        promptSnippet, promptGuidelines }) => ({ name, label, description, parameters, outputSchema, executionMode,
+        promptSnippet, promptGuidelines }))
+      await write(box.bridge, { type: 'configure', systemPrompt, tools: declarations,
+        model: { input, contextWindow, maxTokens, reasoning, cost } })
       const state = await idle()
       if (session !== undefined) {
         const [header, ...branch] = session.trimEnd().split('\n').map(line => JSON.parse(line))
@@ -217,7 +262,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
       let closing: Promise<void> | undefined
       function close() {
         stop.abort()
-        return closing ??= Promise.all([box.close(), runtime.dispose()]).then(() => {})
+        return closing ??= Promise.all([box.close(), runtime.dispose(), ...jobs]).then(() => {})
       }
       return { prompt, send, entries, append, stats, close }
     } catch (error) {

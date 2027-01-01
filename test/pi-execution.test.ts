@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { Type } from 'typebox'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -54,6 +56,42 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   }
   return { requests, db, options, events, open }
 }
+
+function requestTool(res: ServerResponse, name: string, args: object) {
+  const call = { index: 0, id: 'call-price', type: 'function', function: { name, arguments: JSON.stringify(args) } }
+  res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [call] } }] }) + '\n\n')
+  res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+}
+
+test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内容、进度和结构化结果交回', darwin, async t => {
+  const { open, options, requests, events } = await lab(t, (res, n) => {
+    if (n === 1) return requestTool(res, 'read', { path: 'price.txt' })
+    reply(res, '报价已核对')
+  })
+  const price = crypto.randomUUID()
+  const file = join(process.env.HOME!, 'price.txt')
+  writeFileSync(file, price)
+  const calls: string[] = []
+  const pi = await open({ ...options, tools: [{ name: 'read', label: '核价', description: '读取本次报价',
+    parameters: Type.Object({ path: Type.Literal('price.txt') }), executionMode: 'sequential',
+    async execute(id, params, signal, update) {
+      calls.push(`${id}:${params.path}`)
+      update({ content: [{ type: 'text', text: '正在核对' }], details: undefined })
+      const text = await readFile(file, { signal, encoding: 'utf8' })
+      return { content: [{ type: 'text', text }], details: { source: '本次报价' }, structuredContent: { size: text.length } }
+    },
+  }] })
+  await pi.prompt({ text: '读取本次报价' })
+  assert.deepEqual(calls, ['call-price:price.txt'])
+  assert.deepEqual(requests[0].tools.map((tool: any) => tool.function.name), ['read'])
+  assert.equal(requests[1].messages.at(-1).role, 'tool')
+  assert.equal(requests[1].messages.at(-1).content, price)
+  assert.ok(events.some(e => e.type === 'tool_execution_update' && e.toolCallId === 'call-price'))
+  const result = events.find(e => e.type === 'tool_execution_end')
+  assert.ok(result && !result.isError)
+  assert.deepEqual(result.result.structuredContent, { size: price.length })
+  assert.deepEqual(result.result.details, { source: '本次报价' })
+})
 
 test('原生标记随已选单枝交还，重开只继承该话题', darwin, async t => {
   const { open, options, requests } = await lab(t, (res, n) => reply(res, `报价${n}`))

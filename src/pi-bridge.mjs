@@ -1,4 +1,5 @@
 import { Socket } from 'node:net'
+import { createEditToolDefinition } from '@earendil-works/pi-coding-agent'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 
 // This extension is loaded alone from the read-only Pi package. No named listener or fallback provider.
@@ -35,6 +36,7 @@ async function execution(pi) {
   const pipe = new Socket({ fd: 5, readable: true, writable: true })
   let pending = ''
   const config = Promise.withResolvers()
+  const calls = new Map()
   let stream
   function disconnected() {
     config.reject(Error('Pi 执行桥已断开'))
@@ -49,6 +51,13 @@ async function execution(pi) {
   })
   function receive(frame) {
     if (frame.type === 'configure') return config.resolve(frame)
+    if (frame.type === 'result' || frame.type === 'update' || frame.type === 'failure') {
+      const call = calls.get(frame.id)
+      if (!call) throw Error('未知工具调用')
+      if (frame.type === 'update') return call.update?.(frame.result)
+      if (frame.type === 'failure') return call.reject(Error(frame.error))
+      return call.resolve(frame.result)
+    }
     if (frame.type !== 'model' || !stream) throw Error('未知执行帧')
     stream.push(frame.event)
     if (frame.event.type === 'done' || frame.event.type === 'error') {
@@ -56,7 +65,30 @@ async function execution(pi) {
       stream = undefined
     }
   }
-  const { model, systemPrompt } = await config.promise
+  const { model, systemPrompt, tools } = await config.promise
+  const names = tools.map(tool => tool.name)
+  for (const tool of tools) {
+    pi.registerTool({
+      ...tool,
+      prepareArguments: tool.name === 'edit' ? createEditToolDefinition(process.cwd()).prepareArguments : undefined,
+      async execute(id, params, signal, update) {
+        signal?.throwIfAborted()
+        if (calls.has(id)) throw Error('重复的工具调用')
+        const call = Promise.withResolvers()
+        calls.set(id, { ...call, update })
+        const cancel = () => pipe.write(JSON.stringify({ type: 'cancel', id }) + '\n')
+        signal?.addEventListener('abort', cancel, { once: true })
+        try {
+          pipe.write(JSON.stringify({ type: 'tool', id, name: tool.name, params }) + '\n')
+          return await call.promise
+        } finally {
+          signal?.removeEventListener('abort', cancel)
+          calls.delete(id)
+        }
+      },
+    })
+  }
+  pi.on('session_start', () => { pi.setActiveTools(names) })
   let armed = false
   pi.on('input', event => {
     if (event.source === 'rpc' && event.text.startsWith('/skill:')) armed = true
@@ -88,7 +120,8 @@ async function execution(pi) {
     apiKey: 'local-placeholder', api: 'switchboard-execution', baseUrl: 'http://unused.invalid',
     models: [{ ...model, id: 'execution', name: '受管执行' }],
     streamSimple(_, context) {
-      if (stream || pi.getActiveTools().length) throw Error('Pi 派发范围不符')
+      const active = pi.getActiveTools()
+      if (stream || active.length !== names.length || active.some(name => !names.includes(name))) throw Error('Pi 派发范围不符')
       stream = createAssistantMessageEventStream()
       pipe.write(JSON.stringify({ type: 'model', context }) + '\n')
       return stream
