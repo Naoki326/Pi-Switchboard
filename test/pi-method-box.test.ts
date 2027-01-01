@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, isAbsolute, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import test, { type TestContext } from 'node:test'
+import { openPiIsolation } from '../src/pi-isolate.ts'
+import { openMethodPackage, pinMethodPackage } from '../src/method-package.ts'
+
+const darwin = { skip: process.platform !== 'darwin' && '需要 macOS 原生沙盒', timeout: 12000 }
+
+function fixture(t: TestContext) {
+  const store = realpathSync(mkdtempSync(join(tmpdir(), 'sb methods-')))
+  t.after(() => {
+    for (const item of readdirSync(store, { recursive: true, withFileTypes: true })) {
+      if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
+    }
+    rmSync(store, { recursive: true, force: true })
+  })
+  const root = join(store, 'revision')
+  const entry = 'tools/check/SKILL.md'
+  mkdirSync(join(root, 'tools/check/playbooks'), { recursive: true })
+  mkdirSync(join(root, 'tools/other'))
+  writeFileSync(join(root, entry), '---\nname: check\ndescription: 检查\ndisable-model-invocation: true\n---\n按原表核对。\n')
+  writeFileSync(join(root, 'tools/other/SKILL.md'), '---\nname: other\ndescription: 参考\n---\n相邻资料。\n')
+  writeFileSync(join(root, 'tools/check/worker.md'), '先读手册。')
+  writeFileSync(join(root, 'tools/check/playbooks/compare.md'), '原始顺序')
+  writeFileSync(join(root, 'tools/check/check'), '#!/bin/bash\nexit 42\n', { mode: 0o755 })
+  writeFileSync(join(root, 'tools/check/data.bin'), Buffer.from([255, 0, 1]))
+  writeFileSync(join(store, 'private'), '本次未选')
+  return { store: join(store, 'pins'), source: { kind: 'directory' as const, source: 'test', version: '1', root, entry } }
+}
+
+test('只发现选定入口，标准 RPC 显式命令展开到箱内原层级，交回工作者绝对路径', darwin, async t => {
+  const { store, source } = fixture(t)
+  const methodPackage = pinMethodPackage(store, source)
+  const box = await openPiIsolation(t.signal, { kind: 'execution', methodPackage })
+  t.after(() => box.close())
+  const lines = createInterface({ input: box.output, signal: t.signal })
+  const frames = createInterface({ input: box.bridge, signal: t.signal })
+  box.bridge.write(JSON.stringify({ type: 'configure', systemPrompt: '只读', tools: [], model: {
+    input: ['text'], contextWindow: 128000, maxTokens: 8192, reasoning: false,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  } }) + '\n')
+  box.input.write('{"type":"get_commands"}\n')
+  for await (const line of lines) {
+    const response = JSON.parse(line)
+    if (response.command !== 'get_commands') continue
+    const skills = response.data.commands.filter((c: { source: string }) => c.source === 'skill')
+    assert.deepEqual(skills.map((c: { name: string }) => c.name), ['skill:check'])
+    assert.ok(box.method && isAbsolute(box.method.root))
+    assert.notEqual(box.method.root, methodPackage.root)
+    assert.equal(box.method.entry, join(box.method.root, methodPackage.entry))
+    assert.equal(box.method.worker, join(dirname(box.method.entry), 'worker.md'))
+    box.input.write('{"type":"prompt","message":"/skill:check 今日订单"}\n')
+    for await (const frame of frames) {
+      const { type, context } = JSON.parse(frame)
+      assert.equal(type, 'model')
+      const text = context.messages.at(-1).content[0].text
+      assert.ok(text.includes(`<skill name="check" location="${box.method.entry}">`), text)
+      assert.match(text, /按原表核对。\n<\/skill>\n\n今日订单$/)
+      assert.ok(!frame.includes(methodPackage.root))
+      await box.close()
+      assert.ok(!existsSync(box.method.root))
+      return
+    }
+    assert.fail('未收到 Pi 展开后的输入')
+  }
+  assert.fail('未收到原生发现列表')
+})
+
+// Keep the production CLI and sandbox. Only the diagnostic install reports file access on fd 5.
+async function diagnostic(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sb native-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const app = join(import.meta.dirname, '..')
+  const agent = 'node_modules/@earendil-works/pi-coding-agent'
+  for (const file of ['src/pi-isolate.ts', 'src/pi-keeper.ts', 'src/pi-launch.ts', 'src/macos-sandbox-members.ts',
+    `${agent}/package.json`, `${agent}/dist/bundle`, 'node_modules/jiti']) {
+    cpSync(join(app, file), join(root, file), { recursive: true })
+  }
+  symlinkSync(join(app, 'src/pi-method-box.ts'), join(root, 'src/pi-method-box.ts'))
+  writeFileSync(join(root, 'src/pi-bridge.mjs'), `
+    import { Socket } from 'node:net'
+    import { spawnSync } from 'node:child_process'
+    import { readFileSync, writeFileSync, statSync, chmodSync, renameSync } from 'node:fs'
+    import { dirname, join } from 'node:path'
+    import { createInterface } from 'node:readline'
+    export default function (pi) {
+      const bridge = new Socket({ fd: 5, readable: true, writable: true })
+      pi.registerProvider('switchboard', {
+        apiKey: 'local-placeholder', api: 'test', baseUrl: 'http://unused.invalid',
+        models: [{ id: 'execution', name: 'test', reasoning: false, input: ['text'],
+          contextWindow: 128000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+        streamSimple() { throw Error('禁止模型请求') },
+      })
+      function attempt(action) {
+        try { action(); return 'allowed' } catch (error) { return error.code }
+      }
+      pi.on('session_start', () => {
+        createInterface({ input: bridge }).on('line', line => {
+          const { worker, host, outside } = JSON.parse(line)
+          const dir = dirname(worker)
+          const read = path => readFileSync(path, 'utf8')
+          const script = join(dir, 'check')
+          const result = {
+            worker: read(worker), handbook: read(join(dir, 'playbooks/compare.md')),
+            sibling: read(join(dir, '../other/SKILL.md')), data: [...readFileSync(join(dir, 'data.bin'))],
+            writeBits: statSync(dir).mode & 0o222, executable: statSync(script).mode & 0o111,
+            exec: spawnSync(script, [], { timeout: 1000 }).error?.code,
+            denied: [attempt(() => read(host)), attempt(() => read(outside)),
+              attempt(() => chmodSync(worker, 0o600)), attempt(() => writeFileSync(worker, '替换')),
+              attempt(() => writeFileSync(join(dir, 'new'), '新增')), attempt(() => renameSync(worker, worker + '.old'))],
+          }
+          bridge.write(JSON.stringify(result) + '\\n')
+        })
+      })
+    }`)
+  const mod = await import(join(root, 'src/pi-isolate.ts')) as typeof import('../src/pi-isolate.ts')
+  return mod.openPiIsolation
+}
+
+test('换源后原箱和重开分支只读原修订，不可改写、执行包内文件或读取宿主材料', darwin, async t => {
+  const { store, source } = fixture(t)
+  const open = await diagnostic(t)
+  const original = pinMethodPackage(store, source)
+  const live = await open(t.signal, { kind: 'execution', methodPackage: original })
+  t.after(() => live.close())
+  writeFileSync(join(source.root, 'tools/check/playbooks/compare.md'), '更新顺序')
+  const updated = pinMethodPackage(store, source)
+  renameSync(source.root, source.root + '-offline')
+  async function verify(box: Awaited<ReturnType<typeof open>>, handbook: string) {
+    try {
+      const lines = createInterface({ input: box.bridge, signal: t.signal })
+      box.bridge.write(JSON.stringify({ worker: box.method?.worker, host: join(original.root, original.entry),
+        outside: join(dirname(store), 'private') }) + '\n')
+      for await (const line of lines) {
+        const result = JSON.parse(line)
+        assert.equal(result.worker, '先读手册。')
+        assert.equal(result.handbook, handbook)
+        assert.match(result.sibling, /相邻资料。/)
+        assert.deepEqual(result.data, [255, 0, 1])
+        assert.equal(result.executable, 0o111)
+        assert.equal(result.exec, 'EPERM')
+        assert.equal(result.denied.length, 6)
+        for (const code of result.denied) assert.match(code, /^(EPERM|EACCES)$/)
+        assert.equal(result.writeBits, 0)
+        return
+      }
+      assert.fail('未收到箱内实读结果')
+    } finally { await box.close() }
+  }
+  await verify(live, '原始顺序')
+  const reopened = openMethodPackage(store, original.revision)
+  await verify(await open(t.signal, { kind: 'execution', methodPackage: reopened }), '原始顺序')
+  await verify(await open(t.signal, { kind: 'execution', methodPackage: updated }), '更新顺序')
+})

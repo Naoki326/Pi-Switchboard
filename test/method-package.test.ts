@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { openMethodPackage, pinMethodPackage, readMethodResource } from '../src/method-package.ts'
+
+const entry = 'skills/guide/SKILL.md'
+const neighbor = 'skills/check/SKILL.md'
+const script = 'skills/guide/scripts/check'
+const markdown = '---\nname: guide\ndescription: 复核\ndisable-model-invocation: true\n---\n读相邻技能'
+
+function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'method-'))
+  t.after(() => {
+    function writable(parent: string) {
+      chmodSync(parent, 0o700)
+      for (const item of readdirSync(parent, { withFileTypes: true })) {
+        if (item.isDirectory()) writable(join(parent, item.name))
+      }
+    }
+    writable(dir)
+    rmSync(dir, { recursive: true })
+  })
+  const store = join(dir, 'pins')
+  const root = join(dir, 'source')
+  mkdirSync(join(root, 'skills/guide/scripts'), { recursive: true })
+  mkdirSync(join(root, 'skills/check'))
+  writeFileSync(join(root, entry), markdown)
+  writeFileSync(join(root, neighbor), '---\nname: check\ndescription: 校验\n---\nR1')
+  writeFileSync(join(root, script), '#!/bin/sh\nprintf check', { mode: 0o755 })
+  return { store, input: { kind: 'directory' as const, source: 'local/guide', version: '1', root, entry } }
+}
+
+test('只换相邻 Skill 也固定新修订，移走来源后旧分支仍能读原件、直接执行只读脚本', t => {
+  const { store, input } = fixture(t)
+  const first = pinMethodPackage(store, input)
+  writeFileSync(join(input.root, neighbor), '---\nname: check\ndescription: 校验\n---\nR2')
+  const next = pinMethodPackage(store, input)
+  assert.notEqual(first.revision, next.revision)
+  renameSync(input.root, input.root + '-offline')
+  const old = openMethodPackage(store, first.revision)
+  assert.equal(old.source, 'local/guide')
+  assert.equal(old.version, '1')
+  assert.equal(old.name, 'guide')
+  assert.equal(old.entry, entry)
+  assert.equal(old.disableModelInvocation, true)
+  assert.ok(old.skills.some(skill => skill.name === 'check' && skill.entry === neighbor))
+  assert.equal(readMethodResource(old, entry).toString(), markdown)
+  assert.match(readMethodResource(old, neighbor).toString(), /R1$/)
+  assert.match(readMethodResource(next, neighbor).toString(), /R2$/)
+  for (const path of ['', 'skills', entry, script]) assert.equal(statSync(join(old.root, path)).mode & 0o222, 0)
+  assert.equal(execFileSync(join(old.root, script), { cwd: old.root, env: {}, timeout: 2000 }).toString(), 'check')
+})
+
+test('重复固定不覆盖原件，来源、版本、入口和脚本执行位各自参与修订', t => {
+  const { store, input } = fixture(t)
+  const original = pinMethodPackage(store, input)
+  const inode = statSync(original.root).ino
+  assert.equal(pinMethodPackage(store, input).revision, original.revision)
+  assert.equal(statSync(original.root).ino, inode)
+  for (const change of [{ source: 'another' }, { version: '2' }, { entry: neighbor }]) {
+    assert.notEqual(pinMethodPackage(store, { ...input, ...change }).revision, original.revision)
+  }
+  chmodSync(join(input.root, script), 0o644)
+  const noExec = pinMethodPackage(store, input)
+  assert.notEqual(noExec.revision, original.revision)
+  assert.equal(statSync(join(noExec.root, script)).mode & 0o111, 0)
+  for (const change of [{ source: ' ' }, { version: '' }]) {
+    assert.throws(() => pinMethodPackage(store, { ...input, ...change }), /来源|版本/)
+  }
+})
+
+test('拒绝跳出包根、穿过链接或嵌套存储，不把邻居文件带入快照', t => {
+  const { store, input } = fixture(t)
+  const pkg = pinMethodPackage(store, input)
+  const outside = join(store, 'outside')
+  writeFileSync(outside, 'not selected')
+  for (const path of ['../../outside', '/skills/guide/SKILL.md', 'skills/../' + entry, '../origin.json']) {
+    assert.throws(() => readMethodResource(pkg, path), /路径/)
+    assert.throws(() => pinMethodPackage(store, { ...input, entry: path }), /路径/)
+  }
+  const link = join(input.root, 'link')
+  for (const make of [symlinkSync, linkSync]) {
+    make(outside, link)
+    assert.throws(() => pinMethodPackage(store, input), /link/)
+    unlinkSync(link)
+  }
+  chmodSync(pkg.root, 0o755)
+  symlinkSync(store, join(pkg.root, 'alias'))
+  assert.throws(() => readMethodResource(pkg, 'alias/outside'), /路径|链接|目录/)
+  assert.throws(() => pinMethodPackage(join(input.root, 'storage'), input), /重叠/)
+  assert.throws(() => openMethodPackage(store, '../' + pkg.revision), /修订/)
+})
+
+test('同名入口报告两个来源路径，不静默选择先发现的一个', t => {
+  const { store, input } = fixture(t)
+  writeFileSync(join(input.root, neighbor), markdown)
+  assert.throws(() => pinMethodPackage(store, input), error => {
+    assert.match(String(error), /同名.*guide/)
+    assert.ok(String(error).includes(entry))
+    assert.ok(String(error).includes(neighbor))
+    return true
+  })
+})
+
+test('快照被解锁、改写或移走时拒绝读成旧版，不能用来源补齐', t => {
+  const { store, input } = fixture(t)
+  const pkg = pinMethodPackage(store, input)
+  const file = join(pkg.root, neighbor)
+  chmodSync(file, 0o644)
+  assert.throws(() => openMethodPackage(store, pkg.revision), /只读/)
+  writeFileSync(file, 'different')
+  chmodSync(file, 0o444)
+  assert.throws(() => readMethodResource(pkg, neighbor), /修订/)
+  assert.throws(() => openMethodPackage(store, pkg.revision), /修订/)
+  assert.throws(() => pinMethodPackage(store, input), /修订/)
+  renameSync(join(store, pkg.revision), join(store, 'unavailable'))
+  assert.throws(() => openMethodPackage(store, pkg.revision), new RegExp(pkg.revision))
+})
+
+test('显式单文件保留 Markdown 和手动调用声明，不声称提供相邻资源', t => {
+  const { store } = fixture(t)
+  const content = markdown.replace('读相邻技能', '只做单步检查')
+  const single = pinMethodPackage(store, { kind: 'single', source: '工作台', version: 'v2', markdown: content })
+  const pkg = openMethodPackage(store, single.revision)
+  assert.equal(pkg.kind, 'single')
+  assert.equal(pkg.name, 'guide')
+  assert.equal(pkg.disableModelInvocation, true)
+  assert.deepEqual(readdirSync(pkg.root), ['SKILL.md'])
+  assert.equal(readMethodResource(pkg, pkg.entry).toString(), content)
+  assert.throws(() => readMethodResource(pkg, 'worker.md'), /worker.md/)
+})
