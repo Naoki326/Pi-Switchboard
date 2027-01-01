@@ -146,7 +146,8 @@ export function mcpTools(dir: string, source: string, signal: AbortSignal, flags
         if (finish) {
           const receipt = response.structuredContent as { operationId?: unknown; state?: unknown } | undefined
           const matches = receipt?.operationId === undefined || receipt.operationId === operationId
-          if (matches && (receipt?.state === undefined || receipt.state === 'completed')) finish()
+          const synchronous = receipt?.operationId === undefined && receipt?.state === undefined
+          if (synchronous || (matches && receipt?.state === 'completed')) finish()
           else await journal!.reconcile(lookup, true)
         }
         return result(response)

@@ -22,8 +22,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         appendFileSync('publisher-pids', process.pid + '\n')
         continue // write committed, no response
       }
-      result = existsSync('async-receipt')
-        ? { content: [], structuredContent: { operationId: params.arguments.operationId, state: readFileSync('async-receipt', 'utf8') || 'running' } }
+      const state = existsSync('async-receipt') ? readFileSync('async-receipt', 'utf8') : null
+      result = state !== null
+        ? { content: [], structuredContent: { operationId: params.arguments.operationId, state: state === 'id-only' ? undefined : state || 'running' } }
         : { isError: true, content: [{ type: 'text', text: '回执丢失' }] }
     } else {
       const { operationId } = params.arguments
