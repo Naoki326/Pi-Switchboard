@@ -233,16 +233,21 @@ test('回收进程停滞时限时报告未确认，不删除或复用旧副本',
   const box = await openPiIsolation(t.signal)
   box.bridge.write('{}\n')
   const { cwd, pid } = await line(box.bridge)
-  const supervisor = parent(parent(pid))
+  const waiter = parent(pid)
+  const supervisor = parent(waiter)
   assert.equal(parent(parent(supervisor)), process.pid)
   const root = dirname(cwd)
   assert.match(basename(root), /^sb-pi-[a-zA-Z0-9]{6}$/)
-  const resume = () => { if (alive(supervisor)) process.kill(supervisor, 'SIGCONT') }
-  const fallback = setTimeout(resume, 5000)
+  const resume = () => {
+    if (alive(supervisor)) process.kill(supervisor, 'SIGCONT')
+    if (alive(pid)) process.kill(pid, 'SIGCONT')
+  }
+  const fallback = setTimeout(resume, 6000)
   try {
     process.kill(supervisor, 'SIGSTOP')
-    process.kill(pid, 'SIGKILL')
+    process.kill(pid, 'SIGSTOP')
     await assert.rejects(box.close(), /回收未能确认/)
+    assert.ok(box.output.destroyed, '失联的旧进程不能继续持有宿主读端')
     assert.ok(existsSync(cwd))
     const other = await openPiIsolation(t.signal)
     try {
@@ -253,7 +258,7 @@ test('回收进程停滞时限时报告未确认，不删除或复用旧副本',
     clearTimeout(fallback)
     resume()
     await box.close().catch(() => {})
-    await until(() => !alive(pid) && !alive(supervisor))
+    await until(() => !alive(pid) && !alive(waiter) && !alive(supervisor))
     rmSync(root, { recursive: true, force: true })
   }
 })
