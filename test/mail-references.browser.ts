@@ -20,7 +20,9 @@ for (const width of [1440, 390]) test(`两版报价与旧信只进原分支，�
   const clause = '条款：按月计费。'
   const table = '| 美元 | 820 |'
   const text = [clause, ...Array(55).fill('报价说明'), exit, clause].join('\n')
-  const first = await app.request('/artifacts', { requestId: 'one', title: '报价', text })
+  const project = await app.request('/projects', { name: '报价核对' })
+  const first = await app.request('/artifacts', { requestId: 'one', title: '报价', text, projectId: project.id })
+  assert.equal(first.projectId, project.id)
   const second = await app.request('/artifacts', { requestId: 'two', title: '报价', text: [clause, table, '退出期为三天'].join('\n'), parent: first })
   const browser = await chromium.launch({ executablePath: process.env.CHROME, channel: 'chrome' })
   t.after(() => browser.close())
@@ -34,7 +36,9 @@ for (const width of [1440, 390]) test(`两版报价与旧信只进原分支，�
     if (process.env.MAIL_EVIDENCE) await p.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${width}-${name}.png`) })
   }
   const version = (v: typeof first) => `${app.url}/#artifacts/${v.artifactId}/${v.versionId}`
-  await page.goto(version(first))
+  await page.goto(`${app.url}/#artifacts/project/${project.id}`)
+  await press(page.locator(`.version-list a[href$="${first.versionId}"]`))
+  await page.waitForURL(version(first))
   await page.locator('[data-block]').waitFor()
   await snap('before')
   await press(button('对话'))

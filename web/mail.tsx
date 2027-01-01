@@ -215,6 +215,7 @@ type Draft = {
   turn?: TurnOptions
   // Undefined follows the page. Null means the user explicitly cleared this draft's sources.
   context?: MailContext | null
+  dismissedTaskId?: number
   files?: File[]
   handoffRevision?: string
   confirmTools?: boolean
@@ -383,7 +384,11 @@ function Composer({
       }}
     >
       {draft.context && <DraftAnchor desk={desk} context={draft.context}
-        change={context => { if (!draft.sending) update({ context: context ?? null }) }} />}
+        change={context => {
+          if (draft.sending) return
+          const dismissedTaskId = context ? undefined : draft.context?.taskId
+          update({ context: context ?? (dismissedTaskId ? undefined : null), dismissedTaskId })
+        }} />}
       {!confirm && !command && !draft.sending && <ReferencePicker desk={desk} letters={letters} add={insert}/>}
       {!confirm && <PresetPicker agent={agent} value={draft.presetId} disabled={draft.sending}
         change={presetId => update({ presetId })}/>}
@@ -426,7 +431,7 @@ function Composer({
           <TurnPicker value={draft.turn} change={turn => update({ turn })}/>
         </>}
         {work?.taskId && !draft.context && <button type="button" disabled={draft.sending}
-          onClick={() => update({ context: { taskId: work.taskId, runId: work.runId } })}>
+          onClick={() => update({ context: { taskId: work.taskId, runId: work.runId }, dismissedTaskId: undefined })}>
           ＋ #{work.taskId}
         </button>}
         {fast && <FastButton {...fast} disabled={draft.sending}/>}
@@ -721,10 +726,10 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
     const selection = consumed.current !== context && (context.selection || context.references)
     consumed.current = context
     if (!writable || draft.sending || retry) return
-    if (!selection && (chat.kind !== 'person' || !context.taskId || draft.context === null || hasDraft(draft))) return
+    if (!selection && (chat.kind !== 'person' || !context.taskId || draft.context === null || draft.dismissedTaskId === context.taskId || hasDraft(draft))) return
     const incoming = selection || !context.taskId ? context : { taskId: context.taskId, runId: context.runId }
     if (!selection && draft.context?.taskId === incoming.taskId && draft.context?.runId === incoming.runId) return
-    setDrafts(all => ({ ...all, [key]: { ...draft, context: appendContext(draft.context, incoming), requestId: undefined } }))
+    setDrafts(all => ({ ...all, [key]: { ...draft, context: appendContext(draft.context, incoming), dismissedTaskId: undefined, requestId: undefined } }))
   }, [visible, writable, context, key, chat.kind, draft, retry])
   const canFast = agent && desk.codexFastProviders?.includes((draft.turn?.model ?? selected(agent, draft.presetId)?.model ?? agent).provider)
   const write = (value: Draft) => setDrafts((all) => ({ ...all, [key]: value }))
