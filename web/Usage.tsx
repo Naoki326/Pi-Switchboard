@@ -13,8 +13,36 @@ function duration(ms: number | null) {
   return `${Math.floor(ms / 60000)} 分 ${Math.floor(ms % 60000 / 1000)} 秒`
 }
 
+type Attempt = {
+  source: string
+  state: 'waiting' | 'sending' | 'sent' | 'finished' | 'unknown' | 'cancelled' | 'failed'
+  sentAt: number | null
+}
+
+type Report = UsageReport & { requests?: Attempt[] }
+
+function Outbound({ requests }: { requests: Attempt[] }) {
+  const sources = Map.groupBy(requests, attempt => attempt.source)
+  return <div className="usage-outbound">
+    {Array.from(sources.values(), (attempts, index) => {
+      const sent = attempts.filter(a => a.sentAt !== null)
+      const count = (state: Attempt['state']) => attempts.filter(a => a.state === state).length
+      const unknown = count('unknown')
+      const states = [`在途 ${count('sent')}`, `远端未知 ${unknown}${unknown ? '（仍占位）' : ''}`]
+      for (const [state, label] of [['waiting', '排队'], ['sending', '发送中'], ['cancelled', '取消'], ['failed', '失败']] as const) {
+        const n = count(state)
+        if (n) states.push(`${label} ${n}`)
+      }
+      return <div key={index}>
+        <strong>来源 {index + 1} · 出口尝试 {attempts.length} 次 · 已发送 {sent.length} 次</strong>
+        <div>{states.join(' · ')}</div>
+      </div>
+    })}
+  </div>
+}
+
 function Details({ kind, id, active }: Props) {
-  const [data, setData] = useState<UsageReport>()
+  const [data, setData] = useState<Report>()
   const [scope, setScope] = useState<keyof typeof scopes>('single')
   const [error, setError] = useState(false)
   useEffect(() => {
@@ -25,7 +53,7 @@ function Details({ kind, id, active }: Props) {
       try {
         const response = await fetch(`./api/usage/${kind}/${encodeURIComponent(id)}`, { signal })
         if (!response.ok) throw Error()
-        const report: UsageReport = await response.json()
+        const report: Report = await response.json()
         if (signal.aborted) return
         setData(report)
         setError(false)
@@ -59,6 +87,7 @@ function Details({ kind, id, active }: Props) {
       {(Object.keys(scopes) as (keyof typeof scopes)[]).map(key => data[key] &&
         <button type="button" key={key} aria-pressed={scope === key} onClick={() => setScope(key)}>{scopes[key]}</button>)}
     </div>
+    {scope === 'single' && data.requests && <Outbound requests={data.requests} />}
     {!stats.recorded ? <p>{active ? '等待统计记录…' : '没有本次统计记录，历史用量未知。'}</p> : <>
       {scope !== 'task' && <p>{continuity} · {scope === 'session' ? '最近' : '本次'}上下文估算 {number(context)}
         {limit ? ` / ${number(limit)}${context !== null ? `（${percent(context / limit)}）` : ''}` : ''}</p>}
