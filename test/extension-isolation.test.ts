@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { extensionHost } from '../src/extension-host.ts'
+import express from 'express'
+import { extensionHost, mountExtensionHost } from '../src/extension-host.ts'
 import test, { type TestContext } from 'node:test'
 import { serve, temporaryRoot } from './fixture.ts'
 
@@ -40,8 +41,9 @@ async function fixture(t: TestContext) {
       pi.registerShortcut('ctrl+alt+l', { handler: ctx => ctx.ui.notify(String(pi.getFlag('compact'))) })
       pi.registerCommand('forge', { handler: () => pi.appendEntry('switchboard.run', 'wrong') })
       pi.registerCommand('probe', { description: where, async handler(args, ctx) {
+        if (args === '读回') return ctx.ui.notify(ctx.sessionManager.getEntries().filter(e => e.customType === 'label').map(e => e.data).sort().join(','))
         ctx.ui.notify(await probe('command'))
-        pi.appendEntry('label', args)
+        pi.appendEntry('label', args || await ctx.ui.input('标记'))
       } })
       pi.on('session_start', async (_, ctx) => {
         ctx.ui.setStatus('probe', await probe('startup'))
@@ -49,6 +51,11 @@ async function fixture(t: TestContext) {
       })
       pi.registerTool({ name: 'probe_tool', label: '探针', description: '读回标记', parameters: { type: 'object', properties: {} },
         async execute(id, params, signal, update, ctx) {
+          if (id === 'hold') {
+            update({ content: [{ type: 'text', text: '已开始' }] })
+            return new Promise(() => {})
+          }
+          if (id === 'save') pi.appendEntry('label', 'A')
           const label = ctx.sessionManager.getEntries().findLast(e => e.customType === 'label')?.data
           return { content: [{ type: 'text', text: await probe('tool') + ':' + label }], details: { id } }
         } })
@@ -106,7 +113,43 @@ test('生产插件工具从原工作恢复命令条目，回传真实结果，�
   const tool = plugins.tools.find(tool => tool.name === 'probe_tool')!
   const result = await tool.execute('tool/1', {}, undefined, undefined)
   assert.deepEqual(result, { content: [{ type: 'text', text: 'isolated:已核对' }], details: { id: 'tool/1' } })
-  controller.abort()
+  const progress: unknown[] = []
+  await assert.rejects(tool.execute('hold', {}, undefined, value => { progress.push(value.content); controller.abort() }))
+  assert.deepEqual(progress, [[{ type: 'text', text: '已开始' }]])
   await assert.rejects(tool.execute('tool/2', {}, undefined, undefined))
+  app.check()
+})
+
+test('命令等待浏览器输入时工具追加的条目，原面板与重开后各读到一次', { skip: process.platform !== 'darwin' }, async t => {
+  const app = await fixture(t)
+  const { id } = await app.request('/tasks', { goal: '并行操作' })
+  await app.stop()
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const api = express().use(express.json())
+  const panel = mountExtensionHost(api, db, app.dir)
+  t.after(panel.close)
+  const server = api.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await new Promise<void>(resolve => server.once('listening', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const post = async (path: string, body: object) => {
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    assert.ok(response.ok)
+    return response.json()
+  }
+  const path = `tasks/${id}/extensions`
+  const { interaction } = await post(path, { interactive: true, command: '/probe' })
+  const host = extensionHost(db, app.dir, { provider: 'lab' }, { kind: 'task', id })
+  const plugins = await host.openTools(t.signal)
+  t.after(plugins.close)
+  await plugins.tools[0].execute('save', {}, undefined, undefined)
+  await post(`extension-ui/${interaction.id}`, { value: 'B' })
+  for (const interactive of [true, false]) {
+    assert.deepEqual((await post(path, { interactive, command: '/probe 读回' })).notices, ['A,B'])
+  }
   app.check()
 })
