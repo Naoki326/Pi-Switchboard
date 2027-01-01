@@ -37,8 +37,11 @@ export function revisionFor(db: DatabaseSync, id: string, taskId: number): Revis
   // 已有建档起点的工作也可在某一步从另一份交付另开历史。只认本工作实际接续的执行及其锁定的树。
   const stepHistory = !ownHistory && db.prepare(`SELECT 1 FROM dependency_runs c JOIN task_dependencies p ON p.id=c.planId
     JOIN runs r ON r.id=c.runId, json_each(p.plan,'$.inputs') i WHERE c.runId=? AND r.taskId=? AND r.cwd IS ?
-    AND json_extract(i.value,'$.kind')='version' AND json_extract(i.value,'$.matched.revision')=?`)
-    .get(saved.root,taskId,row.cwd,saved.base)
+    AND ((json_extract(i.value,'$.kind')='version' AND json_extract(i.value,'$.matched.revision')=?)
+      OR (json_extract(i.value,'$.kind')='selection' AND json_extract(i.value,'$.selection.versions.tree')=?
+        AND json_extract(i.value,'$.selection.runId')=json_extract(r.intent,'$.relocateFrom')
+        AND json_extract(i.value,'$.selection.runId')=json_extract(i.value,'$.matched.id')))`)
+    .get(saved.root,taskId,row.cwd,saved.base,saved.base)
   const candidateHistory = !ownHistory && db.prepare(`SELECT 1 FROM candidates WHERE id=? AND taskId=? AND cwd=?
     AND json_extract(summary,'$.base')=?`).get(saved.root, taskId, row.cwd, saved.base)
   // 冲突补充以发布编号另建历史库，基准是发布时的项目树，而非工作的初始树。
