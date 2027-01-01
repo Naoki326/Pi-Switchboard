@@ -45,16 +45,18 @@ function setup(t: TestContext) {
     const remote = peer(lease.session, 1)
     const restored = await lease.reclaim(remote)
     assert.deepEqual(restored.getBranch(), remote.manager.getBranch())
+    const file = String(db.prepare('SELECT sessionFile FROM mail WHERE id=1').get()!.sessionFile)
+    assert.deepEqual(SessionManager.open(file, dir).getBranch(), restored.getBranch())
     db.prepare("UPDATE mail SET sessionLeaf=?,status='succeeded' WHERE id=1").run(restored.getLeafId())
     db.exec("INSERT INTO mail(id,question,replyTo) VALUES(2,'再问',1)")
-    return restored
+    return { file, restored }
   }
   return { db, dir, open, peer, first }
 }
 
 test('原生 Pi 独立文件回环，关后重开保留插件与确定叶，复用需要匹配修订', async t => {
   const { open, peer, first } = setup(t)
-  const prior = await first()
+  const { restored: prior } = await first()
   const next = open(2)
   assert.equal(next.inherited?.id, 1)
   assert.equal(next.manager.getSessionId(), prior.getSessionId())
@@ -75,7 +77,7 @@ for (const field of ['environment', 'method']) test(`${field} 修订已换，旧
   assert.equal(next.inherited, undefined)
   assert.deepEqual(next.manager.getEntries(), [])
   assert.equal(db.prepare('SELECT question FROM mail WHERE id=1').get()!.question, '订单')
-  assert.match(readFileSync(old.getSessionFile()!, 'utf8'), /demo.plugin/)
+  assert.match(readFileSync(old.file, 'utf8'), /demo.plugin/)
 })
 
 test('未收回就关闭失败，不能依据成功状态复用旧材料', async t => {
@@ -85,16 +87,35 @@ test('未收回就关闭失败，不能依据成功状态复用旧材料', async
   const remote = peer(lease.session, 1)
   remote.close = async () => { throw Error('未回收') }
   await assert.rejects(lease.reclaim(remote), /未回收/)
-  assert.ok(!existsSync(opened.manager.getSessionFile()!))
+  assert.ok(!existsSync(String(db.prepare('SELECT sessionFile FROM mail WHERE id=1').get()!.sessionFile)))
   db.exec("UPDATE mail SET status='succeeded',sessionLeaf='stale'; INSERT INTO mail(id,replyTo) VALUES(2,1)")
   assert.equal(open(2).inherited, undefined)
 })
 
-for (const fault of ['异枝', '旧叶', '前缀被改', '换收件人', '别封回信', '已停止', '后写入', '取回中断', '任期失效']) {
+test('同一收件人不同根信不能拿另一话题的 manager', async t => {
+  const { first, open, db } = setup(t)
+  await first()
+  db.exec('UPDATE mail SET replyTo=NULL WHERE id=2')
+  assert.throws(() => open(2), /分支/)
+})
+
+test('移交后遗留的宿主读者不能给正在接续的文件追加条目', async t => {
+  const { first, open, peer } = setup(t)
+  const prior = await first()
+  const opened = open(2)
+  const lease = opened.handoff(() => {})
+  const remote = peer(lease.session, 2)
+  opened.manager.appendCustomEntry('demo.late', '遗留引用')
+  prior.restored.appendCustomEntry('demo.late', '遗留引用')
+  assert.doesNotMatch(readFileSync(prior.file, 'utf8'), /遗留引用/)
+  const restored = await lease.reclaim(remote)
+  assert.deepEqual(restored.getBranch(), remote.manager.getBranch())
+})
+
+for (const fault of ['异枝', '旧叶', '前缀被改', '换收件人', '别封回信', '已停止', '后写入', '取回中断', '任期失效', '原题被换', '丢失占用']) {
   test(`隔离回执${fault}，关闭后不得写回`, async t => {
     const { first, open, peer, db } = setup(t)
-    const old = await first()
-    const file = old.getSessionFile()!
+    const { file, restored: old } = await first()
     const original = readFileSync(file, 'utf8')
     let closed = false
     const lease = open(2).handoff(() => { if (fault === '任期失效' && closed) throw Error('失效') })
@@ -109,6 +130,8 @@ for (const fault of ['异枝', '旧叶', '前缀被改', '换收件人', '别封
     }
     remote.close = async () => {
       if (fault === '换收件人') db.exec('UPDATE mail SET agentId=9 WHERE id=2')
+      if (fault === '原题被换') db.exec('UPDATE mail SET replyTo=NULL WHERE id=2')
+      if (fault === '丢失占用') db.exec("DELETE FROM session_handoffs WHERE kind='mail' AND owner='2'")
       if (fault === '已停止') db.exec("UPDATE mail SET status='stopped' WHERE id=2")
       if (fault === '后写入') appendFileSync(file, 'late')
       closed = true

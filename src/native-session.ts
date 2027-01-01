@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -93,11 +93,17 @@ export function selectSession(dir: string, cwd: string, file: string, id: string
   if (!path.length || invalidEntries(path)) return '原会话分支位置或引用不完整'
   const folder = join(dir, 'sessions')
   function open() {
-    if (!busy && path.length === byId.size) return SessionManager.open(file, folder)
+    if (!busy && path.length === byId.size) {
+      const manager = SessionManager.open(file, folder)
+      if (manager.getSessionId() !== id || manager.getLeafId() !== leaf || !isDeepStrictEqual(manager.getEntries(), path)) {
+        throw Error('原会话在选枝期间已变更')
+      }
+      return manager
+    }
     const copy = SessionManager.create(cwd, folder)
     const header = { ...copy.getHeader(), parentSession: file }
     const target = copy.getSessionFile()!
-    writeFileSync(target, [header, ...path].map(row => JSON.stringify(row)).join('\n') + '\n', { flag: 'wx', mode: 0o600 })
+    writeFileSync(target, jsonl([header, ...path]), { flag: 'wx', mode: 0o600 })
     return SessionManager.open(target, folder)
   }
   return { path, open }
@@ -116,14 +122,14 @@ const jsonl = (entries: unknown[]) => entries.map(entry => JSON.stringify(entry)
 function binding(db: DatabaseSync, owner: Owner, pin: SessionPin) {
   if (!pin.environment?.trim() || !pin.method?.trim()) throw Error('未核实方法和环境修订')
   const row = owner.kind === 'run' ? db.prepare(`SELECT agentId,taskId,ownerChangeId,role,provider,model,choice,
-    cwd,access,parentRunId,sessionId,file FROM runs r WHERE id=? AND status='running'
+    cwd,access,parentRunId,sessionFrom AS anchor,sessionId,file FROM runs r WHERE id=? AND status='running'
     AND ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=r.taskId AND kind='transfer')`).get(owner.id) :
-    db.prepare(`SELECT agentId,taskId,runId,fromId,role,provider,model,choice,codexFast,sessionId,sessionFile AS file,
+    db.prepare(`SELECT agentId,taskId,runId,fromId,role,provider,model,choice,codexFast,replyTo AS anchor,sessionId,sessionFile AS file,
       (SELECT max(id) FROM team_changes WHERE taskId=m.taskId AND kind='transfer') AS ownerChangeId
       FROM mail m WHERE id=? AND status='running'`).get(owner.id)
   if (!row) throw Error('本次会话已停止或负责人任期已变更')
-  const { sessionId, file, ...scope } = row
-  return { sessionId, file, scope: digest([pin.environment, pin.method, scope]) }
+  const { sessionId, file, anchor, ...scope } = row
+  return { sessionId, file, anchor, scope: digest([pin.environment, pin.method, scope]) }
 }
 
 export function compatibleSession(db: DatabaseSync, owner: Owner, source: string | number, file: string,
@@ -167,8 +173,13 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
   const current = pin && binding(db, owner, pin)
   if (current) db.prepare(`INSERT INTO session_handoffs(kind,owner,sessionId,file,scope) VALUES(?,?,?,?,?)`)
     .run(owner.kind, String(owner.id), header.id, file, current.scope)
+  // Keep all handles exposed to the host detached from the on-disk writer,
+  // including the receipt a previous caller may retain after a later dispatch.
+  function snapshot(source: SessionManager) {
+    return SessionManager.inMemory(source.getCwd(), undefined, structuredClone([source.getHeader()!, ...source.getBranch()]))
+  }
   let issued = false
-  return function handoff(check: () => void) {
+  function handoff(check: () => void) {
     if (!pin || !current || issued) throw Error('会话未绑定或已移交')
     issued = true
     const folder = dirname(file)
@@ -177,12 +188,15 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
     const original = jsonl([header, ...prefix])
     function verify() {
       check()
-      if (!pin || !isDeepStrictEqual(binding(db, owner, pin), current) || sessionWriter(db, header.id, file) !== 'busy') {
+      const claim = db.prepare(`SELECT scope FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND file=? AND receipt IS NULL`)
+        .get(owner.kind, String(owner.id), header.id, file)
+      if (!pin || !current || claim?.scope !== current.scope || !isDeepStrictEqual(binding(db, owner, pin), current) ||
+          sessionWriter(db, header.id, file) !== 'busy') {
         throw Error('会话写入者或任期已变更')
       }
       if (!lstatSync(folder).isDirectory()) throw Error('原会话目录已变更')
       const stat = lstatSync(file, { throwIfNoEntry: false })
-      if (prefix.length ? !stat?.isFile() || stat.nlink !== 1 || readFileSync(file, 'utf8') !== original : existsSync(file)) {
+      if (prefix.length ? !stat?.isFile() || stat.nlink !== 1 || readFileSync(file, 'utf8') !== original : stat) {
         throw Error('原会话已被其他写入者修改')
       }
     }
@@ -192,9 +206,9 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
     async function reclaim(peer: Peer) {
       if (taken) throw Error('会话回收已结束')
       taken = true
-      let snapshot
-      try { snapshot = await peer.entries() } finally { await peer.close() }
-      const { entries, leafId } = snapshot
+      let receipt
+      try { receipt = await peer.entries() } finally { await peer.close() }
+      const { entries, leafId } = receipt
       if (!Array.isArray(entries) || !leafId || entries.at(-1)?.id !== leafId || entries.length <= prefix.length ||
           !isDeepStrictEqual(entries.slice(0, prefix.length), prefix) || invalidEntries(entries) ||
           entries.some((entry, i) => entry.parentId !== (entries[i - 1]?.id ?? null))) throw Error('原生会话回执与移交分支不符')
@@ -204,10 +218,12 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
       writeFileSync(file, jsonl(prefix.length ? added : [header, ...added]), { flag: prefix.length ? 'a' : 'wx', mode: 0o600 })
       const restored = SessionManager.open(file, dirname(file))
       if (!isDeepStrictEqual(restored.getBranch(), entries)) throw Error('原生会话写回核对失败')
-      db.prepare('UPDATE session_handoffs SET receipt=? WHERE kind=? AND owner=? AND receipt IS NULL')
+      const saved = db.prepare('UPDATE session_handoffs SET receipt=? WHERE kind=? AND owner=? AND receipt IS NULL')
         .run(digest(entries), owner.kind, String(owner.id))
-      return restored
+      if (!saved.changes) throw Error('会话写入者已变更')
+      return snapshot(restored)
     }
     return { session, reclaim }
   }
+  return { manager: pin ? snapshot(manager) : manager, handoff }
 }

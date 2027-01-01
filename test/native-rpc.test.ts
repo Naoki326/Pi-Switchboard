@@ -83,7 +83,8 @@ test('原生 RPC 交替切换 20 次，回到旧分支不带兄弟或另一话�
       const leaf = await pi.append(work ? 'switchboard.run' : 'switchboard.mail', owner.id)
       const restored = await lease.reclaim(pi)
       assert.equal(restored.getLeafId(), leaf)
-      assert.match(readFileSync(restored.getSessionFile()!, 'utf8'), new RegExp(text))
+      const record = db.prepare(work ? 'SELECT file FROM runs WHERE id=?' : 'SELECT sessionFile AS file FROM mail WHERE id=?').get(owner.id)!
+      assert.match(readFileSync(String(record.file), 'utf8'), new RegExp(text))
       db.prepare(`UPDATE ${work ? 'runs' : 'mail'} SET sessionLeaf=?,status='succeeded' WHERE id=?`).run(leaf, owner.id)
     } finally { await pi.close() }
     const request = requests.at(-1)!

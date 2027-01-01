@@ -74,7 +74,7 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string, 
     const saved = db.prepare(`UPDATE runs SET sessionId=?, file=? WHERE id=? AND status='running' AND sessionId IS NULL`)
       .run(manager.getSessionId(), manager.getSessionFile()!, id)
     if (!saved.changes) throw Error('本次执行已停止或已持有会话')
-    return { manager, mode, handoff: sessionHandoff(db, owner, manager, pin) }
+    return { ...sessionHandoff(db, owner, manager, pin), mode }
   }
   function rebuild(reason: string) {
     db.prepare("UPDATE runs SET recovery=coalesce(recovery || '。','') || ? WHERE id=?").run(
@@ -113,7 +113,8 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string, 
     (source.status === 'stopped' || source.status === 'failed')
   const verified = recovering || staged ? receivedAttempt(branch, String(source.id)) :
     end?.type === 'custom' && end.customType === 'switchboard.run' && end.data === source.id
-  if (!verified || !branch.some(e => e.type === 'message' && e.message.role === 'user')) {
+  if (!verified || !branch.some(e => e.type === 'message' && e.message.role === 'user') ||
+      branch.some(e => e.type === 'custom' && ['switchboard.mail', 'switchboard.mail.begin'].includes(e.customType))) {
     return rebuild('无法核实原会话或执行结束位置')
   }
   if (!compatibleSession(db, owner, String(source.id), file, String(source.sessionId), branch, pin)) {
