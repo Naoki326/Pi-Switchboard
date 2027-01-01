@@ -1,27 +1,22 @@
 import { isContextOverflow } from '@earendil-works/pi-ai'
-import { extname } from 'node:path'
 import { submissionTool } from './submission-tool.ts'
 import { completionTool } from './completion.ts'
 import { artifactInstructions, artifactTools } from './artifacts/tools.ts'
 import { feedbackTool, feedbackCheckTool } from './feedback-tools.ts'
-import { actionJournal, type ActionJournal } from './run-actions.ts'
+import { actionJournal } from './run-actions.ts'
 import { preparePiBusiness } from './pi-business.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
 import { recordWorkInput } from './work-input.ts'
 import { receivedAttempt, runContext, workReader, type WorkContext } from './run-context.ts'
-import { piImageTool, projectImageTool } from './image-gen.ts'
-import { imageTicket, type ImageTicket } from './single-image.ts'
+import { piImageTool } from './image-gen.ts'
+import { imageTicket } from './single-image.ts'
 import { knowledgeInstructions, projectKnowledge } from './project-knowledge.ts'
 import type { DatabaseSync } from 'node:sqlite'
-import {
-  createBashToolDefinition, createEditToolDefinition, createWriteToolDefinition, createReadToolDefinition,
-  defineTool, type ToolDefinition, SessionManager, type JsonAgentSessionEvent,
-} from '@earendil-works/pi-coding-agent'
+import { SessionManager, type JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
 import { sessionRuntime } from './network.ts'
 import { dutyProjection } from './duty-context.ts'
-import { Type } from 'typebox'
 import type { Workspace } from './development.ts'
 import type { Revision, Run } from './model.ts'
 import type { Performer } from './choices.ts'
@@ -52,48 +47,6 @@ const labels = new Map([
   ['image_gen','生成图片'], ['dispatch_team','安排分工'], ['ask_human','请求决定'], ['read_board','查看黑板'], ['consult','定向咨询'], ['request_review','邀请复核'],
 ])
 const now = () => new Date().toISOString()
-
-const imageTypes = new Map([['.png','image/png'], ['.jpg','image/jpeg'], ['.jpeg','image/jpeg'], ['.webp','image/webp'], ['.gif','image/gif'], ['.bmp','image/bmp']])
-
-export function developmentTools(cwd: string, workspace: Workspace, runtime?: Awaited<ReturnType<typeof sessionRuntime>>, ticket?: ImageTicket, journal?: ActionJournal): ToolDefinition[] {
-  const operations = {
-    access: workspace.access,
-    readFile: workspace.readFile,
-    detectImageMimeType: async (path: string) => imageTypes.get(extname(path).toLowerCase()),
-    writeFile: workspace.write,
-    mkdir: workspace.mkdirParent,
-  }
-  const tools: ToolDefinition[] = [
-    defineTool(createReadToolDefinition(cwd, { operations })),
-    defineTool({
-      name: 'ls', label: '列目录', description: '列出开发工作区的相对目录，根目录用 .',
-      parameters: Type.Object({ path: Type.String() }),
-      async execute(_, { path }) {
-        return { content: [{ type: 'text', text: await workspace.list(path) }], details: undefined }
-      },
-    }),
-    defineTool({
-      name: 'grep', label: '搜索', description: '在工作副本中递归搜索字面文本。',
-      parameters: Type.Object({ path: Type.String(), pattern: Type.String() }),
-      async execute(_, { path, pattern }) {
-        return { content: [{ type: 'text', text: await workspace.grep(path, pattern) }], details: undefined }
-      },
-    }),
-    defineTool(createEditToolDefinition(cwd, { operations })),
-    defineTool(createWriteToolDefinition(cwd, { operations })),
-    defineTool(createBashToolDefinition(cwd, {
-      exposeSessionEnvironment: false,
-      operations: {
-        async exec(command, _, { signal, timeout, onData }) {
-          const { code } = await workspace.command(command, signal, timeout, onData)
-          return { exitCode: code }
-        },
-      },
-    })),
-  ]
-  if (runtime?.getProviderAuthStatus('openai-codex').configured) tools.push(projectImageTool(workspace, runtime, undefined, ticket, journal))
-  return tools.map(tool => ({ ...tool, executionMode: 'sequential' }))
-}
 
 export async function investigate({ received, progress, db, dir, id, prompt, work, agent, cwd: project, signal, team, workspace, inspection, access, control, checkpoint }: Investigation): Promise<'succeeded' | 'stopped'> {
   if (signal.aborted) return 'stopped'

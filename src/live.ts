@@ -1,8 +1,8 @@
 import { sampleNow } from './sqlite-lock.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
-import type { AgentSession, AgentSessionEvent, JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
-import { trackPiUsage, trackUsage, mountUsage, type PiUsageSource } from './usage.ts'
+import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import { trackPiUsage, mountUsage, type PiUsageSource } from './usage.ts'
 import type { openPiExecution } from './pi-execution.ts'
 
 type Kind = 'mail' | 'run'
@@ -130,31 +130,6 @@ export function observePiExecution(db: DatabaseSync, kind: Kind, id: string | nu
   }
 }
 
-export function observeExecution(db: DatabaseSync, session: AgentSession, kind: Kind, id: string | number,
-  signal: AbortSignal, interactive = true, structured = false) {
-  if (!instances.has(db)) return { close() {}, async compact() {} }
-  const stopCounting = trackUsage(db, session, kind, id)
-  const view = observeView(db, kind, id, signal, interactive, structured, async (mode, text) => {
-    if (!session.isStreaming) throw Error('当前无法追加，请稍后再试。')
-    await session[mode](text)
-  }, async () => {
-    try { await session.compact() }
-    catch (error) { session.setAutoCompactionEnabled(false); throw error }
-  })
-  const unsubscribe = session.subscribe(view.onEvent)
-  const abort = () => session.abortCompaction()
-  signal.addEventListener('abort', abort, { once: true })
-  return {
-    compact: view.compact,
-    close() {
-      signal.removeEventListener('abort', abort)
-      unsubscribe()
-      view.close()
-      stopCounting()
-    },
-  }
-}
-
 function observeView(db: DatabaseSync, kind: Kind, id: string | number, signal: AbortSignal,
   interactive: boolean, structured: boolean, send: (mode: 'steer' | 'followUp', text: string) => Promise<void>,
   compact: () => Promise<void>) {
@@ -201,7 +176,7 @@ function observeView(db: DatabaseSync, kind: Kind, id: string | number, signal: 
     }
   }
   active.set(key, { view, listeners, enqueue })
-  function onEvent(event: AgentSessionEvent | JsonAgentSessionEvent) {
+  function onEvent(event: JsonAgentSessionEvent) {
     if (event.type === 'message_update') {
       if (event.assistantMessageEvent.type === 'text_delta') {
         if (!structured) view.text += event.assistantMessageEvent.delta

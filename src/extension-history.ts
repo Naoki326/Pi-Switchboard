@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent'
+import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import { readSession, sessionWriter } from './native-session.ts'
 
 export function mailBranch(db: DatabaseSync, id: number) {
@@ -22,7 +22,7 @@ export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, a
     let cursor = 0
     for (const entry of entries) {
       if (entry.type === 'custom' && entry.customType === 'switchboard.extensions') {
-        // The preceding entries came from this very command scope; bind restores them once.
+        // Older SDK sessions copied these entries from the command scope. It still supplies them.
         const count = Number(entry.data) - cursor
         if (count > 0) messages.splice(messages.length - count, count)
         cursor = Number(entry.data)
@@ -65,15 +65,4 @@ export function commandHistory(db: DatabaseSync, dir: string, taskId?: number, a
     }
   }
   return messages
-}
-
-export function appendHistory(manager: SessionManager, history: History, offset: number) {
-  for (const { entry } of history.slice(offset)) {
-    if (entry.type === 'custom') {
-      if (!entry.customType.startsWith('switchboard.')) manager.appendCustomEntry(entry.customType, entry.data)
-      continue
-    }
-    const { message } = entry
-    if (message.role !== 'branchSummary' && message.role !== 'compactionSummary') manager.appendMessage(message)
-  }
 }

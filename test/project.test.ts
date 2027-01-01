@@ -39,9 +39,9 @@ test('浏览只列出绝对子目录，项目以真实目录复用', () => {
   assert.throws(() => projectRoot(join(cwd, 'src', 'a.txt')), /目录/)
 })
 
-test('SDK 在独立副本读写、搜索和执行命令，工具不能访问副本以外的文件', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
+test('Pi 宿主与 SDK 在独立副本的读取、搜索和越界拒绝一致，写入和命令只影响副本', { skip: !['win32', 'darwin'].includes(process.platform) }, async t => {
   const { openWorkspace } = await import('../src/development.ts')
-  const { developmentTools } = await import('../src/pi.ts')
+  const { piTools, piWorkspaceTools } = await import('../src/pi-tools.ts')
   const store = join(dir, 'store')
   mkdirSync(store)
   writeFileSync(join(cwd, '.gitignore'), 'excluded.txt\n')
@@ -82,10 +82,13 @@ test('SDK 在独立副本读写、搜索和执行命令，工具不能访问副�
       ], details: { savedPath: copy } }
     },
   })
-  const tools = [...developmentTools(cwd, workspace), imageTool]
+  const model = faux.getModel()
+  const files = piWorkspaceTools(cwd, workspace, model)
+  const managed = piTools(files)
+  const tools = [...files, imageTool]
   assert.ok(!toolSelection(tools, ['image_gen']).customTools.includes(imageTool))
   const { session } = await createAgentSession({
-    cwd, agentDir, modelRuntime, model: faux.getModel(), settingsManager, resourceLoader,
+    cwd, agentDir, modelRuntime, model, settingsManager, resourceLoader,
     sessionManager: SessionManager.inMemory(cwd), noTools: 'builtin', customTools: tools,
   })
   t.after(() => session.dispose())
@@ -105,6 +108,12 @@ test('SDK 在独立副本读写、搜索和执行命令，工具不能访问副�
     const [event] = events
     assert.equal(event.content[0].type, 'text')
     assert.equal(event.isError, isError, event.content[0].text)
+    if (['ls', 'read', 'grep'].includes(name)) {
+      const reader = managed.find(item => item.name === name)!
+      const result = reader.execute(tool.id, args, t.signal, () => {})
+      if (isError) await assert.rejects(result)
+      else assert.deepEqual((await result).content, event.content)
+    }
     if (name === 'image_gen' && !isError || name === 'read' && event.content[0].text.includes('image/png')) {
       assert.equal(event.content[1].type, 'image')
       assert.doesNotMatch(JSON.stringify(event.content), /host-only/)
