@@ -24,7 +24,7 @@ import { Execution, executionError, Guide, TurnPicker, type TurnOptions } from '
 import { ProjectQuote } from './ProjectQuote.tsx'
 import { OpenSharedWork, Share } from './share.tsx'
 import { deliveryFacts, isStage } from '../src/delivery-facts.ts'
-import { attempt, deliveries, deliveryLabel, mailStatus, taskLink, time } from './work.ts'
+import { attempt, deliveries, deliveryLabel, investmentNote, mailLabel, taskLink, time, waitingForModel } from './work.ts'
 import './mail.css'
 
 export type Chat = { kind: 'people' } | { kind: 'person'; id: number } | { kind: 'thread'; id: number }
@@ -109,7 +109,7 @@ export function TaskInquiries({ task, letters, openChat }: {
     {indexMail(inquiries).topics.map(([first, last]) =>
       <button key={first.id} onClick={() => openChat({ kind: 'thread', id: last.id })}>
         <span className="cut">{subject(first)}</span>
-        <small>{last.toName} · {mailStatus[last.status]}</small>
+        <small>{last.toName} · {mailLabel(last)}</small>
       </button>)}
   </section>
 }
@@ -123,7 +123,7 @@ function SentAt({ iso, compact = false }: { iso: string; compact?: boolean }) {
     month: 'numeric', day: 'numeric',
   })
   const label = date.toDateString() === now.toDateString() ? clock : compact ? day : `${day} ${clock}`
-  return <time dateTime={iso} title={'发送于 ' + time(iso)}>{label}</time>
+  return <time dateTime={iso} title={'记录于 ' + time(iso)}>{label}</time>
 }
 
 function Match({ text, query }: { text: string; query: string }) {
@@ -141,8 +141,8 @@ function Match({ text, query }: { text: string; query: string }) {
 
 function MailState({ desk, mail }: { desk: Desk; mail: Mail }) {
   const waiting = desk.approvals?.some(item => item.mailId === mail.id)
-  return <small role="status" data-state={waiting ? 'approval' : mail.status}>
-    {waiting ? '等待你确认' : mailStatus[mail.status]}
+  return <small role="status" data-state={waiting ? 'approval' : waitingForModel(mail) ? 'queued' : mail.status}>
+    {waiting ? '等待你确认' : mailLabel(mail)}
   </small>
 }
 
@@ -620,7 +620,8 @@ function Thread({
               </div>
               {!m.sessionId && m.work && !m.work.candidates && !!m.work.ids.length && <small>查询时的记录</small>}
               {m.recovery && <small className="mail-model">{m.recovery}</small>}
-              {m.status === 'running' && <Execution kind="mail" id={m.id} lab={desk.lab} active onSettled={reload}/>}
+              {m.investment && <small className="mail-model">{investmentNote(m.investment)}</small>}
+              {m.status === 'running' && <Execution kind="mail" id={m.id} lab={desk.lab} active modelQueued={m.modelQueued} onSettled={reload}/>}
               {m.answer && <div className="mail-answer" data-mail-id={m.id}>
                 {m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}
               </div>}
@@ -897,7 +898,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
               onChange={e => select({ kind: 'thread', id: Number(e.target.value) })}>
               <option value="" disabled>{topic ? subject(topic).slice(0, 32) : '最近话题'}</option>
               {topics.map(([first, last]) => <option key={first.id} value={last.id}>
-                话题：{subject(first).slice(0, 32)} · {desk.approvals?.some(a => a.mailId === last.id) ? '等待你确认' : mailStatus[last.status]}
+                话题：{subject(first).slice(0, 32)} · {desk.approvals?.some(a => a.mailId === last.id) ? '等待你确认' : mailLabel(last)}
               </option>)}
             </select>}
           </div>}
@@ -1030,7 +1031,7 @@ export function Conversations({ desk, refresh, mail, chat, select, visible, full
             <div className="mail-pending">
               {approvals.map(item => <ApprovalRequest key={item.id} item={item} refresh={refresh} />)}
               {action?.error && <div role="alert">{action.error}</div>}
-              {current.fromId === null && <Guide key={current.id} kind="mail" id={current.id}/>}
+              {current.fromId === null && <Guide key={current.id} kind="mail" id={current.id} modelQueued={current.modelQueued}/>}
               {current.fromId === null && <button disabled={!!action && !action.error} onClick={() => act(current, 'stop')}>
                 <Square /> 停止回复
               </button>}
