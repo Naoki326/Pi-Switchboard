@@ -29,8 +29,9 @@ dialog:has(.mail-photo) button, .mail-photo-tools a { min-height: 44px; min-widt
 .mail-photo-frame img { display: block; margin: auto; max-width: 100%; max-height: calc(62dvh - 32px) }
 .mail-photo-frame[data-zoom=true] img { max-width: none; max-height: none }
 @media (max-height: 660px) {
-  .mail-composer:has(.mail-files) { padding-block: 6px; gap: 5px }
-  .mail-composer:has(.mail-files) textarea { min-height: 42px; height: 42px }
+  .mail-files { padding-block: 4px }
+  .mail-composer:has(.mail-files) { padding-block: 3px; gap: 2px }
+  .mail-composer:has(.mail-files) textarea { min-height: 42px; max-height: calc(3lh + 16px) }
   .mail-composer:has(.mail-files) .mail-replying { display: none }
   .mail-attach { padding-inline: 9px }
 }
