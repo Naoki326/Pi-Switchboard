@@ -10,7 +10,8 @@ function outcome(task: Task, id: string) {
   let interruption: string | undefined
   for (const run of task.runs.toReversed()) {
     if (run.workRevision !== first.workRevision) continue
-    const follows = run.retryOf ?? run.resumedFrom
+    const question = run.replyTo ? task.board.find(entry => entry.kind === 'question' && entry.id === run.replyTo) : undefined
+    const follows = run.retryOf ?? run.resumedFrom ?? question?.runId
     if (run.feedback?.id === id || follows && attempts.has(follows)) {
       if (actual.agentId !== run.agentId) {
         if (actual.status === 'failed') interruption = `${actual.executor}执行失败`
