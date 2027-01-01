@@ -68,10 +68,17 @@ export function codeDelivery(db: DatabaseSync, projectId: number, start: CodeSta
 }
 
 export function candidateRevision(db: DatabaseSync, taskId: number, candidateId: string, projectId: number) {
-  const row = db.prepare(`SELECT summary,patch,resourceId,resourceRevision FROM candidate_sources
-    WHERE taskId=? AND id=? AND projectId=? AND patch IS NOT NULL`).get(taskId, candidateId, projectId)
+  const row = db.prepare(`SELECT resourceId,resourceRevision FROM candidate_sources
+    WHERE taskId=? AND id=? AND projectId=?`).get(taskId, candidateId, projectId)
   if (!row) throw Error('请选择本项目下父任务的可用候选')
   selectResource(db, projectId, { id: Number(row.resourceId), revision: Number(row.resourceRevision) })
+  return candidateSnapshot(db, taskId, candidateId, projectId)
+}
+
+export function candidateSnapshot(db: DatabaseSync, taskId: number, candidateId: string, projectId: number) {
+  const row = db.prepare(`SELECT summary,patch FROM candidates WHERE taskId=? AND id=? AND projectId=? AND patch IS NOT NULL`)
+    .get(taskId, candidateId, projectId)
+  if (!row) throw Error('候选快照缺失')
   const candidate: Candidate = JSON.parse(String(row.summary))
   const { id, tree, base, files } = candidate
   if (id !== candidateId || !uuid.test(id) || !tree || !oid.test(tree) || !base || !oid.test(base) || !files) throw Error('候选快照缺失')

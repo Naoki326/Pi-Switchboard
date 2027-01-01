@@ -6,7 +6,7 @@ import { openWorkspace } from './development.ts'
 import type { mountAdoptions } from './adoptions.ts'
 import { isAdopted } from './adoption-state.ts'
 import { compose, type CandidateInput } from './candidate-git.ts'
-import { candidateRevision, codeDelivery, initialRevision } from './versions.ts'
+import { candidateRevision, candidateSnapshot, codeDelivery, initialRevision } from './versions.ts'
 
 type Input = CandidateInput & { taskId: number; reviewIds: number[]; predecessor?: string; startCandidateId?: string }
 
@@ -59,10 +59,10 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
   }
   db.exec(`CREATE VIEW IF NOT EXISTS candidate_sources AS SELECT c.* FROM candidates c JOIN project_resources r
     ON r.id=c.resourceId AND r.revision=c.resourceRevision AND r.projectId=c.projectId AND r.path=c.cwd AND r.removed=0`)
-  const history = db.prepare(`SELECT c.summary FROM candidates c JOIN tasks t ON t.id=c.taskId AND t.projectId=c.projectId
-    JOIN candidate_sources s ON s.id=c.id WHERE t.id=? ORDER BY c.rowid DESC`)
+  const history = db.prepare(`SELECT c.summary,s.id FROM candidates c JOIN tasks t ON t.id=c.taskId AND t.projectId=c.projectId
+    LEFT JOIN candidate_sources s ON s.id=c.id WHERE t.id=? ORDER BY c.rowid DESC`)
   function list(id: number): Candidate[] {
-    return history.all(id).map(row => JSON.parse(String(row.summary)))
+    return history.all(id).map(row => ({ ...JSON.parse(String(row.summary)), historical: row.id === null || undefined }))
   }
   // A scheduled step forks a new private history, including for subsequent revisions of that step.
   const stepStart = db.prepare(`SELECT json_extract(i.value,'$.matched.id') AS runId
@@ -128,7 +128,7 @@ export function mountCandidates(app: Express, db: DatabaseSync, dir: string, bas
   app.get('/api/tasks/:id/candidates/:key', (req, res) => {
     const id = Number(req.params.id)
     const task = db.prepare('SELECT projectId FROM tasks WHERE id=?').get(id)
-    res.json(candidateRevision(db, id, req.params.key, Number(task?.projectId)).revision)
+    res.json(candidateSnapshot(db, id, req.params.key, Number(task?.projectId)).revision)
   })
   return { list, integrate }
 }

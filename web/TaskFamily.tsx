@@ -56,7 +56,7 @@ export function TaskFamily({ desk, task, refresh }: { desk: Desk; task: Task; re
         <label>核对条件<textarea name="criteria" /></label>
         {project && <label>代码起点<select name="start">
           <option value="">执行时的项目副本</option>
-          {task.candidates?.filter(c => c.tree).map(c => <option key={c.id} value={c.id}>整体候选 · {c.tree}</option>)}
+          {task.candidates?.filter(c => c.tree && !c.historical).map(c => <option key={c.id} value={c.id}>整体候选 · {c.tree}</option>)}
           {versions.map(v => <option key={v.start.runId} value={v.start.runId}>{v.label}</option>)}
         </select></label>}
         {error && <div role="alert">{error}</div>}

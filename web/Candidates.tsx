@@ -70,7 +70,8 @@ export function Candidates({ task, desk, refresh }: { task: Task; desk: Desk; re
         <pre>{current.verification.command}{'\n'}{current.verification.output}</pre>
       </div> : current.tree && <strong>尚未联调</strong>}
       {!sameRequirements(items, current.items) && <strong>要求已变化，请按现行要求重新核对。</strong>}
-      {current.tree && !task.acceptedAt && !task.canceledAt && <form onSubmit={e => {
+      {current.historical && <strong>原资源无法核实，仅可查看历史记录。</strong>}
+      {current.tree && !current.historical && !task.acceptedAt && !task.canceledAt && <form onSubmit={e => {
         e.preventDefault(); void deliver(Number(new FormData(e.currentTarget).get('agent')))
       }}>
         <label>交付人<select name="agent" required defaultValue={task.ownerAgentId ?? ''}>

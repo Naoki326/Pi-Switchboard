@@ -154,6 +154,7 @@ export interface ChildReview extends ReviewInput {
 }
 
 export interface Candidate {
+  historical?: boolean
   items: RequirementVersion[]
   id: string
   cycle: number
