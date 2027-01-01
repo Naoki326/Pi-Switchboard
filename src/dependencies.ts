@@ -79,6 +79,7 @@ type Effect = () => void
 interface Host {
   current(id: number): { goal: string; requirements: Requirement[] }
   materials(taskId: number, runId: string): string
+  verifyMaterials(taskId: number, runId: string): Promise<unknown>
   commit<T>(write: (after: Effect[]) => T): T
   stop(id: string, after: Effect[]): boolean
   retry(id: string, after: Effect[], planId: number): string
@@ -262,10 +263,14 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     save(plan)
     return { planId: plan.id, passed }
   }
-  function choose(id: number, order: { planId: number; inputIndex: number; runId: string; submissionId: string }) {
+  function selectionInput(id: number, order: { planId: number; inputIndex: number }) {
     const plan = all().find(p => p.id === order.planId && (p.target === id || p.organizer === id))
     const input = plan?.inputs[order.inputIndex]
     if (!plan || plan.withdrawn || plan.error || input?.kind !== 'selection') throw Error('选样安排已变化')
+    return { plan, input }
+  }
+  function choose(id: number, order: { planId: number; inputIndex: number; runId: string; submissionId: string }) {
+    const { plan, input } = selectionInput(id, order)
     if (input.selection) {
       if (input.selection.runId !== order.runId || input.selection.submissionId !== order.submissionId) throw Error('已指定其他版本')
       return input.selection
@@ -468,6 +473,13 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     reconcile()
     return result
   }
-  app.post('/api/tasks/:id/dependencies', (req,res) => res.json(manage(Number(req.params.id),req.body)))
+  app.post('/api/tasks/:id/dependencies', async (req, res) => {
+    const id = Number(req.params.id)
+    if (req.body?.op === 'choose') {
+      const { input } = selectionInput(id, req.body)
+      if (!input.selection) await host.verifyMaterials(input.source, req.body.runId)
+    }
+    res.json(manage(id, req.body))
+  })
   return { list, reconcile, withdraw, withdrawFor, requireActive, requireInputs, questions, context, manage }
 }

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import { pixel, white } from './version-fixture.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
@@ -67,4 +69,60 @@ test('同一路径移除再登记为新资源，不能把甲的核验树带到�
   const film = await read(3)
   assert.equal(film.dependencies[0].inputs[0].selection, undefined)
   assert.equal(film.runs.length, 0)
+})
+
+async function picture(t: TestContext, beforeReply?: () => Promise<void>) {
+  const digest = createHash('sha256').update(pixel).digest('hex')
+  const asset = { id: 'frame', caption: '开场', digest, byteLength: pixel.length, mediaType: 'image/png', relation: 'work' }
+  const draft = { formatVersion: 1, title: '样片', assets: [asset], sections: [{ id: 'scene', title: '开场', blocks: [
+    { id: 'first', kind: 'media', assetId: asset.id, name: 'frame.png' },
+  ] }] }
+  const app = await launch(undefined, { rehearsal: () => ({ draft, paths: { frame: 'frame.png' } }),
+    preload: new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1"'), beforeReply })
+  t.after(app.close)
+  writeFileSync(join(app.project, 'frame.png'), pixel)
+  const sample = await setup(app, '独立阅读演练')
+  const file = join(app.dir, 'artifacts', '2', digest)
+  assert.deepEqual(readFileSync(file), pixel)
+  return { app, file, ...sample }
+}
+
+test('封存原图丢失或被等长图片替换时不能选样，补回甲后可以选样开工', async t => {
+  const { app, file, arrange, read } = await picture(t)
+  const choose = await arrange()
+  renameSync(file, file + '.original')
+  await assert.rejects(choose(), /缺失|损坏/)
+  writeFileSync(file, white)
+  await assert.rejects(choose(), /缺失|损坏/)
+  const film = await read(3)
+  assert.equal(film.dependencies[0].inputs[0].selection, undefined)
+  assert.equal(film.runs.length, 0)
+  renameSync(file + '.original', file)
+  await choose()
+  const plan = (await read(3)).dependencies[0]
+  await waitRun(app, plan.runId, r => r.status === 'succeeded')
+})
+
+test('验收后的原图丢失，继续不能改写原判断；恢复后从甲继续，重投不重开', async t => {
+  const { app, file, a, read } = await picture(t)
+  await app.request('/tasks/2/team', { ownerAgentId: 1, revision: 0, participantIds: [] })
+  await app.request('/tasks/2/accept', { runId: a.id, revision: null })
+  const state = await read(2)
+  const params = { requestId: 'continue', text: '继续核对首帧', projectId: state.projectId, transferId: state.teamChanges[0].id }
+  const resume = () => app.request('/tasks/2/continue', { ...params, runId: a.id,
+    workRevision: state.workRevision, versions: a.submission!.taskRevision })
+  renameSync(file, file + '.original')
+  await assert.rejects(resume(), /缺失|损坏/)
+  await assert.rejects(app.request('/tasks/2/after-accept', { ...params, action: 'continue', acceptanceId: state.acceptances[0].id }), /缺失|损坏/)
+  const unchanged = await read(2)
+  assert.equal(unchanged.acceptedRunId, a.id)
+  assert.equal(unchanged.runs.length, 1)
+  assert.equal(unchanged.workRevision, state.workRevision)
+  renameSync(file + '.original', file)
+  const receipt = await resume()
+  const result = await waitRun(app, receipt.id, r => r.status === 'succeeded')
+  assert.equal(result.inputTree, a.submission!.versions.tree)
+  renameSync(file, file + '.original')
+  assert.deepEqual(await resume(), receipt)
+  assert.equal((await read(2)).runs.length, 2)
 })
