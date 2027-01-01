@@ -47,7 +47,7 @@ export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail
   if (source.status === 'interrupted') return rebuild('上次中断，原会话写入者状态未知')
   if (!source.sessionFile || !source.sessionLeaf) return rebuild('旧回信没有会话位置')
   const file = String(source.sessionFile)
-  const writer = sessionWriter(db, parent.sessionId!, file)
+  const writer = sessionWriter(db, 'mail', parent.sessionId!, file)
   if (writer === 'unknown') return rebuild('原会话写入者状态未知')
   const selected = selectSession(dir, cwd, file, parent.sessionId!, String(source.sessionLeaf), writer === 'busy')
   if (typeof selected === 'string') return rebuild(selected)

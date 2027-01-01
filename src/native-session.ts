@@ -28,7 +28,8 @@ function invalidEntries(entries: SessionEntry[]) {
         break
       }
       case 'compaction':
-        if (!seen.has(entry.firstKeptEntryId) || !entry.summary) return '原会话压缩记录损坏'
+        // Pi keeps the compaction itself when no earlier entry is retained.
+        if ((entry.firstKeptEntryId !== entry.id && !seen.has(entry.firstKeptEntryId)) || !entry.summary) return '原会话压缩记录损坏'
         break
       case 'label': case 'context_edit':
         if (!seen.has(entry.targetId)) return '原会话引用损坏'
@@ -72,10 +73,14 @@ export function installSessionHandoffs(db: DatabaseSync) {
   CREATE UNIQUE INDEX IF NOT EXISTS session_pending ON session_handoffs(file) WHERE receipt IS NULL`)
 }
 
-export function sessionWriter(db: DatabaseSync, id: string, file: string) {
-  const rows = db.prepare(`SELECT 'run' AS kind, id, status FROM runs WHERE (sessionId=? OR file=?) AND status IN ('running','interrupted')
-    UNION ALL SELECT 'mail', id, status FROM mail WHERE (sessionId=? OR sessionFile=?) AND status IN ('running','interrupted')`).all(id, file, id, file)
-  if (rows.some(row => row.status === 'interrupted') || rows.length > 1) return 'unknown'
+export function sessionWriter(db: DatabaseSync, kind: Owner['kind'], id: string, file: string) {
+  const rows = db.prepare(`SELECT 'run' AS kind, id, status, sessionId, file FROM runs
+      WHERE (sessionId=? OR file=?) AND status IN ('running','interrupted')
+    UNION ALL SELECT 'mail', id, status, sessionId, sessionFile FROM mail
+      WHERE (sessionId=? OR sessionFile=?) AND status IN ('running','interrupted')`).all(id, file, id, file)
+  if (rows.length > 1 || rows.some(row => row.status === 'interrupted' || row.kind !== kind || row.sessionId !== id || row.file !== file)) {
+    return 'unknown'
+  }
   const pending = db.prepare('SELECT kind,owner FROM session_handoffs WHERE file=? AND receipt IS NULL').get(file)
   if (pending && (pending.kind !== rows[0]?.kind || pending.owner !== String(rows[0]?.id))) return 'unknown'
   return rows.length ? 'busy' : 'free'
@@ -122,7 +127,10 @@ const jsonl = (entries: unknown[]) => entries.map(entry => JSON.stringify(entry)
 function binding(db: DatabaseSync, owner: Owner, pin: SessionPin) {
   if (!pin.environment?.trim() || !pin.method?.trim()) throw Error('未核实方法和环境修订')
   const row = owner.kind === 'run' ? db.prepare(`SELECT agentId,taskId,ownerChangeId,role,provider,model,choice,
-    cwd,access,parentRunId,sessionFrom AS anchor,sessionId,file FROM runs r WHERE id=? AND status='running'
+    cwd,access,parentRunId,sessionFrom AS anchor,sessionId,file,
+    (SELECT resourceId FROM run_resources WHERE runId=r.id) AS resourceId,
+    (SELECT revision FROM run_resources WHERE runId=r.id) AS resourceRevision
+    FROM runs r WHERE id=? AND status='running'
     AND ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=r.taskId AND kind='transfer')`).get(owner.id) :
     db.prepare(`SELECT agentId,taskId,runId,fromId,role,provider,model,choice,codexFast,replyTo AS anchor,sessionId,sessionFile AS file,
       (SELECT max(id) FROM team_changes WHERE taskId=m.taskId AND kind='transfer') AS ownerChangeId
@@ -191,7 +199,7 @@ export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionM
       const claim = db.prepare(`SELECT scope FROM session_handoffs WHERE kind=? AND owner=? AND sessionId=? AND file=? AND receipt IS NULL`)
         .get(owner.kind, String(owner.id), header.id, file)
       if (!pin || !current || claim?.scope !== current.scope || !isDeepStrictEqual(binding(db, owner, pin), current) ||
-          sessionWriter(db, header.id, file) !== 'busy') {
+          sessionWriter(db, owner.kind, header.id, file) !== 'busy') {
         throw Error('会话写入者或任期已变更')
       }
       if (!lstatSync(folder).isDirectory()) throw Error('原会话目录已变更')
