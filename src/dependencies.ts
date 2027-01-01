@@ -373,6 +373,15 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     if (db.prepare(`SELECT 1 FROM dependency_runs r JOIN task_dependencies p ON p.id=r.planId
       WHERE r.runId=? AND json_extract(p.plan,'$.withdrawn') IS NOT NULL`).get(id)) throw Error('原接续已撤下，请重新安排')
   }
+  function selectionFor(runId: string) {
+    const row = db.prepare(`SELECT p.plan FROM dependency_runs c JOIN task_dependencies p ON p.id=c.planId
+      WHERE c.runId=?`).get(runId)
+    if (!row) return
+    const plan: Plan = JSON.parse(String(row.plan))
+    const input = plan.inputs.find(i => i.selection)
+    if (!input?.selection) return
+    return { taskId: input.source, runId: input.selection.runId, start: () => startingPoint(plan) }
+  }
   function requireInputs(id: number, runId: string) {
     const row = db.prepare('SELECT plan FROM task_dependencies WHERE id=? AND runId=?').get(id, runId)
     if (!row) throw Error('接续安排与执行不符')
@@ -482,5 +491,5 @@ export function mountDependencies(app: Express, db: DatabaseSync, host: Host) {
     }
     res.json(manage(id, req.body))
   })
-  return { list, reconcile, withdraw, withdrawFor, requireActive, requireInputs, questions, context, manage }
+  return { list, reconcile, withdraw, withdrawFor, requireActive, requireInputs, selectionFor, questions, context, manage }
 }
