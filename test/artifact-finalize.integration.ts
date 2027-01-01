@@ -21,6 +21,13 @@ async function submit(app: Awaited<ReturnType<typeof launch>>) {
   return String((await app.request('/tasks/' + id + '/runs', { agentId, requestId: crypto.randomUUID() })).id)
 }
 
+// The model also answers after submit_delivery. That request must not reopen the
+// workbench database just to find out whether the fixture already staged a draft.
+function onFirstReply(prepare: () => Promise<void>) {
+  let prepared: Promise<void> | undefined
+  return () => prepared ??= prepare()
+}
+
 for (const when of ['before','after','normal','invalid']) test('真实服务提交边界 ' + when, { timeout: 30000 }, async t => {
   const dir = temporaryRoot('artifact-final-')
   const crash = when === 'before' || when === 'after'
@@ -28,11 +35,10 @@ for (const when of ['before','after','normal','invalid']) test('真实服务提�
   const prepared = Promise.withResolvers<string>()
   const app = await launch(dir, {
     preload: crash ? new URL('./artifact-crash.ts', import.meta.url) : undefined,
-    async beforeReply() {
-      const db = new DatabaseSync(join(dir,'board.sqlite'))
+    beforeReply: onFirstReply(async () => {
       try {
+        using db = new DatabaseSync(join(dir, 'board.sqlite'), { timeout: 5000 })
         const id = String(db.prepare("SELECT id FROM runs WHERE status='running'").get()!.id)
-        if (db.prepare('SELECT 1 FROM artifact_drafts WHERE runId=?').get(id)) return
         if (when === 'invalid') {
           await assert.rejects(prepareArtifact(db,dir,id,undefined,{ ...draft, assets: [{
             id: 'required', digest: 'a'.repeat(64), byteLength: 1, relation: 'work', caption: '原图', mediaType: 'image/png',
@@ -42,8 +48,8 @@ for (const when of ['before','after','normal','invalid']) test('真实服务提�
           await prepareArtifact(db,dir,id,undefined,draft)
         }
         prepared.resolve(id)
-      } catch (error) { prepared.reject(error) } finally { db.close() }
-    },
+      } catch (error) { prepared.reject(error); throw error }
+    }),
   })
   let stopped = false
   t.after(async () => { if (!stopped) await app.close() })
@@ -131,13 +137,13 @@ test('由主干实例建库，新版保留说明并明确提交新稿，旧实�
     const initial = await submit(original)
     report = await waitRun(original,initial,r => r.status === 'succeeded')
   } finally { await original.close() }
-  const upgraded = await launch(dir, { async beforeReply() {
-    const db = new DatabaseSync(join(dir,'board.sqlite'))
-    try {
+  const upgraded = await launch(dir, {
+    beforeReply: onFirstReply(async () => {
+      using db = new DatabaseSync(join(dir, 'board.sqlite'), { timeout: 5000 })
       const id = String(db.prepare("SELECT id FROM runs WHERE status='running'").get()!.id)
-      if (!db.prepare('SELECT 1 FROM artifact_drafts WHERE runId=?').get(id)) await prepareArtifact(db,dir,id,undefined,draft)
-    } finally { db.close() }
-  } })
+      await prepareArtifact(db,dir,id,undefined,draft)
+    }),
+  })
   try {
     const id = (await upgraded.request('/tasks/1/runs',{ agentId: 1, requestId: crypto.randomUUID() })).id
     added = await waitRun(upgraded,id,r => r.status === 'succeeded')
@@ -153,6 +159,10 @@ test('由主干实例建库，新版保留说明并明确提交新稿，旧实�
   for (const row of [report,added]) assert.equal((await back.request('/runs/' + row.id + '/report')).output, row.output)
   const db = new DatabaseSync(join(dir,'board.sqlite'), { readOnly: true })
   t.after(() => db.close())
+  assert.equal(added.promptDeliveryState, 'received')
+  const receipt = db.prepare('SELECT sessionId,messageId FROM run_input_receipts WHERE runId=?').get(added.id)
+  assert.ok(receipt?.messageId)
+  assert.equal(receipt.sessionId, added.sessionId)
   assert.equal(snapshot(db,report.id),undefined)
   assert.deepEqual(snapshot(db,added.id)?.draft,draft)
 })
