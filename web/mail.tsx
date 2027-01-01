@@ -2,7 +2,7 @@ import { type ReactNode, type RefObject, useContext, useEffect, useLayoutEffect,
 import {
   ArrowDown, ArrowLeft, ArrowUpRight, Ellipsis, LockKeyhole, Plus, Quote, Reply, Search, Send, Square, X,
 } from 'lucide-react'
-import type { Mail as Letter, MailContext } from '../src/mail.ts'
+import type { Mail, MailContext } from '../src/mail.ts'
 import { DraftAnchor, SentAnchor, workContext } from './MailContext.tsx'
 import { appendContext, draggedContext, ReferenceLinks, ReferencePicker, visibleDocument } from './References.tsx'
 import { MailHistory, locateMessage, readMailDrafts, sideOrigin, useSaveMailDrafts, type HistoryStart, type HistoryTarget } from './MailHistory.tsx'
@@ -24,10 +24,9 @@ import { Execution, Guide, TurnPicker, type TurnOptions } from './Execution.tsx'
 import { ProjectQuote } from './ProjectQuote.tsx'
 import { OpenSharedWork, Share } from './share.tsx'
 import { deliveryFacts, isStage } from '../src/delivery-facts.ts'
-import { attempt, deliveries, deliveryLabel, investmentNote, mailLabel, type Scheduling, taskLink, time, waitingForModel } from './work.ts'
+import { attempt, deliveries, deliveryLabel, investmentNote, mailLabel, taskLink, time, waitingForModel } from './work.ts'
 import './mail.css'
 
-type Mail = Letter & Scheduling
 export type Chat = { kind: 'people' } | { kind: 'person'; id: number } | { kind: 'thread'; id: number }
 
 type Props = {
@@ -621,7 +620,7 @@ function Thread({
               </div>
               {!m.sessionId && m.work && !m.work.candidates && !!m.work.ids.length && <small>查询时的记录</small>}
               {m.recovery && <small className="mail-model">{m.recovery}</small>}
-              {m.investment && <small className="mail-model">{investmentNote(m)}</small>}
+              {m.investment && <small className="mail-model">{investmentNote(m.investment)}</small>}
               {m.status === 'running' && <Execution kind="mail" id={m.id} active modelQueued={m.modelQueued} onSettled={reload}/>}
               {m.answer && <div className="mail-answer" data-mail-id={m.id}>
                 {m.sessionId ? <Formatted text={m.answer} /> : <p className="mail-record">{m.answer}</p>}

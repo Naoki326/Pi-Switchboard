@@ -1,4 +1,6 @@
 import type { RunSummary, Task } from '../src/model.ts'
+import type { Mail } from '../src/mail.ts'
+import type { Investment } from '../src/investment.ts'
 import { executionRoot, hasActiveStation } from './internal.ts'
 import { isAdopted } from '../src/adoption-state.ts'
 import { awaitingTeam } from '../src/task-state.ts'
@@ -33,6 +35,10 @@ export function advanceFrom(task: Task) {
   return task.runs.find(r => r.id === task.advanceRunId)
 }
 
+export function queueReason(run: RunSummary) {
+  if (queued(run)) return run.modelQueued ? '等待模型来源' : '等待空闲工位'
+}
+
 export function runLabel(task: Task, run: RunSummary) {
   if (run.rejectedAt) return '已退回'
   if (task.acceptances?.some(a => a.runId === run.id)) return '已验收'
@@ -56,25 +62,16 @@ export const statuses = {
   stopped: '已停止',
   interrupted: '已中断',
 }
-export type Scheduling = {
-  modelQueued?: boolean
-  investment?: {
-    account: string
-    reason: string
-    urgency: 'commitment' | 'unblock' | 'background'
-    deferUntil?: string
-  }
+type MailState = Pick<Mail, 'status' | 'modelQueued'>
+
+export function waitingForModel(mail: MailState) {
+  return mail.status === 'running' && mail.modelQueued === true
 }
 
-export function waitingForModel(item: Scheduling & { status: string }) {
-  return item.status === 'running' && item.modelQueued === true
-}
-
-export function investmentNote({ investment }: Scheduling & { status: string }) {
-  if (!investment) return
-  const { account, reason, urgency, deferUntil } = investment
-  const priority = { commitment: '承诺', unblock: '解阻', background: '后台' }[urgency]
-  return [`投入归属：${account}`, priority, reason, deferUntil && `可推迟至 ${time(deferUntil)}`].filter(Boolean).join(' · ')
+export function investmentNote({ account, reason, urgency, deferUntil }: Investment) {
+  const priority = { interactive: '即时咨询', commitment: '承诺', unblock: '解阻', background: '后台' }[urgency]
+  const label = account.replace(/^topic:(\d+)$/, '话题 #$1').replace(/^task:(\d+)$/, '工作 #$1').replace(/^project:(\d+)$/, '项目 #$1')
+  return [`投入归属：${label}`, priority, reason, deferUntil && `可推迟至 ${time(deferUntil)}`].filter(Boolean).join(' · ')
 }
 
 const mailStatus = {
@@ -85,7 +82,7 @@ const mailStatus = {
   stopped: '回复已停止',
   interrupted: '回复中断',
 }
-export function mailLabel(mail: Scheduling & { status: keyof typeof mailStatus }, replying = mailStatus.running) {
+export function mailLabel(mail: MailState, replying = mailStatus.running) {
   if (waitingForModel(mail)) return '排队中 · 等待模型来源'
   return mail.status === 'running' ? replying : mailStatus[mail.status]
 }
@@ -173,7 +170,7 @@ export function changes(task: Task) {
       at: run.startedAt,
       who,
       runId,
-      action: queued(run) ? '排队等待工位' : run.resumedFrom ? `收到${attempt(task, run.resumedFrom)}推进的反馈，自动继续` : run.replyTo
+      action: queued(run) ? `排队中 · ${queueReason(run)}` : run.resumedFrom ? `收到${attempt(task, run.resumedFrom)}推进的反馈，自动继续` : run.replyTo
         ? '按答复继续调查'
         : run.sourceRunId
           ? `接着${attempt(task, run.sourceRunId)}成果补充`

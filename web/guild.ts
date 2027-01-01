@@ -1,6 +1,6 @@
 import type { Mail } from '../src/mail.ts'
 import type { Agent, Desk, RunSummary, Task } from '../src/model.ts'
-import { awaitingTeam, mailLabel, runLabel, taskLink, waiting, waitingForModel } from './work.ts'
+import { awaitingTeam, mailLabel, queueReason, runLabel, taskLink, waiting, waitingForModel } from './work.ts'
 import { awaitingChildren, pendingSteps, stepProgress, progressOf, queued, recovering, slotProgress, supervisionProgress } from '../src/progress.ts'
 
 export type Station = 'map' | 'design' | 'workshop' | 'inspect'
@@ -55,7 +55,7 @@ function job(task: Task, run: RunSummary, names: Map<number, string>): Activity 
       .map(m => (names.get(m.agentId) ?? m.toName) + ' 的回信'),
   ]
   const link = { title: task.goal, href: taskLink(task, run.parentRunId ?? run.id), station: post(run), execution: execution(run) }
-  if (queued(run)) return { ...link, kind: 'waiting', label: '排队中', detail: [slotProgress(run), supervisionProgress(run)].filter(Boolean).join(' · ') }
+  if (queued(run)) return { ...link, kind: 'waiting', label: '排队中', detail: [run.modelQueued ? queueReason(run) : slotProgress(run), supervisionProgress(run)].filter(Boolean).join(' · ') }
   if (awaitingChildren(task, run)) return { ...link, kind: 'waiting', label: '等待子任务', detail: supervisionProgress(run), next: `下一步：${run.nextStep}` }
   if (pending.length || awaitingTeam(task, run)) {
     return { ...link, kind: 'waiting', label: '等待反馈', next: run.nextStep ? `收齐后由${run.executor}接续：${run.nextStep}` : undefined, detail: pending.length ? '在等 ' + pending.join('、') : '等待本轮接续' }
@@ -66,7 +66,7 @@ function job(task: Task, run: RunSummary, names: Map<number, string>): Activity 
 }
 
 const rank = { decision: 0, working: 1, waiting: 2, reported: 3, related: 4 }
-export type Envelope = Pick<Mail, 'id' | 'agentId' | 'taskId' | 'status' | 'createdAt' | 'replyTo'> & { modelQueued?: boolean }
+export type Envelope = Pick<Mail, 'id' | 'agentId' | 'taskId' | 'status' | 'createdAt' | 'replyTo' | 'modelQueued'>
 
 export function guild(desk: Pick<Desk, 'agents' | 'tasks'>, letters: Envelope[] = []) {
   const counts = new Map<string, number>()
