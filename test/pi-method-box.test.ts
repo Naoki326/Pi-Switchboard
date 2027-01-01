@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test, { type TestContext } from 'node:test'
+import { openWorkspace } from '../src/development.ts'
+import { registerMethods, selectMethod } from '../src/method-catalog.ts'
 import { openPiIsolation } from '../src/pi-isolate.ts'
+import { methodRead } from '../src/pi-method-read.ts'
 import { openMethodPackage, pinMethodPackage, type MethodPackage } from '../src/method-package.ts'
 
 const darwin = { skip: process.platform !== 'darwin' && '需要 macOS 原生沙盒', timeout: 12000 }
@@ -72,6 +75,45 @@ test('只发现选定入口，标准 RPC 显式命令展开到箱内原层级，
   assert.equal(method.worker, join(dirname(method.entry), 'worker.md'))
   assert.ok(text.includes(`<skill name="check" location="${method.entry}">`), text)
   assert.match(text, /按原表核对。\n<\/skill>\n\n今日订单$/)
+})
+
+test('开发副本不能直接运行 Pi 只读包的脚本，仍能按另一册修改并核验项目', darwin, async t => {
+  const { store, source } = fixture(t)
+  const project = join(dirname(store), 'project')
+  mkdirSync(project)
+  mkdirSync(store)
+  writeFileSync(join(project, 'order'), '倒序')
+  const compare = 'tools/check/playbooks/compare.md'
+  const release = 'tools/check/playbooks/release.md'
+  const script = 'tools/check/check'
+  writeFileSync(join(source.root, release), '运行检查脚本')
+  const [{ name, revision, handbookGaps }] = registerMethods(store, [{ ...source, requirements: {
+    [compare]: { worker: 'tools/check/worker.md' }, [release]: { executables: [script] },
+  } }])
+  assert.deepEqual(handbookGaps.map(gap => gap.book), [release])
+  const methodPackage = selectMethod(store, { name, revision })
+  const workspace = await openWorkspace(store, crypto.randomUUID(), project)
+  try {
+    const box = await openPiIsolation(t.signal, { kind: 'execution', methodPackage })
+    try {
+      assert.ok(box.method)
+      const { root } = box.method
+      const file = join(root, script)
+      assert.ok(statSync(file).mode & 0o100)
+      const denied = await workspace.command(`'${file.replaceAll("'", "'\\''")}'`, t.signal, 4)
+      assert.equal(denied.code, 126, denied.text)
+      const read = methodRead(methodPackage, root)
+      const result = await read.execute('compare', { path: join(root, compare) }, t.signal, () => {})
+      const part = result.content[0]
+      assert.ok(part.type === 'text' && part.text === '原始顺序')
+      await workspace.write('order', part.text)
+      const check = await workspace.command('grep -Fx 原始顺序 order', t.signal, 4)
+      assert.equal(check.code, 0, check.text)
+      assert.equal(check.text.trim(), '原始顺序')
+      assert.deepEqual((await workspace.snapshot()).files, ['order'])
+      assert.equal(readFileSync(join(project, 'order'), 'utf8'), '倒序')
+    } finally { await box.close() }
+  } finally { await workspace.close() }
 })
 
 test('封存单文件不生成 worker，普通输入引用手动命令时不展开', darwin, async t => {
