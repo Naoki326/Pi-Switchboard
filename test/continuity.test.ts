@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import { sameProvider } from './work-provider.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
 
@@ -53,15 +54,14 @@ test('负责人并行从同一交付推进，即使尚未写入新消息也只�
 })
 
 test('同一执行者连续补充，正常重启后仍有首轮私有尝试，三次执行可分别复核', async t => {
-  const app = await launch()
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t)
+  const app = await launchWorkbench()
   await setup(app)
   const a = await deliver(app)
   const original = await report(app, a.id)
   const b = await deliver(app, 'B', a.id)
   await app.close()
-  const next = await launch(app.dir)
-  t.after(next.close)
+  const next = await launchWorkbench()
   await next.request('/desk')
   assert.equal(calls(next.dir).length, 2)
   const c = await deliver(next, 'C', b.id)
@@ -115,8 +115,8 @@ for (const status of ['stopped', 'failed']) test(`负责人执行 ${status} 后�
 })
 
 test('接续只追加未收到的工作材料；重启和分叉按各自结束位置同步', async t => {
-  const app = await launch()
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t)
+  const app = await launchWorkbench()
   await setup(app)
   await app.request('/tasks/1/team', { revision: 0, ownerAgentId: 1, participantIds: [], note: '移交标记' })
   const post = (service: App, text: string, kind = 'decision') => service.request('/tasks/1/board', { requestId: text, kind, text })
@@ -125,8 +125,7 @@ test('接续只追加未收到的工作材料；重启和分叉按各自结束�
   await post(app, '决定甲')
   const b = await deliver(app, 'B', a.id)
   await app.close()
-  const next = await launch(app.dir)
-  t.after(next.close)
+  const next = await launchWorkbench()
   await post(next, '决定乙')
   await deliver(next, 'C', b.id)
   await deliver(next, 'X', a.id)
@@ -145,12 +144,12 @@ test('接续只追加未收到的工作材料；重启和分叉按各自结束�
 
 test('已读和自己发出的黑板材料不再追加；读取后的发言和旧问题答复在重启后只同步一次', async t => {
   let round = 0
-  const app = await launch(undefined, { async beforeReply() {
+  const launchWorkbench = await sameProvider(t, { async beforeReply() {
     if (!round) return
     const text = round++ === 1 ? '执行中已读' : '读取后才收到'
     await app.request('/tasks/1/board', { kind: 'note', text, requestId: text })
   } })
-  t.after(app.close)
+  const app = await launchWorkbench()
   await prepare(app)
   await app.request('/agents', { name: '林深', role: '提问', provider: 'lab', model: 'lead' })
   await app.request('/tasks', { goal: '检查同步点' })
@@ -161,9 +160,9 @@ test('已读和自己发出的黑板材料不再追加；读取后的发言和�
   const a = await deliver(app)
   assert.match(calls(app.dir)[1].input, /待决问题/)
   await app.request(`/board/${question.id}/answer`, { text: '旧问题答复', resume: false })
+  round = 0
   await app.close()
-  const next = await launch(app.dir)
-  t.after(next.close)
+  const next = await launchWorkbench()
   const b = await deliver(next, '继续', a.id)
   await deliver(next, '再继续', b.id)
   const [, , second, third] = calls(app.dir)

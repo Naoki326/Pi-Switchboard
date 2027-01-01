@@ -19,7 +19,6 @@ import {
   defineTool, type ToolDefinition, SessionManager, type JsonAgentSessionEvent,
 } from '@earendil-works/pi-coding-agent'
 import { coordination, type Collaboration } from './coordination.ts'
-import { capabilitySummary } from './capabilities.ts'
 import type { sessionRuntime } from './network.ts'
 import { dutyProjection } from './duty-context.ts'
 import { Type } from 'typebox'
@@ -129,9 +128,9 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     const duty = work.owner ?? (team?.mode === 'member' ? { taskId, agentId: agent.id } : undefined)
     business = await preparePiBusiness({ db, dir, cwd, owner: { kind: 'run', id }, signal, check,
       provider: agent.provider, model: agent.model, options: agent.choice?.options, scope: { kind: 'task', id: taskId },
-      systemPrompt, plugins: !work.isolated && !readOnly, journal, onEvent,
+      systemPrompt, plugins: !work.isolated, journal, onEvent,
       context: duty && !work.isolated ? dutyProjection(db, id, duty) : undefined })
-    const { model } = business
+    const { model, enabled } = business
     if (imageTicket(db, id)) throw Error('尚未核实受限生图工具，未投递')
     const tools = workspace ? piWorkspaceTools(cwd, workspace, model) : []
     const fileTools = readOnly ? tools.filter(tool => ['read', 'ls', 'grep'].includes(tool.name)) : tools
@@ -206,8 +205,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
     }
     const { value: leaf, restored } = await business.run(opened, selected, async (execution, compact) => {
       db.prepare('UPDATE runs SET sessionMode=? WHERE id=?').run(mode, id)
-      const enabled = capabilitySummary(dir).tools.filter(t => t.enabled && agent.choice?.options.flags?.['tools:' + t.name] !== false)
-      if (workspace && ['ls', 'read'].every(name => enabled.some(t => t.name === name))) {
+      if (workspace && ['ls', 'read'].every(enabled)) {
         const started = now()
         const { documents, deferred, unreadable } = await projectKnowledge(workspace, signal)
         check()

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { sameProvider } from './work-provider.ts'
 
 type App = Awaited<ReturnType<typeof launch>>
 // Pi estimates four characters per token, keeps 20k recent tokens and reserves
@@ -23,8 +24,8 @@ async function run(app: App, sourceRunId?: string, question?: string, presetId?:
 }
 
 test('摘要未写入的要求、指定成果和既往执行可按需核实，分叉看不到后续执行', async t => {
-  const app = await launch(undefined, { contextWindow: windowSize })
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t, { contextWindow: windowSize })
+  const app = await launchWorkbench()
   await setup(app)
   const a = await run(app)
   const b = await run(app, a.id, recent)
@@ -34,8 +35,7 @@ test('摘要未写入的要求、指定成果和既往执行可按需核实，�
   assert.equal(attempts.length, actual.length)
   assert.ok(attempts.every(r => r.sentAt && r.endedAt && r.state === 'finished'))
   await app.close()
-  const next = await launch(app.dir)
-  t.after(next.close)
+  const next = await launchWorkbench()
   const c = await run(next, b.id, '核对工作记录 ' + a.id)
   const results = async (id: string) => (await next.request(`/runs/${id}/report`)).events.map((e: { result: string }) => e.result)
   const [work, board, earlier] = await results(c.id)
@@ -119,8 +119,8 @@ test('摘要失败保留原文；窗口可用时接续，溢出时明确失败�
 })
 
 test('未配置时 Pi 自动压缩，重启后携带摘要和近期消息；早期交付仍从原位置分叉', async t => {
-  const app = await launch(undefined, { contextWindow: windowSize })
-  t.after(app.close)
+  const launchWorkbench = await sameProvider(t, { contextWindow: windowSize })
+  const app = await launchWorkbench()
   await setup(app)
   const a = await run(app)
   assert.equal(summaries(app).length, 0)
@@ -129,8 +129,7 @@ test('未配置时 Pi 自动压缩，重启后携带摘要和近期消息；早�
   assert.ok(summaries(app)[0].input.includes('早期交付原文'))
   assert.equal(b.output, '近期进度已核实')
   await app.close()
-  const next = await launch(app.dir, { contextWindow: windowSize })
-  t.after(next.close)
+  const next = await launchWorkbench()
   const c = await run(next, b.id, '压缩后继续')
   assert.equal(c.sessionId, a.sessionId)
   assert.equal(c.output, '按新意见交付')
