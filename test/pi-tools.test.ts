@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
-import { SessionManager, defineTool } from '@earendil-works/pi-coding-agent'
+import { SessionManager, createReadToolDefinition, defineTool, type JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { actionJournal, installActionReferences } from '../src/run-actions.ts'
 import { workReader, type WorkContext } from '../src/run-context.ts'
 import { submissionTool } from '../src/submission-tool.ts'
-import { piTools } from '../src/pi-tools.ts'
+import { piTools, piWorkspaceTools } from '../src/pi-tools.ts'
+import { openWorkspace } from '../src/development.ts'
 
 const darwin = { skip: process.platform !== 'darwin', timeout: 25000 }
 
@@ -20,7 +21,8 @@ async function lab(t: TestContext, calls: { name: string; args: object }[]) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-tools-'))
   const db = new DatabaseSync(':memory:')
   const env = process.env
-  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1' }
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1',
+    PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: env.SWITCHBOARD_MAC_BROWSERS }
   t.after(() => {
     process.env = env
     db.close()
@@ -44,16 +46,17 @@ async function lab(t: TestContext, calls: { name: string; args: object }[]) {
   const provider = { baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'local-only', models: [{ id: 'selected' }] }
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
   const { openPiExecution } = await import('../src/pi-execution.ts')
+  const events: JsonAgentSessionEvent[] = []
   async function run(tools: ReturnType<typeof piTools>) {
     const signal = AbortSignal.any([t.signal, AbortSignal.timeout(18000)])
     const pi = await openPiExecution({ db, signal, tools, owner: { kind: 'run', id: 'run' },
-      provider: 'lab', model: 'selected', systemPrompt: '核对报价', check() {} })
+      provider: 'lab', model: 'selected', systemPrompt: '核对报价', check() {}, onEvent: event => events.push(event) })
     try {
       await pi.prompt({ text: '本次报价' })
       return (await pi.entries()).entries
     } finally { await pi.close() }
   }
-  return { db, dir, run, requests }
+  return { db, dir, run, requests, events }
 }
 
 function journalFor(db: DatabaseSync, current?: () => void) {
@@ -84,6 +87,48 @@ test('失效任期不能提交，插件的失败结果不确认外部动作或�
   assert.deepEqual(result.details, { id: 6 })
   await assert.rejects(proof.execute('retry', { id: 6 }, t.signal, () => {}), /未重复/)
   await assert.rejects(journal.reconcile(async () => undefined, true), /待核对/)
+})
+
+test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失败也保存修改并记录退出码', darwin, async t => {
+  const { db, dir, requests, run, events } = await lab(t, [
+    { name: 'write', args: { path: 'price', content: '42' } },
+    { name: 'edit', args: { path: 'price', oldText: '42', newText: '45' } },
+    { name: 'read', args: { path: 'price' } },
+    { name: 'bash', args: { command: 'printf 7 >>price; printf checked; exit 3', timeout: 4 } },
+  ])
+  const project = join(dir, 'project')
+  const board = join(dir, 'board')
+  mkdirSync(board)
+  mkdirSync(project)
+  writeFileSync(join(project, 'price'), 'original')
+  const workspace = await openWorkspace(board, crypto.randomUUID(), project)
+  try {
+    const journal = journalFor(db)
+    const trees: string[] = []
+    const checkpoint = async () => {
+      const revision = await workspace.snapshot()
+      trees.push(revision.tree)
+      db.exec('DELETE FROM revisions')
+      db.prepare('INSERT INTO revisions VALUES (?,?)').run('run', JSON.stringify(revision))
+    }
+    const tools = piTools(piWorkspaceTools(project, workspace, { id: 'selected', input: ['text'] }), { journal, checkpoint })
+    assert.ok(tools.every(tool => tool.executionMode === 'sequential'))
+    assert.throws(() => piTools([defineTool(createReadToolDefinition(project))]), /read/)
+    await run(tools)
+    assert.equal(requests[3].messages.at(-1)?.content, '45')
+    assert.match(requests[4].messages.at(-1)!.content, /checked/)
+    const results = events.filter(e => e.type === 'tool_execution_end')
+    assert.equal(results[3].isError, true)
+    assert.equal(results[3].result.structuredContent.exit_code, 3)
+    assert.equal(results[3].result.structuredContent.output, 'checked')
+    assert.equal((await workspace.readFile('price')).toString(), '457')
+    assert.equal(readFileSync(join(project, 'price'), 'utf8'), 'original')
+    assert.equal(new Set(trees).size, 3)
+    assert.equal(trees.at(-1), (await workspace.snapshot()).tree)
+    await journal.reconcile(async () => undefined, true)
+    const read = tools.find(tool => tool.name === 'read')!
+    await assert.rejects(read.execute('outside', { path: '../models.json' }, t.signal, () => {}))
+  } finally { await workspace.close() }
 })
 
 function brief(): WorkContext {
