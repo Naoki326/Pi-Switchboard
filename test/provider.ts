@@ -332,6 +332,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (history.includes('核实已写入的范围')) {
       const publish = () => invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'export-90' } })
       if (prompt.includes('接续执行')) {
+        if (!result && brief.includes('按回执只读核实旧稿') && prompt.includes('publish 已核实完成')) return invoke('read', { path: 'export.txt' })
         if (!result) return publish()
         if (lastTool === 'mcp_call') return invoke('read', { path: 'export.txt' })
         if (lastTool === 'read') return invoke('deliver_feedback', { kind: 'revision', evidence: text(result.content) })

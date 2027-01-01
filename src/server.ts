@@ -2009,7 +2009,8 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     return String(previous.id)
   }
   const withdrawn = db.prepare("SELECT kind,claimedAt FROM continuations WHERE runId=? AND state='withdrawn'").get(id)
-  if (origin.intent && JSON.parse(String(origin.intent)).program) invalid('本地程序只能在工作流中重试', 409)
+  const intent = origin.intent && JSON.parse(String(origin.intent))
+  if (intent?.program) invalid('本地程序只能在工作流中重试', 409)
   if (!workflowAgent && flows.instance(Number(origin.taskId))?.runId === id) invalid('请在工作流中重试当前步骤', 409)
   if (!origin.promptDeliveryState || origin.promptDeliveryState === 'unknown') invalid('送达状态未知，请核对会话与工具结果，不重复投递', 409)
   const opinion: FeedbackWork['attempt'] | undefined = origin.feedback && JSON.parse(String(origin.feedback))
@@ -2021,7 +2022,15 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
   // A member outside the owner's collaboration scope can hand back a draft, not
   // start the owner. Only an explicit continuation naming that owner can do so.
   const needsOwner = opinion?.pending && !opinion.checkRunId && origin.agentId !== opinion.ownerAgentId
-  const handover = (changed || needsOwner) && opinion && change?.agentId && change.id === ownerChangeId ? change : undefined
+  // A pre-upgrade interruption has no decision stamp. Only the named current owner can
+  // take up the original obligation as new work, never resume the old private command.
+  const legacyOpinion = opinion && !opinion.response && origin.status === 'interrupted' && intent && !Object.hasOwn(intent, 'decisions')
+  const handover = (changed || needsOwner || legacyOpinion) && opinion && change?.agentId && change.id === ownerChangeId ? change : undefined
+  if (legacyOpinion) {
+    if (step || withdrawn || origin.revokedAt || !handover) invalid('请由现任负责人按现行要求重新核对原意见', 409)
+    if (!db.prepare(`SELECT 1 FROM runs r JOIN delivery_submissions s ON s.runId=r.sourceRunId
+      WHERE r.id=? AND r.taskId=? AND s.kind='historical'`).get(opinion.id, taskId)) invalid('无法核实旧意见的原交付', 409)
+  }
   if (withdrawn) {
     const transferredAnswer = handover && changed && withdrawn.kind === 'answer' && withdrawn.claimedAt
     const resumedFlow = workflowAgent && wait?.kind === 'workflow' && origin.status === 'stopped' && withdrawn.kind === 'workflow'
@@ -2039,8 +2048,7 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     invalid('请核对原执行状态和后续尝试', 409)
   }
   if (!handover) teams.member(Number(origin.agentId))
-  if (!origin.intent) invalid('原执行缺少请求依据，请按所选成果重新安排', 409)
-  const intent = JSON.parse(String(origin.intent))
+  if (!intent) invalid('原执行缺少请求依据，请按所选成果重新安排', 409)
   if (!handover) assertDecisions(taskId, intent.decisions)
   // Only a failure before opening the copy can fall back to the recorded
   // input tree. A lost checkpoint after execution is a different failure.
@@ -2081,7 +2089,9 @@ function retryRun(id: string, requestId: string, after: Effect[], workflowAgent?
     if (!handover && origin.output) job.work.priorRequest += `\n阶段输出（不是交付）：${origin.output}`
     job.prompt = `接续执行 ${id}，依据已收到的要求和已核实结果，只处理剩余事项。`
   }
-  db.prepare('UPDATE runs SET sessionFrom=? WHERE id=?').run(origin.promptDeliveryState === 'received' ? id : origin.sessionFrom, job.id)
+  if (legacyOpinion) job.prompt += '\n请按现行要求重新核对原意见，旧执行记录仅供核实，不重放旧操作。'
+  const sessionFrom = legacyOpinion ? null : origin.promptDeliveryState === 'received' ? id : origin.sessionFrom
+  db.prepare('UPDATE runs SET sessionFrom=? WHERE id=?').run(sessionFrom, job.id)
   if (wait) {
     ready(job, wait.kind, wait.arrangement, wait.generation)
     after.push(queue.drain)
