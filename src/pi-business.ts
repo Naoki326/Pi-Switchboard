@@ -1,13 +1,17 @@
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import { ModelRuntime, VERSION } from '@earendil-works/pi-coding-agent'
-import { capabilitySummary, extensionCatalog, sessionPreferences } from './capabilities.ts'
+import { ModelRuntime, parseFrontmatter, VERSION } from '@earendil-works/pi-coding-agent'
+import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
+import { capabilitySummary, extensionCatalog, sessionPreferences, type Skill } from './capabilities.ts'
 import type { Options } from './choices.ts'
 import { extensionHost } from './extension-host.ts'
 import { observePiExecution } from './live.ts'
 import type { sessionHandoff, SessionPin } from './native-session.ts'
 import { openPiExecution, type PiExecutionOptions, type PiExecutionTool } from './pi-execution.ts'
-import { piArgs } from './pi-launch.ts'
+import { outboundSource } from './outbound-source.ts'
 import { piTools } from './pi-tools.ts'
 import { fingerprint, type ActionJournal } from './run-actions.ts'
 
@@ -18,12 +22,30 @@ type BusinessOptions = Omit<PiExecutionOptions, 'owner' | 'session' | 'tools' | 
   cwd: string
   scope: Parameters<typeof extensionHost>[3]
   options?: Options
+  method?: { kind: 'single-file'; name: string; source: '工作台' | '文件'; revision: string }
   plugins?: boolean
   journal?: ActionJournal
   interactive?: boolean
   structured?: boolean
 }
 type Compact = ReturnType<typeof observePiExecution>['compact']
+
+// Pin the shipped bridge, sandbox policy and tool adapters, not a temporary box path.
+const adapters = ['pi-keeper.ts', 'pi-launch.ts', 'pi-bridge.mjs', 'pi-execution.ts', 'pi-tools.ts', 'mcp.ts',
+  'extension-keeper.ts', 'extension-worker.mjs'].map(file =>
+  createHash('sha256').update(readFileSync(new URL(file, import.meta.url))).digest('hex'))
+
+function serviceIdentities(dir: string, options?: Options) {
+  const file = join(dir, 'mcp.json')
+  if (!existsSync(file)) return []
+  const servers = JSON.parse(readFileSync(file, 'utf8')).mcpServers ?? {}
+  return Object.entries(servers).flatMap(([name, raw]) => {
+    const entry = validateMcpServerConfig(name, raw)
+    if (entry.kind !== 'http' || entry.config.enabled === false || options?.flags?.['services:' + name] === false) return []
+    const { url, readOnly, protocol } = entry.config
+    return [{ name, origin: outboundSource(url), readOnly, protocol }]
+  })
+}
 
 function modelIdentity(target: Model<Api>) {
   const { id, provider, input, inputLimits, contextWindow, maxTokens, reasoning, api, baseUrl } = target
@@ -39,6 +61,20 @@ async function selectedModel(provider: string, id: string, signal: AbortSignal) 
       throw Error('未核实 Pi 本地回环模型来源')
     return modelIdentity(target)
   } finally { await runtime.dispose() }
+}
+
+function selectedMethod({ dir, options, method }: BusinessOptions) {
+  if (!method) return
+  const path = join(dir, 'capabilities.json')
+  const skills: Skill[] = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).skills ?? [] : []
+  const active = skills.filter(s => s.enabled && options?.flags?.['skills:' + parseFrontmatter(s.markdown).frontmatter.name] !== false)
+  const skill = active[0]
+  if (method.kind !== 'single-file' || !['工作台', '文件'].includes(method.source) || active.length !== 1 ||
+      skill.source !== method.source || parseFrontmatter(skill.markdown).frontmatter.name !== method.name ||
+      createHash('sha256').update(skill.markdown).digest('hex') !== method.revision) {
+    throw Error('未核实自包含单文件方法的来源或修订')
+  }
+  return { name: method.name, content: skill.markdown }
 }
 
 function pluginScope({ db, owner, scope, structured }: BusinessOptions) {
@@ -69,17 +105,18 @@ export async function preparePiBusiness(input: BusinessOptions) {
   const prefs = sessionPreferences(dir, options)
   if (plugins && prefs.hasExtensions && owner.kind === 'run' && !input.journal) throw Error('缺少工作插件动作日志')
   const settings = prefs.settingsManager
-  if (prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
+  const skill = selectedMethod(input)
+  if (!skill && prefs.tools.length) throw Error('仅有技能正文，未核实完整方法包，不能调用')
   if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
   if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
-  const args = piArgs('/bridge', { kind: 'execution', sessionFile: '/session' })
-  const environment = fingerprint([process.platform, process.arch, VERSION, args, target,
-    capabilities.tools, capabilities.services, options?.flags, prefs.instructions, settings.getRetryEnabled(), plugins,
+  const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
+    capabilities.tools, capabilities.services, serviceIdentities(dir, options), options?.flags,
+    prefs.instructions, settings.getRetryEnabled(), !!structured, plugins,
     plugins && extensionCatalog(dir)])
-  const pin: SessionPin = Object.freeze({ environment, method: 'none' })
+  const pin: SessionPin = Object.freeze({ environment, method: skill ? fingerprint(input.method) : 'none' })
   const systemPrompt = [input.systemPrompt, prefs.instructions].filter(Boolean).join('\n\n')
   let closed = false
   async function run<T>(opened: ReturnType<typeof sessionHandoff>, tools: readonly PiExecutionTool[],
@@ -92,8 +129,13 @@ export async function preparePiBusiness(input: BusinessOptions) {
     if (!claim || opened.manager.getCwd() !== input.cwd) throw Error('本次派发与会话不符')
     if (capabilities.revision !== capabilitySummary(dir).revision) throw Error('Pi 工具或能力配置已变更')
     const selected = tools.filter(t => enabled(t.name))
+    const names = new Set<string>()
+    for (const { name } of selected) {
+      if (names.has(name)) throw Error(`Pi 工具重名：${name}`)
+      names.add(name)
+    }
     const extensions = plugins ? await extensionHost(db, dir, { provider, model, options }, scope)
-      .openTools(signal, selected.map(t => t.name)) : undefined
+      .openTools(signal, [...names]) : undefined
     try {
       const pluginTools = piTools([], { plugins: extensions?.tools, journal: input.journal })
       const lease = opened.handoff(check)
@@ -103,7 +145,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
         let value: T
         try {
           execution = await openPiExecution({ db, owner, signal, check, provider, model, systemPrompt,
-            session: lease.session, tools: [...selected, ...pluginTools], context: input.context,
+            session: lease.session, skill, tools: [...selected, ...pluginTools], context: input.context,
             maxRetries: settings.getRetryEnabled() ? undefined : 0,
             verifyModel(actual) {
               if (!isDeepStrictEqual(modelIdentity(actual), target)) throw Error('Pi 模型来源或能力已变更')

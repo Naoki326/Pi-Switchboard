@@ -60,6 +60,47 @@ async function lab(t: TestContext, plugin?: string) {
   return { preparePiBusiness, openMailSession, input, mail, db, dir, requests, provider }
 }
 
+test('显式自包含单文件按来源及全文修订调用，缺包和同名改版不能冒用旧修订', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const markdown = '---\nname: quote\ndescription: 明确币种\n---\n本次请标注报价币种。'
+  const save = (content: string) => writeFileSync(join(dir, 'capabilities.json'), JSON.stringify({
+    skills: [{ source: '工作台', enabled: true, markdown: content }],
+  }))
+  save(markdown)
+  const method = { kind: 'single-file' as const, name: 'quote', source: '工作台' as const,
+    revision: createHash('sha256').update(markdown).digest('hex') }
+  await assert.rejects(preparePiBusiness(input), /未核实完整方法包/)
+  await assert.rejects(preparePiBusiness({ ...input, method: { ...method, source: '文件' } }), /来源或修订/)
+  const business = await preparePiBusiness({ ...input, method })
+  try {
+    assert.notEqual(business.pin.method, 'none')
+    const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+    const { restored } = await business.run(opened, [], async pi => {
+      await pi.append('switchboard.mail.begin', mail.id)
+      await pi.prompt({ text: '核对报价', skill: method.name })
+      await pi.append('switchboard.mail', mail.id)
+    })
+    assert.equal(requests.length, 1)
+    assert.match(requests[0], /本次请标注报价币种。/)
+    assert.match(requests[0], /核对报价/)
+    const changed = markdown + '新要求'
+    save(changed)
+    await assert.rejects(preparePiBusiness({ ...input, method }), /来源或修订/)
+    db.prepare(`UPDATE mail SET status='succeeded',sessionLeaf=? WHERE id=1`).run(restored.getLeafId())
+    db.exec(`INSERT INTO mail(id,replyTo,question) VALUES(2,1,'继续')`)
+    const find = (id: number) => db.prepare('SELECT * FROM mail WHERE id=?').get(id) as unknown as Mail
+    const next = await preparePiBusiness({ ...input, owner: { kind: 'mail', id: 2 },
+      method: { ...method, revision: createHash('sha256').update(changed).digest('hex') } })
+    try {
+      assert.notEqual(next.pin.method, business.pin.method)
+      const branch = openMailSession(db, dir, dir, find(2), [find(1)], next.pin)
+      assert.equal(branch.inherited, undefined)
+      assert.equal(branch.manager.getBranch().length, 0)
+      assert.match(String(db.prepare('SELECT recovery FROM mail WHERE id=2').get()!.recovery), /方法、环境/)
+    } finally { await next.close() }
+  } finally { await business.close() }
+})
+
 test('自动读取和实际工具使用同一份筛选，领取后改配置不能偷换工具', isolated, async t => {
   const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
   const file = join(dir, 'capabilities.json')
@@ -76,6 +117,55 @@ test('自动读取和实际工具使用同一份筛选，领取后改配置不�
     await assert.rejects(business.run(opened, [], async pi => pi.prompt({ text: mail.question })), /工具或能力配置已变更/)
     assert.equal(requests.length, 0)
   } finally { await business.close() }
+})
+
+test('实际 Pi 清单按 enabled 过滤副本工具，重名工具在投递前指出名称', isolated, async t => {
+  const { preparePiBusiness, openMailSession, input, mail, db, dir, requests } = await lab(t)
+  const { openWorkspace } = await import('../src/development.ts')
+  const { piTools, piWorkspaceTools } = await import('../src/pi-tools.ts')
+  const project = join(dir, 'project')
+  mkdirSync(project)
+  writeFileSync(join(project, 'price.txt'), '42')
+  const board = join(dir, 'board')
+  mkdirSync(board)
+  const options = { flags: { 'tools:read': false } }
+  const business = await preparePiBusiness({ ...input, options })
+  const workspace = await openWorkspace(board, crypto.randomUUID(), project)
+  try {
+    const tools = piTools(piWorkspaceTools(project, workspace, business.model).filter(t => t.name === 'ls' || t.name === 'read'))
+    const opened = openMailSession(db, dir, dir, mail, [], business.pin)
+    const duplicate = await preparePiBusiness({ ...input, options })
+    try {
+      await assert.rejects(duplicate.run(opened, [...tools, ...tools], async pi => pi.prompt({ text: mail.question })), /重名.*ls/)
+      assert.equal(requests.length, 0)
+    } finally { await duplicate.close() }
+    await business.run(opened, tools, async pi => {
+      await pi.append('switchboard.mail.begin', mail.id)
+      await pi.prompt({ text: mail.question })
+      await pi.append('switchboard.mail', mail.id)
+    })
+    const names = JSON.parse(requests[0]).tools.map((tool: { function: { name: string } }) => tool.function.name)
+    assert.deepEqual(names, ['ls'])
+    assert.deepEqual(tools.map(t => t.name).filter(business.enabled), names)
+  } finally {
+    await business.close()
+    await workspace.close()
+  }
+})
+
+test('同名工具服务换源或变更只读声明不兼容，认证头和查询令牌不参与指纹', isolated, async t => {
+  const { preparePiBusiness, input, dir, provider } = await lab(t)
+  async function pin(origin: string, token: string, readOnly: string[]) {
+    const service = { url: origin + '/mcp?token=' + token, headers: { Authorization: 'Bearer ' + token }, readOnly }
+    writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { quote: service } }))
+    const business = await preparePiBusiness(input)
+    try { return business.pin } finally { await business.close() }
+  }
+  const origin = new URL(provider.baseUrl).origin
+  const first = await pin(origin, 'synthetic', ['list'])
+  assert.deepEqual(first, await pin(origin, 'rotated', ['list']))
+  assert.notDeepEqual(first, await pin(origin, 'synthetic', []))
+  assert.notDeepEqual(first, await pin('http://127.0.0.1:1', 'synthetic', ['list']))
 })
 
 test('领取和启动之间更换同名模型，旧会话不出箱投递，换密钥不改变兼容性', isolated, async t => {
