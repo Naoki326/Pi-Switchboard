@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { Type } from 'typebox'
@@ -41,7 +42,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const provider = { baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'local-only',
-    models: [{ id: 'selected', input: ['text', 'image'] }] }
+    models: [{ id: 'selected', input: ['text', 'image'], cost: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0 } }] }
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: provider } }))
   const env = process.env
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
@@ -55,7 +56,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
     sessions.push(pi)
     return pi
   }
-  return { requests, db, options, events, open }
+  return { requests, db, options, events, open, baseUrl: provider.baseUrl }
 }
 
 function requestTool(res: ServerResponse, name: string, args: object) {
@@ -82,7 +83,9 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
       return { content: [{ type: 'text', text }], details: { source: '本次报价' }, structuredContent: { size: text.length } }
     },
   }] })
-  await pi.prompt({ text: '读取本次报价' })
+  let receipts = 0
+  await pi.prompt({ text: '读取本次报价' }, () => { receipts++ })
+  assert.equal(receipts, 1)
   assert.deepEqual(calls, ['call-price:price.txt'])
   assert.deepEqual(requests[0].tools.map((tool: any) => tool.function.name), ['read'])
   assert.equal(requests[1].messages.at(-1).role, 'tool')
@@ -92,6 +95,31 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.ok(result && !result.isError)
   assert.deepEqual(result.result.structuredContent, { size: price.length })
   assert.deepEqual(result.result.details, { source: '本次报价' })
+})
+
+test('宿主先核实际模型来源，来源变化时不取认证也不发模型请求', darwin, async t => {
+  const { open, options, db, requests, baseUrl } = await lab(t, res => reply(res, '不应收到'))
+  let arrivals = 0
+  const other = createServer((_, res) => { arrivals++; res.end() }).listen(0, '127.0.0.1')
+  await once(other, 'listening')
+  t.after(() => { other.closeAllConnections(); other.close() })
+  const address = other.address()
+  assert.ok(address && typeof address !== 'string')
+  const changed = `http://127.0.0.1:${address.port}/v1`
+  // A missing lab key would mask the mismatch if authentication ran first.
+  const labModel = { api: 'openai-completions', baseUrl: changed, models: [{ id: options.model }] }
+  writeFileSync(join(process.env.HOME!, 'models.json'), JSON.stringify({ providers: { lab: labModel } }))
+  const mismatch = Error('本次选定的模型来源已变更')
+  await assert.rejects(open({ ...options, verifyModel(target) {
+    assert.equal(target.provider, 'lab')
+    assert.equal(target.id, 'selected')
+    assert.equal(target.api, 'openai-completions')
+    assert.equal(target.baseUrl, changed)
+    if (target.baseUrl !== baseUrl) throw mismatch
+  } }), error => error === mismatch)
+  assert.equal(arrivals, 0)
+  assert.equal(requests.length, 0)
+  assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
 })
 
 test('派发不借用试单身份，启动后修改配置不能把账本转给另一封信', darwin, async t => {
@@ -196,6 +224,46 @@ test('原生压缩也走受管出口，摘要留在分支并能继续下一轮',
   assert.equal(db.prepare("SELECT count(*) n FROM outbound_attempts WHERE state='finished'").get()!.n, requests.length)
 })
 
+test('工作首发前取得当次原生输入凭证，即使随后模型断流也不冒报完成', darwin, async t => {
+  const order: string[] = []
+  const { open, options, db } = await lab(t, res => {
+    order.push('HTTP')
+    usageFrame(res, 7, 'network_error')
+  })
+  const { receivedAttempt } = await import('../src/run-context.ts')
+  const id = crypto.randomUUID(), text = '/skill:quote 只引用原文'
+  const pi = await open({ ...options, owner: { kind: 'run', id } })
+  const hash = createHash('sha256').update(text).digest('hex')
+  const marker = await pi.append('switchboard.attempt', { id, hash, changes: {} })
+  await assert.rejects(pi.prompt({ text }, ({ entries, leafId }) => {
+    assert.ok(entries.some(e => e.id === marker))
+    assert.ok(receivedAttempt(entries, id))
+    const last = entries.at(-1)
+    assert.ok(last?.type === 'message' && last.message.role === 'user')
+    assert.equal(leafId, last.id)
+    assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
+    order.push('Pi')
+  }), /模型流中断/)
+  assert.deepEqual(order, ['Pi', 'HTTP'])
+  assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
+})
+
+for (const fail of ['凭证写入失败', '凭证写入后任期失效']) {
+  test(`${fail}时不得发出模型请求`, darwin, async t => {
+    const { open, options, db, requests } = await lab(t, res => reply(res, '不应收到'))
+    const reason = Error(fail)
+    let current = true
+    const pi = await open({ ...options, check() { if (!current) throw reason } })
+    await assert.rejects(pi.prompt({ text: '核对报价' }, () => {
+      if (fail === '凭证写入失败') throw reason
+      current = false
+    }), error => error === reason)
+    await pi.close()
+    assert.equal(requests.length, 0)
+    assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
+  })
+}
+
 test('原生标记随已选单枝交还，重开只继承该话题', darwin, async t => {
   const { open, options, requests } = await lab(t, (res, n) => reply(res, `报价${n}`))
   const { SessionManager } = await import('@earendil-works/pi-coding-agent')
@@ -271,6 +339,61 @@ test('504 留下未知占位，停止排队中的原生重试不产生第二次�
   assert.deepEqual(rows.map(e => e.state), ['unknown', 'cancelled'])
   assert.equal(rows[0].requestId, rows[1].requestId)
   assert.equal(requests.length, 1)
+})
+
+function usageFrame(res: ServerResponse, output: number, finish: 'stop' | 'network_error' | null) {
+  const chunk = { choices: [{ index: 0, delta: { role: 'assistant', content: '正在整理' }, finish_reason: finish }],
+    usage: { prompt_tokens: 100, completion_tokens: output, total_tokens: 100 + output } }
+  res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+  if (finish) res.end('data: [DONE]\n\n')
+}
+
+test('同帧 network_error 和用量不丢失，也不算作回复或确认远端结束', darwin, async t => {
+  const { open, options, requests, db, events } = await lab(t, res => usageFrame(res, 7, 'network_error'))
+  const pi = await open(options)
+  await assert.rejects(pi.prompt({ text: '核对报价' }), /模型流中断/)
+  assert.equal(requests.length, 1)
+  assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
+  assert.ok(!events.some(e => e.type === 'message_end' && e.message.role === 'assistant'))
+  assert.equal(pi.failedUsage?.()?.totalTokens, 107)
+  assert.equal(pi.failedUsage()?.cost.total, 0.001)
+  await pi.close()
+  assert.equal(pi.failedUsage()?.totalTokens, 107)
+})
+
+test('成功轮次不提供失败用量，下一轮无用量断流不沿用旧账', darwin, async t => {
+  const { open, options, db } = await lab(t, (res, n) => {
+    if (n === 1) return usageFrame(res, 23, 'stop')
+    delta(res, '尚未完成')
+    res.end()
+  })
+  const pi = await open(options)
+  assert.equal((await pi.prompt({ text: '第一轮' })).usage.totalTokens, 123)
+  assert.equal(pi.failedUsage(), undefined)
+  await assert.rejects(pi.prompt({ text: '第二轮' }), /模型流中断/)
+  assert.equal(pi.failedUsage(), undefined)
+  assert.deepEqual(db.prepare('SELECT state FROM outbound_attempts ORDER BY rowid').all().map(r => r.state), ['finished', 'unknown'])
+})
+
+test('停止时只保留最后已收的累计用量，不叠加流式更新和终态', darwin, async t => {
+  const stop = new AbortController()
+  const seen = Promise.withResolvers<void>()
+  const { open, options, db } = await lab(t, res => {
+    usageFrame(res, 3, null)
+    usageFrame(res, 7, null)
+  })
+  const pi = await open({ ...options, signal: AbortSignal.any([stop.signal, options.signal]), onEvent(event) {
+    if (event.type === 'message_update' && event.usage.totalTokens === 107) seen.resolve()
+  } })
+  const result = pi.prompt({ text: '请核对' })
+  await Promise.race([seen.promise, result])
+  assert.equal(pi.failedUsage(), undefined)
+  stop.abort()
+  await assert.rejects(result, { name: 'AbortError' })
+  assert.equal(pi.failedUsage()?.totalTokens, 107)
+  await pi.close()
+  assert.equal(pi.failedUsage()?.totalTokens, 107)
+  assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
 })
 
 test('缺少终态的 SSE EOF 不产生交付或自动重发', darwin, async t => {
