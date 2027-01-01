@@ -74,6 +74,8 @@ for (const { name, status, content, finish } of cases) test(`私聊${name}，保
   else if (content === null) {
     assert.equal(attempt.status, 429)
     assert.equal(attempt.remaining, 0)
+    const mail = (await app.request('/mail') as Mail[]).find(m => m.id === id)!
+    assert.equal(mail.error, '请求受限（429）。请查看本次用量统计。')
   }
   assert.equal(report.single.recorded, 1)
   assert.equal(report.single.total, content === null ? null : 107)
