@@ -9,6 +9,7 @@ import { bindImage, imageTicket, installSingleImages, singleImage } from '../src
 import { projectImageTool } from '../src/image-gen.ts'
 import type { Workspace } from '../src/development.ts'
 import { sessionRuntime } from '../src/network.ts'
+import { outbound } from '../src/outbound.ts'
 import { launch, prepare, waitRun } from './fixture.ts'
 const hash = (text:string) => createHash('sha256').update(text).digest('hex')
 const order = {prompt:hash('a'), references:[hash('b')]}
@@ -76,7 +77,9 @@ test('单图传输丢失响应后，底层重发也不能第二次到达；不�
   const server=http((req,res)=>{sent++; res.writeHead(503); res.end('unavailable')})
   server.listen(0,'127.0.0.1'); await once(server,'listening')
   const url=`http://127.0.0.1:${(server.address() as AddressInfo).port}/images/generations`
-  const runtime=await sessionRuntime({mode:'direct'})
+  const db = new DatabaseSync(':memory:')
+  const owner = { kind: 'run', id: 'single' } as const
+  const runtime = await sessionRuntime({ mode: 'direct' }, db, owner)
   const post=async()=>{const r=await fetch(url,{method:'POST',signal:AbortSignal.timeout(2500)}); await r.text(); return r.status}
   try {
     await runtime.withNetwork(async()=>{
@@ -88,7 +91,31 @@ test('单图传输丢失响应后，底层重发也不能第二次到达；不�
     assert.equal(sent,1)
     await runtime.withNetwork(post)
     assert.equal(sent,2)
-  } finally {await runtime.dispose();server.closeAllConnections();server.close()}
+    const rows = outbound(db).history(owner)
+    assert.deepEqual(rows.map(r => r.status), [503, 503])
+    assert.ok(rows.every(r => r.state === 'finished' && r.sentAt))
+  } finally {await runtime.dispose();db.close();server.closeAllConnections();server.close()}
+})
+
+test('单图在来源退避期间过期，不允许排到以后补发', { timeout: 5000 }, async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const owner = { kind: 'run', id: 'image' } as const
+  const runtime = await sessionRuntime({ mode: 'direct' }, db, owner)
+  t.after(() => runtime.dispose())
+  let sent = 0
+  const server = http((_, res) => {
+    sent++
+    res.writeHead(429, { 'retry-after-ms': '250' }).end()
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/images/generations`
+  const post = async () => (await fetch(url, { method: 'POST' })).text()
+  await runtime.withNetwork(post)
+  await assert.rejects(runtime.withNetwork(post, Date.now() + 60))
+  assert.equal(sent, 1)
+  assert.equal(outbound(db).history(owner)[1].state, 'cancelled')
 })
 
 test('临时工作台：单图直接委派，不允许人工或自动接续重派', {timeout:45000},async t=>{

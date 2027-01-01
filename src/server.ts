@@ -19,7 +19,7 @@ import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
 import { crewStore } from './crews.ts'
 import { WorkSlots } from './work-slots.ts'
-import { investRun, investTask, modelQueued, type Investment } from './investment.ts'
+import { investRun, investTask, modelQueued, readInvestment, type Investment } from './investment.ts'
 import { checkRound, finalReports } from './team-rounds.ts'
 import { continuations, installContinuations, type WorkWait } from './continuations.ts'
 import { supervision } from './supervision.ts'
@@ -218,8 +218,8 @@ async function execute(job: Job, parent?: AbortSignal) {
     const { selected } = work
     // Inline reviews run in the waiting caller's slot, even with a one-slot pool.
     if (!parent) {
-      const group = db.prepare('SELECT coalesce(t.parentTaskId,t.id) AS family FROM tasks t JOIN runs r ON r.taskId=t.id WHERE r.id=?').get(id)!
-      await slots.acquire(id, Number(group.family), signal, () => {
+      const investment = readInvestment(db, 'run', id) ?? { account: 'legacy', urgency: 'commitment' as const }
+      await slots.acquire(id, investment, signal, () => {
         if (!signal.aborted) {
           timedOut = true
           controller.abort()

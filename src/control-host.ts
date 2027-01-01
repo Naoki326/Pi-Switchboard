@@ -93,7 +93,7 @@ export function controlHost(db: ControlHost['db'], dir: string, teams: ControlHo
     },
     async trial(agent, question, signal) {
       const target = performer(db, agent)
-      const runtime = await sessionRuntime(networkConfig(dir))
+      const runtime = await sessionRuntime(networkConfig(dir), db, { kind: 'trial', id: crypto.randomUUID() }, signal)
       try {
         const model = runtime.getModel(target.provider, target.model)
         if (!model) throw Error('目标模型不可用')

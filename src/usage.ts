@@ -1,5 +1,6 @@
 import { sampleNow } from './sqlite-lock.ts'
 import { readInvestment } from './investment.ts'
+import { outbound } from './outbound.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { Usage } from '@earendil-works/pi-ai'
@@ -149,6 +150,7 @@ function report(db: DatabaseSync, kind: Kind, id: string) {
   // Include numeric costs of consultations explicitly attached to this task only.
   if (task && taskId !== null) task.push(...select('mail', 'r.taskId=?', taskId))
   return {
+    requests: outbound(db).report({ kind, id }),
     single: aggregate(db, [current], 'single'), session: same.length ? aggregate(db, same, 'session') : null,
     reused: mode === 'resume' || same.some(row => row.seq !== null && current.seq !== null && row.seq < current.seq),
     mode: mode === 'fork' || mode === 'rebuild' || mode === 'separate' ? mode : null,
@@ -159,6 +161,7 @@ function report(db: DatabaseSync, kind: Kind, id: string) {
 export type UsageReport = NonNullable<ReturnType<typeof report>>
 
 export function mountUsage(app: Express, db: DatabaseSync): void {
+  outbound(db)
   if (!clocks.has(db)) clocks.set(db, new Map())
   db.exec(`CREATE TABLE IF NOT EXISTS usage_samples (
     kind TEXT NOT NULL, source TEXT NOT NULL, session TEXT NOT NULL, sample TEXT NOT NULL,

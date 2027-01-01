@@ -142,7 +142,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
       ? { ...control, kind: 'chat', scopes, onWork, repairPlan: plan, selection: handoff?.selection, actor: mail.agentId, taskIds: new Set(workIds), signal } : undefined,
     journal)
   let workspace: Workspace | undefined
-  const modelRuntime = await sessionRuntime(networkConfig(dir))
+  const modelRuntime = await sessionRuntime(networkConfig(dir), db, { kind: 'mail', id: mail.id }, signal)
   try {
     signal.throwIfAborted()
     const model = modelRuntime.getModel(mail.provider, mail.model)
@@ -320,8 +320,8 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     let timedOut = false
     try {
       if (round && slots && slot) {
-        const group = db.prepare('SELECT coalesce(parentTaskId,id) AS id FROM tasks WHERE id=?').get(mail.taskId)!
-        await slots.acquire(slot, Number(group.id), signal, () => {
+        const investment = mail.investment ?? { account: 'legacy', urgency: 'commitment' as const }
+        await slots.acquire(slot, investment, signal, () => {
           timedOut = true
           round.abort()
         })

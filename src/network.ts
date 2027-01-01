@@ -62,24 +62,41 @@ export function managedFetch(db: DatabaseSync, owner: RequestOwner, config: Netw
   return withManagedNetwork(db, owner, config, () => fetch(url, { ...init, redirect: 'manual' }), init.signal ?? undefined)
 }
 
-export async function sessionRuntime(config: Network) {
+export async function sessionRuntime(config: Network, db: DatabaseSync, owner: RequestOwner, signal?: AbortSignal) {
+  const ledger = outbound(db)
   const runtime = await ModelRuntime.create({ allowModelNetwork: false })
   const dispatcher = connection(config)
+  const lifetime = new AbortController()
+  const session = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
+  const managed = (request?: AbortSignal, expires?: number) => ledger.route(dispatcher, owner,
+    request ? AbortSignal.any([session, request]) : session, expires)
   const auth = runtime.getAuth.bind(runtime)
   runtime.getAuth = (target, options) => route.run(dispatcher, () =>
     typeof target === 'string' ? auth(target, options) : auth(target, options))
   const stream = runtime.streamSimple.bind(runtime)
-  runtime.streamSimple = (model, context, options) => route.run(dispatcher, () => {
+  runtime.streamSimple = (model, context, options) => route.run(managed(options?.signal), () => {
     // Codex 的自动 WebSocket 连接不使用 HTTP 请求选项。固定走同一条 SSE 通道。
     const env = config.mode === 'system' || model.api !== 'bedrock-converse-stream' ? options?.env : { ...options?.env, ...(config.mode === 'direct'
       ? { NO_PROXY: '*' } : { HTTP_PROXY: config.url, HTTPS_PROXY: config.url, NO_PROXY: config.noProxy }) }
     return stream(model, context, { ...options, env, transport: 'sse' })
   })
+  const raw = runtime.stream.bind(runtime)
+  runtime.stream = (model, context, options) => route.run(managed(options?.signal), () =>
+    raw(model, context, Object.assign({}, options, { transport: 'sse' as const })))
+  const deferred = runtime.streamDeferred.bind(runtime)
+  runtime.streamDeferred = (model, handle, options) => route.run(managed(options?.signal), () => deferred(model, handle, options))
+  const cancel = runtime.cancelDeferred.bind(runtime)
+  runtime.cancelDeferred = (model, handle, options) => route.run(managed(options?.signal), () => cancel(model, handle, options))
   const dispose = runtime.dispose.bind(runtime)
-  runtime.dispose = async () => { try { await dispose() } finally { await dispatcher.destroy() } }
+  runtime.dispose = async () => {
+    lifetime.abort()
+    try { await dispose() } finally { await dispatcher.destroy() }
+  }
   return Object.assign(runtime, {
-    withNetwork: <T>(request: () => Promise<T>, expires?: number) =>
-      route.run(expires === undefined ? dispatcher : imageRoute(dispatcher, expires), request),
+    withNetwork: <T>(request: () => Promise<T>, expires?: number, stop?: AbortSignal) => {
+      const target = managed(stop, expires)
+      return route.run(expires === undefined ? target : imageRoute(target, expires), request)
+    },
   })
 }
 
