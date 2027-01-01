@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -36,20 +36,30 @@ function runtime(root: string) {
   }
   const node = fixed(process.execPath)
   const modules = join(import.meta.dirname, '../node_modules')
-  const jiti = fixed(join(modules, 'jiti'))
   const agent = join(modules, '@earendil-works/pi-coding-agent')
-  const manifest = fixed(join(agent, 'package.json'))
+  const bundle = join(agent, 'dist/bundle')
+  const chunks = fixed(join(bundle, 'chunks'))
+  const cli = join(bundle, 'cli.js')
+  const bridge = join(import.meta.dirname, 'pi-bridge.mjs')
+  const manifest = join(agent, 'package.json')
+  const jiti = join(modules, 'jiti')
+  const loader = join(jiti, 'package.json')
+  const files = [bridge, manifest, cli, join(bundle, 'cli-runtime.js'), loader,
+    join(jiti, 'lib/jiti.cjs'), join(jiti, 'dist/jiti.cjs'), join(jiti, 'dist/babel.cjs'),
+    ...readdirSync(chunks).filter(file => file.endsWith('.js')).map(file => join(chunks, file))]
+  for (const path of files) {
+    if (!statSync(fixed(path)).isFile()) throw Error('Pi 运行时需要普通文件')
+  }
   const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
-  if (pkg.name !== '@earendil-works/pi-coding-agent' || pkg.version !== '1.11.0') throw Error('Pi 版本不符')
-  const bundle = fixed(join(agent, 'dist/bundle'))
-  const cli = fixed(join(bundle, 'cli.js'))
-  const bridge = fixed(join(import.meta.dirname, 'pi-bridge.mjs'))
+  const dep = JSON.parse(readFileSync(loader, 'utf8'))
+  if (pkg.name !== '@earendil-works/pi-coding-agent' || pkg.version !== '1.11.0'
+    || dep.name !== 'jiti' || dep.version !== pkg.dependencies.jiti) throw Error('Pi 运行时版本不符')
   const cwd = join(root, 'work')
   const home = join(root, 'home')
   mkdirSync(cwd)
   mkdirSync(home)
   const ancestors = new Set<string>()
-  for (const file of [node, bundle, bridge, cwd]) {
+  for (const file of [node, ...files, cwd]) {
     for (let dir = dirname(file); dir !== '/'; dir = dirname(dir)) ancestors.add(dir)
   }
   const params: string[] = []
@@ -72,7 +82,7 @@ function runtime(root: string) {
     (allow process-exec file-read* file-map-executable (literal ${param(node)}) (literal "/bin/bash"))
     (allow file-read* file-map-executable (subpath "/usr/lib") (subpath "/System/Library"))
     (allow file-read-metadata ${[...ancestors].map(path => `(literal ${param(path)})`).join(' ')})
-    (allow file-read* (literal ${param(bridge)}) (literal ${param(manifest)}) (subpath ${param(bundle)}) (subpath ${param(jiti)}))
+    (allow file-read* ${files.map(path => `(literal ${param(path)})`).join(' ')})
     (allow file-read* file-write* (literal "/dev/null") (subpath ${param(home)}) (subpath ${param(cwd)}))`
   const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
     PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
