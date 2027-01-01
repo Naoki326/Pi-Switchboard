@@ -5,6 +5,35 @@ import { receivedAttempt } from './run-context.ts'
 
 type Prompt = Readonly<{ text: string; skill?: string }>
 
+function installReceipts(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS run_input_receipts (
+    runId TEXT PRIMARY KEY REFERENCES runs, sessionId TEXT NOT NULL, markerId TEXT NOT NULL,
+    messageId TEXT NOT NULL, hash TEXT NOT NULL
+  ) STRICT`)
+}
+
+// Inheriting a revision is broader than retrying an undelivered explicit invocation.
+// Every hop back to the original choice must be an unambiguous, unspent retry.
+export function pendingMethodRetry(db: DatabaseSync, id: string, originRunId: string) {
+  installReceipts(db)
+  return !!db.prepare(`WITH RECURSIVE retries(id) AS (
+    SELECT id FROM runs WHERE id=:id AND retryOf IS NOT NULL AND status='running'
+      AND revokedAt IS NULL AND promptDeliveryState='unsent'
+    UNION SELECT p.id FROM retries JOIN runs r ON r.id=retries.id JOIN runs p ON p.id=r.retryOf
+      WHERE r.parentRunId IS NULL AND r.resumedFrom IS NULL AND r.replyTo IS NULL AND r.question IS NULL
+        AND r.taskId=p.taskId AND r.workRevision=p.workRevision AND r.agentId=p.agentId
+        AND r.ownerChangeId IS p.ownerChangeId AND r.transferId IS p.transferId
+        AND r.provider=p.provider AND r.model=p.model AND r.choice IS p.choice
+        AND r.sourceRunId IS p.sourceRunId AND r.sessionFrom IS p.sessionFrom
+        AND p.status IN ('failed','interrupted') AND p.revokedAt IS NULL
+        AND p.promptDeliveryState='unsent' AND p.sessionLeaf IS NULL
+        AND NOT EXISTS (SELECT 1 FROM runs other WHERE other.retryOf=p.id AND other.id<>r.id)
+        AND NOT EXISTS (SELECT 1 FROM continuations WHERE runId=p.id AND state='withdrawn')
+        AND NOT EXISTS (SELECT 1 FROM run_input_receipts WHERE runId=p.id)
+        AND NOT EXISTS (SELECT 1 FROM outbound_attempts WHERE kind='run' AND owner=p.id)
+  ) SELECT 1 FROM retries WHERE id=:originRunId`).get({ id, originRunId })
+}
+
 // This proves input at the first model request. It never grants a session writer or a resume point.
 export function recordWorkInput(db: DatabaseSync, id: string, sessionId: string,
   { markerId, hash, expected }: { markerId: string; hash: string; expected: Prompt },
@@ -22,10 +51,7 @@ export function recordWorkInput(db: DatabaseSync, id: string, sessionId: string,
   }
   db.exec('SAVEPOINT work_input')
   try {
-    db.exec(`CREATE TABLE IF NOT EXISTS run_input_receipts (
-      runId TEXT PRIMARY KEY REFERENCES runs, sessionId TEXT NOT NULL, markerId TEXT NOT NULL,
-      messageId TEXT NOT NULL, hash TEXT NOT NULL
-    ) STRICT`)
+    installReceipts(db)
     const saved = db.prepare(`UPDATE runs SET promptDeliveryState='received' WHERE id=? AND sessionId=?
       AND status='running' AND promptDeliveryState='unknown' AND sessionLeaf IS NULL`).run(id, sessionId)
     if (!saved.changes) throw Error('工作投递状态已变化')

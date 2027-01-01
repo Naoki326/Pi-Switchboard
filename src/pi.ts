@@ -8,7 +8,7 @@ import { preparePiBusiness, type PiExecution } from './pi-business.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from './pi-tools.ts'
 import { openRunSession } from './run-session.ts'
 import { runMethod } from './team-rounds.ts'
-import { recordWorkInput } from './work-input.ts'
+import { pendingMethodRetry, recordWorkInput } from './work-input.ts'
 import { receivedRequirements, runContext, workReader, type MethodInput, type WorkContext } from './run-context.ts'
 import { localImageProvider, piImageTool } from './image-gen.ts'
 import { imageTicket } from './single-image.ts'
@@ -50,10 +50,11 @@ const labels = new Map([
 ])
 const now = () => new Date().toISOString()
 
-function methodInput(method: ReturnType<typeof runMethod>, box: PiExecution['method']): MethodInput | undefined {
+function methodInput(db: DatabaseSync, id: string, method: ReturnType<typeof runMethod>,
+  box: PiExecution['method']): MethodInput | undefined {
   if (!method) return
   if (!box) throw Error('未核实本次工作的方法入口')
-  if (method.invoke) return { name: method.choice.name, entry: box.entry }
+  if (method.invoke || pendingMethodRetry(db, id, method.originRunId)) return { name: method.choice.name, entry: box.entry }
   if (method.worker) {
     const first = box.worker ? `Read ${box.worker} before anything else.\n` : ''
     return { prefix: `${first}方法入口：${box.entry}\n` }
@@ -201,7 +202,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
       const { entries } = await execution.entries()
       const branch = SessionManager.inMemory(cwd, undefined, [opened.manager.getHeader()!, ...entries])
       const context = runContext(branch, work, prompt)
-      const input = methodInput(method, execution.method)
+      const input = methodInput(db, id, method, execution.method)
       const prefix = input && 'prefix' in input ? input.prefix : ''
       const skill = input && 'name' in input ? input.name : undefined
       const expected = { text: prefix + context.prompt, skill }

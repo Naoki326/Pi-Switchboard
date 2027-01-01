@@ -56,7 +56,11 @@ async function setup(t: TestContext, beforeReply?: () => Promise<void>) {
     rmSync(dir + '-samples', { recursive: true, force: true })
   })
   const receipt = (id: string) => db.prepare('SELECT hash FROM run_input_receipts WHERE runId=?').get(id)?.hash
-  return { app, dir, receipt, method: register(dir, 'alpha') }
+  async function read(enabled: boolean) {
+    const { revision } = await app.request('/capabilities')
+    await app.request('/capabilities', { revision, section: 'tools', name: 'read', enabled })
+  }
+  return { app, dir, receipt, read, method: register(dir, 'alpha') }
 }
 
 test('待执行时换包，明确调用只展开原修订，原生回执仍指向原要求', { timeout: 30000 }, async t => {
@@ -161,30 +165,130 @@ test('明确调用送达后模型拒绝，按回执重建时不再展开原方�
   assert.equal(receipt(next.id), sha(wire[1].input))
 })
 
-test('关闭 read 在投递前挡住方法，重试保留修订但不展开字面命令', { timeout: 20000 }, async t => {
-  const { app, dir, receipt, method } = await setup(t)
+test('关闭 read 挡住首投，恢复后同一委托只展开原修订一次，字面命令保留原文', { timeout: 20000 }, async t => {
+  const { app, dir, receipt, read, method } = await setup(t)
   const { agentId } = await prepare(app)
-  await app.request('/tasks', { goal: '检查工具名单。引用 /skill:check' })
-  async function read(enabled: boolean) {
-    const { revision } = await app.request('/capabilities')
-    await app.request('/capabilities', { revision, section: 'tools', name: 'read', enabled })
-  }
+  await app.request('/tasks', { goal: '检查工具名单。引用 /skill:check', criteria: '先不上线' })
+  const { decision } = await app.request('/tasks/1/requirements', { key: '1:1', decision: 0, text: '不许上线' })
   await read(false)
   const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'manual', method })
   const failed = await waitRun(app, id, r => r.status === 'failed')
   assert.match(failed.error!, /check.*read/)
   assert.equal(failed.promptDeliveryState, 'unsent')
+  assert.equal(failed.sessionId, null)
+  assert.deepEqual(failed.requirementReceipts, [])
+  assert.deepEqual(failed.method, { ...method, invoke: true })
+  assert.deepEqual((await app.request(`/usage/run/${id}`)).requests, [])
   assert.equal(calls(dir).length, 0)
   await read(true)
   register(dir, 'beta')
-  const retry = await app.request(`/runs/${id}/retry`, { requestId: 'retry' })
-  const next = await waitRun(app, retry.id, r => r.status === 'succeeded')
+  const retry = (requestId: string) => app.request(`/runs/${id}/retry`, { requestId })
+  const [first, duplicate] = await Promise.all([retry('same'), retry('same')])
+  assert.equal(duplicate.id, first.id)
+  await assert.rejects(retry('another'), /后续尝试/)
+  const next = await waitRun(app, first.id, r => r.status === 'succeeded')
   assert.deepEqual(next.method, { ...method, invoke: false })
   const wire = calls(dir)
   assert.equal(wire.length, 1)
-  assert.match(wire[0].input, /引用 \/skill:check/)
-  assert.doesNotMatch(wire[0].input, /<skill name=|核对手册/)
-  assert.equal(receipt(next.id), sha(wire[0].input))
+  const block = parseSkillBlock(wire[0].input)
+  assert.equal(block?.name, 'check', wire[0].input)
+  assert.match(block.content, /核对手册 alpha/)
+  assert.match(block.userMessage!, /引用 \/skill:check/)
+  assert.match(block.userMessage!, /不许上线/)
+  assert.doesNotMatch(block.userMessage!, /<skill name=|核对手册/)
+  assert.equal(next.promptDeliveryState, 'received')
+  assert.ok(next.requirementReceipts?.some(item => item.key === '1:1' && item.decision === decision))
+  const { requests } = await app.request(`/usage/run/${next.id}`)
+  // The second HTTP request returns the submit_delivery result, not a second user input.
+  assert.deepEqual(requests.map((r: { status: number }) => r.status), [200, 200])
+  const branch = SessionManager.open(sessionFile(dir, next.sessionId!)).getBranch()
+  assert.equal(branch.filter(e => e.type === 'message' && e.message.role === 'user').length, 1)
+  assert.equal(receipt(id), undefined)
+  assert.equal(receipt(next.id), sha(block.userMessage!))
+})
+
+test('两次未发出后异号并发只首投一次；已送达后再遇未发出也不重展', { timeout: 30000 }, async t => {
+  let reject = true
+  const { app, dir, read, receipt, method } = await setup(t, async () => { if (reject) throw Error('本地回环拒绝') })
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单。保留原件' })
+  const team = await app.request('/tasks/1/team', { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const body = { agentId, transferId: team.teamChanges[0].id, requestId: 'manual', method }
+  const retry = (id: string, requestId: string) => app.request(`/runs/${id}/retry`, { requestId })
+  const blocked = async (id: string) => {
+    const run = await waitRun(app, id, r => r.status === 'failed')
+    assert.match(run.error!, /check.*read/)
+    assert.equal(run.promptDeliveryState, 'unsent')
+    assert.deepEqual((await app.request(`/usage/run/${id}`)).requests, [])
+  }
+  await read(false)
+  const original = await app.request('/tasks/1/runs', body)
+  await blocked(original.id)
+  const second = await retry(original.id, 'blocked')
+  await blocked(second.id)
+  register(dir, 'beta')
+  await read(true)
+  assert.equal((await app.request('/tasks/1/runs', body)).id, original.id)
+  const race = await Promise.allSettled([retry(second.id, 'left'), retry(second.id, 'right')])
+  const winners = race.filter(r => r.status === 'fulfilled')
+  assert.equal(winners.length, 1)
+  assert.match(String(race.find(r => r.status === 'rejected')?.reason), /后续尝试/)
+  const sent = await waitRun(app, winners[0].value.id, r => r.status === 'failed')
+  assert.equal(sent.promptDeliveryState, 'received')
+  assert.deepEqual(sent.method, { ...method, invoke: false })
+  const block = parseSkillBlock(calls(dir)[0].input)!
+  assert.match(block.content, /核对手册 alpha/)
+  assert.equal(receipt(sent.id), sha(block.userMessage!))
+  await read(false)
+  const fourth = await retry(sent.id, 'blocked-again')
+  await blocked(fourth.id)
+  reject = false
+  await read(true)
+  const last = await retry(fourth.id, 'finish')
+  await waitRun(app, last.id, r => r.status === 'succeeded')
+  const wire = calls(dir)
+  assert.equal(wire.length, 2)
+  assert.match(wire[1].input, /保留原件/)
+  assert.doesNotMatch(wire[1].input, /<skill name=|核对手册/)
+  assert.equal(receipt(last.id), sha(wire[1].input))
+})
+
+test('首投的原生收据落库失败时，即使没有 HTTP 请求也不能重试未知输入', { timeout: 20000 }, async t => {
+  const { app, dir, method } = await setup(t)
+  const { agentId } = await prepare(app)
+  await app.request('/tasks', { goal: '检查工具名单' })
+  const db = new DatabaseSync(join(dir, 'board.sqlite'), { timeout: 1500 })
+  try {
+    db.exec(`CREATE TRIGGER reject_receipt BEFORE UPDATE OF promptDeliveryState ON runs
+      WHEN NEW.promptDeliveryState='received' BEGIN SELECT RAISE(ABORT, '拒绝记录投递'); END`)
+    const { id } = await app.request('/tasks/1/runs', { agentId, requestId: 'manual', method })
+    const failed = await waitRun(app, id, r => r.status === 'failed')
+    assert.equal(failed.promptDeliveryState, 'unknown')
+    assert.deepEqual((await app.request(`/usage/run/${id}`)).requests, [])
+    db.exec('DROP TRIGGER reject_receipt')
+    await assert.rejects(app.request(`/runs/${id}/retry`, { requestId: 'retry' }), /送达状态未知/)
+    assert.equal(calls(dir).length, 0)
+  } finally { db.close() }
+})
+
+test('未发出后转交再转回，原委托不能重试，新巡视不继承选择', { timeout: 20000 }, async t => {
+  const { app, dir, read, method } = await setup(t)
+  const { agentId } = await prepare(app)
+  const other = await app.request('/agents', { name: '新负责人', role: '核对', provider: 'lab', model: 'scout' })
+  await app.request('/tasks', { goal: '检查工具名单。引用 /skill:check' })
+  const transfer = (revision: number, ownerAgentId: number) => app.request('/tasks/1/team', { revision, ownerAgentId, participantIds: [] })
+  const first = await transfer(0, agentId)
+  await read(false)
+  const { id } = await app.request('/tasks/1/runs', { agentId, transferId: first.teamChanges[0].id, requestId: 'old', method })
+  assert.equal((await waitRun(app, id, r => r.status === 'failed')).promptDeliveryState, 'unsent')
+  await transfer(1, other.id)
+  const current = await transfer(2, agentId)
+  await read(true)
+  await assert.rejects(app.request(`/runs/${id}/retry`, { requestId: 'retry' }), /责任/)
+  const fresh = await app.request('/tasks/1/runs', { agentId, transferId: current.teamChanges.at(-1).id, requestId: 'new', autonomous: true })
+  assert.equal((await waitRun(app, fresh.id, r => r.status === 'succeeded')).method, undefined)
+  assert.equal(calls(dir).length, 1)
+  assert.doesNotMatch(calls(dir)[0].input, /<skill name=|核对手册/)
 })
 
 test('独立接手只加本箱工作者约定和入口，保留原限制，回报续原分支不再展开', { timeout: 30000 }, async t => {
