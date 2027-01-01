@@ -162,11 +162,11 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   const { ownerAgentId, reviewId, question, latestTree, overall, acceptOverall } = await softwareFixture(app, page)
   const old = revision.tree.slice(0, 16), latest = latestTree.slice(0, 16)
   const common = ['修复冷启动兼容性', `负责人 成员 #${ownerAgentId}`,
-    `#2 北辰 交回 ${old}`, `#2 北辰 交回 ${latest}`, '业务凭据未接入', '本级未见上线凭据']
-  const original = [...common, '工作修订 0', '本级已交回', '未记录人工验收，不据此推断完成', `#1 北辰 交回 ${old}`,
+    `#2 北辰 交回 ${latest}`, '业务凭据未接入', '本级未见上线凭据']
+  const original = [...common, `#2 北辰 交回 ${old}`, '工作修订 0', '本级已交回', '未记录人工验收，不据此推断完成', `#1 北辰 交回 ${old}`,
     `全部采用 #2 的 ${old}…（review:${reviewId}）`]
   const waiting = [`#3 问题 #${question} 待答复，提问人：北辰 · 是否覆盖旧机型？（board:${question}）。`]
-  const absent = /顾衡 交回|顾衡 全部采用|采用 #2 的 c{16}|本级已验收|历史上线|当前例外 0/
+  const absent = new RegExp(`顾衡 交回|顾衡 全部采用|采用 #2 的 ${latest}|本级已验收|历史上线|当前例外 0`)
   const ask = await member(t, app, 1, ownerAgentId, true)
   await ask('整体进展如何', { present: original, absent, waiting })
   const detail = await ask('说详细点，谁交回了哪一版？还有哪些阻塞？', { present: original, absent, waiting })
@@ -176,10 +176,14 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   assert.ok(detail.includes(`${latest}…（最新交件，未见父项采用）`))
 
   await app.request(`/board/${question}/answer`, { text: '覆盖旧机型', resume: false })
-  await acceptOverall()
+  const follow = await acceptOverall()
+  assert.equal(follow.revision, latestTree)
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
-  await ask('现在整体交付验收了吗？', { present: [...common, `本级已验收 ${old}`], waiting: [],
-    absent: /本级已验收 c{16}|未记录人工验收|待答复|顾衡 交回/ })
+  // 复查成为第四份交件。最早的补丁在采用记录中保留原署名，摘要只列最近三份。
+  const reviewed = [`#2 北辰 交回 ${latest}…（最新交件，未见父项采用）`, `#2 北辰 交回 ${latest}…（旧版，未见父项采用）`]
+  await ask('现在整体交付验收了吗？', { present: [...common, ...reviewed, `本级已验收 ${old}`, '仅列最近三份交件',
+    `#1 北辰 交回 ${old}`, `用户 全部采用 #2 的 ${old}…（review:${reviewId}）旧版 · 北辰；最新交回 ${latest}`], waiting: [],
+    absent: new RegExp(`本级已验收 ${latest}|采用 #2 的 ${latest}|未记录人工验收|待答复|顾衡 交回`) })
   await click('重新打开')
   await click('确认重新打开')
   await page.locator('.notice').filter({ hasText: '已指定继续起点，尚未启动执行' }).waitFor()
@@ -188,6 +192,6 @@ test('软件交付：转交后顾衡收到北辰原署名和旧版选择，重�
   assert.equal(reopened.closedAt, null)
   assert.equal(reopened.startingRunId, overall)
   const fresh = await member(t, app, 1, ownerAgentId, true)
-  await fresh('这项工作现在进展如何？', { present: [...common, `工作修订 ${reopened.workRevision}`, '本级进行中', '本级采用 0 项',
+  await fresh('这项工作现在进展如何？', { present: [...common, ...reviewed, `#2 北辰 交回 ${old}`, `工作修订 ${reopened.workRevision}`, '本级进行中', '本级采用 0 项',
     '未记录人工验收，不据此推断完成'], waiting: [], absent: /本级已验收|采用 #2|#1 北辰 交回|待答复|顾衡 交回/ })
 })

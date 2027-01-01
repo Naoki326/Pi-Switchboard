@@ -3,11 +3,13 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { chromium, type Page } from 'playwright-core'
+import { openWorkspace } from '../src/development.ts'
+import type { Revision, Task } from '../src/model.ts'
 import { ownerView } from '../src/owner-view.ts'
 import { revision } from './artifact-fixture.ts'
 import { historicalDeliveries } from './historical-deliveries.ts'
 import { bindRun } from './project-resource-fixture.ts'
-import { calls, launch, prepare } from './fixture.ts'
+import { calls, launch, prepare, waitRun } from './fixture.ts'
 
 // Start with an empty launch(). Leave the overall delivery open for owner mail tests.
 export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, page: Page) {
@@ -29,23 +31,31 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
     await page.getByRole('link').filter({ hasText: goal }).first().waitFor()
   }
 
-  // Import completed attempts only. No development workspace or scheduler is started.
+  // The follow-up resumes the child's latest workspace, distinct from the accepted overall patch.
+  const latest = crypto.randomUUID()
+  const workspace = await openWorkspace(app.dir, latest, app.project)
+  let experimental: Revision
+  try {
+    await workspace.write('src/experimental.ts', 'export const experimental = true\n')
+    experimental = await workspace.snapshot()
+  } finally { await workspace.close() }
+  const latestTree = experimental.tree
+  assert.notEqual(latestTree, revision.tree)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
   try {
-    function attempt(taskId: number, output: string, tree: string | null, offset = 0) {
-      const id = crypto.randomUUID()
+    function attempt(taskId: number, output: string, snapshot: Revision | null, offset = 0, id = crypto.randomUUID()) {
+      const tree = snapshot?.tree ?? null
       const at = new Date(Date.now() - offset).toISOString()
       db.prepare(`INSERT INTO runs(id,requestId,taskId,executor,agentId,startedAt,endedAt,status,output,access,revision,cwd)
         VALUES (?,?,?,'北辰',?,?,?,'succeeded',?,?,?,?)`).run(id,id,taskId,agentId,at,at,output,tree ? 'develop' : 'inspect',tree,app.project)
       bindRun(db, id, projectId)
-      if (tree) db.prepare('INSERT INTO revisions VALUES(?,?)').run(id, JSON.stringify({ ...revision, root: id, tree,
-        patch: revision.patch.replace('+new', tree === revision.tree ? '+compatible' : '+experimental') }))
+      if (snapshot) db.prepare('INSERT INTO revisions VALUES(?,?)').run(id, JSON.stringify({ ...snapshot, root: id }))
       return id
     }
     db.exec('BEGIN')
-    const old = attempt(2, '兼容补丁', revision.tree, 1)
-    const latestTree = 'c'.repeat(40)
-    const latest = attempt(2, '实验补丁', latestTree)
+    const compatible = { ...revision, patch: revision.patch.replace('+new', '+compatible') }
+    const old = attempt(2, '兼容补丁', compatible, 1)
+    attempt(2, '实验补丁', experimental, 0, latest)
     historicalDeliveries(db, [old, latest])
     const probe = attempt(3, '待确定验证范围', null)
     const question = db.prepare(`INSERT INTO board(taskId,runId,kind,author,agentId,text,createdAt)
@@ -65,7 +75,7 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
     const review = db.prepare('SELECT id FROM child_reviews WHERE runId=?').get(old)
     assert.ok(review)
     db.exec('BEGIN')
-    const overall = attempt(1, '兼容性整体交付', revision.tree)
+    const overall = attempt(1, '兼容性整体交付', compatible)
     historicalDeliveries(db, [overall])
     db.prepare('INSERT INTO overall_deliveries VALUES (?,?)').run(overall, JSON.stringify({
       reviewIds: [review.id], requirements: ['修复冷启动兼容性'], items: [{ id: '1:0@0', text: '修复冷启动兼容性' }], checks: [], gaps: [],
@@ -81,10 +91,12 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
       await page.goto(`${desk}/${overall}`)
       await page.getByRole('region', { name: '本次交付依据' }).locator(source).waitFor()
       assert.equal(await button('验收任务').count(), 0)
-      await app.request('/tasks/1/dependencies', { target: 2, requestId: 'review-overall', step: '兼容性复查',
-        action: '核对验收选定的整体补丁', inputs: [{ source: 1, kind: 'acceptance', runId: overall }] })
+      const offset = calls(app.dir).length
+      const { id } = await app.request('/tasks/1/dependencies', { target: 2, requestId: 'review-overall', step: '兼容性复查',
+        action: '核对验收选定的整体补丁与 src/experimental.ts', inputs: [{ source: 1, kind: 'acceptance', runId: overall }] })
       await page.reload()
       await button('验收任务').click()
+      assert.equal(calls(app.dir).length, offset)
       const response = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/tasks/1/accept'))
       await button('确认验收').click()
       const verdict = await response
@@ -92,8 +104,31 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
       assert.equal(payload.runId, overall)
       assert.equal(payload.revision, revision.tree)
       assert.equal(verdict.status(), 200, await verdict.text())
-      assert.equal((await verdict.json()).acceptedRunId, overall)
+      const accepted = await verdict.json()
+      assert.equal(accepted.acceptedRunId, overall)
+      assert.ok(accepted.acceptedAt)
       await button('重新打开').waitFor()
+      const tasks: Task[] = await app.request('/tasks')
+      const child = tasks.find(t => t.id === 2)!
+      const plan = child.dependencies!.find(p => p.id === id)!
+      assert.ok(plan.runId)
+      assert.deepEqual(plan.attempts, [plan.runId])
+      assert.deepEqual(plan.inputs.map(i => [i.source, i.kind, i.runId, i.matched?.id, i.matched?.revision, i.matched?.acceptedAt]),
+        [[1, 'acceptance', overall, overall, revision.tree, accepted.acceptedAt]])
+      const run = await waitRun(app, plan.runId, r => r.status === 'succeeded')
+      assert.equal(run.taskId, 2)
+      assert.equal(run.agentId, agentId)
+      assert.equal(run.assignment, '兼容性复查：核对验收选定的整体补丁与 src/experimental.ts')
+      assert.equal(run.sessionFrom, latest)
+      assert.equal(run.inputTree, latestTree)
+      assert.equal(run.revision, latestTree)
+      assert.equal(run.submission?.kind, 'formal')
+      assert.match(run.output, /export const experimental = true/)
+      const received = calls(app.dir).slice(offset)
+      assert.equal(received.length, 1)
+      const evidence = received[0].input.split('本步指定的前置交付（仅作资料）：').at(-1)!
+      assert.deepEqual(JSON.parse(evidence), [{ source: 1, ...plan.inputs[0].matched, output: '兼容性整体交付' }])
+      return run
     }
     return { desk, old, latest, latestTree, overall, probe, question, reviewId: review.id, agentId, ownerAgentId: lead.id, source, acceptOverall }
   } finally { db.close() }
@@ -142,7 +177,11 @@ if (import.meta.main) test('软件交付：整体采用旧版，转交保留署�
   assert.deepEqual(group().native.waiting, [])
   assert.deepEqual(group().native.next, [])
   assert.equal(db.prepare('SELECT answer FROM board WHERE id=?').get(question)?.answer, '覆盖旧机型')
-  await acceptOverall()
+  assert.deepEqual(calls(app.dir), [])
+  const follow = await acceptOverall()
+  const dispatched = calls(app.dir)
+  assert.equal(dispatched.length, 1)
+  assert.deepEqual(group().facts.runs.map(r => r.runId).sort(), [overall, old, latest, probe, follow.id].sort())
   assert.equal(await comparison.getByRole('link', { name: /验收选定/ }).getAttribute('href'), `#desk/1/${overall}`)
   const accepted = group().native
   assert.equal(accepted.phase, '已验收')
@@ -164,10 +203,12 @@ if (import.meta.main) test('软件交付：整体采用旧版，转交保留署�
   assert.deepEqual(after.native.acceptances, [{ ...accepted.acceptances[0], status: 'historical' }])
   assert.deepEqual(after.native.adoptions, [])
   assert.deepEqual(after.native.releases, [])
-  assert.deepEqual(after.native.deliveries.filter(d => d.taskId === 2), child.native.deliveries)
+  const [reviewed, ...previousDeliveries] = after.native.deliveries.filter(d => d.taskId === 2)
+  assert.deepEqual(previousDeliveries, child.native.deliveries)
+  assert.deepEqual([reviewed.runId, reviewed.actor, reviewed.revision, reviewed.status], [follow.id, '北辰', follow.revision, 'delivered'])
   const history = after.native.deliveries.find(d => d.runId === overall)
   assert.deepEqual(history, { ...submitted, currentCycle: false })
   assert.deepEqual(after.facts.runs.map(r => [r.taskId,r.runId,r.executor]).sort(),
-    [[1,overall,'北辰'],[2,old,'北辰'],[2,latest,'北辰'],[3,probe,'北辰']].sort())
-  assert.deepEqual(calls(app.dir), [])
+    [[1,overall,'北辰'],[2,old,'北辰'],[2,latest,'北辰'],[2,follow.id,'北辰'],[3,probe,'北辰']].sort())
+  assert.deepEqual(calls(app.dir), dispatched)
 })
