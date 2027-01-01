@@ -8,7 +8,7 @@ import { chromium, type Locator } from 'playwright-core'
 import { historicalDeliveries } from './historical-deliveries.ts'
 import { assignOwner, codeId, revision, seed } from './artifact-fixture.ts'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
-import type { Task } from '../src/model.ts'
+import type { Run, Task } from '../src/model.ts'
 
 async function setup(t: TestContext, width: number, dir?: string) {
   const app = await launch(dir)
@@ -293,12 +293,21 @@ for (const width of [1360, 320]) test(`已验收的独立、子任务及整体�
   const parent = await request('/tasks', { goal: '核对启动条件' })
   const child = await request(`/tasks/${parent.id}/children`, { goal: '无缓存断网实验' })
   const single = await request('/tasks', { goal: '有缓存断网实验' })
-  const reports = []
+  const team = await request(`/tasks/${parent.id}/team`, { revision: 0, ownerAgentId: agentId, participantIds: [] })
+  const reports: Run[] = []
   for (const { id } of [child, parent, single]) {
     const root = `/tasks/${id}`
-    const run = await request(root + '/runs', { agentId, requestId: 'report' })
+    const transferId = id === parent.id ? team.teamChanges[0].id : undefined
+    const run = await request(root + '/runs', { agentId, transferId, requestId: 'report' })
     const report = await waitRun(app, run.id, r => r.status === 'succeeded')
     assert.equal(!!report.overall, id === parent.id)
+    assert.equal(report.submission?.kind, 'formal')
+    if (id === parent.id) {
+      assert.equal(report.overall!.reviewIds.length, 1)
+      assert.equal(report.overall!.checks[0].evidence, reports[0].output)
+      assert.deepEqual(report.overall!.gaps, [])
+      assert.ok(report.output.includes(reports[0].output))
+    }
     assert.ok(!report.revision)
     await request(root + '/accept', { runId: report.id })
     reports.push(report)
