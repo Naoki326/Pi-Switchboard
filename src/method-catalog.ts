@@ -68,6 +68,10 @@ export function registerMethods(dir: string, sources: readonly MethodSource[]) {
   return methods
 }
 
+export function registeredMethodNames(dir: string) {
+  return new Set(registry(dir).current.map(item => item.name))
+}
+
 export function listMethods(dir: string) {
   return registry(dir).current.map(choice => describe(open(dir, choice)))
 }

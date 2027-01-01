@@ -5,7 +5,7 @@ import { defineTool, getAgentDir, loadSkillsFromDir, parseFrontmatter, SettingsM
 import { validateMcpServerConfig } from '@earendil-works/pi-mcp'
 import { discard, extensionPaths, inspectExtension, install, loadResources, localExtensions, switches, toolSelection, type InstalledExtension } from './extensions.ts'
 import type { Options } from './choices.ts'
-import { listMethods } from './method-catalog.ts'
+import { listMethods, registeredMethodNames } from './method-catalog.ts'
 import { networkView, parseNetwork, testNetwork, type NetworkView } from './network.ts'
 import { mcpTools } from './mcp.ts'
 import { controlName, readOnlyCommands } from './control-mcp.ts'
@@ -93,15 +93,22 @@ export function sessionPreferences(dir: string, overrides: Options = {}, trial =
     retry: { enabled: retry }, compaction: { enabled: compaction },
   })
   const enabled = trial ? [] : profile.skills.filter(s => s.enabled && flags['skills:' + s.name] !== false)
+  const registered = enabled.length ? registeredMethodNames(dir) : new Set<string>()
+  function unavailable({ name, source }: Skill) {
+    if (registered.has(name)) return `已有同名预置方法 ${name}，不能用单文件代替`
+    if (source === '本机 Pi') return `${name} 只有扫描正文，未核实完整方法包`
+  }
+  const singles = enabled.filter(s => !unavailable(s))
   const tools: ToolDefinition[] = enabled.length ? [defineTool({
     name: 'load_skill', label: '读取单文件技能',
     description: '只提供单文件正文，不加载方法包、配套材料或脚本。可用单文件：' +
-      JSON.stringify(enabled.filter(s => s.source !== '本机 Pi').map(({ name, description }) => ({ name, description }))),
+      JSON.stringify(singles.map(({ name, description }) => ({ name, description }))),
     parameters: Type.Object({ name: text }, { additionalProperties: false }),
     async execute(_, { name }) {
       const selected = enabled.find(s => s.name === name)
       if (!selected) throw Error('没有这项已启用的技能')
-      if (selected.source === '本机 Pi') throw Error(`${name} 只有扫描正文，未核实完整方法包`)
+      const reason = unavailable(selected)
+      if (reason) throw Error(reason)
       return { content: [{ type: 'text', text: parseFrontmatter(selected.markdown).body }], details: undefined }
     },
   })] : []
