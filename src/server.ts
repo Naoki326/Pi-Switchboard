@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { installInternal, internalHistory, mountInternal } from './internal.ts'
+import { mountOutcomeReceipts } from './outcome-receipts.ts'
 import { bindImage, imageTicket, installSingleImages, singleImage } from './single-image.ts'
 import { busyTimeout, isSqliteBusy, finishFailure } from './sqlite-lock.ts'
 import express from 'express'
@@ -399,6 +400,7 @@ app.use((req, res, next) => {
   res.set('Cache-Control', 'no-store')
   next()
 })
+mountOutcomeReceipts(app, db, dir, transaction)
 app.use('/api/tasks/:id/internal-runs', express.json({limit:'48mb',inflate:false}))
 app.use(express.json())
 const board = mountBoard(app, db)
