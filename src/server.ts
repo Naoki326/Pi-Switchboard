@@ -226,6 +226,7 @@ async function execute(job: Job, parent?: AbortSignal) {
       })
       signal.throwIfAborted()
     }
+    await verifyStartingMaterials(id, selected)
     assertRunCurrent(id)
     let workspace: Workspace | undefined
     function save(result: Revision) {
@@ -1250,6 +1251,15 @@ async function verifyMaterials(id: number, runId: string) {
     }
   }
   return art
+}
+
+async function verifyStartingMaterials(id: string, selected: string | null | undefined) {
+  const inputs = db.prepare(`SELECT t.id AS taskId,t.startingRunId AS source FROM runs r JOIN tasks t ON t.id=r.taskId
+    WHERE r.id=? AND t.startingRunId=?
+    UNION SELECT json_extract(i.value,'$.source'),json_extract(i.value,'$.selection.runId')
+    FROM dependency_runs c JOIN task_dependencies p ON p.id=c.planId, json_each(p.plan,'$.inputs') i
+    WHERE c.runId=? AND json_extract(i.value,'$.selection.runId') IS NOT NULL`).all(id, selected ?? null, id)
+  for (const input of inputs) await verifyMaterials(Number(input.taskId), String(input.source))
 }
 
 async function prepareAcceptance(id: number, body: AcceptanceRequest) {
