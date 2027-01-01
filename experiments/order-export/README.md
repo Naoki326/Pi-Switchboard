@@ -1,6 +1,6 @@
 # 复现订单导出 A 的等量错单，核验独立副本
 
-A 导出的总行数正确，但有订单被另一笔顶替。`proof.mjs` 只采集原版 A。`oracle.py` 也能核验另行采集的副本。实验不修复软件，也不证明模型完成了委派或交付。
+A 导出的总行数正确，但有订单被另一笔顶替。`proof.mjs` 单参数只采集原版 A。显式指定 `--reviewed` 可以采集另交的已审阅副本。实验不修复软件，也不证明模型完成了委派或交付。
 
 ## 从仓库根目录运行
 
@@ -31,26 +31,30 @@ run=$(python3 "$exp/source.py") &&
 | `*-north.csv`、`*-empty.csv`、所有旧接口文件 | 全部相符。西南无订单，只保留表头 |
 | `*-timing.csv` | 从 [B7 原表](../../docs/evidence/artifact-reader/AR-18/reopen-b7.csv) 按 `width=390` 筛得 421 行，实际只有表头。核验按原表头和原行顺序逐行比较，筛选值与视口无关 |
 
-## 核验另一次真实采集
+## 采集并核验另交的副本
 
-保留 `$run/orders-original.json` 作为独立输入。`$copy` 是实际试用的副本，必须保留原版 `index.html` 和 `data.js`。`orders.js` 的摘要须与当次 `observed.json` 一致。核验器只读取副本，不运行它。
+**只运行明确审阅过的隔离试用材料。** `$trusted_sha` 必须来自独立保管的交付记录，是已审阅 `orders.js` 的 64 位小写十六进制 SHA-256。不要现场从待验文件计算这个参数。摘要只能核对字节，不能证明脚本安全。不要用这个入口运行来源不明的代码。
 
-采集端须独占新目录 `$out`，按上面的名称和格式保存 `observed.json`、44 份 CSV 和两张 PNG。采集成功后，在交出目录前直接执行下列命令。`$receipt` 是副本和证据目录之外的新文件。使用绝对路径，由采集端独立保管。
-
-```sh
-(set -C; cd "$out" && shasum -a 256 observed.json *.csv *.png > "$receipt")
-```
-
-清单缺失时重新采集，不从待验文件补做。摘要只能核对字节，不能证明浏览器身份或区分字节完全相同的副本。
+保留 `$run/orders-original.json` 作为独立输入。`$copy` 是系统临时目录下名为 `order-export-copy-*` 的直接子目录，使用无链接的物理绝对路径。只放原版 `index.html`、原版 `data.js` 和另交的 `orders.js`。三份文件必须是独立普通文件，不接受符号链接或硬链接。只将这份临时副本设为只读，文件用 `0400`，目录用 `0500`。
 
 ```sh
-python3 -I experiments/order-export/oracle.py "$run" "$copy" "$out" "$receipt"
+exp=experiments/order-export
+capture=$(node "$exp/proof.mjs" --reviewed "$copy" "$trusted_sha") &&
+  printf '本次采集 %s\n' "$capture" &&
+  python3 -I "$exp/oracle.py" "$run" "$copy" "$capture/observed" "$capture/receipt.sha256"
 ```
 
-核对输出中的 `orders.js` 和清单摘要。退出 0 表示该副本的取件与独立查询和原表相符。退出 1 表示内容有差异。退出 2 表示证据、输入或调用有误，无法核验。单参数入口仅用于 A。
+采集端先校验并固定三份文件的字节，再启动带沙盒的 Chrome。浏览器不继承宿主环境变量。页面请求只允许本次回环地址上的三个文件。每次采集都在副本外新建私有临时目录，不接收输出路径。
 
-用已有 A 实物复核反例，不启动浏览器。测试只破坏临时副本，不生成合格候选。需要 Python 3.10 以上版本和 `shasum`。
+`observed/` 包含 44 份 CSV、两张截图和 `observed.json`。采集端关闭浏览器后，复核实物与取件时的摘要，再独占发布同级 `receipt.sha256`。只用采集正常退出时打印的目录。失败时重新采集，不从待验文件补做清单。
+
+`oracle.py` 只读核验，输出 `orders.js` 和清单的摘要。核验退出 0 表示这批取件与独立查询和原表相符，退出 1 表示内容有差异，退出 2 表示证据、输入或调用有误。采集成功不等于核验通过。
+
+## 用 A 复核反例
+
+需要已有的 A 实物、Python 3.10 以上版本和 `shasum`。第一条只破坏临时副本。第二条用独立只读副本实采 A，预期核验仍有 8 处差异。省略 `--live` 只跑采集端的拒绝用例。
 
 ```sh
 python3 -I experiments/order-export/test_oracle.py "$run" -v
+python3 -I experiments/order-export/test_proof.py "$run" --live -v
 ```
