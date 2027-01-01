@@ -108,16 +108,17 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (plugins && prefs.hasExtensions && owner.kind === 'run' && !input.journal) throw Error('缺少工作插件动作日志')
   const settings = prefs.settingsManager
   const skill = selectedMethod(input)
-  if (!skill && prefs.tools.length && input.plugins === undefined) throw Error('仅有技能正文，未核实完整方法包，不能调用')
+  if (!input.method && prefs.tools.length && input.plugins === undefined) throw Error('未声明普通工具范围，未核实完整方法包，不能调用')
   if (settings.getDefaultThinkingLevel()) throw Error('受管 Pi 尚不支持指定思考级别')
   if (!settings.getCompactionEnabled()) throw Error('受管 Pi 尚不支持关闭自动压缩')
   const capabilities = capabilitySummary(dir)
   const disabled = new Set(capabilities.tools.filter(t => !t.enabled || options?.flags?.['tools:' + t.name] === false).map(t => t.name))
   const ordinary = plugins && !structured && interactive !== false && dispatch.access !== 'inspect'
   if (!ordinary) disabled.add('codemode')
-  const skillTools = ordinary && !skill ? piTools(prefs.tools, { journal: input.journal }) : []
+  if (!ordinary || input.method || !prefs.tools.length || options?.flags?.['tools:load_skill'] === false) disabled.add('load_skill')
   const enabled = (name: string) => !disabled.has(name) && !(name === 'check_artifact_view' && disabled.has('read'))
   const codemode = enabled('codemode')
+  const skillTools = enabled('load_skill') ? piTools(prefs.tools, { journal: input.journal }) : []
   const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
     capabilities.tools, capabilities.services, serviceIdentities(dir, options), options?.flags,
     prefs.instructions, settings.getRetryEnabled(), !!structured, codemode, plugins,
