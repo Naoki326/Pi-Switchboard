@@ -5,10 +5,14 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { json } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, serve, temporaryRoot, waitRun } from './fixture.ts'
 import { simulator } from './provider.ts'
 import type { Task } from '../src/model.ts'
+import { outbound } from '../src/outbound.ts'
+import { WorkSlots } from '../src/work-slots.ts'
 
 const capacity = (n: number, models = 8) => new URL(`data:text/javascript,process.env.SWITCHBOARD_SLOTS='${n}';process.env.SWITCHBOARD_MODEL_LIMIT='${models}'`)
 
@@ -26,12 +30,13 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
   const agentDir = join(dir, 'lab')
   mkdirSync(agentDir)
-  const events: { name: string; time: number }[] = []
+  const events: { name: string; model: string; time: number }[] = []
   let untilA = 0
-  async function provider(name: string) {
-    const server = createServer((req, res) => {
-      req.resume()
-      events.push({ name, time: Date.now() })
+  async function endpoint(name: string) {
+    const server = createServer(async (req, res) => {
+      const time = Date.now()
+      const { model } = await json(req) as { model: string }
+      events.push({ name, model, time })
       if (name === 'A' && !untilA) {
         untilA = Date.now() + 2000
         res.writeHead(429, { 'retry-after': '2', 'content-type': 'application/json' }).end('{"error":{"message":"busy"}}')
@@ -39,20 +44,19 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const choices = [{ index: 0, delta: { role: 'assistant', content: name }, finish_reason: 'stop' }]
-      res.end(`data: ${JSON.stringify({ object: 'chat.completion.chunk', model: 'scout', choices })}\n\ndata: [DONE]\n\n`)
+      res.end(`data: ${JSON.stringify({ object: 'chat.completion.chunk', model, choices })}\n\ndata: [DONE]\n\n`)
     }).listen(0, '127.0.0.1')
     await once(server, 'listening')
     t.after(() => { server.closeAllConnections(); server.close() })
-    const host = shared && name === 'A' ? '[::ffff:127.0.0.1]' : '127.0.0.1'
-    const baseUrl = `http://${host}:${(server.address() as AddressInfo).port}/v1`
-    return { api: 'openai-completions', baseUrl, apiKey: 'synthetic', models: [{ id: 'scout' }] }
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
   }
-  const providers = { lab: await provider('A'), aux: await provider('B') }
-  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers }))
+  const models = [{ id: 'scout', baseUrl: await endpoint('A') }, { id: 'observer', baseUrl: await endpoint('B') }]
+  const lab = { api: 'openai-completions', baseUrl: models[0].baseUrl, apiKey: 'synthetic', models }
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
   const app = await serve(dir, agentDir, true, false, undefined, capacity(shared ? 2 : 1, 1))
   t.after(app.close)
   const { request } = app
-  for (const provider of Object.keys(providers)) await request('/agents', { name: provider, role: '核对', provider, model: 'scout' })
+  for (const { id } of models) await request('/agents', { name: id, role: '核对', provider: 'lab', model: id })
   const letter = await request('/mail', { agentId: 1, requestId: 'probe', question: '报告现况' })
   await request(`/mail/${letter.id}/wake`, {})
   await until(async () => (await request(`/usage/mail/${letter.id}`)).requests[0]?.status === 429)
@@ -63,14 +67,63 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   const a = await start(1, '调研甲')
   await until(async () => (await request('/desk')).tasks[0].runs[0].modelQueued)
   const b = await start(2, '调研乙')
-  await waitRun(app, b, r => r.status === 'succeeded')
-  assert.ok(events.find(e => e.name === 'B')!.time < untilA)
+  const finished = await waitRun(app, b, r => r.status === 'succeeded')
+  assert.deepEqual(events.map(e => [e.name, e.model]), [['A', 'scout'], ['B', 'observer']])
+  assert.ok(events[1].time < untilA)
   const waiting = await waitRun(app, a, r => !!r.modelQueued)
+  assert.equal(waiting.slot?.limit, shared ? 2 : 1)
+  if (shared) {
+    assert.deepEqual(waiting.exclusive, ['录音室'])
+    assert.deepEqual(finished.exclusive, ['录音室'])
+  }
   assert.equal(waiting.slot?.busy, 0)
   assert.equal(waiting.slot?.queued, true)
   assert.deepEqual((await request(`/usage/run/${a}`)).requests, [])
   await waitRun(app, a, r => r.status === 'succeeded')
-  assert.ok(events.filter(e => e.name === 'A').slice(1).every(e => e.time >= untilA))
+  t.diagnostic(`来源、模型、距 A 退避到期的毫秒差 ${JSON.stringify(events.map(e => [e.name, e.model, e.time - untilA]))}`)
+  assert.ok(events.length >= 3)
+  assert.ok(events.slice(2).every(e => e.name === 'A' && e.model === 'scout' && e.time >= untilA))
+})
+
+test('映射地址的 429 归入 IPv4 来源，退避期间让出独占设备', async t => {
+  const dir = temporaryRoot('mapped-delay-')
+  const env = process.env
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir }
+  t.after(() => { process.env = env; rmSync(dir, { recursive: true, force: true }) })
+  const { managedFetch } = await import('../src/network.ts')
+  const { sourceGate } = await import('../src/investment.ts')
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const server = createServer((req, res) => {
+    req.resume()
+    res.writeHead(429, { 'retry-after': '2' }).end('busy')
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address() as AddressInfo
+  const baseUrl = `http://[::ffff:127.0.0.1]:${port}/v1`
+  const lab = { api: 'openai-completions', baseUrl, apiKey: 'synthetic', models: [{ id: 'scout' }] }
+  writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } }))
+  const owner = { kind: 'mail', id: 1 } as const
+  const signal = AbortSignal.timeout(6000)
+  const response = await managedFetch(db, owner, { mode: 'direct' }, baseUrl, { method: 'POST', signal })
+  await response.text()
+  const [attempt] = outbound(db).history(owner)
+  assert.equal(attempt.status, 429)
+  assert.equal(attempt.source, `http://127.0.0.1:${port}`)
+  assert.ok(attempt.retryAt)
+
+  const slots = new WorkSlots(2)
+  const gate = sourceGate(db, { provider: 'lab', model: 'scout' }, signal)
+  async function enter(account: string, sourceGate?: typeof gate) {
+    await slots.acquire(account, { account, urgency: 'commitment', exclusive: ['录音室'], sourceGate }, signal, assert.fail)
+    const at = Date.now()
+    slots.release(account)
+    return at
+  }
+  const [a, b] = await Promise.all([enter('甲', gate), enter('乙')])
+  assert.ok(b < attempt.retryAt)
+  assert.ok(a >= attempt.retryAt)
 })
 
 test('同一出口满时工作和咨询显示排队；首封私信先到，承诺不被持续咨询挤掉', async t => {
