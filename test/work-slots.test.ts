@@ -29,7 +29,26 @@ test('a release immediately refills one slot without waiting for the other runs'
   slots.release('d')
 })
 
-test('root tasks take turns, including the last admitted root, with FIFO within each root', async () => {
+test('an exclusive edit retains its device; a waiting unblock cannot block an idle device or preempt it', async () => {
+  const slots = new WorkSlots(2)
+  const request = (id: string, device: string, urgent = false) => slots.acquire(id, {
+    account: 'animation', urgency: urgent ? 'unblock' : 'commitment', exclusive: [device],
+  }, new AbortController().signal, () => assert.fail('unexpected timeout'))
+  await request('editing', 'studio')
+  const waiting = request('repair', 'studio', true)
+  assert.equal(slots.inspect('repair')?.queued, true)
+  assert.equal(slots.inspect('repair')?.position, undefined)
+  const independent = request('record', 'mic')
+  assert.equal(slots.inspect('record')?.queued, false)
+  slots.release('record')
+  assert.equal(slots.inspect('editing')?.queued, false)
+  assert.equal(slots.inspect('repair')?.queued, true)
+  slots.release('editing')
+  await Promise.all([independent, waiting])
+  slots.release('repair')
+})
+
+test('investments take turns, including the last admitted account, with FIFO within each account', async () => {
   const slots = new WorkSlots(1)
   await acquire(slots, 'a1', 1)
   const a2 = acquire(slots, 'a2', 1)

@@ -320,8 +320,8 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     let timedOut = false
     try {
       if (round && slots && slot) {
-        const group = db.prepare('SELECT coalesce(parentTaskId,id) AS id FROM tasks WHERE id=?').get(mail.taskId)!
-        await slots.acquire(slot, Number(group.id), signal, () => {
+        const investment = mail.investment ?? { account: 'legacy', urgency: 'commitment' as const }
+        await slots.acquire(slot, investment, signal, () => {
           timedOut = true
           round.abort()
         })

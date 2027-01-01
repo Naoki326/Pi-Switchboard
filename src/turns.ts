@@ -1,6 +1,6 @@
 import type { Investment } from './investment.ts'
 
-type Ticket = Pick<Investment, 'account' | 'urgency' | 'deferUntil'>
+export type Ticket = Pick<Investment, 'account' | 'urgency' | 'deferUntil'>
 
 // Waiting accounts keep their place. A new account joins behind those already owed a turn.
 class Rotation {
@@ -17,9 +17,11 @@ class Rotation {
       fresh.push(this.last)
     }
     this.order = [...retained, ...fresh]
-    this.last = this.order.shift()!
-    if (ready.some(item => item.account === this.last && item !== heads.get(this.last!))) this.order.push(this.last)
-    return heads.get(this.last)!
+    const key = this.order.shift()!
+    this.last = key
+    const selected = heads.get(key)!
+    if (ready.some(item => item.account === key && item !== selected)) this.order.push(key)
+    return selected
   }
 }
 
@@ -31,6 +33,14 @@ export class Turns {
 
   constructor(burst = 1) {
     this.burst = burst
+  }
+
+  preview() {
+    const copy = new Turns(this.burst)
+    copy.advances = this.advances
+    Object.assign(copy.urgent, this.urgent)
+    Object.assign(copy.regular, this.regular)
+    return copy
   }
 
   take<T extends Ticket>(ready: T[]): T {
