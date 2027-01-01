@@ -1,4 +1,6 @@
-import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { CURRENT_SESSION_VERSION, SessionManager, type SessionEntry } from '@earendil-works/pi-coding-agent'
@@ -62,10 +64,20 @@ export function readSession(dir: string, file: string, id: unknown, cwd: string)
   } catch { return '原会话 JSONL 损坏' }
 }
 
+export function installSessionHandoffs(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS session_handoffs (
+    kind TEXT NOT NULL, owner TEXT NOT NULL, sessionId TEXT NOT NULL, file TEXT NOT NULL,
+    scope TEXT NOT NULL, receipt TEXT, PRIMARY KEY(kind,owner)
+  ) STRICT;
+  CREATE UNIQUE INDEX IF NOT EXISTS session_pending ON session_handoffs(file) WHERE receipt IS NULL`)
+}
+
 export function sessionWriter(db: DatabaseSync, id: string, file: string) {
-  const rows = db.prepare(`SELECT status FROM runs WHERE (sessionId=? OR file=?) AND status IN ('running','interrupted')
-    UNION ALL SELECT status FROM mail WHERE (sessionId=? OR sessionFile=?) AND status IN ('running','interrupted')`).all(id, file, id, file)
-  if (rows.some(row => row.status === 'interrupted')) return 'unknown'
+  const rows = db.prepare(`SELECT 'run' AS kind, id, status FROM runs WHERE (sessionId=? OR file=?) AND status IN ('running','interrupted')
+    UNION ALL SELECT 'mail', id, status FROM mail WHERE (sessionId=? OR sessionFile=?) AND status IN ('running','interrupted')`).all(id, file, id, file)
+  if (rows.some(row => row.status === 'interrupted') || rows.length > 1) return 'unknown'
+  const pending = db.prepare('SELECT kind,owner FROM session_handoffs WHERE file=? AND receipt IS NULL').get(file)
+  if (pending && (pending.kind !== rows[0]?.kind || pending.owner !== String(rows[0]?.id))) return 'unknown'
   return rows.length ? 'busy' : 'free'
 }
 
@@ -89,4 +101,113 @@ export function selectSession(dir: string, cwd: string, file: string, id: string
     return SessionManager.open(target, folder)
   }
   return { path, open }
+}
+
+export type SessionPin = { environment: string; method: string }
+type Owner = { kind: 'mail'; id: number } | { kind: 'run'; id: string }
+type Peer = {
+  entries(): Promise<{ entries: SessionEntry[]; leafId: string | null }>
+  close(): Promise<void>
+}
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const jsonl = (entries: unknown[]) => entries.map(entry => JSON.stringify(entry) + '\n').join('')
+
+// Only the business database can attest to the dispatch and its current term.
+function binding(db: DatabaseSync, owner: Owner, pin: SessionPin) {
+  if (!pin.environment?.trim() || !pin.method?.trim()) throw Error('未核实方法和环境修订')
+  const row = owner.kind === 'run' ? db.prepare(`SELECT agentId,taskId,ownerChangeId,role,provider,model,choice,
+    cwd,access,parentRunId,sessionId,file FROM runs r WHERE id=? AND status='running'
+    AND ownerChangeId IS (SELECT max(id) FROM team_changes WHERE taskId=r.taskId AND kind='transfer')`).get(owner.id) :
+    db.prepare(`SELECT agentId,taskId,runId,fromId,role,provider,model,choice,codexFast,sessionId,sessionFile AS file,
+      (SELECT max(id) FROM team_changes WHERE taskId=m.taskId AND kind='transfer') AS ownerChangeId
+      FROM mail m WHERE id=? AND status='running'`).get(owner.id)
+  if (!row) throw Error('本次会话已停止或负责人任期已变更')
+  const { sessionId, file, ...scope } = row
+  return { sessionId, file, scope: digest([pin.environment, pin.method, scope]) }
+}
+
+export function compatibleSession(db: DatabaseSync, owner: Owner, source: string | number, file: string,
+  id: string, branch: SessionEntry[], pin?: SessionPin) {
+  const prior = db.prepare(`SELECT scope,receipt FROM session_handoffs WHERE kind=? AND owner=? AND file=? AND sessionId=?`)
+    .get(owner.kind, String(source), file, id)
+  if (!pin) return !prior
+  return prior?.receipt === digest(branch) && prior.scope === binding(db, owner, pin).scope
+}
+
+function verifyDispatch(owner: Owner, added: SessionEntry[]) {
+  let started = false
+  let finished = false
+  let input = false
+  for (const entry of added) {
+    if (entry.type === 'message' && entry.message.role === 'user') {
+      if (!started || finished) throw Error('用户输入不在本次派发内')
+      input = true
+    }
+    if (entry.type !== 'custom') continue
+    if (entry.customType === 'switchboard.attempt' || entry.customType === 'switchboard.mail.begin') {
+      const id = entry.customType === 'switchboard.attempt' ? (entry.data as { id: string }).id : entry.data
+      if (started || id !== owner.id || (entry.customType === 'switchboard.attempt') !== (owner.kind === 'run')) {
+        throw Error('会话开始标记不属于本次派发')
+      }
+      started = true
+    }
+    if (entry.customType === 'switchboard.run' || entry.customType === 'switchboard.mail') {
+      if (!input || finished || entry.data !== owner.id || (entry.customType === 'switchboard.run') !== (owner.kind === 'run')) {
+        throw Error('会话结束标记不属于本次派发')
+      }
+      finished = true
+    }
+  }
+  if (!input) throw Error('未收到本次派发的用户输入')
+}
+
+export function sessionHandoff(db: DatabaseSync, owner: Owner, manager: SessionManager, pin?: SessionPin) {
+  const file = manager.getSessionFile()!
+  const header = manager.getHeader()!
+  const current = pin && binding(db, owner, pin)
+  if (current) db.prepare(`INSERT INTO session_handoffs(kind,owner,sessionId,file,scope) VALUES(?,?,?,?,?)`)
+    .run(owner.kind, String(owner.id), header.id, file, current.scope)
+  let issued = false
+  return function handoff(check: () => void) {
+    if (!pin || !current || issued) throw Error('会话未绑定或已移交')
+    issued = true
+    const folder = dirname(file)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const prefix = structuredClone(manager.getBranch())
+    const original = jsonl([header, ...prefix])
+    function verify() {
+      check()
+      if (!pin || !isDeepStrictEqual(binding(db, owner, pin), current) || sessionWriter(db, header.id, file) !== 'busy') {
+        throw Error('会话写入者或任期已变更')
+      }
+      if (!lstatSync(folder).isDirectory()) throw Error('原会话目录已变更')
+      const stat = lstatSync(file, { throwIfNoEntry: false })
+      if (prefix.length ? !stat?.isFile() || stat.nlink !== 1 || readFileSync(file, 'utf8') !== original : existsSync(file)) {
+        throw Error('原会话已被其他写入者修改')
+      }
+    }
+    verify()
+    const session = jsonl([{ type: 'session', id: header.id, version: header.version, timestamp: header.timestamp, cwd: '.' }, ...prefix])
+    let taken = false
+    async function reclaim(peer: Peer) {
+      if (taken) throw Error('会话回收已结束')
+      taken = true
+      let snapshot
+      try { snapshot = await peer.entries() } finally { await peer.close() }
+      const { entries, leafId } = snapshot
+      if (!Array.isArray(entries) || !leafId || entries.at(-1)?.id !== leafId || entries.length <= prefix.length ||
+          !isDeepStrictEqual(entries.slice(0, prefix.length), prefix) || invalidEntries(entries) ||
+          entries.some((entry, i) => entry.parentId !== (entries[i - 1]?.id ?? null))) throw Error('原生会话回执与移交分支不符')
+      const added = entries.slice(prefix.length)
+      verifyDispatch(owner, added)
+      verify()
+      writeFileSync(file, jsonl(prefix.length ? added : [header, ...added]), { flag: prefix.length ? 'a' : 'wx', mode: 0o600 })
+      const restored = SessionManager.open(file, dirname(file))
+      if (!isDeepStrictEqual(restored.getBranch(), entries)) throw Error('原生会话写回核对失败')
+      db.prepare('UPDATE session_handoffs SET receipt=? WHERE kind=? AND owner=? AND receipt IS NULL')
+        .run(digest(entries), owner.kind, String(owner.id))
+      return restored
+    }
+    return { session, reclaim }
+  }
 }

@@ -2,9 +2,10 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import type { Mail } from './mail.ts'
-import { selectSession, sessionWriter } from './native-session.ts'
+import { compatibleSession, installSessionHandoffs, selectSession, sessionHandoff, sessionWriter, type SessionPin } from './native-session.ts'
 
 export function installMailSessions(db: DatabaseSync) {
+  installSessionHandoffs(db)
   for (const column of ['sessionFile', 'sessionLeaf', 'sessionMode', 'recovery']) {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('mail') WHERE name=?").get(column)) {
       db.exec(`ALTER TABLE mail ADD COLUMN ${column} TEXT`)
@@ -15,12 +16,16 @@ export function installMailSessions(db: DatabaseSync) {
 
 // The saved leaf belongs to a successful letter, not to the latest writer of a topic.
 // Check and reserve synchronously under the service's single database writer.
-export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail: Mail, branch: Mail[]) {
+export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail: Mail, branch: Mail[], pin?: SessionPin) {
+  const owner = { kind: 'mail' as const, id: mail.id }
   const folder = join(dir, 'sessions')
   function reserve(manager: SessionManager, mode: Mail['sessionMode'], inherited?: Mail, reason?: string) {
-    db.prepare('UPDATE mail SET sessionId=?,sessionFile=?,sessionMode=?,recovery=? WHERE id=?')
-      .run(manager.getSessionId(), manager.getSessionFile()!, mode ?? null, reason ?? null, mail.id)
-    return { manager, inherited }
+    const saved = db.prepare(`UPDATE mail SET sessionId=?,sessionFile=?,sessionMode=?,recovery=? WHERE id=?
+      AND status='running' AND sessionId IS NULL AND agentId=? AND replyTo IS ? AND taskId IS ? AND runId IS ? AND fromId IS ?`)
+      .run(manager.getSessionId(), manager.getSessionFile()!, mode ?? null, reason ?? null, mail.id,
+        mail.agentId, mail.replyTo, mail.taskId, mail.runId, mail.fromId)
+    if (!saved.changes) throw Error('本次回信已停止、已持有会话或与当前对话不一致')
+    return { manager, inherited, handoff: sessionHandoff(db, owner, manager, pin) }
   }
   function rebuild(reason: string) {
     return reserve(SessionManager.create(cwd, folder), 'rebuild', undefined,
@@ -60,6 +65,7 @@ export function openMailSession(db: DatabaseSync, dir: string, cwd: string, mail
     path.some(e => e.type === 'custom' && ['switchboard.mail', 'switchboard.mail.begin'].includes(e.customType) && !expected.has(Number(e.data)))) {
     return rebuild('会话记录与回信分支不符')
   }
+  if (!compatibleSession(db, owner, parent.id, file, parent.sessionId!, path, pin)) return rebuild('旧会话缺少回收证明或方法、环境与任期不符')
   const manager = selected.open()
   return reserve(manager, manager.getSessionId() === parent.sessionId ? 'resume' : 'fork', parent)
 }

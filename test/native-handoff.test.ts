@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test, type TestContext } from 'node:test'
+import { SessionManager } from '@earendil-works/pi-coding-agent'
+import { installMailSessions, openMailSession } from '../src/mail-session.ts'
+import type { Mail } from '../src/mail.ts'
+
+const pin = { environment: 'pi-1-tools-a', method: 'none' }
+function setup(t: TestContext) {
+  const db = new DatabaseSync(':memory:')
+  const dir = mkdtempSync(join(tmpdir(), 'handoff-'))
+  t.after(() => { db.close(); rmSync(dir, { recursive: true }) })
+  db.exec(`CREATE TABLE mail (id INTEGER PRIMARY KEY, agentId DEFAULT 7, taskId, runId, fromId, replyTo, question,
+    status DEFAULT 'running', sessionId, provider DEFAULT 'lab', model DEFAULT 'scout', role DEFAULT '咨询', choice, codexFast DEFAULT 0);
+    CREATE TABLE runs (id TEXT PRIMARY KEY, sessionId, file, status);
+    CREATE TABLE team_changes(id INTEGER PRIMARY KEY, taskId, kind);
+    INSERT INTO mail(id,question) VALUES(1,'订单')`)
+  installMailSessions(db)
+  installMailSessions(db)
+  function open(id: number, revision = pin) {
+    const rows = db.prepare('SELECT * FROM mail WHERE id<=? ORDER BY id DESC').all(id) as unknown as Mail[]
+    return openMailSession(db, dir, dir, rows[0], rows.slice(1), revision)
+  }
+  function peer(session: string, id: number) {
+    const file = join(dir, 'isolated.jsonl')
+    writeFileSync(file, session)
+    const manager = SessionManager.open(file, dir)
+    manager.appendCustomEntry('switchboard.mail.begin', id)
+    manager.appendMessage({ role: 'user', content: `第${id}次`, timestamp: Date.now() })
+    manager.appendCustomEntry('demo.plugin', { id })
+    manager.appendCustomEntry('switchboard.mail', id)
+    return {
+      manager,
+      async entries() { return { entries: manager.getEntries(), leafId: manager.getLeafId() } },
+      async close() {},
+    }
+  }
+  async function first() {
+    const opened = open(1)
+    const lease = opened.handoff(() => {})
+    assert.ok(!lease.session.includes(dir))
+    const remote = peer(lease.session, 1)
+    const restored = await lease.reclaim(remote)
+    assert.deepEqual(restored.getBranch(), remote.manager.getBranch())
+    db.prepare("UPDATE mail SET sessionLeaf=?,status='succeeded' WHERE id=1").run(restored.getLeafId())
+    db.exec("INSERT INTO mail(id,question,replyTo) VALUES(2,'再问',1)")
+    return restored
+  }
+  return { db, dir, open, peer, first }
+}
+
+test('原生 Pi 独立文件回环，关后重开保留插件与确定叶，复用需要匹配修订', async t => {
+  const { open, peer, first } = setup(t)
+  const prior = await first()
+  const next = open(2)
+  assert.equal(next.inherited?.id, 1)
+  assert.equal(next.manager.getSessionId(), prior.getSessionId())
+  const lease = next.handoff(() => {})
+  assert.match(lease.session, /demo.plugin/)
+  const remote = peer(lease.session, 2)
+  const restored = await lease.reclaim(remote)
+  assert.equal(restored.getLeafId(), remote.manager.getLeafId())
+  assert.deepEqual(restored.getBranch(), remote.manager.getBranch())
+  await assert.rejects(lease.reclaim(remote))
+  assert.throws(() => next.handoff(() => {}))
+})
+
+for (const field of ['environment', 'method']) test(`${field} 修订已换，旧信可查看但不复用私有过程`, async t => {
+  const { first, open, db } = setup(t)
+  const old = await first()
+  const next = open(2, { ...pin, [field]: 'changed' })
+  assert.equal(next.inherited, undefined)
+  assert.deepEqual(next.manager.getEntries(), [])
+  assert.equal(db.prepare('SELECT question FROM mail WHERE id=1').get()!.question, '订单')
+  assert.match(readFileSync(old.getSessionFile()!, 'utf8'), /demo.plugin/)
+})
+
+test('未收回就关闭失败，不能依据成功状态复用旧材料', async t => {
+  const { open, peer, db } = setup(t)
+  const opened = open(1)
+  const lease = opened.handoff(() => {})
+  const remote = peer(lease.session, 1)
+  remote.close = async () => { throw Error('未回收') }
+  await assert.rejects(lease.reclaim(remote), /未回收/)
+  assert.ok(!existsSync(opened.manager.getSessionFile()!))
+  db.exec("UPDATE mail SET status='succeeded',sessionLeaf='stale'; INSERT INTO mail(id,replyTo) VALUES(2,1)")
+  assert.equal(open(2).inherited, undefined)
+})
+
+for (const fault of ['异枝', '旧叶', '前缀被改', '换收件人', '别封回信', '已停止', '后写入', '取回中断', '任期失效']) {
+  test(`隔离回执${fault}，关闭后不得写回`, async t => {
+    const { first, open, peer, db } = setup(t)
+    const old = await first()
+    const file = old.getSessionFile()!
+    const original = readFileSync(file, 'utf8')
+    let closed = false
+    const lease = open(2).handoff(() => { if (fault === '任期失效' && closed) throw Error('失效') })
+    const remote = peer(lease.session, fault === '别封回信' ? 5 : 2)
+    const receipt = await remote.entries()
+    if (fault === '异枝') receipt.entries.at(-1)!.parentId = null
+    if (fault === '旧叶') receipt.leafId = old.getLeafId()
+    if (fault === '前缀被改') receipt.entries[0].timestamp = '2000-01-01T00:00:00Z'
+    remote.entries = async () => {
+      if (fault === '取回中断') throw Error('断连')
+      return receipt
+    }
+    remote.close = async () => {
+      if (fault === '换收件人') db.exec('UPDATE mail SET agentId=9 WHERE id=2')
+      if (fault === '已停止') db.exec("UPDATE mail SET status='stopped' WHERE id=2")
+      if (fault === '后写入') appendFileSync(file, 'late')
+      closed = true
+    }
+    await assert.rejects(lease.reclaim(remote))
+    assert.equal(closed, true)
+    assert.equal(readFileSync(file, 'utf8'), original + (fault === '后写入' ? 'late' : ''))
+  })
+}

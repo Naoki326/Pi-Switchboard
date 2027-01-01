@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { commandHistory, mailBranch } from '../src/extension-history.ts'
-import { openMailSession } from '../src/mail-session.ts'
+import { installMailSessions, openMailSession } from '../src/mail-session.ts'
 import { reconcileMessages } from '../src/run-session.ts'
 import type { Mail } from '../src/mail.ts'
 
@@ -20,6 +20,7 @@ function setup(t: TestContext) {
     CREATE TABLE runs (id TEXT PRIMARY KEY, taskId, agentId, file, sessionId, cwd, sessionLeaf, status, endedAt);
     INSERT INTO mail(id,agentId,question,status) VALUES(1,7,'报价','succeeded');
     INSERT INTO mail(id,agentId,question,status,replyTo) VALUES(2,7,'继续','running',1)`)
+  installMailSessions(db)
   const manager = SessionManager.create(dir, join(dir, 'sessions'))
   manager.appendCustomEntry('switchboard.mail.begin', 1)
   manager.appendMessage({ role: 'user', content: '报价', timestamp: Date.now() })

@@ -1,4 +1,4 @@
-import { readSession, selectSession, sessionWriter } from './native-session.ts'
+import { compatibleSession, readSession, selectSession, sessionHandoff, sessionWriter, type SessionPin } from './native-session.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -52,10 +52,10 @@ export function reconcileMessages(db: DatabaseSync, dir: string) {
 
 // Only a recorded Run can supply a session. In particular, a code tree may
 // belong to several deliveries with different conversations.
-export async function openRunSession(db: DatabaseSync, dir: string, cwd: string, id: string, signal: AbortSignal) {
+export async function openRunSession(db: DatabaseSync, dir: string, cwd: string, id: string, signal: AbortSignal, pin?: SessionPin) {
   for (let wait = 100; ; wait *= 2) {
     signal.throwIfAborted()
-    try { return reserveSession(db, dir, cwd, id) } catch (error) {
+    try { return reserveSession(db, dir, cwd, id, pin) } catch (error) {
       if (!transient(error)) throw error
       if (wait > lastDelay) throw Error('原会话仍被占用或暂不可读，未投递。请核对写入者和文件后继续。')
       db.prepare("UPDATE runs SET lastActivity='会话占用或暂不可读，稍后重试恢复（未投递）' WHERE id=?").run(id)
@@ -65,13 +65,16 @@ export async function openRunSession(db: DatabaseSync, dir: string, cwd: string,
   }
 }
 
-function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) {
+function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string, pin?: SessionPin) {
+  const owner = { kind: 'run' as const, id }
   const folder = join(dir, 'sessions')
   // The service owns writer.sqlite exclusively. Check and register synchronously,
   // before SDK setup can yield or write anything; ending the Run releases it.
   function reserve(manager: SessionManager, mode: NonNullable<Run['sessionMode']> | null) {
-    db.prepare('UPDATE runs SET sessionId=?, file=? WHERE id=?').run(manager.getSessionId(), manager.getSessionFile()!, id)
-    return { manager, mode }
+    const saved = db.prepare(`UPDATE runs SET sessionId=?, file=? WHERE id=? AND status='running' AND sessionId IS NULL`)
+      .run(manager.getSessionId(), manager.getSessionFile()!, id)
+    if (!saved.changes) throw Error('本次执行已停止或已持有会话')
+    return { manager, mode, handoff: sessionHandoff(db, owner, manager, pin) }
   }
   function rebuild(reason: string) {
     db.prepare("UPDATE runs SET recovery=coalesce(recovery || '。','') || ? WHERE id=?").run(
@@ -112,6 +115,9 @@ function reserveSession(db: DatabaseSync, dir: string, cwd: string, id: string) 
     end?.type === 'custom' && end.customType === 'switchboard.run' && end.data === source.id
   if (!verified || !branch.some(e => e.type === 'message' && e.message.role === 'user')) {
     return rebuild('无法核实原会话或执行结束位置')
+  }
+  if (!compatibleSession(db, owner, String(source.id), file, String(source.sessionId), branch, pin)) {
+    return rebuild('旧会话缺少回收证明或方法、环境与任期不符')
   }
   const manager = selected.open()
   return reserve(manager, manager.getSessionId() === source.sessionId ? 'resume' : 'fork')
