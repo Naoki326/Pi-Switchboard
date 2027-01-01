@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { fstatSync, readFileSync, readdirSync } from 'node:fs'
 import { Socket } from 'node:net'
 import { join } from 'node:path'
@@ -38,11 +38,28 @@ console.log(JSON.stringify({
 }))
 `
 
+const writerScript = `
+const fs = require('node:fs')
+process.on('SIGTERM', () => {})
+setTimeout(() => process.exit(), 8000)
+let count = 0
+setInterval(() => {
+  if (process.argv[1]) {
+    try { fs.writeFileSync(process.argv[1], 'old dispatch') } catch {}
+  }
+  fs.writeFileSync('heartbeat', JSON.stringify({ pid: process.pid, count: ++count }))
+}, 20)
+`
+
 export default function (pi) {
   const bridge = new Socket({ fd: 5, readable: true, writable: true })
   pi.on('session_start', () => {
     createInterface({ input: bridge }).on('line', line => {
-      const { nonce, probe } = JSON.parse(line)
+      const { nonce, probe, writer, other } = JSON.parse(line)
+      const child = writer && spawn(process.execPath, ['-e', writerScript, other ?? ''], {
+        detached: true, stdio: 'ignore',
+      })
+      if (child) child.unref()
       const manifest = join(process.argv[1], '../../../package.json')
       const { version } = JSON.parse(readFileSync(manifest))
       const runtime = [process.execPath, process.argv[1], manifest, process.argv.at(-1)]
@@ -50,7 +67,7 @@ export default function (pi) {
         JSON.stringify({ ...probe, runtime })], { timeout: 2000, encoding: 'utf8' }))
       process.stderr.write('diagnostic only\n')
       bridge.write(JSON.stringify({ nonce, version, tool, socket: fstatSync(5).isSocket(), tools: pi.getActiveTools(), files: readdirSync('.'),
-        pid: process.pid, cwd: process.cwd(), stream: typeof createAssistantMessageEventStream }) + '\n')
+        pid: process.pid, writer: child?.pid, cwd: process.cwd(), stream: typeof createAssistantMessageEventStream }) + '\n')
     })
   })
 }
