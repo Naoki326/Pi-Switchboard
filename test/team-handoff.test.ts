@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { bindRunMethod, installRunMethods, runMethod } from '../src/team-rounds.ts'
 import type { Task } from '../src/model.ts'
-import { calls, launch, prepare, temporaryRoot, waitRun } from './fixture.ts'
+import { calls, prepare, serve, temporaryRoot, waitRun } from './fixture.ts'
+import { simulator } from './provider.ts'
 
 const crash = new URL('./continuation-crash.mjs', import.meta.url)
 
@@ -47,10 +48,13 @@ test('只给原委托标记显式调用，独立接手和父分支重启仍用�
 
 test('单工位：父安排和子回报分别落库后退出，原分支只收到一次署名、分歧及实际版本', { timeout: 55000 }, async t => {
   const dir = temporaryRoot('team-handoff-')
+  const lab = await simulator(dir)
+  t.after(lab.close)
   async function boot(condition?: string) {
     if (condition) writeFileSync(join(dir, 'crash-at'), JSON.stringify({ when: 'after', condition }))
     const preload = new URL('data:text/javascript,process.env.SWITCHBOARD_SLOTS="1";' + (condition ? `import "${crash.href}"` : ''))
-    return launch(dir, { preload })
+    const server = await serve(dir, lab.agentDir, true, false, undefined, preload)
+    return { ...server, project: lab.project, second: lab.second }
   }
   let app = await boot("SELECT 1 FROM continuations WHERE kind='branch' AND state='ready'")
   let closed = false
