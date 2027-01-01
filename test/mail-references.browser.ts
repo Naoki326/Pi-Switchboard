@@ -403,6 +403,39 @@ test('工作目标在第 600 个 UTF-16 单元截到高代理项，原文前缀�
   assert.deepEqual(mail.context.references, [{ kind: 'work', taskId: id, excerpt: prefix }])
 })
 
+for (const width of [1440, 390]) test(`工作页直接划选后混引成员，保留旧交付中重复文字的原位置 · ${width}`, { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await seed(app)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  const output = '前言🌿\r\n\r\n重复  重复  后文'
+  try { db.prepare("UPDATE runs SET output=? WHERE id='report'").run(output) } finally { db.close() }
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width, height: 844 } })
+  page.setDefaultTimeout(5000)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto(`${app.url}/#desk/1/report`)
+  const paragraph = page.locator('.delivery p').filter({ hasText: '后文' })
+  await paragraph.scrollIntoViewIfNeeded()
+  await paragraph.evaluate(p => {
+    const text = p.firstChild!
+    window.getSelection()!.setBaseAndExtent(text, 3, text, 7)
+  })
+  await button('带入私聊').click()
+  await page.locator('.mail-panel').getByRole('button', { name: '找方乔聊聊' }).click()
+  await page.getByText('引用所见', { exact: true }).click()
+  await page.locator('.ref-picker').getByRole('button', { name: '方乔', exact: true }).click()
+  await page.locator('.ref-item').nth(1).waitFor()
+  if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `selection-${width}.png`) })
+  await page.getByLabel('对话内容', { exact: true }).fill('看第二处')
+  await button('发送').click()
+  await page.locator('.mail-answer').waitFor()
+  const [mail] = await app.request('/mail')
+  assert.deepEqual(mail.context.references[0], { kind: 'evidence', part: 'output', taskId: 1, runId: 'report', start: 12, excerpt: '重复' })
+  assert.equal(mail.context.references[1].kind, 'member')
+})
+
 test('按行引用交付后追加成员，仍定位到重复正文的第二处', { timeout: 25000 }, async t => {
   const app = await launch()
   t.after(app.close)
