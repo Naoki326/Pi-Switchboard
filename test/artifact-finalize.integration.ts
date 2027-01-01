@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { launch, temporaryRoot, waitRun } from './fixture.ts'
+import type { Run } from '../src/model.ts'
 import { prepareArtifact, verifyDraft, finalizeArtifact } from '../src/artifacts/finalize.ts'
 import { snapshot } from '../src/artifacts/store.ts'
 import { samples } from './artifact-baseline.ts'
@@ -123,11 +124,13 @@ test('旧表原文保留，阶段说明、提问与待回应意见不封存，�
 test('由主干实例建库，新版保留说明并明确提交新稿，旧实例拒绝不兼容副本', { skip: !process.env.ARTIFACT_MAIN, timeout: 30000 }, async t => {
   const previous = pathToFileURL(resolve(process.env.ARTIFACT_MAIN!, 'test/fixture.ts'))
   const old: typeof launch = (await import(previous.href)).launch
+  let report: Run, added: Run
   const original = await old()
   const dir = original.dir
-  const initial = await submit(original)
-  const report = await waitRun(original,initial,r => r.status === 'succeeded')
-  await original.close()
+  try {
+    const initial = await submit(original)
+    report = await waitRun(original,initial,r => r.status === 'succeeded')
+  } finally { await original.close() }
   const upgraded = await launch(dir, { async beforeReply() {
     const db = new DatabaseSync(join(dir,'board.sqlite'))
     try {
@@ -135,9 +138,10 @@ test('由主干实例建库，新版保留说明并明确提交新稿，旧实�
       if (!db.prepare('SELECT 1 FROM artifact_drafts WHERE runId=?').get(id)) await prepareArtifact(db,dir,id,undefined,draft)
     } finally { db.close() }
   } })
-  const id = (await upgraded.request('/tasks/1/runs',{ agentId: 1, requestId: crypto.randomUUID() })).id
-  const added = await waitRun(upgraded,id,r => r.status === 'succeeded')
-  await upgraded.close()
+  try {
+    const id = (await upgraded.request('/tasks/1/runs',{ agentId: 1, requestId: crypto.randomUUID() })).id
+    added = await waitRun(upgraded,id,r => r.status === 'succeeded')
+  } finally { await upgraded.close() }
   const copy = temporaryRoot('obsolete-artifact-')
   const dbCopy = new DatabaseSync(join(dir, 'board.sqlite'))
   try { dbCopy.prepare('VACUUM INTO ?').run(join(copy, 'board.sqlite')) } finally { dbCopy.close() }
@@ -149,6 +153,6 @@ test('由主干实例建库，新版保留说明并明确提交新稿，旧实�
   for (const row of [report,added]) assert.equal((await back.request('/runs/' + row.id + '/report')).output, row.output)
   const db = new DatabaseSync(join(dir,'board.sqlite'), { readOnly: true })
   t.after(() => db.close())
-  assert.equal(snapshot(db,initial),undefined)
-  assert.deepEqual(snapshot(db,id)?.draft,draft)
+  assert.equal(snapshot(db,report.id),undefined)
+  assert.deepEqual(snapshot(db,added.id)?.draft,draft)
 })
