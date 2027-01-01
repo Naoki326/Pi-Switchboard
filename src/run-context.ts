@@ -7,6 +7,7 @@ import { boardRecord, sharedContext } from './board.ts'
 import type { OwnerBinding } from './control-host.ts'
 
 export interface WorkContext {
+  answerOnly?: boolean
   submission?: import('./submissions.ts').Handback & { report: string }
   completion?: { conclusion: string; submission: WorkContext['submission']; report: NonNullable<WorkContext['feedback']>['report'] }
   owner?: OwnerBinding

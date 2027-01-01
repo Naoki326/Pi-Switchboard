@@ -25,15 +25,18 @@ export function indexRecord(db: DatabaseSync, runId: string) {
   const row = sourceRecord(db, runId)
   if (!row) return
   const sealed = hasArtifact(db, runId)
-  if (!sealed && (row.internal || typeof row.output !== 'string' || !row.output.trim())) return
+  const document = db.prepare(`SELECT json_extract(fact,'$.versions.document') AS ref FROM delivery_submissions
+    WHERE runId=?`).get(runId)?.ref
+  const pinned = document ? JSON.parse(String(document)) : undefined
+  if (!pinned && !sealed && (row.internal || typeof row.output !== 'string' || !row.output.trim())) return
   const saved = db.prepare('SELECT projectId,digest,manifest FROM artifacts WHERE runId=?').get(runId)
-  const digest = sealed ? String(saved?.digest ?? '') : contentDigest(String(row.output))
+  const digest = pinned?.digest ?? (sealed ? String(saved?.digest ?? '') : contentDigest(String(row.output)))
   let title = String(row.goal)
   if (typeof saved?.manifest === 'string' && contentDigest(saved.manifest) === digest) {
     try { title = parseArtifact(JSON.parse(saved.manifest)).title } catch { /* Keep damaged records addressable. */ }
   }
   db.prepare(`INSERT INTO artifact_versions(${metadata}) VALUES(?,?,NULL,?,?,?,?,?,?,?,?)
-    ON CONFLICT(runId) DO NOTHING`).run(crypto.randomUUID(), crypto.randomUUID(), title, row.executor, digest,
+    ON CONFLICT(runId) DO NOTHING`).run(pinned?.artifactId ?? crypto.randomUUID(), pinned?.versionId ?? crypto.randomUUID(), title, row.executor, digest,
       row.createdAt, sealed ? saved?.projectId ?? null : row.projectId, sealed ? 'snapshot' : 'legacy', runId, row.taskId)
 }
 

@@ -51,7 +51,7 @@ import type { WorkContext } from './run-context.ts'
 import { mountReleases, type Outcome } from './releases.ts'
 import { releaseOrigin } from './release-origin.ts'
 import { contentDigest, hasArtifact, installArtifacts, type Snapshot } from './artifacts/store.ts'
-import { installSubmissions, submitDelivery } from './submissions.ts'
+import { installSubmissions, submitDelivery, verifyReport } from './submissions.ts'
 import { finishCommitment, installCompletion } from './completion.ts'
 import { finalizeArtifact, retryArtifact, verifyDraft } from './artifacts/finalize.ts'
 import { mountReportImages } from './report-image.ts'
@@ -191,7 +191,7 @@ function saveIntent(job: Job, pending?: Omit<Job, 'team' | 'overall'>) {
   const { id, prompt, work, prior, priorRunId, relocateFrom, overall } = job
   const { selected, priorRequest, requestEntry } = work
   db.prepare('UPDATE runs SET intent=? WHERE id=?').run(JSON.stringify({
-    decisions: decisionStamp(job.items), prompt, selected, priorRequest, requestEntry, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
+    decisions: decisionStamp(job.items), prompt, selected, priorRequest, requestEntry, answerOnly: work.answerOnly, tree: prior?.tree, root: prior?.root, priorRunId, relocateFrom,
     candidateId: overall?.candidate?.id, program: job.program, pending,
   }), id)
 }
@@ -282,8 +282,8 @@ async function execute(job: Job, parent?: AbortSignal) {
         verified = await runProgram(db, dir, id, cwd, workspace, job.program, signal, () => slots.touch(id))
         if (job.program.step.submit && !work.isolated) {
           const log = db.prepare('SELECT output FROM runs WHERE id=?').get(id)!.output
-          work.submission = { report: `${job.program.step.submit}\n${log}`, tree: verified.tree, gaps: [],
-            evidence: `程序步骤 ${job.program.step.id} 在独立副本核验通过，版本 ${verified.tree}` }
+          work.submission = { report: String(log), tree: verified.tree, gaps: [],
+            evidence: `${job.program.step.submit}：程序步骤 ${job.program.step.id} 在独立副本核验通过，版本 ${verified.tree}` }
         }
         status = 'succeeded'
       } else {
@@ -929,8 +929,9 @@ const flows = mountWorkflows(app, db, transaction, createTask, (item, step, inpu
   const job = schedule({ task: openTask(taskId), agent, consultants, collaborate: true,
     scope, question: null, requestId: crypto.randomUUID(), source: previous })
   if (previous) {
-    const last = db.prepare('SELECT output FROM runs WHERE id=?').get(previous)!
-    job.work.delivery = '上一位成员的交付：' + last.output
+    const last = db.prepare(`SELECT r.output,EXISTS (SELECT 1 FROM deliveries d WHERE d.id=r.id) AS delivered
+      FROM runs r WHERE r.id=?`).get(previous)!
+    job.work.delivery = (last.delivered ? '上一位成员的交付：' : '上一步的产物（不是正式交付）：') + last.output
   }
   job.prompt += '\n工作流步骤：' + text
   return ready(job, 'workflow', step.id, generation)
@@ -1301,6 +1302,7 @@ interface Dispatch {
   consultants: Agent[]
   collaborate: boolean
   question: string | null
+  answerOnly?: boolean
   source: string | null
   replyTo?: number
   scope?: string | null
@@ -1326,7 +1328,7 @@ function openTask(taskId: number) {
   return task
 }
 
-function schedule({ task, requestId, agent, consultants, collaborate, question, source, replyTo, scope, resource, relocated, inspectAcceptedRunId,
+function schedule({ task, requestId, agent, consultants, collaborate, question, answerOnly, source, replyTo, scope, resource, relocated, inspectAcceptedRunId,
   transferId = null, review, instruction, autonomous = false, assignment, resumedFrom, retryOf, develop = !review && !assignment, prior, priorRunId, candidateId }: Dispatch): Job {
   // 复核、分工和继续执行会沿用旧快照，不能据此重新唤醒已删除的成员。
   if (review || assignment || replyTo || resumedFrom) {
@@ -1386,6 +1388,7 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
   const crew = crews.read(taskId)
   const duties = crew?.members.filter(m => m.duty && (m.agentId === agent.id || consultants.some(a => a.id === m.agentId)))
   const work: WorkContext = {
+    answerOnly,
     // Round members carry the owner's transferId for cancellation, not for reading the owner's facts.
     owner: transferId !== null && !assignment && !review
       ? { taskId, agentId: agent.id, transferId, cycle: Number(task.cycle) } : undefined,
@@ -1425,7 +1428,9 @@ function schedule({ task, requestId, agent, consultants, collaborate, question, 
     const original = db.prepare(`SELECT output FROM runs WHERE taskId=? AND id=? AND
       agentId IS NOT NULL AND (id IN (SELECT runId FROM delivery_submissions) OR (revision IS NOT NULL AND status IN ('failed','stopped')))`).get(taskId, source)
     if (!original) throw Error('请选择本任务的原成果')
+    verifyReport(db, source!, original.output)
     work.delivery = '已有成果：' + original.output
+    if (answerOnly) prompt += '\n本次只回答所读版本的问题，不另交成果。'
     prompt += `\n所选成果：${source}\n补充要求：${question}`
   }
   if (source && !prior) {
@@ -1673,6 +1678,7 @@ function continueAs(origin: Record<string, unknown>, version = origin.runId ?? o
     assignment: origin.parentRunId ? { parentRunId: String(origin.parentRunId), question: String(origin.assignment) } : undefined,
     instruction: origin.parentRunId ? undefined : origin.assignment as string | undefined,
     candidateId: origin.intent ? JSON.parse(String(origin.intent)).candidateId as string | undefined : undefined,
+    answerOnly: origin.intent ? JSON.parse(String(origin.intent)).answerOnly as boolean | undefined : undefined,
     priorRunId: version == null ? undefined : String(version),
     prior: version == null ? undefined : revisionFor(db, String(version), Number(origin.taskId)),
     source: origin.sourceRunId as string | null, question: origin.question as string | null,
@@ -1822,7 +1828,7 @@ function colleagues(taskId: number, agentId: number, checkBy?: number | null) {
 
 type StartInput = {
   requestId: string; agentId: number; presetId?: string | null; consultantIds?: number[]; collaborate?: boolean
-  question?: string; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number | null; cwd?: string; candidateId?: string
+  question?: string; answerOnly?: boolean; sourceRunId?: string; transferId?: number; autonomous?: boolean; projectId?: number | null; cwd?: string; candidateId?: string
   resource?: ResourceChoice | null
   inspectAcceptedRunId?: string
   review?: { ownerChangeId: number | null; projectId: number | null; revision: string | null; remaining?: boolean; anchor?: unknown }
@@ -1830,12 +1836,13 @@ type StartInput = {
 function startRun(taskId: number, body: StartInput, after: Effect[], instruction?: string) {
   const { requestId, agentId, question = null, collaborate = true, consultantIds } = body ?? {}
   if (typeof requestId !== 'string' || !requestId) invalid('参数不完整')
-  const fields = ['requestId', 'agentId', 'presetId', 'consultantIds', 'collaborate', 'transferId', 'autonomous', 'question', 'sourceRunId', 'review', 'projectId', 'cwd', 'candidateId', 'resource', 'inspectAcceptedRunId']
+  if (body.answerOnly !== undefined && (typeof body.answerOnly !== 'boolean' || !question || body.review)) invalid('请区分答疑与正式意见')
+  const fields = ['requestId', 'agentId', 'presetId', 'consultantIds', 'collaborate', 'transferId', 'autonomous', 'answerOnly', 'question', 'sourceRunId', 'review', 'projectId', 'cwd', 'candidateId', 'resource', 'inspectAcceptedRunId']
   if (body.candidateId !== undefined && (question !== null || typeof body.candidateId !== 'string')) invalid('请分别选择交回候选或补充原交付')
   if (Object.keys(body).some(key => !fields.includes(key)) || (!question && body.sourceRunId != null)) {
     throw Error('请在新建工作时选择代码起点，执行时只能指定本工作的补充来源')
   }
-  const previous = db.prepare(`SELECT id,retryOf,agentId,question,sourceRunId,feedback,access,cwd,json_extract(intent,'$.relocateFrom') AS fork,json_extract(choice,'$.id') AS presetId
+  const previous = db.prepare(`SELECT id,retryOf,agentId,question,sourceRunId,feedback,access,cwd,json_extract(intent,'$.answerOnly') AS answerOnly,json_extract(intent,'$.relocateFrom') AS fork,json_extract(choice,'$.id') AS presetId
     FROM runs WHERE taskId=? AND requestId=?`).get(taskId, requestId)
   if (previous) {
     if ((body.resource === null && previous.access === 'inspect' && previous.cwd === null) ||
@@ -1853,7 +1860,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
       invalid('本次请求已经提交，意见或所选片段不同', 409)
     }
     if (previous.retryOf || (question !== null || previous.question !== null) && (previous.question !== question ||
-        previous.sourceRunId !== body.sourceRunId || previous.agentId !== agentId ||
+        previous.sourceRunId !== body.sourceRunId || previous.agentId !== agentId || !!previous.answerOnly !== !!body.answerOnly ||
         (body.presetId != null && previous.presetId !== body.presetId))) {
       invalid('本次请求已经提交，补充内容或执行者不同', 409)
     }
@@ -1876,7 +1883,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
     if (!review || !question || body.transferId != null || review.ownerChangeId !== (change?.id ?? null) ||
         review.projectId !== task.projectId) invalid('请重新核对负责人、项目和补充要求', 409)
     const source = db.prepare(`SELECT r.revision,r.access,r.cwd FROM runs r JOIN delivery_submissions s ON s.runId=r.id
-      WHERE r.id=? AND r.taskId=? AND r.agentId IS NOT NULL AND (s.kind!='stage' OR ?=1)`)
+      WHERE r.id=? AND r.taskId=? AND r.agentId IS NOT NULL AND (?=1 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.id=r.id))`)
       .get(body.sourceRunId ?? null, taskId, Number(review.remaining === true))
     if (!source || source.revision !== review.revision) invalid('请重新核对所读成果版本', 409)
     if (source.revision || source.access === 'develop') {
@@ -1922,7 +1929,7 @@ function startRun(taskId: number, body: StartInput, after: Effect[], instruction
     transferId: body.transferId ?? (review && collaborate && review.ownerChangeId && adoptions.basis(body.sourceRunId!) &&
       teams.read(taskId).ownerAgentId === agent.id ? review.ownerChangeId : null),
     autonomous: body.transferId != null && body.autonomous !== false,
-    source: question ? body.sourceRunId ?? null : null, instruction, candidateId: body.candidateId })
+    source: question ? body.sourceRunId ?? null : null, instruction, answerOnly: body.answerOnly, candidateId: body.candidateId })
   if (review) {
     const work = feedback.start(job.id, teams.read(taskId), { remaining: review.remaining, anchor: review.anchor })
     job.work.feedback = work
@@ -2088,6 +2095,7 @@ app.get('/api/tasks/:id/release-origin/:runId', (req, res) => {
 app.get('/api/runs/:id/report', (req, res) => {
   const run = db.prepare('SELECT taskId, output, evidence, file, revision FROM runs WHERE id=?').get(req.params.id)
   if (!run) return res.sendStatus(404)
+  verifyReport(db, req.params.id, run.output)
   res.json({
     changes: run.revision ? revisionFor(db, req.params.id, Number(run.taskId)) : undefined, output: run.output, evidence: run.evidence, available: typeof run.file === 'string' && existsSync(run.file),
     hasArtifact: hasArtifact(db, req.params.id),

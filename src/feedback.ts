@@ -44,8 +44,8 @@ export function feedbackRecords(db: DatabaseSync) {
   }
   function start(id: string, { owner, ownerAgentId }: Pick<FeedbackAttempt, 'owner' | 'ownerAgentId'>,
     { remaining = false, feedbackId = id, anchor }: { remaining?: boolean; feedbackId?: string; anchor?: unknown } = {}): FeedbackWork {
-    const source = db.prepare(`SELECT s.id,s.taskId,s.output,s.feedback,json_extract(v.data,'$.tree') AS tree FROM runs r
-      JOIN runs s ON s.id=r.sourceRunId LEFT JOIN revisions v ON v.runId=s.id WHERE r.id=?`).get(id)!
+    const source = db.prepare(`SELECT s.id,s.taskId,s.output,s.feedback FROM runs r
+      JOIN runs s ON s.id=r.sourceRunId WHERE r.id=?`).get(id)!
     const prior: FeedbackAttempt | undefined = source.feedback ? JSON.parse(String(source.feedback)) : undefined
     const supplement = remaining || prior?.id === feedbackId
     if (supplement) {
@@ -53,8 +53,9 @@ export function feedbackRecords(db: DatabaseSync) {
       feedbackId = prior.id
     }
     // The stage supplies the working tree, never a replacement for the reader's selection.
-    const first = db.prepare(`SELECT r.sourceRunId,r.question,r.feedback,d.output FROM runs r
-      JOIN runs d ON d.id=r.sourceRunId AND d.taskId=r.taskId WHERE r.id=? AND r.taskId=?`).get(feedbackId, source.taskId)!
+    const first = db.prepare(`SELECT r.sourceRunId,r.question,r.feedback,d.output,json_extract(v.data,'$.tree') AS tree
+      FROM runs r JOIN runs d ON d.id=r.sourceRunId AND d.taskId=r.taskId LEFT JOIN revisions v ON v.runId=d.id
+      WHERE r.id=? AND r.taskId=?`).get(feedbackId, source.taskId)!
     const originalId = String(first.sourceRunId)
     const originalArtifact = snapshot(db, originalId)
     if (feedbackId !== id) {
@@ -78,7 +79,7 @@ export function feedbackRecords(db: DatabaseSync) {
     }
     record(id, attempt)
     return { attempt, runId: id, opinion, items, context: context.join('\n'), original: String(source.output),
-      originalArtifact, originalTree: source.tree ? String(source.tree) : undefined,
+      originalArtifact, originalTree: first.tree ? String(first.tree) : undefined,
       originalReport: String(first.output) }
   }
   function candidate(work: FeedbackWork) {

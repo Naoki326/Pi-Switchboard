@@ -56,7 +56,8 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
   const runnable = db.prepare(`SELECT state,input FROM workflow_tasks
     WHERE json_extract(state,'$.status') IN ('ready','running')
     AND EXISTS (SELECT 1 FROM tasks WHERE id=workflow_tasks.taskId AND canceledAt IS NULL)`)
-  const run = db.prepare(`SELECT status,output,error,executor,promptDeliveryState FROM runs WHERE id=?`)
+  const run = db.prepare(`SELECT r.status,r.output,r.error,r.executor,r.promptDeliveryState,
+    EXISTS (SELECT 1 FROM deliveries d WHERE d.id=r.id) AS delivered FROM runs r WHERE r.id=?`)
   function definition(row: Record<string, unknown>): Workflow {
     return { ...JSON.parse(String(row.config)), id: row.id, revision: row.revision }
   }
@@ -227,7 +228,7 @@ export function mountWorkflows(app: Express, db: DatabaseSync, transaction: <T>(
         item.status = 'question'
         note(item, '请到工作黑板答复并继续', item.runId)
       } else {
-        note(item, `${result.executor} 已交付`, item.runId)
+        note(item, `${result.executor} ${result.delivered ? '已交付' : '已完成步骤'}`, item.runId)
         item.previous = item.runId!
         advance(item, current.next)
       }
