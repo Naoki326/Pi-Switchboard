@@ -80,10 +80,14 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
     if (note) db.prepare("UPDATE runs SET recovery=coalesce(recovery || '。','') || ? WHERE id=?").run(note, id)
     return [note, ...receipts].join('\n')
   }
-  function check(key: string, evidence = false) {
+  function check(key: string, evidence = false, action?: ExternalAction & { effect: string }) {
     assertCurrent?.(id, privateMail, evidence)
     const record = claimed.get({ id, key })
-    if (keys.get(key) === 'completed' || record?.state === 'completed') throw Error('原动作已核实完成，未重复执行。请使用已有结果。')
+    if (keys.get(key) === 'completed' || record?.state === 'completed') {
+      // Even a known operation number must match the connection and business input.
+      if (action) linkExternal(key, action)
+      throw Error('原动作已核实完成，未重复执行。请使用已有结果。')
+    }
     if (keys.has(key) || record) throw Error('原动作尚待核对，未重复执行。')
   }
   function begin(label: string, key: string, external?: ExternalAction) {
@@ -104,6 +108,11 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
     }
   }
   function reserveExternal(key: string, action: ExternalAction & { effect: string }) {
+    assertCurrent?.(id, privateMail)
+    if (linkExternal(key, action)) return null
+    return begin(`${action.server} / ${action.tool}`, key, action)
+  }
+  function linkExternal(key: string, action: ExternalAction & { effect: string }) {
     const prior = db.prepare(`SELECT a.id,a.state,a.external FROM run_actions a JOIN runs r ON a.runId=r.id
       WHERE r.taskId=(SELECT taskId FROM runs WHERE id=:id) AND a.external IS NOT NULL
         AND json_extract(a.external,'$.server')=:server AND json_extract(a.external,'$.tool')=:tool
@@ -111,15 +120,16 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
           (a.state IS NULL AND (:field IS NULL OR json_extract(a.external,'$.field') IS NOT :field)))
       ORDER BY a.state IS NULL DESC, a.fingerprint=:key DESC LIMIT 1`)
       .get({ id, key, server: action.server, tool: action.tool, effect: action.effect, field: action.field ?? null })
-    if (!prior) return begin(`${action.server} / ${action.tool}`, key, action)
+    if (!prior) return false
     const original: ExternalAction = JSON.parse(String(prior.external))
     const conflict = original.connection !== action.connection || original.field !== action.field
       ? '服务连接或操作号约定已变化，原回执不能用于本次操作，待核对。'
       : original.effect !== action.effect ? '无法确认本次输入与原操作的关系，待核对。' : null
-    db.prepare('INSERT OR IGNORE INTO run_action_refs(runId,actionId,conflict) VALUES (?,?,?)').run(id, prior.id, conflict)
+    db.prepare(`INSERT INTO run_action_refs(runId,actionId,conflict) VALUES (?,?,?)
+      ON CONFLICT(runId,actionId) DO UPDATE SET conflict=coalesce(conflict,excluded.conflict)`).run(id, prior.id, conflict)
     if (conflict) throw Error(conflict)
     if (prior.state === 'completed') throw Error('原动作已核实完成，未重复执行。请使用已有结果。')
-    return null
+    return true
   }
   // Local dispatch and its receipt commit together. Validation errors leave
   // neither a phantom pending action nor an untracked message/child Run.

@@ -123,6 +123,32 @@ async function run(app: App, agentId: number, taskId = 1) {
   })
 }
 
+test('停止前已有一次受理，停止后实测原服务进程退出，新委派只能查原回执', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app)
+  const { id } = await app.request('/tasks/1/runs', { agentId: 1, requestId: 'before-stop' })
+  const approval = await until(async () => (await app.request('/desk')).approvals?.[0])
+  await app.request(`/approvals/${approval.id}`, { approved: true })
+  const pids = join(app.dir, 'publisher-pids')
+  await until(async () => existsSync(pids))
+  const pid = Number(readFileSync(pids, 'utf8'))
+  assert.ok(Number.isSafeInteger(pid) && pid > 1)
+  process.kill(pid, 0)
+  assert.equal(ledger(app).length, 1)
+  const start = performance.now()
+  assert.equal((await app.request(`/runs/${id}/stop`, {})).requested, true)
+  const returned = performance.now()
+  await t.waitFor(() => assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }), { interval: 10, timeout: 8000 })
+  const exit = performance.now()
+  await waitRun(app, id, r => r.status === 'stopped')
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  assert.equal((await run(app, 2)).status, 'succeeded')
+  assert.deepEqual(ledger(app).map(c => c.name), ['publish', 'operation_status'])
+  assert.equal(ledger(app)[1].arguments.operationId, approval.args.operationId)
+  t.diagnostic(JSON.stringify({ writesBefore: 1, writesAfter: 0, stopMs: returned - start, stopToObservedExitMs: exit - start }))
+})
+
 test('独立服务受理后丢回包，重启、换成员和操作号都不能重发，另一份同名报告仍可导出', async t => {
   const app = await launch()
   t.after(app.close)
@@ -166,6 +192,40 @@ test('服务只确认受理，查询仍在运行时不能当作已完成', async
   writeFileSync(join(app.dir, 'status'), 'completed')
   assert.equal((await run(app, 2)).status, 'succeeded')
   assert.equal(ledger(app).filter(c => c.name === 'publish').length, 1)
+})
+
+test('同一执行拿审阅回执冒充同号存档，不能报成已完成', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app)
+  await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '同号异用途演练' })
+  writeFileSync(join(app.dir, 'async-receipt'), 'completed')
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  const result = await run(app, 1)
+  assert.equal(result.status, 'failed')
+  assert.match(result.error, /输入.*待核对/)
+  assert.deepEqual(ledger(app).map(c => c.arguments.purpose), ['审阅'])
+})
+
+test('明确 request_id 契约时只用第一次流水号查回执', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await setup(app)
+  const file = join(app.dir, 'mcp.json')
+  const document = JSON.parse(readFileSync(file, 'utf8'))
+  document.switchboardEffects = { fixture: { publish: { operationIdField: 'request_id' } } }
+  writeFileSync(file, JSON.stringify(document))
+  await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '回执字段演练 流水号' })
+  writeFileSync(join(app.dir, 'status'), 'unknown')
+  assert.equal((await run(app, 1)).status, 'failed')
+  writeFileSync(join(app.dir, 'status'), 'completed')
+  assert.equal((await run(app, 2)).status, 'succeeded')
+  const [first, ...checks] = ledger(app)
+  assert.ok(checks.length > 0)
+  for (const check of checks) {
+    assert.equal(check.name, 'operation_status')
+    assert.equal(check.arguments.operationId, first.arguments.request_id)
+  }
 })
 
 test('无契约的 request_id 换号不能重发未查明的外部动作', async t => {
