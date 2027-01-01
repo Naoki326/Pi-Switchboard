@@ -57,13 +57,16 @@ function modelIdentity(target: Model<Api>) {
   return { model: { id, input, inputLimits, contextWindow }, provider, maxTokens, reasoning, thinkingLevelMap, api, baseUrl }
 }
 
-async function selectedModel(provider: string, id: string, signal: AbortSignal) {
+async function selectedModel(provider: string, id: string, signal: AbortSignal, checkConfig: boolean) {
   if (!piLabEnabledFor(provider)) throw Error(piModelRestriction)
   const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
   try {
     const target = runtime.getModel(provider, id)
     if (!target || !isPiLabEndpoint(target)) throw Error('未核实 Pi 本地回环模型来源')
-    return modelIdentity(target)
+    // Only check local metadata before claiming a writer. Resolving auth can run commands or refresh tokens.
+    const configured = !checkConfig || runtime.getProviderAuthStatus(target.provider).configured ||
+      (await runtime.listCredentials({ signal })).some(entry => entry.providerId === target.provider)
+    return { target: modelIdentity(target), configured }
   } finally { await runtime.dispose() }
 }
 
@@ -115,7 +118,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
     : `SELECT provider,model FROM mail WHERE id=? AND status='running'`).get(owner.id)
   if (dispatch?.provider !== provider || dispatch.model !== model) throw Error('本次派发模型与选定来源不符')
   if (plugins && !pluginScope(input)) throw Error('未核实本次派发的插件范围')
-  const target = await selectedModel(provider, model, signal)
+  const { target, configured } = await selectedModel(provider, model, signal, owner.kind === 'run' && !!input.methodChoice)
   check()
   const network = piLoopbackNetwork(networkConfig(dir))
   if (!network) throw Error('Pi 执行尚未验证非回环代理')
@@ -139,6 +142,7 @@ export async function preparePiBusiness(input: BusinessOptions) {
   if (input.methodChoice && options?.flags?.['skills:' + input.methodChoice.name] === false)
     throw Error(`方法 ${input.methodChoice.name} 已在本次执行中关闭`)
   const methodPackage = input.methodChoice && restoreMethod(dir, input.methodChoice)
+  if (!configured) throw Error('回环模型不可用')
   const codemode = enabled('codemode')
   const skillTools = enabled('load_skill') ? piTools(prefs.tools, { journal: input.journal }) : []
   const environment = fingerprint([process.platform, process.arch, process.version, VERSION, adapters, target,
