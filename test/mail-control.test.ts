@@ -188,7 +188,8 @@ test('排队时从私信转交，委派首投带现任和公开限制，不带�
   } finally { release.resolve() }
   await waitRun(app, busy.id, r => r.status === 'succeeded')
   const done = await waitRun(app, queued.id, r => r.status === 'succeeded')
-  assert.equal(done.submission?.agentId, agentId)
+  assert.equal(done.submission?.kind, 'formal')
+  assert.equal(done.submission.agentId, agentId)
   assert.equal(done.submission.ownerChangeId, original.id)
   assert.equal(done.transferId, null)
   const current = await task()
@@ -200,7 +201,7 @@ test('排队时从私信转交，委派首投带现任和公开限制，不带�
   assert.deepEqual(first.map((m: { role: string }) => m.role), ['system', 'user'])
   const input = JSON.stringify(first[1].content)
   assert.match(input, /禁止导出原始订单/)
-  assert.match(input, /负责人：青禾。持续参与：无/)
+  assert.match(input, /委派后发生转交，原委派不变。当前负责人：青禾。持续参与：无/)
   assert.doesNotMatch(input, /负责人：北辰。持续参与：青禾/)
   assert.ok(input.includes(note))
   assert.ok(input.includes(current.teamChanges.findLast(c => c.kind === 'transfer')!.createdAt))
