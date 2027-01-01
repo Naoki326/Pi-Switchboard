@@ -35,6 +35,7 @@ function register(dir: string, version: string, requirements?: MethodSource['req
     writeFileSync(join(root, 'rules/review.md'), `异位约定 ${version}`)
     writeFileSync(join(root, 'rules/check.md'), '核对原件')
     writeFileSync(join(root, 'rules/report.md'), '交回报告')
+    writeFileSync(join(root, 'rules/notes.md'), '普通手册')
   }
   const [{ name, revision }] = registerMethods(dir, [{ kind: 'directory', root, entry, source: 'examples/check', version, requirements }])
   return { name, revision }
@@ -232,16 +233,41 @@ test('父分支接回后从本轮可见入口重读旧修订，不改历史展�
 test('两份手册指定同一异位约定，换版后子执行首读和父分支重读都取原修订', { timeout: 30000 }, t => checkReturn(t, true))
 
 async function checkReturn(t: TestContext, declared: boolean) {
-  const dir = temporaryRoot('method-return-')
-  const method = register(dir, 'alpha', declared ? {
+  const { results, reads, childEntry, resourceAt, original } = await handoff(t, declared ? {
     'rules/check.md': { worker: 'rules/review.md' },
     'rules/report.md': { worker: 'rules/review.md' },
-  } : undefined)
-  const workerAt = (entry: string) => join(dirname(entry), declared ? '../../rules/review.md' : 'worker.md')
+  } : undefined, declared ? '../../rules/review.md' : 'worker.md')
+  const expected = declared ? '异位约定 alpha' : '工作者约定 alpha'
+  assert.deepEqual(results.slice(0, 2), [expected, expected])
+  assert.ok(childEntry)
+  assert.equal(reads[0], resourceAt(childEntry))
+  assert.match(results[2], /本次方法包内的绝对路径/)
+  assert.equal(new Set([resourceAt(original), ...reads]).size, 3)
+}
+
+for (const worker of ['rules/missing.md', 'rules/review.md']) {
+  const missing = worker === 'rules/missing.md'
+  test(`约定${missing ? '缺失' : '冲突'}只阻断子执行，父分支仍能读取其他手册`, { timeout: 30000 }, async t => {
+    const requirements: MethodSource['requirements'] = { 'rules/check.md': { worker }, 'rules/notes.md': {} }
+    if (!missing) requirements['rules/report.md'] = { worker: 'skills/check/worker.md' }
+    const { child, results, childEntry } = await handoff(t, requirements, '../../rules/notes.md')
+    assert.equal(child.status, 'failed')
+    assert.equal(child.promptDeliveryState, 'unsent')
+    assert.ok(child.error?.includes('rules/check.md') && child.error.includes(worker), child.error ?? '')
+    if (!missing) assert.match(child.error, /rules\/report\.md.*skills\/check\/worker\.md/)
+    assert.equal(childEntry, undefined)
+    assert.equal(results[0], '普通手册')
+  })
+}
+
+async function handoff(t: TestContext, requirements: MethodSource['requirements'], relativePath: string) {
+  const dir = temporaryRoot('method-return-')
+  const method = register(dir, 'alpha', requirements)
+  const resourceAt = (entry: string) => join(dirname(entry), relativePath)
   const reads: string[] = []
   const results: string[] = []
   const parentInputs: string[] = []
-  let childEntry = ''
+  let childEntry: string | undefined
   let current = ''
   let original = ''
   const server = createServer(async (req, res) => {
@@ -255,7 +281,7 @@ async function checkReturn(t: TestContext, declared: boolean) {
     function respond() {
       if (role === 'tool') {
         if (reads.length) results.push(content)
-        if (model === 'lead' && results.length === 2) return tool('read', { path: workerAt(original) })
+        if (model === 'lead' && current && results.length === reads.length) return tool('read', { path: resourceAt(original) })
         return { role: 'assistant', content: reads.length ? '已回报读取结果' : '等待核对' }
       }
       if (model === 'lead') {
@@ -263,12 +289,12 @@ async function checkReturn(t: TestContext, declared: boolean) {
         const skill = parseSkillBlock(content)
         if (skill) {
           original = skill.location
-          register(dir, 'beta', declared ? {} : undefined)
+          register(dir, 'beta', requirements ? {} : undefined)
           return tool('dispatch_team', { requests: [{ agentId: 2, question: '核对工作者约定' }], nextStep: '重读约定' })
         }
         current = String(messages.find(m => m.role === 'system')?.content)
         const entry = current.match(/\/[^\n"]+\/skills\/check\/SKILL\.md/)?.[0] ?? original
-        reads.push(workerAt(entry))
+        reads.push(resourceAt(entry))
       } else {
         const kickoff = /^Read (\/.+) before anything else\.\n方法入口：(\/.+)\n/.exec(content)
         childEntry = kickoff?.[2] ?? ''
@@ -300,11 +326,6 @@ async function checkReturn(t: TestContext, declared: boolean) {
   const origin = await waitRun(app, id, r => r.status === 'succeeded')
   const next = await resumedRun(app, id, t)
   assert.equal(next.sessionId, origin.sessionId)
-  const expected = declared ? '异位约定 alpha' : '工作者约定 alpha'
-  assert.deepEqual(results.slice(0, 2), [expected, expected])
-  assert.equal(reads[0], workerAt(childEntry))
-  assert.match(results[2], /本次方法包内的绝对路径/)
-  assert.equal(new Set([workerAt(original), ...reads]).size, 3)
   assert.ok(current.includes(method.revision))
   assert.ok(!current.includes(original))
   assert.doesNotMatch(parentInputs[1], /<skill name=|SKILL\.md/)
@@ -312,4 +333,6 @@ async function checkReturn(t: TestContext, declared: boolean) {
   const users = branch.filter(e => e.type === 'message' && e.message.role === 'user')
   assert.equal(users.length, 2)
   assert.ok(JSON.stringify(users[0]).includes(original))
+  const [task]: Task[] = await app.request('/tasks')
+  return { child: task.reviews[0], results, reads, childEntry, resourceAt, original }
 }
