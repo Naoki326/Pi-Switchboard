@@ -10,7 +10,7 @@ interface SlotStatus {
   limit: number
 }
 
-type SourceGate = { (): Promise<void> | undefined; yield(): void; close(): void }
+type SourceGate = { (): Promise<void> | undefined; reserve(): void; yield(): void; close(): void }
 type SlotRequest = Ticket & { exclusive?: readonly string[]; sourceGate?: SourceGate }
 
 interface Waiting extends SlotRequest {
@@ -117,6 +117,7 @@ export class WorkSlots {
       const ready = [...this.#queue.values()].filter(w => this.#eligible(w))
       if (!ready.length) return
       const waiting = this.#next(ready)
+      waiting.sourceGate?.reserve()
       waiting.signal.removeEventListener('abort', waiting.abort)
       this.#queue.delete(waiting.id)
       const { exclusive, timeout } = waiting
