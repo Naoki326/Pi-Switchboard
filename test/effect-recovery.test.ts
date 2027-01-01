@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { imageReceipt } from './image-receipt.ts'
 import { mcpHttp } from './mcp-http.ts'
 import { oneShotPublisher } from './mcp-publisher.ts'
 
@@ -41,7 +42,7 @@ async function until<T>(read: () => Promise<T>) {
 }
 test('咨询成员生图前再查决定，撤回后无受理，独立工作仍能向测试工具发一次', async t => {
   let revoked = false
-  const app = await launch(undefined, { preload: new URL('./image-receipt.mjs', import.meta.url), async beforeReply() {
+  const app = await launch(undefined, { async beforeReply() {
     if (revoked || !calls(app.dir).at(-1)?.input.includes('本次问题：咨询样图演练')) return
     revoked = true
     await app.request('/tasks/1/requirements', { key: '1:0', decision: 0, text: '不再生成样图' })
@@ -49,18 +50,34 @@ test('咨询成员生图前再查决定，撤回后无受理，独立工作仍�
   t.after(app.close)
   const { projectId } = await prepare(app)
   await app.request('/agents', { name: '南辰', role: '图稿', provider: 'lab', model: 'scout' })
-  const file = join(app.dir, 'image-receipts')
+  const { file, requests, png, token } = await imageReceipt(t, app.dir)
   for (const taskId of [1, 2]) {
     await app.request('/tasks', { goal: '咨询样图演练', projectId })
     const { id } = await app.request(`/tasks/${taskId}/runs`, { agentId: 1, requestId: 'image', consultantIds: [2], collaborate: true })
     const run = await waitRun(app, id, r => r.status !== 'running', 25000)
     assert.ok(revoked)
+    const [letter] = await app.request('/mail')
+    assert.equal(letter.runId, id)
+    const usage = await app.request(`/usage/mail/${letter.id}`)
     if (taskId === 1) {
       assert.equal(run.status, 'failed')
+      assert.equal(letter.status, 'failed')
       assert.equal(existsSync(file), false)
+      assert.deepEqual(requests, [])
+      assert.equal(usage.requests.length, 1)
     } else {
       assert.equal(run.status, 'succeeded')
+      assert.equal(letter.status, 'succeeded')
+      assert.deepEqual(requests, ['POST /codex/images/generations'])
       assert.equal(readFileSync(file, 'utf8'), 'accepted\n')
+      assert.deepEqual(usage.requests.map((r: { state: string }) => r.state), ['finished', 'finished', 'finished'])
+      const wire = readFileSync(join(app.dir, 'requests.jsonl'), 'utf8')
+      assert.ok(!wire.includes(token))
+      const replies = wire.trim().split('\n').filter(line => line.includes(png))
+      assert.equal(replies.length, 1)
+      assert.match(replies[0], /已写入项目副本：generated_images/)
+      assert.match(replies[0], /本次问题：咨询样图演练/)
+      assert.equal(existsSync(join(app.project, 'generated_images')), false)
     }
   }
 })
