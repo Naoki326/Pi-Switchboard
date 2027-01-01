@@ -9,8 +9,8 @@ import { sessionRuntime } from './network.ts'
 import { outbound, type RequestOwner } from './outbound.ts'
 import { outboundSource } from './outbound-source.ts'
 import { openPiIsolation } from './pi-isolate.ts'
-import { readMethodResource, type MethodPackage } from './method-package.ts'
-import { methodRead } from './pi-method-read.ts'
+import type { MethodPackage } from './method-package.ts'
+import { methodRead, readExecutionResource } from './pi-method-read.ts'
 import { imageType } from './report-image.ts'
 
 export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'description' | 'parameters' | 'outputSchema' |
@@ -160,7 +160,7 @@ export async function openPiExecution(options: PiExecutionOptions) {
         if (!turn.answer && turn.input.skill && selected) {
           const part = user.content[0]
           const block = typeof part !== 'string' && part?.type === 'text' && parseSkillBlock(part.text)
-          const markdown = 'content' in selected ? selected.content : readMethodResource(selected, selected.entry).toString()
+          const markdown = 'content' in selected ? selected.content : readExecutionResource(selected, selected.entry).toString()
           if (!block || block.name !== selected.name || (method ? block.location !== method.entry :
               !block.location.endsWith(`/skills/${selected.name}/SKILL.md`)) ||
               block.content !== `References are relative to ${dirname(block.location)}.\n\n${stripFrontmatter(markdown).trim()}` ||

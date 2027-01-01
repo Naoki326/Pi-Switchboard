@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -141,6 +141,19 @@ test('同一 read 读取项目副本相对路径和方法绝对路径，其他�
       }
     } finally { await pi.close() }
   } finally { await workspace.close() }
+})
+
+test('开箱后原修订失联时拒绝给回执或投递，不在错误中暴露封存路径', darwin, async t => {
+  const { requests, options, openPiExecution, dir } = await lab(t)
+  const pi = await openPiExecution(options)
+  try {
+    renameSync(join(dir, 'store'), join(dir, 'offline'))
+    let received = false
+    await assert.rejects(pi.prompt({ text: '核对原件', skill: 'check' }, () => { received = true }), error =>
+      error instanceof Error && error.message.includes('方法修订') && !error.message.includes(dir))
+    assert.equal(received, false)
+    assert.equal(requests.length, 0)
+  } finally { await pi.close() }
 })
 
 test('只有显式选中的入口由 Pi 展开，首发前核实原生消息、原要求和图片，重放仍为原文', darwin, async t => {
