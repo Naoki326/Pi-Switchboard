@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
-import { chromium } from 'playwright-core'
+import { chromium, type Locator } from 'playwright-core'
 import { correction, quoteJourney } from './quote-journey.ts'
 
 for (const width of [1440, 390]) test(`原话题选段复算，换人后分别打开两份报告 · ${width}`, { timeout: 90000 }, async t => {
@@ -14,6 +14,15 @@ for (const width of [1440, 390]) test(`原话题选段复算，换人后分别�
     if (process.env.MAIL_EVIDENCE) await page.screenshot({ path: join(process.env.MAIL_EVIDENCE, `${width}-${name}.png`) })
   }
   const receipts = page.locator('.mail-turn').last().getByRole('list', { name: '处置回执' })
+  const press = (target: Locator) => phone ? target.tap() : target.click()
+  const checkLinks = async () => {
+    for (const link of await receipts.getByRole('link').all()) {
+      assert.ok(await link.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+      }), `无需滚动即可点击 ${await link.innerText()}`)
+    }
+  }
   const { app, result, other, v2 } = await quoteJourney(t, {
     async send(app, replyTo, path, excerpt) {
       await page.goto(`${app.url}/#mail/${replyTo}`)
@@ -38,21 +47,28 @@ for (const width of [1440, 390]) test(`原话题选段复算，换人后分别�
       await page.goto(`${app.url}/#mail/${id}`)
       await receipts.getByText(/中断|失败/).first().waitFor()
       await snap('interrupted')
+      await checkLinks()
+      assert.match(await receipts.getByRole('listitem').first().innerText(), /顾言.*(失败|中断).*未交付/)
     },
   })
   const topic = `${app.url}/#mail/${result.id}`
+  await page.goto(topic)
+  await receipts.waitFor()
   for (const [index, run] of [v2, other].entries()) {
-    await page.goto(topic)
-    await receipts.waitFor()
     const links = receipts.getByRole('link', { name: /打开结果/ })
     assert.equal(await links.count(), 2)
     if (!index) await snap('topic')
-    const link = links.nth(index)
-    if (phone) await link.tap()
-    else await link.press('Enter')
+    await checkLinks()
+    assert.match(await receipts.getByRole('listitem').first().innerText(), /顾言.*(失败|中断).*林深.*接手.*已完成/)
+    await press(links.nth(index))
     const version = run.submission!.versions.document!
     await page.waitForURL(`${app.url}/#artifacts/${version.artifactId}/${version.versionId}`)
     await page.locator('[data-block]').filter({ hasText: index ? '3666' : '7092' }).first().waitFor()
     await snap(index ? 'exit' : 'v2')
+    await press(page.getByRole('button', { name: '回到原话题' }))
+    await page.waitForURL(topic)
+    await receipts.waitFor()
+    await checkLinks()
+    await snap(index ? 'return-exit' : 'return-v2')
   }
 })
