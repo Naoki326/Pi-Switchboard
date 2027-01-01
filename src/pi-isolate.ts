@@ -20,7 +20,7 @@ export async function openPiIsolation(signal: AbortSignal): Promise<PiIsolation>
   })
   const input = keeper.stdin!
   const output = keeper.stdout!
-  const bridge = keeper.stdio[5] as Duplex
+  const bridge = keeper.stdio.at(5) as Duplex
   const ready = Promise.withResolvers<void>()
   let status: number | null = null
   let failure: Error | undefined

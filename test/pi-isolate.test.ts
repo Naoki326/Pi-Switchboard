@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
@@ -107,4 +109,81 @@ test('扩展换成链接或运行时缺少加载器，启动失败而不改用�
   cpSync(join(app, 'test/pi-probe.mjs'), extension)
   rmSync(join(root, 'node_modules/jiti/lib/jiti.cjs'))
   await assert.rejects(openPiIsolation(t.signal).then(async box => box.close()), /Pi 隔离不可用/)
+})
+
+function alive(pid: number) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 1)
+  try { return process.kill(pid, 0) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw error
+  }
+}
+
+async function until(check: () => boolean) {
+  for (let i = 0; i < 150; i++) {
+    if (check()) return
+    await delay(25)
+  }
+  assert.fail('未在时限内观察到预期状态')
+}
+
+test('取消派发立即断开桥，重复关闭后 Pi 和另起进程组的写者都已回收', { skip, timeout: 10000 }, async t => {
+  const { load } = install(t)
+  const { openPiIsolation } = await load()
+  const controller = new AbortController()
+  const box = await openPiIsolation(controller.signal)
+  t.after(() => box.close())
+  box.bridge.write('{"writer":true}\n')
+  const { cwd, pid, writer } = await line(box.bridge)
+  assert.ok(alive(pid) && alive(writer))
+  await until(() => existsSync(join(cwd, 'heartbeat')))
+  controller.abort()
+  assert.ok(box.input.destroyed && box.bridge.destroyed)
+  assert.equal(box.bridge.write('late'), false)
+  await Promise.all([box.close(), box.close(), box.exited])
+  assert.ok(!alive(pid) && !alive(writer))
+  assert.ok(!existsSync(cwd))
+})
+
+test('强杀测试宿主后，独立守护回收原生 Pi 和脱离进程组的旧写者，新派发不受影响', { skip, timeout: 12000 }, async t => {
+  const { entry, load, root } = install(t)
+  const { openPiIsolation } = await load()
+  const next = await openPiIsolation(t.signal)
+  t.after(() => next.close())
+  next.bridge.write('{"nonce":"new"}\n')
+  const current = await line(next.bridge)
+  const marker = join(current.cwd, 'new')
+  writeFileSync(marker, 'new dispatch')
+  const host = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { openPiIsolation } from ${JSON.stringify(entry)}
+    const box = await openPiIsolation(new AbortController().signal)
+    box.bridge.pipe(process.stdout)
+    box.bridge.write(JSON.stringify({ writer: true, other: process.argv[1] }) + '\\n')
+  `, marker], { env: {}, cwd: root, timeout: 8000, killSignal: 'SIGKILL' })
+  t.after(() => { if (host.exitCode === null && !host.signalCode) host.kill('SIGKILL') })
+  const { cwd, pid, writer } = await line(host.stdout)
+  assert.notEqual(cwd, current.cwd)
+  assert.ok(alive(pid) && alive(writer))
+  const heartbeat = join(cwd, 'heartbeat')
+  await until(() => existsSync(heartbeat))
+  const first = readFileSync(heartbeat, 'utf8')
+  await until(() => readFileSync(heartbeat, 'utf8') !== first)
+  assert.equal(readFileSync(marker, 'utf8'), 'new dispatch')
+  const lost = once(host, 'exit')
+  assert.ok(host.kill('SIGKILL'))
+  assert.deepEqual(await lost, [null, 'SIGKILL'])
+  await until(() => !alive(pid) && !alive(writer) && !existsSync(cwd))
+  assert.equal(readFileSync(marker, 'utf8'), 'new dispatch')
+  next.bridge.write('{"nonce":"still-active"}\n')
+  assert.equal((await line(next.bridge)).nonce, 'still-active')
+})
+
+test('握手期间取消保留原始原因，未启动时不留派发', { skip, timeout: 10000 }, async t => {
+  const { load } = install(t)
+  const { openPiIsolation } = await load()
+  const controller = new AbortController()
+  const opening = openPiIsolation(controller.signal)
+  controller.abort(Error('停止试单'))
+  await assert.rejects(opening, error => error === controller.signal.reason)
+  await assert.rejects(openPiIsolation(controller.signal), error => error === controller.signal.reason)
 })
