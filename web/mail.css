@@ -110,6 +110,8 @@
 .mail-permission select { width: auto; padding: 3px 8px; font-size: 13px; background: var(--canvas) }
 .mail-stage > .extension-entry { padding-inline: 14px; border-bottom: 1px solid var(--line); max-height: 18%; overflow: auto }
 .mail-reading { position: relative; min-height: min(90px, 15dvh) }
+.mail-reading:has(.mail-dispositions a) { container-type: size }
+.mail-turn:last-of-type:has(.mail-dispositions a) { min-height: calc(100cqh - 28px) }
 .mail-detail { padding: 16px; scroll-padding-block: 12px }
 .mail-reading:has(.mail-latest, .mail-clip) { padding-bottom: 48px }
 .mail-panel .mail-reading :is(.mail-latest, .mail-clip) {
@@ -150,7 +152,7 @@
   .mail-panel .mail-tools button { padding-inline: 5px }
 }
 .mail-receipt { margin-top: 10px; padding: 8px 10px; background: var(--green-bg); border-left: 3px solid var(--green); justify-content: space-between; font-size: 13px }
-.mail-panel :is(.mail-tools .mail-share, .mail-receipt button):not(:disabled) { background: var(--green); border-color: var(--green); color: light-dark(white, #151412); font-weight: 600 }
+.mail-panel :is(.mail-body:not(:has(.mail-dispositions a)) .mail-share, .mail-receipt button):not(:disabled) { background: var(--green); border-color: var(--green); color: light-dark(white, #151412); font-weight: 600 }
 .mail-work {
   display: grid; gap: 5px; width: 100%; min-width: 0; margin-top: 9px;
   border-left: 3px solid var(--blue); border-radius: 6px; padding: 9px 12px;
@@ -220,6 +222,9 @@
   .mail-picker { flex: 1 1 125px }
   .mail-settings:has(.mail-picker) .mail-permission span { display: none }
   .mail-detail { padding: 10px }
+  .mail-turn:has(.mail-dispositions a) .mail-message + .mail-message { margin-top: 8px }
+  .mail-dispositions li { gap: 2px; padding-block: 5px }
+  .mail-dispositions ~ .mail-tools { margin-top: 4px }
   .mail-message { padding: 9px 10px }
   .mail-composer, .mail-pending { padding: 7px 10px; gap: 5px }
   .mail-tools button { padding-inline: 7px; font-size: 13px }

@@ -454,6 +454,7 @@ function ReadingPane({ current, positions, newReceipt, target, children }: {
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const [away, setAway] = useState(false)
+  const hasWork = current?.dispositions?.some(receipt => receipt.taskId)
 
   useLayoutEffect(() => {
     if (!current) return
@@ -482,7 +483,7 @@ function ReadingPane({ current, positions, newReceipt, target, children }: {
         // 打开原信先读本轮开头；收起的侧栏等重新可见后再定位。
         if (target && target.id === id) clearHighlight = locateMessage(scroll, target)
         else if (saved) scroll.scrollTop = saved.following ? scroll.scrollHeight : saved.top
-        else if (current?.handoff?.status === 'pending' || current?.status === 'running' || current?.status === 'queued') scroll.scrollTop = scroll.scrollHeight
+        else if (hasWork || current?.handoff?.status === 'pending' || current?.status === 'running' || current?.status === 'queued') scroll.scrollTop = scroll.scrollHeight
         else if (isReply) {
           const turn = scroll.querySelector<HTMLElement>('.mail-turn:last-of-type')!
           scroll.scrollTop = turn.offsetTop
@@ -504,7 +505,7 @@ function ReadingPane({ current, positions, newReceipt, target, children }: {
       observer.disconnect()
       scroll.removeEventListener('scroll', track)
     }
-  }, [current?.id, current?.replyTo, positions, newReceipt, target])
+  }, [current?.id, current?.replyTo, hasWork, positions, newReceipt, target])
 
   function jumpToLatest() {
     const scroll = viewport.current!
