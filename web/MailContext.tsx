@@ -4,7 +4,7 @@ import type { Desk, Task } from '../src/model.ts'
 import { InquiryForm } from './Overall.tsx'
 import { deliveries, taskLink } from './work.ts'
 import { beginReferenceDrag, dragSource, ReferenceDraft, selectedDocument } from './References.tsx'
-import { quoteText } from './quote-text.ts'
+import { quoteText } from '../src/quote-text.ts'
 import './context.css'
 
 type Anchor = { desk: Desk; context: MailContext }

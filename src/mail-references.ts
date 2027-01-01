@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { Type, type Static } from 'typebox'
+import { quoteText } from './quote-text.ts'
 import { readVersion } from './artifacts/versions.ts'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 
@@ -71,7 +72,7 @@ export function matchesReference(db: DatabaseSync, ref: ContextReference, goal?:
     case 'member': return db.prepare('SELECT name FROM active_agents WHERE id=?').get(ref.agentId)?.name === excerpt
     case 'work': {
       const task = db.prepare('SELECT goal FROM tasks WHERE id=?').get(ref.taskId)
-      return !!task && String(goal?.(ref.taskId) ?? task.goal).slice(0, 600).toWellFormed() === excerpt
+      return !!task && quoteText(String(goal?.(ref.taskId) ?? task.goal)) === excerpt
     }
     case 'message': {
       const source = db.prepare('SELECT question,answer FROM mail WHERE id=? AND taskId IS NULL AND fromId IS NULL').get(ref.mailId)

@@ -5,7 +5,7 @@ import type { Desk } from '../src/model.ts'
 import { deliveries } from './work.ts'
 import { useReport } from './ProjectQuote.tsx'
 import './references.css'
-import { quoteText } from './quote-text.ts'
+import { quoteText } from '../src/quote-text.ts'
 
 export function appendContext(current: MailContext | null | undefined, next: MailContext): MailContext {
   if (!current?.references && !current?.selection) return next
