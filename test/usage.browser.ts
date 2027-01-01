@@ -9,7 +9,7 @@ async function usagePage(t: TestContext, attempts?: object[]) {
       import { createRoot } from 'react-dom/client'
       import { Usage } from './web/Usage.tsx'
       const root = createRoot(document.body)
-      window.show = (id, active) => root.render(<Usage kind="run" id={id} active={active} />)
+      window.show = (id, active) => root.render(<Usage kind="run" id={id} active={active} lab={false} />)
       window.show('one', false)` } })
   const browser = await chromium.launch({ executablePath: process.env.CHROME })
   t.after(() => browser.close())
@@ -58,9 +58,9 @@ test('usage stays collapsed without fetching, loads relative to the instance and
 test('本次出口区分排队、发送、在途和远端未知，不把本次记录算作整项工作', { timeout: 15000 }, async t => {
   const source = 'https://secret.invalid/private'
   const { page, summary } = await usagePage(t, [
-    { source, state: 'waiting', sentAt: null }, { source, state: 'cancelled', sentAt: null },
+    { source, state: 'waiting', sentAt: null, requestId: 'same' }, { source, state: 'cancelled', sentAt: null, requestId: 'same' },
     { source, state: 'sending', sentAt: null }, { source, state: 'failed', sentAt: null },
-    { source, state: 'finished', sentAt: 1 }, { source, state: 'unknown', sentAt: 2 },
+    { source, state: 'finished', sentAt: 1, requestId: 'same' }, { source, state: 'unknown', sentAt: 2, requestId: 'same' },
     { source, state: 'sent', sentAt: 3, requestId: 'private-id', remaining: null, reset: null },
   ])
   await summary.click()
@@ -68,7 +68,9 @@ test('本次出口区分排队、发送、在途和远端未知，不把本次�
   const body = page.locator('body')
   const text = await body.innerText()
   assert.match(text, /出口尝试 7 次.*已发送 3 次/)
+  assert.match(text, /发送重试 1 次/)
   assert.match(text, /在途 1.*远端未知 1.*仍占位/)
+  assert.match(text, /同来源.*可能等待.*不影响其他来源/)
   for (const state of ['排队 1', '发送中 1', '取消 1', '失败 1']) assert.ok(text.includes(state))
   assert.doesNotMatch(await body.innerHTML(), /secret|private/)
   await page.getByRole('button', { name: '整项工作' }).click()
@@ -91,6 +93,7 @@ test('退避只归本来源，最近发送的额度信号保留零值，不沿�
   const first = page.getByRole('group', { name: '来源 d4f5b39aa600' })
   const second = page.getByRole('group', { name: '来源 1045ea268cde' })
   assert.match(await first.innerText(), /429 退避至 .*12:23:45/)
+  assert.match(await first.innerText(), /同来源.*可能等待.*不影响其他来源/)
   assert.match(await first.innerText(), /提供方.*剩余请求 0.*刷新 1m30s/)
   assert.match(await second.innerText(), /剩余请求 未知.*刷新 未知/)
   assert.doesNotMatch(await second.innerText(), /429|99|20s/)
