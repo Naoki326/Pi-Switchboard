@@ -77,15 +77,25 @@ export async function softwareFixture(app: Awaited<ReturnType<typeof launch>>, p
     await form.getByLabel('负责人', { exact: true }).selectOption(String(lead.id))
     await button('确认转交').click()
     await button('请顾衡推进').waitFor()
-    const requestAcceptance = async () => {
+    const acceptOverall = async () => {
       await page.goto(`${desk}/${overall}`)
       await page.getByRole('region', { name: '本次交付依据' }).locator(source).waitFor()
       assert.equal(await button('验收任务').count(), 0)
       await app.request('/tasks/1/dependencies', { target: 2, requestId: 'review-overall', step: '兼容性复查',
         action: '核对验收选定的整体补丁', inputs: [{ source: 1, kind: 'acceptance', runId: overall }] })
       await page.reload()
+      await button('验收任务').click()
+      const response = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/tasks/1/accept'))
+      await button('确认验收').click()
+      const verdict = await response
+      const payload = verdict.request().postDataJSON()
+      assert.equal(payload.runId, overall)
+      assert.equal(payload.revision, revision.tree)
+      assert.equal(verdict.status(), 200, await verdict.text())
+      assert.equal((await verdict.json()).acceptedRunId, overall)
+      await button('重新打开').waitFor()
     }
-    return { desk, old, latest, latestTree, overall, probe, question, reviewId: review.id, agentId, ownerAgentId: lead.id, source, requestAcceptance }
+    return { desk, old, latest, latestTree, overall, probe, question, reviewId: review.id, agentId, ownerAgentId: lead.id, source, acceptOverall }
   } finally { db.close() }
 }
 
@@ -96,7 +106,7 @@ if (import.meta.main) test('软件交付：整体采用旧版，转交保留署�
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
-  const { old, latest, latestTree, overall, probe, question, reviewId, agentId, ownerAgentId, source, requestAcceptance } = await softwareFixture(app, page)
+  const { old, latest, latestTree, overall, probe, question, reviewId, agentId, ownerAgentId, source, acceptOverall } = await softwareFixture(app, page)
   const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
   t.after(() => db.close())
   const group = () => ownerView(db, 1)
@@ -132,10 +142,7 @@ if (import.meta.main) test('软件交付：整体采用旧版，转交保留署�
   assert.deepEqual(group().native.waiting, [])
   assert.deepEqual(group().native.next, [])
   assert.equal(db.prepare('SELECT answer FROM board WHERE id=?').get(question)?.answer, '覆盖旧机型')
-  await requestAcceptance()
-  await button('验收任务').click()
-  await button('确认验收').click()
-  await button('重新打开').waitFor()
+  await acceptOverall()
   assert.equal(await comparison.getByRole('link', { name: /验收选定/ }).getAttribute('href'), `#desk/1/${overall}`)
   const accepted = group().native
   assert.equal(accepted.phase, '已验收')
