@@ -121,10 +121,7 @@ async function poll(get: Reader['request'], taskId: number, runId: string) {
       return { ...record, kind: 'SUBMITTED', projectId: task.projectId, historyRoot: changes.root,
         base: changes.base, inputTree: latest.inputTree, revision, deliveryCommit: latest.deliveryCommit } as const
     }
-    if (status !== 'succeeded' || submission || revision || events.length || task.reviews.length || task.runs.length > 1) {
-      return { ...record, kind: 'EVIDENCE', reason: '未核实本次正式代码交付' } as const
-    }
-    return { ...record, kind: 'BLOCKED' } as const
+    return { ...record, kind: 'EVIDENCE', reason: '未核实本次正式代码交付' } as const
   }
 }
 
@@ -152,7 +149,6 @@ async function trial(args: string[]) {
   const dir = join(temp, 'workbench')
   const agentDir = join(temp, 'pi')
   let sent: { taskId: number; requestId: string; runId?: string } | undefined
-  let receipt: Awaited<ReturnType<typeof observe>> | undefined
   try {
     mkdirSync(dir)
     mkdirSync(agentDir)
@@ -167,6 +163,7 @@ async function trial(args: string[]) {
     writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }), { mode: 0o600 })
     const { serve } = await import('../../test/fixture.ts')
     const app = await serve(dir, agentDir, true)
+    let receipt: Awaited<ReturnType<typeof observe>>
     try {
       const [selected] = await app.request('/methods')
       if (selected?.name !== method.name || selected.revision !== method.revision) throw Error('方法修订不符')
@@ -189,7 +186,6 @@ async function trial(args: string[]) {
       sent.runId = run.id
       receipt = await observe(app, id, run.id)
     } finally { await app.close() }
-    if (receipt.kind === 'BLOCKED') throw Error('未交回代码，不能视为修复 ' + JSON.stringify(receipt))
     const record = { dir, requestId: sent.requestId, ...receipt, lead, developer, reviewer }
     if (receipt.kind === 'SUBMITTED') {
       try {
@@ -207,16 +203,15 @@ async function trial(args: string[]) {
     } else console.log(receipt.kind, JSON.stringify(record))
     process.exitCode = 3
   } catch (error) {
-    if (!sent || receipt?.kind === 'BLOCKED') throw error
-    console.log('EVIDENCE', JSON.stringify({ dir, ...sent, kind: 'EVIDENCE', reason: `派发后未核实结果：${error}` }))
-    process.exitCode = 3
-  } finally {
-    if (!sent || receipt?.kind === 'BLOCKED') {
+    if (!sent) {
       for (const item of readdirSync(temp, { recursive: true, withFileTypes: true })) {
         if (item.isDirectory()) chmodSync(join(item.parentPath, item.name), 0o700)
       }
       rmSync(temp, { recursive: true })
+      throw error
     }
+    console.log('EVIDENCE', JSON.stringify({ dir, ...sent, kind: 'EVIDENCE', reason: `派发后未核实结果：${error}` }))
+    process.exitCode = 3
   }
 }
 

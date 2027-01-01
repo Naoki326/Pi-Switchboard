@@ -26,8 +26,12 @@ function trial(t: TestContext) {
   mkdirSync(temp)
   const env = { HOME: home, TMPDIR: temp, PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS,
     CHROME: '/not-a-browser' }
-  const invoke = (...args: string[]) => exec(process.execPath, ['experiments/order-trial/run.ts', ...args], { env, timeout: 35000 })
-    .catch(error => error)
+  async function invoke(...args: string[]) {
+    const result = await exec(process.execPath, ['experiments/order-trial/run.ts', ...args], { env, timeout: 35000 })
+      .catch(error => error)
+    assert.deepEqual(readdirSync(home), [])
+    return result
+  }
   async function blocked(...args: string[]) {
     const result = await invoke(...args)
     assert.equal(result.code, 1, result.stderr + result.stdout)
@@ -35,7 +39,6 @@ function trial(t: TestContext) {
     assert.doesNotMatch(result.stdout, /UNVERIFIED/)
     assert.doesNotMatch(result.stdout, /http:\/\/127\.0\.0\.1:/)
     assert.deepEqual(readdirSync(temp), [])
-    assert.deepEqual(readdirSync(home), [])
     return result.stderr as string
   }
   return { root, temp, blocked, invoke, env }
@@ -171,10 +174,10 @@ async function checkText(t: TestContext, reply: string) {
     submission: null, revision: null, reviews: 0, events: 0 })
   assert.match(record.reason, /未核实.*代码交付/)
   assert.equal(record.lastRun, record.runId)
-  const [trialDir] = readdirSync(temp)
-  assert.match(trialDir, /^order-trial-/)
-  assert.deepEqual(readdirSync(temp), [trialDir])
-  assert.equal(record.dir, join(temp, trialDir, 'workbench'))
+  const entries = readdirSync(temp)
+  assert.equal(entries.length, 1)
+  assert.match(entries[0], /^order-trial-/)
+  assert.equal(record.dir, join(temp, entries[0], 'workbench'))
   const db = new DatabaseSync(join(record.dir, 'board.sqlite'), { readOnly: true })
   try {
     const runs = db.prepare('SELECT id, taskId, output FROM runs').all()
