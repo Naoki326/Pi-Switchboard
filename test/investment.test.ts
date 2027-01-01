@@ -5,10 +5,14 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { json } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import { calls, launch, serve, temporaryRoot, waitRun } from './fixture.ts'
 import { simulator } from './provider.ts'
 import type { Task } from '../src/model.ts'
+import { outbound } from '../src/outbound.ts'
+import { WorkSlots } from '../src/work-slots.ts'
 
 const capacity = (n: number, models = 8) => new URL(`data:text/javascript,process.env.SWITCHBOARD_SLOTS='${n}';process.env.SWITCHBOARD_MODEL_LIMIT='${models}'`)
 
@@ -31,9 +35,7 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   async function endpoint(name: string) {
     const server = createServer(async (req, res) => {
       const time = Date.now()
-      let body = ''
-      for await (const chunk of req) body += chunk
-      const { model } = JSON.parse(body)
+      const { model } = await json(req) as { model: string }
       events.push({ name, model, time })
       if (name === 'A' && !untilA) {
         untilA = Date.now() + 2000
@@ -65,17 +67,63 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   const a = await start(1, '调研甲')
   await until(async () => (await request('/desk')).tasks[0].runs[0].modelQueued)
   const b = await start(2, '调研乙')
-  await waitRun(app, b, r => r.status === 'succeeded')
+  const finished = await waitRun(app, b, r => r.status === 'succeeded')
   assert.deepEqual(events.map(e => [e.name, e.model]), [['A', 'scout'], ['B', 'observer']])
   assert.ok(events[1].time < untilA)
   const waiting = await waitRun(app, a, r => !!r.modelQueued)
+  assert.equal(waiting.slot?.limit, shared ? 2 : 1)
+  if (shared) {
+    assert.deepEqual(waiting.exclusive, ['录音室'])
+    assert.deepEqual(finished.exclusive, ['录音室'])
+  }
   assert.equal(waiting.slot?.busy, 0)
   assert.equal(waiting.slot?.queued, true)
   assert.deepEqual((await request(`/usage/run/${a}`)).requests, [])
   await waitRun(app, a, r => r.status === 'succeeded')
-  t.diagnostic(JSON.stringify(events.map(e => [e.name, e.model, e.time - untilA])))
+  t.diagnostic(`来源、模型、距 A 退避到期的毫秒差 ${JSON.stringify(events.map(e => [e.name, e.model, e.time - untilA]))}`)
   assert.ok(events.length >= 3)
   assert.ok(events.slice(2).every(e => e.name === 'A' && e.model === 'scout' && e.time >= untilA))
+})
+
+test('映射地址的 429 归入 IPv4 来源，退避期间让出独占设备', async t => {
+  const dir = temporaryRoot('mapped-delay-')
+  const env = process.env
+  process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir }
+  t.after(() => { process.env = env; rmSync(dir, { recursive: true, force: true }) })
+  const { managedFetch } = await import('../src/network.ts')
+  const { sourceGate } = await import('../src/investment.ts')
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const server = createServer((req, res) => {
+    req.resume()
+    res.writeHead(429, { 'retry-after': '2' }).end('busy')
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address() as AddressInfo
+  const baseUrl = `http://[::ffff:127.0.0.1]:${port}/v1`
+  const lab = { api: 'openai-completions', baseUrl, apiKey: 'synthetic', models: [{ id: 'scout' }] }
+  writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } }))
+  const owner = { kind: 'mail', id: 1 } as const
+  const signal = AbortSignal.timeout(6000)
+  const response = await managedFetch(db, owner, { mode: 'direct' }, baseUrl, { method: 'POST', signal })
+  await response.text()
+  const [attempt] = outbound(db).history(owner)
+  assert.equal(attempt.status, 429)
+  assert.equal(attempt.source, `http://127.0.0.1:${port}`)
+  assert.ok(attempt.retryAt)
+
+  const slots = new WorkSlots(2)
+  const gate = sourceGate(db, { provider: 'lab', model: 'scout' }, signal)
+  async function enter(account: string, sourceGate?: typeof gate) {
+    await slots.acquire(account, { account, urgency: 'commitment', exclusive: ['录音室'], sourceGate }, signal, assert.fail)
+    const at = Date.now()
+    slots.release(account)
+    return at
+  }
+  const [a, b] = await Promise.all([enter('甲', gate), enter('乙')])
+  assert.ok(b < attempt.retryAt)
+  assert.ok(a >= attempt.retryAt)
 })
 
 test('同一出口满时工作和咨询显示排队；首封私信先到，承诺不被持续咨询挤掉', async t => {
