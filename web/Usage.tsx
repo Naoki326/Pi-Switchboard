@@ -52,7 +52,9 @@ function SourceUsage({ name, attempts, lab }: { name: string; attempts: Attempt[
     <div>{states.join(' · ')}</div>
     {limited && <div>限流记录 · 429 退避{limited.retryAt ? `至 ${new Date(limited.retryAt).toLocaleString('zh-CN', { hour12: false })}` : '截止时间未知'}</div>}
     {(counts.unknown > 0 || limited) && <div>同来源新请求可能等待，不影响其他来源。</div>}
-    {conditions.size > 0 && <div>{!counts.unknown && '同来源有请求仍占位。'}{[...conditions].join('')}</div>}
+    {(counts.unknown > 0 || conditions.size > 0) && <div>
+      {!counts.unknown && '同来源有请求仍占位。'}{[...conditions].join('')}等待或重启不代表远端已结束。
+    </div>}
     <div>{lab ? '演练信号' : '提供方报告'}{latest && '（最近发送）'} · 剩余请求 {reported} · 刷新 {resetSignal(latest?.reset)}</div>
   </div>
 }

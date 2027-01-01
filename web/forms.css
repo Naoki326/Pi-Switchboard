@@ -13,7 +13,6 @@
   color: var(--blue); border-color: var(--blue); background: var(--tint); font-weight: 650;
 }
 @container (max-width: 350px) {
-  .extension-entry:has(.extension-actions:not(:empty)) > button span { display: none; }
   .extension-actions button { padding-inline: 5px; gap: 3px; font-size: 12px; }
 }
 .extension-summary { flex: 1; min-width: 0; }

@@ -93,10 +93,11 @@ test('远端未知和同源排队按来源去重显示具体核查条件', { tim
   const first = await page.getByRole('group', { name: `来源 ${source}` }).innerText()
   assert.equal(first.split(missing).length, 2)
   assert.equal(first.split(signed).length, 2)
+  assert.equal(first.split('等待或重启不代表远端已结束').length, 2)
   const waiting = await page.getByRole('group', { name: '来源 1045ea268cde' }).innerText()
   assert.match(waiting, /同来源.*占位/)
   assert.ok(waiting.includes(signed))
-  assert.doesNotMatch(waiting, /不应出现|缺少/)
+  assert.doesNotMatch(waiting, /不应出现|缺少|无法自动解除占位/)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 })
 

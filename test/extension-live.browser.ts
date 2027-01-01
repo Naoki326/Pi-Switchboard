@@ -3,10 +3,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
-import { launch, prepare } from './fixture.ts'
+import { calls, launch, prepare } from './fixture.ts'
 
 for (const viewport of [{ width: 320, height: 568 }, { width: 1280, height: 800 }]) {
-test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，同一草稿多次运行命令保留插件计数且不请求模型`, { timeout: 60000 }, async t => {
+test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，完整显示未发送正文，多次运行命令保留计数且不自动发信`, { timeout: 60000 }, async t => {
   const app = await launch()
   t.after(app.close)
   const { agentId } = await prepare(app)
@@ -56,13 +56,19 @@ test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，同一草稿多�
   const button = (name: string) => page.getByRole('button', { name, exact: true })
   const run = async (command: string) => {
     await shortcuts.getByRole('button', { name: command, exact: true }).click()
-    assert.equal((await page.getByLabel('插件命令').inputValue()).trim(), command)
+    const field = page.getByLabel('插件命令')
+    assert.equal((await field.inputValue()).trim(), command)
+    if (command === '/wizard') await field.fill('/wizard 私密参数')
     await button('运行').click()
   }
 
   await draft.fill('本周进展')
   await run('/wizard')
   await page.getByText('选择格式', { exact: true }).waitFor()
+  const select = page.getByRole('dialog', { name: '选择格式' })
+  const commandHint = /\/wizard.*草稿.*不会发送消息/
+  assert.match(await select.innerText(), commandHint)
+  assert.doesNotMatch(await select.innerText(), /私密参数/)
   await capture('select')
   await button('周报').click()
   await page.getByText('确认格式', { exact: true }).waitFor()
@@ -78,8 +84,14 @@ test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，同一草稿多�
   await editor.fill('完成联调\n准备发布')
   await button('确定').click()
   await page.getByText('按 Enter 完成校对').click()
+  const terminal = page.getByRole('dialog', { name: 'Pi 插件终端' })
+  assert.match(await terminal.innerText(), commandHint)
+  assert.match(await terminal.innerText(), /Esc.*插件/)
+  assert.ok(await terminal.getByRole('button', { name: '关闭终端' }).isVisible())
+  assert.ok(await terminal.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
   await capture('terminal')
-  await page.keyboard.press('Enter')
+  if (viewport.width === 320) await button('Enter').click()
+  else await page.keyboard.press('Enter')
   await page.getByText('草稿已更新', { exact: true }).waitFor()
   await button('关闭').click()
   const updated = '周报：移动端（已校对）\n完成联调\n准备发布'
@@ -94,5 +106,31 @@ test(`${viewport.width}px 新私聊用 Pi 向导改写草稿，同一草稿多�
   assert.deepEqual(await app.request('/mail'), [])
   assert.equal(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8'), '')
   await capture('draft')
+  const receipt = panel.getByRole('status').filter({ hasText: /插件.*写入草稿.*尚未发送/ })
+  const layout = await draft.evaluate(el => ({ height: el.clientHeight, content: el.scrollHeight }))
+  assert.equal(layout.height, layout.content, '三行草稿无需滚动即可读完')
+  assert.ok(await receipt.isVisible(), '关闭插件后仍能确认草稿尚未发送')
+  assert.equal(await button('插件').innerText(), '插件')
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
+
+  if (viewport.width === 320) {
+    await draft.fill('改为明天发布')
+    assert.equal(await receipt.count(), 0)
+    await draft.fill(updated)
+    assert.equal(await receipt.count(), 0)
+    assert.deepEqual(await app.request('/mail'), [])
+    assert.equal(readFileSync(join(app.dir, 'requests.jsonl'), 'utf8'), '')
+  } else {
+    await button('发送').click()
+    await panel.locator('.mail-answer').waitFor()
+    assert.equal(await receipt.count(), 0)
+    await button('另起话题').click()
+    assert.equal(await draft.inputValue(), '')
+    assert.equal(await receipt.count(), 0)
+    assert.equal((await app.request('/mail')).length, 1)
+    const requests = calls(app.dir)
+    assert.equal(requests.length, 1)
+    assert.ok(requests[0].input.includes(updated))
+  }
 })
 }
