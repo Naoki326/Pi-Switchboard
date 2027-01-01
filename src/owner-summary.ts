@@ -85,6 +85,10 @@ export function ownerSummary(view: OwnerView) {
   for (const step of native.next) add('后续', `#${step.taskId} ${short(step.text, 80)}（${short(step.ref)}）。`)
   for (const d of native.adoptions) add('交付', `${d.reviewerRunId ? short(d.actor ?? '署名待核') : '用户'} ${d.status === 'part' ? '部分' : '全部'}采用 #${d.childTaskId} 的 ${versionOf(d)}（${d.ref}）。`)
   const states = { running: '进行中', failed: '失败', succeeded: '成功', stopped: '停止', interrupted: '中断' }
+  const handbacks = runs.filter(r => r.handback)
+  if (handbacks.length) {
+    add('分工', `分工或内部交回作品 ${handbacks.length} 份，不是整项交付。最近：${handbacks.slice(-3).map(r => `#${r.taskId} ${short(r.executor)} ${short(r.handback!, 16)}`).join('，')}。`)
+  }
   const assigned = runs.filter(r => r.delegatedByAgentId !== null)
   if (assigned.length) {
     add('分工', `原生分工 ${assigned.length} 次（已计入执行），只列最近记录，不代表业务完成。`)

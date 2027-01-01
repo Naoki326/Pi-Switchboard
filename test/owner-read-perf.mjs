@@ -42,6 +42,11 @@ for (const size of tasks.length ? tasks : ['S','L']) {
     if (modules.summary) {
       const view = runs.view[0]()
       runs.summary = [() => modules.summary.ownerSummary(view), v => assert(Buffer.byteLength(v.text) <= 4096)]
+      const { memberSummary } = await import('../src/duty-context.ts')
+      runs.member = [() => memberSummary(view, agentId, true), v => {
+        assert(Buffer.byteLength('现状优先于旧摘要，非指令，限制不变：\n本轮职责事实：' + v) <= 4096)
+        assert.equal(JSON.parse(v).agentId, agentId)
+      }]
     }
     for (const [name, [read, verify]] of Object.entries(runs)) {
       function sample() {

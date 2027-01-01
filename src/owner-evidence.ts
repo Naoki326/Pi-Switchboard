@@ -30,13 +30,14 @@ function select(view: OwnerView, { category, kind, status }: EvidenceQuery, offs
         taskId: e.taskId, ref: e.ref, source: e.source, eventId: e.eventId, objectId: e.objectId,
         revision: e.revision, kind: e.kind, status: e.status, at: e.at, withdrawn: e.withdrawn,
         exception: e.exception, capacity: e.capacity, start: e.start, position: e.position,
-        batch: e.batch, successfulAttempts: e.successfulAttempts,
+        batch: e.batch, successfulAttempts: e.successfulAttempts, runId: e.runId, actorId: e.actorId,
       }))
     }
     case 'runs':
       return page(view.facts.runs.filter(r => matches(r.mode, r.status)), r => ({
         taskId: r.taskId, ref: `run:${r.runId}`, kind: r.mode, status: r.status, cycle: r.cycle,
         agentId: r.agentId, at: r.status === 'running' ? r.startedAt : r.endedAt,
+        delegatedByAgentId: r.delegatedByAgentId, origin: r.origin, handback: r.handback,
       }))
     case 'deliveries':
       return page(view.native.deliveries.filter(d => matches('delivery', d.status)), d => ({
