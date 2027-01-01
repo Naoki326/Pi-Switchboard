@@ -78,6 +78,13 @@ export const waiting = (task: Task) =>
     (!e.answer || mayResume(task, task.runs.find(r => r.id === e.runId)!)))
 
 export const pendingSteps = (task: Task) => (task.dependencies ?? []).filter(p => p.target === task.id && !p.withdrawn && !p.runId)
+export function acceptanceDue(task: Task) {
+  const inputs = task.dependencies?.filter(p => !p.withdrawn && !p.runId && !p.error)
+    .flatMap(p => p.inputs.filter(i => i.kind === 'acceptance' && i.source === task.id && !i.matched))
+  if (!task.separateAcceptance && !inputs?.length) return
+  return deliveries(task).find(r => r.workRevision === task.workRevision && !r.rejectedAt && !isStage(r) &&
+    (task.separateAcceptance || inputs?.some(i => !i.runId || i.runId === r.id)))
+}
 export function stepProgress(plan: Dependency) {
   if (plan.error) return `${plan.step} · 未派发，需重新安排`
   const missing = plan.inputs.filter(i => !i.matched).map(i => {
@@ -131,11 +138,11 @@ export function progressOf(task: Task) {
     return state(phase, lines.join('；'))
   }
   if (reopened(task)) return state('进行中', `已重新打开，仍由${task.owner}负责，尚未启动执行，下一步尚未安排`)
+  if (acceptanceDue(task)) return state('待你选择', '按约定等待单独验收')
   if (last?.rejectedAt) return state('需跟进', '交付已退回，尚未安排补充')
   if (last && deliveries(task).includes(last)) {
     const remaining = remainingItems(last).length
     if (isStage(last)) return state('需跟进', `${last.executor} 提交了阶段稿，${remaining ? `仍有 ${remaining} 项待补` : '仍有缺口'}`)
-    if (task.separateAcceptance) return state('待你选择', '按约定等待单独验收')
     return state('已交回', last.submission?.kind === 'historical' ? '历史交付，按原约定保留，未自动完成' : `${last.executor} 已交回成果，待负责人核对整体结果`)
   }
   if (questions.length) return state('可继续', `你已答复 ${questions[0].author}，尚未继续`)

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { ownerOutcomes } from '../src/owner-outcomes.ts'
 import { ownerFacts } from '../src/owner-facts.ts'
 import { feedbackFixture } from './feedback-fixture.ts'
+import { advanceFrom } from '../web/work.ts'
 
 export async function commission(app: Awaited<ReturnType<typeof launch>>, goal = '履约演练：复算两种付款的差额') {
   const { request } = app
@@ -101,4 +102,25 @@ test('两条意见只处理一条时，验收原版不能抹去余项', async t 
   assert.deepEqual(stage.feedback?.response?.items?.map(i => i.status), ['verified', 'pending'])
   await assert.rejects(app.request('/tasks/1/accept', { runId: original.id }), /意见/)
   assert.ok(!(await task()).closedAt)
+})
+
+test('历史验收保留原判断，但有缺口的旧稿不能被默认接回或当作完整起点', async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const task = await commission(app)
+  const report = await task.run(false)
+  await app.request('/tasks/1/accept', { runId: report.id })
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  db.prepare(`UPDATE delivery_submissions SET fact=json_set(fact,'$.kind','historical','$.gaps',json_array('缺原始凭证')) WHERE runId=?`).run(report.id)
+  const state = await task.read()
+  assert.equal(state.acceptances[0].runId, report.id)
+  assert.equal(advanceFrom(state), undefined)
+  assert.equal(ownerOutcomes(db, ownerFacts(db, 1), Date.now()).deliveries[0].status, 'stage')
+  const request = { action: 'continue', acceptanceId: state.acceptances[0].id, transferId: task.transferId, projectId: null,
+    text: '重算', requestId: 'historical' }
+  await assert.rejects(app.request('/tasks/1/after-accept', request), /缺口/)
+  assert.deepEqual((await task.read()).acceptances, state.acceptances)
+  assert.equal((await task.read()).runs.length, 1)
 })

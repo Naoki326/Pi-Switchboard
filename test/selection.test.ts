@@ -67,6 +67,10 @@ test('作为验收来源的工作不能由负责人抢先结束，指定人验�
   assert.equal(report.submission?.kind, 'formal')
   assert.ok(!(await task(2)).completion)
   assert.equal((await task(3)).runs.length, 0)
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  assert.equal((await progress(request, 2)).phase, '待你选择')
+  assert.equal(ownerOutcomes(db, ownerFacts(db, 2), Date.now()).phase, '待你选择')
   await request('/tasks/2/accept', { runId: id, versions: '2:0@0' })
   const plan = (await task(3)).dependencies[0]
   assert.equal(plan.inputs[0].matched.id, id)
@@ -96,6 +100,11 @@ test('子项负责人查询也能读到父项安排的保留选择，同号改�
   const view = ownerOutcomes(db, ownerFacts(db, 3), Date.now())
   assert.equal(view.phase, '待你选择')
   assert.equal(view.waiting.length, 1)
+  await app.request('/tasks/2/separate-acceptance', { workRevision: 0, required: true })
+  assert.equal((await progress(app.request, 2)).phase, '待你选择')
+  const source = ownerOutcomes(db, ownerFacts(db, 2), Date.now())
+  assert.equal(source.phase, '待你选择')
+  assert.ok(source.waiting.some(w => w.text.includes('验收')))
   await assert.rejects(app.request('/tasks/1/dependencies', { target: 3, requestId: 'film', agentId: 1, step: '正片', action: '按选定样片制作',
     inputs: [{ source: 2, kind: 'delivery' }] }), /内容不同/)
 })
