@@ -2,7 +2,7 @@ import { sampleNow } from './sqlite-lock.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import type { AgentSession, AgentSessionEvent, JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
-import { trackPiUsage, trackUsage, mountUsage } from './usage.ts'
+import { trackPiUsage, trackUsage, mountUsage, type PiUsageSource } from './usage.ts'
 import type { openPiExecution } from './pi-execution.ts'
 
 type Kind = 'mail' | 'run'
@@ -94,7 +94,7 @@ function finish(view: LiveView, phase: string) {
   for (const note of view.notes) if (note.state === 'waiting' || note.state === 'active') note.state = 'unknown'
 }
 
-type LiveExecution = Pick<Awaited<ReturnType<typeof openPiExecution>>, 'send' | 'entries' | 'stats' | 'compact'>
+type LiveExecution = PiUsageSource & Pick<Awaited<ReturnType<typeof openPiExecution>>, 'send' | 'compact'>
 
 export function observePiExecution(db: DatabaseSync, kind: Kind, id: string | number,
   signal: AbortSignal, interactive = true, structured = false) {
