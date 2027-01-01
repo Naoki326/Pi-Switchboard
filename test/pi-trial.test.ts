@@ -130,6 +130,16 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     assert.notEqual(ledger().at(-1)?.owner, attempt.owner)
   })
 
+  await t.test('试单期间重配成员，旧回执不能验证新配置', async () => {
+    respond = res => {
+      db.prepare('UPDATE agents SET role=? WHERE id=?').run('新职责', agent.id)
+      reply(res)
+    }
+    try { await assert.rejects(run(), /成员配置已变更/) }
+    finally { db.prepare('UPDATE agents SET role=? WHERE id=?').run(agent.role, agent.id) }
+    assert.equal(ledger().at(-1)?.state, 'finished')
+  })
+
   await t.test('在途取消断开实际连接，已发送但未确认结束的试单仍占用额度', async () => {
     const before = requests.length
     const stop = new AbortController()
