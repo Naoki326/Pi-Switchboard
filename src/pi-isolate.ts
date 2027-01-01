@@ -39,6 +39,10 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
     clearTimeout(timer)
     signal.removeEventListener('abort', stop)
     if (code !== 0) failure ??= Error('Pi 沙盒进程回收未能确认')
+    if (failure) {
+      // An unverified survivor can keep every inherited descriptor open.
+      for (const pipe of keeper.stdio) pipe?.destroy()
+    }
     ready.reject(failure ?? Error('Pi 沙盒未启动'))
     ended.resolve(failure ? null : status)
   }
@@ -53,8 +57,6 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
     // the only process that can finish the same-sandbox sweep when it resumes.
     timer = setTimeout(() => {
       failure = Error('Pi 沙盒进程回收未能确认：守护超时')
-      output.destroy()
-      keeper.stderr!.destroy()
       keeper.unref()
       finish(null)
     }, 5000)
