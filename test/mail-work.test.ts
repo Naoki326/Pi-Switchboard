@@ -99,11 +99,14 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
   const db = new DatabaseSync(':memory:')
   const summary = (phase = '已验收') => workFact(db, 7, { goal: '工作标题', owner: '负责人甲', phase }, { latestDeliveryRunId: 'r2' })
   t.after(() => db.close())
-  db.exec(`CREATE TABLE tasks(id,goal,projectId,acceptedAt,archivedAt,cycle,canceledAt); INSERT INTO tasks VALUES(7,'工作标题',1,'now',null,0,null);
+  db.exec(`CREATE TABLE tasks(id,goal,projectId,acceptedAt,acceptedRunId,closedAt,archivedAt,canceledAt,
+      workRevision INTEGER NOT NULL DEFAULT 0,startingRunId TEXT);
+    INSERT INTO tasks(id,goal,projectId,acceptedAt,acceptedRunId,closedAt) VALUES(7,'工作标题',1,'now','r1','now');
     CREATE TABLE projects(id,name); INSERT INTO projects VALUES(1,'项目名');
     CREATE TABLE agents(id,name); INSERT INTO agents VALUES(1,'负责人甲');
     CREATE TABLE team_changes(id,taskId,kind,agentId); INSERT INTO team_changes VALUES(1,7,'transfer',1);
-    CREATE TABLE runs(id,taskId,status,revision,startedAt,rejectedAt,parentRunId,cycle); CREATE VIEW deliveries AS SELECT * FROM runs;
+    CREATE TABLE runs(id,taskId,status,revision,startedAt,rejectedAt,parentRunId,workRevision INTEGER NOT NULL DEFAULT 0);
+    CREATE VIEW deliveries AS SELECT * FROM runs WHERE id IN ('r1','r2');
     INSERT INTO runs VALUES('r1',7,'succeeded','12345678',1,null,null,0),('r2',7,'succeeded','abcdef01',2,null,null,0);
     ALTER TABLE runs ADD COLUMN deliveryCommit TEXT;
     UPDATE runs SET deliveryCommit='de12345678' WHERE id='r2';
@@ -115,11 +118,12 @@ test('工作摘要区分交付与发布，后续失败不抹掉上次成功，�
   db.exec("INSERT INTO releases VALUES('r2','abcdef01','succeeded','私有信息',null,null)")
   assert.match(summary(), /abcdef01 已上线/)
   assert.doesNotMatch(summary(), /合并冲突|私有信息/)
-  db.exec(`UPDATE tasks SET acceptedAt=NULL,cycle=1; UPDATE runs SET status='failed' WHERE id='r2'`)
-  assert.match(summary('进行中'), /进行中[\s\S]*新周期尚未执行[\s\S]*abcdef01 已上线/)
+  db.exec(`UPDATE tasks SET startingRunId=acceptedRunId,acceptedAt=NULL,acceptedRunId=NULL,closedAt=NULL,workRevision=1;
+    UPDATE runs SET status='failed' WHERE id='r2'`)
+  assert.match(summary('进行中'), /进行中[\s\S]*起点为指定交付 r1，尚未执行。[\s\S]*abcdef01 已上线/)
   db.exec(`INSERT INTO runs VALUES('r3',7,'failed',null,3,null,null,1,null)`)
   assert.match(summary('需跟进'), /需跟进/)
-  assert.doesNotMatch(summary('需跟进'), /新周期尚未执行/)
+  assert.doesNotMatch(summary('需跟进'), /尚未执行/)
   assert.match(summary('已取消'), /已取消/)
   assert.match(summary('进行中'), /进行中/)
 })
