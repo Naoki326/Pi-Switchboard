@@ -9,33 +9,55 @@ const stamp = (ms: number) => new Date(ms).toLocaleString('sv-SE', { hour12: fal
 const versionOf = (d: { revision: string | null; runId: string | null }) => short(d.revision ?? d.runId ?? '版本不详', 16)
 
 function contributions({ facts, receipts }: OwnerView) {
-  const groups = new Map<string, Set<number>>()
-  for (const e of receipts.current) {
-    if (!e.group) continue
-    const name = JSON.stringify([e.source, e.group])
-    if (!groups.has(name)) groups.set(name, new Set())
-    groups.get(name)!.add(e.taskId)
+  type Group = {
+    name: string
+    source: string
+    revision: string
+    tasks: Set<number>
+    actors: Map<number | null, { name: string; count: number }>
   }
-  const actors = new Map<number | null, { name: string; tasks: Map<number, number> }>()
+  const groups = new Map<string, Group>()
+  const byTask = new Map<number, Set<Group>>()
+  const byRun = new Map<string, Set<Group>>()
+  for (const e of receipts.current) {
+    if (e.runId && !byRun.has(e.runId)) byRun.set(e.runId, new Set())
+    if (!e.group) continue
+    const key = JSON.stringify([e.source, e.revision, e.group])
+    let group = groups.get(key)
+    if (!group) {
+      group = { name: e.group, source: e.source, revision: e.revision, tasks: new Set(), actors: new Map() }
+      groups.set(key, group)
+    }
+    group.tasks.add(e.taskId)
+    if (!byTask.has(e.taskId)) byTask.set(e.taskId, new Set())
+    byTask.get(e.taskId)!.add(group)
+    if (e.runId) byRun.get(e.runId)!.add(group)
+  }
+  const personal = new Map<number, number>()
   for (const run of facts.runs) {
     if (run.status !== 'succeeded') continue
-    const actor = actors.get(run.agentId) ?? { name: run.agentId === null ? '署名待核' : short(run.executor), tasks: new Map<number, number>() }
-    actor.tasks.set(run.taskId, (actor.tasks.get(run.taskId) ?? 0) + 1)
-    actors.set(run.agentId, actor)
+    const self = run.agentId !== null && run.agentId === facts.ownerAgentId
+    if (self) personal.set(run.taskId, (personal.get(run.taskId) ?? 0) + 1)
+    // Only runs without a receipt can inherit a line's sole group.
+    const candidates = byRun.get(run.runId) ?? byTask.get(run.taskId)
+    if (candidates?.size !== 1) continue
+    const [group] = candidates
+    const actor = group.actors.get(run.agentId)
+    if (actor) actor.count++
+    else {
+      const name = self ? '本人' : run.agentId === null ? '署名待核' : short(run.executor)
+      group.actors.set(run.agentId, { name, count: 1 })
+    }
   }
   const lines: string[] = []
-  for (const [key, ids] of groups) {
-    const [, name] = JSON.parse(key)
-    const counts = []
-    for (const [id, actor] of actors) {
-      let n = 0
-      for (const taskId of ids) n += actor.tasks.get(taskId) ?? 0
-      if (n) counts.push(`${id === facts.ownerAgentId && id !== null ? '本人' : actor.name} ${n}`)
-    }
-    lines.push(`${name}（${ids.size} 条线）成功执行：${counts.join('，')}。`)
+  const byName = Map.groupBy(groups.values(), group => group.name)
+  for (const { name, source, revision, tasks, actors } of groups.values()) {
+    if (!actors.size) continue
+    const prefix = byName.get(name)!.length > 1 ? `${source} ${revision} · ` : ''
+    const counts = [...actors.values()].map(actor => `${actor.name} ${actor.count}`)
+    lines.push(`${prefix}${name}（${tasks.size} 条线）成功执行：${counts.join('，')}。`)
   }
-  const personal = actors.get(facts.ownerAgentId)?.tasks
-  if (personal && facts.ownerAgentId) lines.push(`本人分项：${[...personal].map(([id,n]) => `#${id} ${n}`).join('、')}。`)
+  if (personal.size) lines.push(`本人分项：${[...personal].map(([id,n]) => `#${id} ${n}`).join('、')}。`)
   return lines
 }
 
