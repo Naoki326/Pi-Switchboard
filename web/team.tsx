@@ -11,7 +11,7 @@ import { MemberDetail } from './member-detail.tsx'
 import { CrewBar } from './crews.tsx'
 import type { Chat } from './mail.tsx'
 import { brief } from './today.tsx'
-import { mailStatus } from './work.ts'
+import { mailLabel } from './work.ts'
 import './team.css'
 
 export type TeamActions = {
@@ -101,7 +101,7 @@ function Badges({ row }: { row: Row }) {
     {reported.map((item, i) => <span key={i} className="team-pill reported">
       {item.execution === 'assignment' ? '分工已回报（待负责人核对）' : item.label}
     </span>)}
-    {envelope && <span className="team-pill">单独聊聊 · {row.replying ? '回信中' : mailStatus[envelope.status]}</span>}
+    {envelope && <span className="team-pill">单独聊聊 · {row.replying ? '回信中' : mailLabel(envelope, '回信中')}</span>}
     {!owned && !participating && member.state === 'idle' && !envelope && <span className="team-pill">空闲</span>}
   </span>
 }

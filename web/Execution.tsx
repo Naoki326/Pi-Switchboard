@@ -8,7 +8,7 @@ import { Formatted } from './history.tsx'
 import { Usage } from './Usage.tsx'
 import './execution.css'
 
-type Target = { kind: 'mail' | 'run'; id: number | string }
+type Target = { kind: 'mail' | 'run'; id: number | string; modelQueued?: boolean }
 const endpoint = ({ kind, id }: Target) => `/live/${kind}/${encodeURIComponent(id)}`
 
 function Notes({ view }: { view: LiveView }) {
@@ -39,7 +39,7 @@ export function Guide(target: Target) {
     finally { sending(false) }
   }
   return <div className="sb-guide">
-    <textarea rows={1} aria-label="执行中补充" placeholder="补充给当前执行者…" disabled={busy} value={message} maxLength={8000}
+    <textarea rows={1} aria-label={target.modelQueued ? '排队时补充' : '执行中补充'} placeholder="补充给当前执行者…" disabled={busy} value={message} maxLength={8000}
       onChange={e => { change(e.target.value); request.current = undefined; fail('') }}/>
     {message && <>
       <small>纠正会在本轮工具结束后送达，排队会等当前回答结束。{target.kind === 'run' && '不改写工作要求。'}</small>
@@ -125,11 +125,15 @@ function Compact({ path }: { path: string }) {
   </div>
 }
 
+export function executionError(message: string) {
+  return /^429:\s*\{/.test(message) ? '请求受限（429）。请查看本次用量统计。' : message
+}
+
 export function Execution(props: Target & { active: boolean; lab: boolean; compact?: boolean; onSettled?: () => void }) {
   const [open, expand] = useState(false)
   const path = endpoint(props)
   return <div className="sb-execution">
-    {props.active && <Process path={path} active onSettled={props.onSettled}/>}
+    {props.active && !props.modelQueued && <Process path={path} active onSettled={props.onSettled}/>}
     {props.active && props.kind === 'run' && <Guide {...props}/>}
     {!props.active && <details onToggle={e => expand(e.currentTarget.open)}>
       <summary>执行过程</summary>
