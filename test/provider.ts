@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import { knowledgeReport } from './knowledge-report.ts'
 import { completionReply } from './completion-lab.ts'
+import { dispositionReply } from './disposition-lab.ts'
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -81,6 +82,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     finish('stop')
   }
 
+  if (history.includes('两地印刷有什么区别')) return dispositionReply(prompt, history, turn.filter(m => m.role === 'tool').map(m => text(m.content)), invoke, stop)
   if (history.includes('工作目标：履约演练')) return completionReply(history, lastTool, available, invoke, stop)
   const submit = (report: string, evidence: string, gaps: string[] = []) => available.has('submit_delivery')
     ? invoke('submit_delivery', { report, evidence, gaps }) : stop(report)
