@@ -30,7 +30,8 @@ test('按答复继续原编辑沿用本轮设备声明，明确不用设备的�
   await waitRun(app, plan.id, r => r.status === 'succeeded')
   const [color]: Task[] = await request('/tasks')
   assert.equal(color.goal, '调色前确认样片')
-  const edit = await request('/tasks', { goal: '剪辑前确认样片' })
+  const project = await request('/projects', { path: app.project })
+  const edit = await request('/tasks', { goal: '剪辑前确认样片', projectId: project.id })
   async function ask(taskId: number, exclusive: string[]) {
     const run = await request(`/tasks/${taskId}/runs`, { requestId: 'ask-' + taskId, agentId: 2, collaborate: true, exclusive })
     const origin = await waitRun(app, run.id, r => r.status === 'succeeded')
@@ -57,4 +58,7 @@ test('按答复继续原编辑沿用本轮设备声明，明确不用设备的�
   await waitRun(app, holder.id, r => r.status === 'succeeded')
   await waitRun(app, waiting.id, r => r.status === 'succeeded')
   assert.equal(calls(app.dir).filter(c => c.input.includes('用样片甲继续剪辑')).length, 1)
+  const report = await request(`/runs/${waiting.id}/report`)
+  assert.deepEqual(report.changes.files, ['cut.txt'])
+  assert.match(report.changes.patch, /\+用样片甲继续剪辑/)
 })
