@@ -178,7 +178,9 @@ test('停止向工具传递取消并等待工具结束，旧调用不能复用�
 
 test('变更派发后不能借原位回执继续工具调用', darwin, async t => {
   let current = true, called = false
-  const { open, options, requests } = await lab(t, res => {
+  const order: string[] = []
+  const { open, options, requests, db } = await lab(t, res => {
+    order.push('HTTP')
     current = false
     requestTool(res, 'hold', {})
   })
@@ -186,8 +188,15 @@ test('变更派发后不能借原位回执继续工具调用', darwin, async t =
     name: 'hold', label: '等待', description: '等待', parameters: Type.Object({}),
     async execute() { called = true; throw Error('工具不应执行') },
   }] })
-  await assert.rejects(pi.prompt({ text: '等待' }), /任期失效/)
+  await assert.rejects(pi.prompt({ text: '等待' }, () => {
+    order.push('Pi')
+    return () => {
+      const attempt = db.prepare('SELECT status,state FROM outbound_attempts').get()!
+      order.push(`${attempt.status} ${attempt.state}`)
+    }
+  }), /任期失效/)
   await pi.close()
+  assert.deepEqual(order, ['Pi', 'HTTP', '200 finished'])
   assert.ok(!called)
   assert.equal(requests.length, 1)
 })
@@ -243,6 +252,7 @@ test('工作首发前取得当次原生输入凭证，即使随后模型断流�
     assert.equal(leafId, last.id)
     assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
     order.push('Pi')
+    return () => { order.push('不应确认收到要求') }
   }), /模型流中断/)
   assert.deepEqual(order, ['Pi', 'HTTP'])
   assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
