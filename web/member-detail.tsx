@@ -8,7 +8,7 @@ import type { Activity, GuildMember } from './guild.ts'
 import { poseLabel } from './guild-hall.tsx'
 import type { Chat } from './mail.tsx'
 import type { TeamActions, TeamMemory } from './team.tsx'
-import { deliveries, mailStatus, runLabel, taskLink, time, waiting } from './work.ts'
+import { deliveries, mailLabel, runLabel, taskLink, time, waiting } from './work.ts'
 import './member-detail.css'
 
 type Props = {
@@ -208,7 +208,7 @@ function Detail({ member, desk, actions, openChat, close, memory, chatOpen, retu
         <h3>单独聊聊<span>{envelopes.length} 个话题</span></h3>
         {envelopes.map(mail => <button className="md-letter" key={mail.id} data-detail-key={`letter-${mail.id}`}
           onClick={() => openChat({ kind: 'thread', id: mail.id })}>
-          <span><b><Mail /> 信封 #{mail.id} · {mail.status === 'running' ? '回信中' : mailStatus[mail.status]}</b>
+          <span><b><Mail /> 信封 #{mail.id} · {mailLabel(mail, '回信中')}</b>
             <time dateTime={mail.createdAt}>{time(mail.createdAt)}</time></span>
           <span>打开话题<ArrowUpRight /></span>
         </button>)}
