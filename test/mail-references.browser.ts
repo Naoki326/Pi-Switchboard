@@ -352,6 +352,34 @@ test('同事的兄弟分支不共用选区；未手选时发送才固定版本�
   assert.deepEqual(await app.request('/tasks'), [])
 })
 
+test('文稿行末跨过 600 个 UTF-16 单元时只发原文，不制造替换符', { timeout: 25000 }, async t => {
+  const app = await launch()
+  t.after(app.close)
+  await prepare(app)
+  const prefix = 'a'.repeat(599)
+  const version = await app.request('/artifacts', { requestId: 'emoji', title: '长行', text: prefix + '🌿尾句' })
+  const browser = await chromium.launch({ executablePath: process.env.CHROME })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto(`${app.url}/#artifacts/${version.artifactId}/${version.versionId}`)
+  await page.getByText('引用文稿', { exact: true }).click()
+  const line = page.locator('.version-spread .ref-picker button').first()
+  assert.equal(await line.textContent(), prefix)
+  await line.click()
+  await button('找北辰聊聊').click()
+  const editor = page.getByLabel('对话内容', { exact: true })
+  for (const [i, question] of ['指定行', '这里呢'].entries()) {
+    await editor.fill(question)
+    await button('发送').click()
+    await page.locator('.mail-answer').nth(i).waitFor()
+    const [ref] = (await app.request('/mail'))[0].context.references
+    assert.equal(ref.excerpt, prefix)
+    assert.equal(ref.start, 0)
+  }
+})
+
 test('按行引用交付后追加成员，仍定位到重复正文的第二处', { timeout: 25000 }, async t => {
   const app = await launch()
   t.after(app.close)
