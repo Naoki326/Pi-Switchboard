@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -254,6 +254,38 @@ test('私信预检和启动分别拒绝未核实的模型路径，不沿用领�
       { message: 'Pi 执行仅开放本地回环验证，当前模型无法接入' })
     assert.deepEqual(requests, [])
   } finally { await business.close() }
+})
+
+test('显式工作预检后撤掉本地配置，已领取的写者仍在发送前被拒绝', isolated, async t => {
+  const { preparePiBusiness, input, db, dir, requests, provider } = await lab(t)
+  const { registerMethods } = await import('../src/method-catalog.ts')
+  const { openRunSession } = await import('../src/run-session.ts')
+  db.exec("INSERT INTO runs(id) VALUES('check')")
+  const work = { ...input, owner: { kind: 'run' as const, id: 'check' }, scope: { kind: 'task' as const, id: 3 } }
+  const [{ name, revision }] = registerMethods(dir, [{ kind: 'single', source: 'sample/check', version: '1',
+    markdown: '---\nname: check\ndescription: 核对\n---\n核对原文' }])
+  const selected = { ...work, methodChoice: { name, revision } }
+  const business = await preparePiBusiness(selected)
+  try {
+    const opened = await openRunSession(db, dir, dir, 'check', t.signal, business.pin)
+    writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab: { ...provider, apiKey: undefined } } }))
+    const plain = await preparePiBusiness(work)
+    await plain.close()
+    await assert.rejects(preparePiBusiness({ ...selected, options: { flags: { 'tools:read': false } } }), /check.*read/)
+    await assert.rejects(preparePiBusiness(selected), { message: '回环模型不可用' })
+    await assert.rejects(business.run(opened, [], pi => pi.prompt({ text: '仅核对', skill: name })), { message: '回环模型不可用' })
+    assert.deepEqual(requests, [])
+    assert.equal(db.prepare("SELECT receipt FROM session_handoffs WHERE kind='run' AND owner='check'").get()?.receipt, null)
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ lab: { type: 'api_key', key: 'synthetic-stored' } }))
+    const stored = await preparePiBusiness(selected)
+    assert.deepEqual(stored.pin, business.pin)
+    await stored.close()
+  } finally {
+    await business.close()
+    const pinned = join(dir, 'method-packages', revision)
+    chmodSync(pinned, 0o700)
+    chmodSync(join(pinned, 'package'), 0o700)
+  }
 })
 
 test('领取和启动之间更换同名模型，旧会话不出箱投递，换密钥不改变兼容性', isolated, async t => {
