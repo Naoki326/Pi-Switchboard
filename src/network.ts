@@ -62,24 +62,60 @@ export function managedFetch(db: DatabaseSync, owner: RequestOwner, config: Netw
   return withManagedNetwork(db, owner, config, () => fetch(url, { ...init, redirect: 'manual' }), init.signal ?? undefined)
 }
 
-export async function sessionRuntime(config: Network) {
+// Bedrock uses its own AWS HTTP handler. Don't promise a hard cap for it or
+// future adapters until their transport reaches this dispatcher.
+const fetchApis = new Set([
+  'openai-completions', 'openai-responses', 'azure-openai-responses', 'openai-codex-responses',
+  'anthropic-messages', 'google-generative-ai', 'google-vertex', 'google-interactions', 'mistral-conversations',
+  'openrouter-images', 'openrouter-chat-images', 'llama-cpp-classify', 'openai-decisions',
+  'pi-messages', 'pi-image', 'pi-decision', 'pi-virtual',
+])
+
+export async function sessionRuntime(config: Network, db: DatabaseSync, owner: RequestOwner, signal?: AbortSignal) {
+  const ledger = outbound(db)
   const runtime = await ModelRuntime.create({ allowModelNetwork: false })
   const dispatcher = connection(config)
+  const lifetime = new AbortController()
+  const session = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
+  const managed = (request?: AbortSignal, expires?: number) => ledger.route(dispatcher, owner,
+    request ? AbortSignal.any([session, request]) : session, expires)
+  function modelRoute(api: string, options?: { signal?: AbortSignal; fetch?: unknown }) {
+    if (ledger.explicitLimit && (!fetchApis.has(api) || (options?.fetch && options.fetch !== globalThis.fetch))) {
+      throw Error('此模型传输未接入受管出口，无法执行已设定的来源上限')
+    }
+    return managed(options?.signal)
+  }
   const auth = runtime.getAuth.bind(runtime)
   runtime.getAuth = (target, options) => route.run(dispatcher, () =>
     typeof target === 'string' ? auth(target, options) : auth(target, options))
   const stream = runtime.streamSimple.bind(runtime)
-  runtime.streamSimple = (model, context, options) => route.run(dispatcher, () => {
+  runtime.streamSimple = (model, context, options) => route.run(modelRoute(model.api, options), () => {
     // Codex 的自动 WebSocket 连接不使用 HTTP 请求选项。固定走同一条 SSE 通道。
     const env = config.mode === 'system' || model.api !== 'bedrock-converse-stream' ? options?.env : { ...options?.env, ...(config.mode === 'direct'
       ? { NO_PROXY: '*' } : { HTTP_PROXY: config.url, HTTPS_PROXY: config.url, NO_PROXY: config.noProxy }) }
     return stream(model, context, { ...options, env, transport: 'sse' })
   })
+  const raw = runtime.stream.bind(runtime)
+  runtime.stream = (model, context, options) => route.run(modelRoute(model.api, options), () =>
+    raw(model, context, Object.assign({}, options, { transport: 'sse' as const })))
+  const deferred = runtime.streamDeferred.bind(runtime)
+  runtime.streamDeferred = (model, handle, options) => route.run(modelRoute(model.api, options), () => deferred(model, handle, options))
+  const cancel = runtime.cancelDeferred.bind(runtime)
+  runtime.cancelDeferred = (model, handle, options) => route.run(modelRoute(model.api, options), () => cancel(model, handle, options))
+  const images = runtime.generateImages.bind(runtime)
+  runtime.generateImages = (model, context, options) => route.run(modelRoute(model.api, options), () => images(model, context, options))
+  const classify = runtime.classify.bind(runtime)
+  runtime.classify = (model, context, options) => route.run(modelRoute(model.api, options), () => classify(model, context, options))
   const dispose = runtime.dispose.bind(runtime)
-  runtime.dispose = async () => { try { await dispose() } finally { await dispatcher.destroy() } }
+  runtime.dispose = async () => {
+    lifetime.abort()
+    try { await dispose() } finally { await dispatcher.destroy() }
+  }
   return Object.assign(runtime, {
-    withNetwork: <T>(request: () => Promise<T>, expires?: number) =>
-      route.run(expires === undefined ? dispatcher : imageRoute(dispatcher, expires), request),
+    withNetwork: <T>(request: () => Promise<T>, expires?: number, stop?: AbortSignal) => {
+      const target = managed(stop, expires)
+      return route.run(expires === undefined ? target : imageRoute(target, expires), request)
+    },
   })
 }
 
