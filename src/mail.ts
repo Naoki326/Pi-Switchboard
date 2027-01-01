@@ -152,10 +152,12 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
     if (project) workspace = await openWorkspace(dir, crypto.randomUUID(), project, source.prior)
     const customTools = mail.runId && mail.fromId === null ? [] : [...files.tools, ...workspace ? developmentTools(cwd, workspace, modelRuntime) : [], ...mcp.tools]
     const citations: DocumentReference[] = []
-    customTools.push(...referenceTools(db, materials, citations))
+    const originals = referenceTools(db, materials, citations)
+    customTools.push(...originals)
     if (handoff) customTools.push(handoff.tool)
     if (control && briefIds.size) customTools.push(workBriefTool(control.workInfo.brief, briefIds))
-    const options = await host.options(modelRuntime, cwd, systemPrompt, report ? report.tools : customTools,
+    const tools = report ? report.tools.length ? [...report.tools, ...originals] : [] : customTools
+    const options = await host.options(modelRuntime, cwd, systemPrompt, tools,
       ...report ? [report.extension] : source ? [dutyContext(db, source.runId, {
         taskId: source.taskId, agentId: mail.agentId, mailId: mail.id,
       })] : [])
@@ -177,7 +179,7 @@ async function respond(db: DatabaseSync, dir: string, mail: Mail, buildPrompt: (
       signal.throwIfAborted()
       signal.addEventListener('abort', abort)
       await live.compact(inherited?.id)
-      if (report) session.setActiveToolsByName(report.tools.map(tool => tool.name))
+      if (report) session.setActiveToolsByName(tools.map(tool => tool.name))
       // A summary can omit the precise selection and attachment IDs. Reattach
       // these once, not on every subsequent turn.
       const entries = manager.getBranch()
