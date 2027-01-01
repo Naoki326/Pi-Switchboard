@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync,
+  realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -76,16 +77,34 @@ function installMethod(root: string, snapshot: MethodSnapshot, locked: string[])
   return { root, entry, worker: snapshot.worker && local(snapshot.worker) }
 }
 
-type Box = { root: string; canRemove: boolean; locked: string[] }
+type Box = { root: string; canRemove: boolean; locked: string[]; blank?: { fd: number; file: string; header: Buffer } }
 
-function prepareExecution({ root, locked }: Box, options: PiPreparation) {
+function verifyBlank(box: Box) {
+  if (!box.blank) throw Error('Pi 备用箱没有空会话')
+  const { fd, file, header } = box.blank
+  const original = fstatSync(fd, { bigint: true })
+  const current = lstatSync(file, { bigint: true })
+  const actual = Buffer.alloc(header.length)
+  if (original.dev !== current.dev || original.ino !== current.ino || current.nlink !== 1n || current.size !== BigInt(header.length) ||
+      readSync(fd, actual) !== header.length || !actual.equals(header)) throw Error('Pi 备用会话头已变更')
+  closeSync(fd)
+  delete box.blank
+}
+
+function prepareExecution(box: Box, options: PiPreparation) {
+  const { root, locked } = box
   // The host supplies size-checked images. Pi's resize worker cannot load Photon in this sandbox.
   const agentDir = join(root, 'home/agent')
   mkdirSync(agentDir)
   writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ images: { autoResize: false } }), { flag: 'wx', mode: 0o600 })
   const sessionFile = join(root, 'home/session.jsonl')
   if (options.session !== undefined) {
-    writeFileSync(sessionFile, localSession(options.session, join(root, 'work')), { flag: 'wx', mode: 0o600 })
+    const session = localSession(options.session, join(root, 'work'))
+    writeFileSync(sessionFile, session, { flag: 'wx', mode: 0o600 })
+    if (options.blankUntil !== undefined) {
+      if (session.trimEnd().includes('\n')) throw Error('Pi 备用箱不能包含历史记录')
+      box.blank = { fd: openSync(sessionFile, 'r'), file: sessionFile, header: Buffer.from(session) }
+    }
   }
   const method = options.methodPackage && installMethod(join(root, 'method'), options.methodPackage, locked)
   let skillFile = method?.entry
@@ -244,6 +263,7 @@ function run(box: Box, options: 'trial' | PiPreparation) {
           timer = setTimeout(() => stop(), Math.ceil(remaining))
           process.once('message', message => {
             if (phase !== 'running' || message !== 'bind' || process.hrtime.bigint() >= blankUntil) return stop()
+            try { verifyBlank(box) } catch { return stop() }
             clearTimeout(timer)
             notify({ type: 'bound' })
           })
@@ -276,6 +296,7 @@ process.once('message', async (options: 'trial' | PiPreparation) => {
     if (options !== 'trial' && options.kind !== 'execution') throw Error('未知 Pi 启动模式')
     const box: Box = { root: realpathSync(mkdtempSync(join(tmpdir(), 'sb-pi-'))), canRemove: true, locked: [] }
     try { await run(box, options) } finally {
+      if (box.blank) closeSync(box.blank.fd)
       if (box.canRemove) {
         for (const dir of box.locked) chmodSync(dir, 0o700)
         rmSync(box.root, { recursive: true, force: true })

@@ -28,10 +28,19 @@ async function ask(app: App, agentId: number, question: string, replyTo?: number
 // Keep only this workbench's sandbox directories under its private test root.
 const localBoxes = new URL('data:text/javascript,' + encodeURIComponent(`
   import child from 'node:child_process'
+  import { existsSync, writeFileSync } from 'node:fs'
   import { syncBuiltinESMExports } from 'node:module'
   const fork = child.fork
+  let launches = 0
   child.fork = (url, args, options) => {
-    if (url instanceof URL && url.pathname.endsWith('/pi-keeper.ts')) options.env.TMPDIR = process.env.SWITCHBOARD_DIR
+    if (url instanceof URL && url.pathname.endsWith('/pi-keeper.ts')) {
+      const dir = process.env.SWITCHBOARD_DIR
+      options.env.TMPDIR = dir
+      if (++launches === 2 && existsSync(dir + '/fail-spare')) {
+        writeFileSync(dir + '/failed-spare', '')
+        options.execPath = dir + '/missing-node'
+      }
+    }
     return fork(url, args, options)
   }
   syncBuiltinESMExports()
@@ -110,6 +119,37 @@ test('已绑定的长回信不受未领取空箱到期影响', { skip: process.p
   assert.equal(second.sessionId, header.id)
   assert.equal(second.status, 'succeeded', second.error ?? undefined)
   assert.equal(count, 2)
+  assert.deepEqual(boxes(app.dir), [])
+})
+
+test('未领取箱的守护无法启动，不中断当前回信或下一次冷启动', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+  const app = await launch(undefined, { preload: localBoxes })
+  t.after(app.close)
+  const { id } = await app.request('/agents', recipient)
+  writeFileSync(join(app.dir, 'fail-spare'), '')
+  const first = await ask(app, id, '第一封')
+  assert.ok(existsSync(join(app.dir, 'failed-spare')))
+  assert.equal(first.status, 'succeeded', first.error ?? undefined)
+  const next = await ask(app, id, '第二封')
+  assert.equal(next.status, 'succeeded', next.error ?? undefined)
+  assert.notEqual(next.sessionId, first.sessionId)
+  assert.equal(calls(app.dir).length, 2)
+  assert.deepEqual(boxes(app.dir), [])
+})
+
+test('备用箱文件被换成同号的其他会话头，拒绝绑定且不补投', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+  const app = await launch(undefined, { preload: localBoxes })
+  t.after(app.close)
+  const { id } = await app.request('/agents', recipient)
+  assert.equal((await ask(app, id, '首封')).status, 'succeeded')
+  const [box] = boxes(app.dir)
+  const file = join(box, 'home/session.jsonl')
+  const header = JSON.parse(readFileSync(file, 'utf8'))
+  writeFileSync(file, JSON.stringify({ ...header, timestamp: '2001-01-01T00:00:00.000Z' }) + '\n')
+  const next = await ask(app, id, '另一个话题')
+  assert.equal(next.sessionId, header.id)
+  assert.equal(next.status, 'failed')
+  assert.equal(calls(app.dir).length, 1)
   assert.deepEqual(boxes(app.dir), [])
 })
 
