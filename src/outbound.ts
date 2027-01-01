@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseSync } from 'node:sqlite'
 import type { IncomingHttpHeaders } from 'node:http'
 import type { Dispatcher } from 'undici'
+import { reconciliation } from './outbound-reconcile.ts'
 
 export type RequestOwner = { kind: 'run' | 'mail' | 'trial' | 'extension'; id: string | number }
 type Waiting = { attemptId: string; owner: RequestOwner; queuedAt: number }
@@ -37,6 +38,7 @@ function retryTime(headers: IncomingHttpHeaders) {
 class Outbound {
   readonly #db: DatabaseSync
   readonly #limit: number
+  readonly #receipts: ReturnType<typeof reconciliation>
   readonly explicitLimit = process.env.SWITCHBOARD_MODEL_LIMIT !== undefined
   readonly #queues = new Map<string, Pending[]>()
   readonly #timers = new Map<string, NodeJS.Timeout>()
@@ -60,6 +62,7 @@ class Outbound {
     CREATE INDEX IF NOT EXISTS outbound_backoff ON outbound_attempts(source,retryAt) WHERE retryAt IS NOT NULL;
     UPDATE outbound_attempts SET state='unknown' WHERE state IN ('sending','sent');
     UPDATE outbound_attempts SET state='cancelled',endedAt=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE state='waiting'`)
+    this.#receipts = reconciliation(db, this.confirmEnd.bind(this))
   }
 
   history(owner: RequestOwner) {
@@ -84,6 +87,7 @@ class Outbound {
   #pump(source: string) {
     const queue = this.#queues.get(source)
     if (!queue) return
+    const recheck = this.#receipts.check(source)
     clearTimeout(this.#timers.get(source))
     this.#timers.delete(source)
     while (queue.length) {
@@ -96,7 +100,10 @@ class Outbound {
       }
       const used = this.#db.prepare(`SELECT count(*) AS n FROM outbound_attempts
         WHERE source=? AND state IN ('sending','sent','unknown')`).get(source)!
-      if (Number(used.n) >= this.#limit) return
+      if (Number(used.n) >= this.#limit) {
+        if (recheck) this.#timers.set(source, setTimeout(() => this.#pump(source), 1000).unref())
+        return
+      }
       const selected = this.choose(source, queue.map(p => p.item))
       const index = queue.findIndex(p => p.item.attemptId === selected)
       if (index < 0) {
@@ -151,7 +158,7 @@ class Outbound {
           return
         }
         db.prepare("UPDATE outbound_attempts SET state='sending' WHERE attemptId=?").run(attemptId)
-        next(options, {
+        next(this.#receipts.attach(source, attemptId, options), {
           onRequestStart(controller, context) {
             connected = controller
             if (cancelled) controller.abort(cancelled)
