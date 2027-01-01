@@ -12,6 +12,9 @@ for (const width of [1360, 390]) test(`原成果只提一次意见，转交后�
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width, height: 840 }, hasTouch: width < 600 })
   page.setDefaultTimeout(10000)
+  const capture = async (stage: string) => {
+    if (process.env.RECOVERY_SHOTS) await page.screenshot({ path: `${process.env.RECOVERY_SHOTS}/feedback-${width}-${stage}.png` })
+  }
   const agent = (name: string) => app.request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })
   const lead = await agent('林深'), next = await agent('青禾')
   const { id } = await app.request('/tasks', { goal: '核对导出说明' })
@@ -39,6 +42,8 @@ for (const width of [1360, 390]) test(`原成果只提一次意见，转交后�
   assert.match(await progress.innerText(), /受阻 · 负责人青禾/)
   assert.match(await progress.innerText(), /当时负责人林深/)
   assert.match(await progress.innerText(), /已停止/)
+  await progress.getByRole('button', { name: '请青禾核对并继续' }).scrollIntoViewIfNeeded()
+  await capture('blocked')
   const resumed = page.waitForResponse(`**/api/runs/${attempt.id}/retry`)
   await progress.getByRole('button', { name: '请青禾核对并继续' }).click()
   const last = await (await resumed).json()
@@ -53,6 +58,7 @@ for (const width of [1360, 390]) test(`原成果只提一次意见，转交后�
   await progress.getByRole('button', { name: /打开回应交付/ }).click()
   await reader.getByText(/仅导出状态为已付款的两笔订单/).first().waitFor()
   assert.equal(await reader.getByLabel('正在阅读的版本').inputValue(), last.id)
+  await capture('returned')
   const [task] = await app.request('/tasks')
   assert.equal(task.runs.length, 3)
   assert.equal(task.acceptedAt, null)

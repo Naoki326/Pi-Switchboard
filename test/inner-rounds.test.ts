@@ -125,7 +125,10 @@ for (const action of ['停止', '接回', '转交再转回', '重启', '撤下�
     const task = await until(next, finished)
     assert.equal(task.reviews.filter(r => r.status === 'interrupted').length, 1)
     assert.ok([...task.runs, ...task.reviews].every(r => r.cwd === null && r.access === null))
-    assert.match(calls(app.dir).find(c => c.input.includes('按计划继续：核对叶甲'))!.input, /interrupted/)
+    const rechecks = calls(app.dir).filter(c => c.input.includes('请按现行要求核对旧回报'))
+    assert.equal(rechecks.length, 3)
+    assert.match(rechecks[0].input, /interrupted/)
+    for (const call of rechecks) assert.doesNotMatch(JSON.stringify(call.messages), /按计划继续：|本轮分工：/)
     assert.equal(calls(app.dir).length, 10)
   } else {
     const task = await until(next, () => true)

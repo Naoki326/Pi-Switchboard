@@ -123,6 +123,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     ], nextStep: '首轮结束' })
   }
   if (history.includes('工作目标：嵌套调查演练')) {
+    if (prompt.includes('请按现行要求核对旧回报')) return stop(owner ? '整体完成' : '重新核对原调查证据')
     const slow = history.includes('等待叶子')
     if (history.includes('两次汇合') && prompt.includes('按计划继续：方向乙')) {
       if (result) return stop('待汇合：' + text(result.content))
@@ -694,6 +695,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (calls.length === 2) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'stale' } })
     return stop('旧安排不能导出')
   }
+  if (history.includes('同号异用途演练')) {
+    if (calls.length === 2) return stop(text(result!.content))
+    return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'shared', purpose: calls.length ? '存档' : '审阅' } })
+  }
   if (history.includes('回执字段演练')) {
     if (result) return stop(text(result.content))
     const number = crypto.randomUUID()
@@ -708,6 +713,10 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     } })
   }
   if (history.includes('同轮重复发布')) {
+    if (prompt.includes('publish 已核实完成')) {
+      if (!result) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'repeat', attempt: 0 } })
+      return stop(text(result.content))
+    }
     if (calls.length < 2) return invoke('mcp_call', { server: 'fixture', tool: 'publish', args: { operationId: 'repeat', attempt: calls.length } })
     return stop('声称已经发布')
   }
