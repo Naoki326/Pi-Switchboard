@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { parseSkillBlock, SessionManager } from '@earendil-works/pi-coding-agent'
 import { registerMethods } from '../src/method-catalog.ts'
+import type { MethodSource } from '../src/method-package.ts'
 import type { Task } from '../src/model.ts'
 import { recordWorkInput } from '../src/work-input.ts'
 import { calls, launch, prepare, serve, sessionFile, temporaryRoot, waitRun } from './fixture.ts'
@@ -23,13 +24,19 @@ async function resumedRun(app: Awaited<ReturnType<typeof serve>>, id: string, t:
   return waitRun(app, resumed.id, r => r.status === 'succeeded')
 }
 
-function register(dir: string, version: string) {
+function register(dir: string, version: string, requirements?: MethodSource['requirements']) {
   const root = join(dir, 'source')
   mkdirSync(join(root, 'skills/check'), { recursive: true })
   const entry = 'skills/check/SKILL.md'
   writeFileSync(join(root, entry), `---\nname: check\ndescription: 核对\ndisable-model-invocation: true\n---\n核对手册 ${version}`)
   writeFileSync(join(root, 'skills/check/worker.md'), `工作者约定 ${version}`)
-  const [{ name, revision }] = registerMethods(dir, [{ kind: 'directory', root, entry, source: 'examples/check', version }])
+  if (requirements) {
+    mkdirSync(join(root, 'rules'), { recursive: true })
+    writeFileSync(join(root, 'rules/review.md'), `异位约定 ${version}`)
+    writeFileSync(join(root, 'rules/check.md'), '核对原件')
+    writeFileSync(join(root, 'rules/report.md'), '交回报告')
+  }
+  const [{ name, revision }] = registerMethods(dir, [{ kind: 'directory', root, entry, source: 'examples/check', version, requirements }])
   return { name, revision }
 }
 
@@ -221,12 +228,20 @@ test('独立接手只加本箱工作者约定和入口，保留原限制，回�
   assert.doesNotMatch(report, /工作目标：开发分工起点|before anything else/)
 })
 
-test('父分支接回后从本轮可见入口重读旧修订，不改历史展开或回报', { timeout: 30000 }, async t => {
+test('父分支接回后从本轮可见入口重读旧修订，不改历史展开或回报', { timeout: 30000 }, t => checkReturn(t, false))
+test('两份手册指定同一异位约定，换版后子执行首读和父分支重读都取原修订', { timeout: 30000 }, t => checkReturn(t, true))
+
+async function checkReturn(t: TestContext, declared: boolean) {
   const dir = temporaryRoot('method-return-')
-  const method = register(dir, 'alpha')
+  const method = register(dir, 'alpha', declared ? {
+    'rules/check.md': { worker: 'rules/review.md' },
+    'rules/report.md': { worker: 'rules/review.md' },
+  } : undefined)
+  const workerAt = (entry: string) => join(dirname(entry), declared ? '../../rules/review.md' : 'worker.md')
   const reads: string[] = []
   const results: string[] = []
   const parentInputs: string[] = []
+  let childEntry = ''
   let current = ''
   let original = ''
   const server = createServer(async (req, res) => {
@@ -240,7 +255,7 @@ test('父分支接回后从本轮可见入口重读旧修订，不改历史展�
     function respond() {
       if (role === 'tool') {
         if (reads.length) results.push(content)
-        if (model === 'lead' && results.length === 2) return tool('read', { path: join(dirname(original), 'worker.md') })
+        if (model === 'lead' && results.length === 2) return tool('read', { path: workerAt(original) })
         return { role: 'assistant', content: reads.length ? '已回报读取结果' : '等待核对' }
       }
       if (model === 'lead') {
@@ -248,14 +263,16 @@ test('父分支接回后从本轮可见入口重读旧修订，不改历史展�
         const skill = parseSkillBlock(content)
         if (skill) {
           original = skill.location
-          register(dir, 'beta')
+          register(dir, 'beta', declared ? {} : undefined)
           return tool('dispatch_team', { requests: [{ agentId: 2, question: '核对工作者约定' }], nextStep: '重读约定' })
         }
         current = String(messages.find(m => m.role === 'system')?.content)
         const entry = current.match(/\/[^\n"]+\/skills\/check\/SKILL\.md/)?.[0] ?? original
-        reads.push(join(dirname(entry), 'worker.md'))
+        reads.push(workerAt(entry))
       } else {
-        reads.push(/^Read (\/.+\/worker\.md) before anything else\./.exec(content)?.[1] ?? '')
+        const kickoff = /^Read (\/.+) before anything else\.\n方法入口：(\/.+)\n/.exec(content)
+        childEntry = kickoff?.[2] ?? ''
+        reads.push(kickoff?.[1] ?? '')
       }
       return tool('read', { path: reads.at(-1) })
     }
@@ -283,9 +300,11 @@ test('父分支接回后从本轮可见入口重读旧修订，不改历史展�
   const origin = await waitRun(app, id, r => r.status === 'succeeded')
   const next = await resumedRun(app, id, t)
   assert.equal(next.sessionId, origin.sessionId)
-  assert.deepEqual(results.slice(0, 2), ['工作者约定 alpha', '工作者约定 alpha'])
+  const expected = declared ? '异位约定 alpha' : '工作者约定 alpha'
+  assert.deepEqual(results.slice(0, 2), [expected, expected])
+  assert.equal(reads[0], workerAt(childEntry))
   assert.match(results[2], /本次方法包内的绝对路径/)
-  assert.equal(new Set([dirname(original), ...reads.map(path => dirname(path))]).size, 3)
+  assert.equal(new Set([workerAt(original), ...reads]).size, 3)
   assert.ok(current.includes(method.revision))
   assert.ok(!current.includes(original))
   assert.doesNotMatch(parentInputs[1], /<skill name=|SKILL\.md/)
@@ -293,4 +312,4 @@ test('父分支接回后从本轮可见入口重读旧修订，不改历史展�
   const users = branch.filter(e => e.type === 'message' && e.message.role === 'user')
   assert.equal(users.length, 2)
   assert.ok(JSON.stringify(users[0]).includes(original))
-})
+}
