@@ -21,7 +21,10 @@ export async function reply(app: App, id: number) {
   throw Error('未收到回信')
 }
 
-export async function quoteJourney(t: TestContext, beforeSend?: (app: App, id: number) => Promise<void>) {
+export async function quoteJourney(t: TestContext, browser?: {
+  send: (app: App, replyTo: number, path: string, excerpt: string) => Promise<object>
+  interrupted: (app: App, mailId: number) => Promise<void>
+}) {
   let interrupt = true
   const app = await launch(undefined, { beforeReply: async () => {
     if (!interrupt) return
@@ -55,9 +58,9 @@ export async function quoteJourney(t: TestContext, beforeSend?: (app: App, id: n
   const explanation = await ask('这笔费用为什么这么算？', report.id, [reference])
   assert.match(explanation.answer!, /二选一/)
   assert.equal((await task(app)).runs.length, 1)
-  const input = { agentId, requestId: 'recalculate', replyTo: explanation.id, question: correction, context: { references: [reference] } }
+  const input = browser ? await browser.send(app, explanation.id, `#artifacts/${doc.artifactId}/${doc.versionId}`, excerpt)
+    : { agentId, requestId: 'recalculate', replyTo: explanation.id, question: correction, context: { references: [reference] } }
   const sent = await app.request('/mail', input)
-  await beforeSend?.(app, sent.id)
   const result = await reply(app, sent.id)
   assert.deepEqual(result.dispositions?.map(d => d.kind), ['feedback','create'], result.answer!)
   const [update, exit] = result.dispositions!
@@ -72,6 +75,7 @@ export async function quoteJourney(t: TestContext, beforeSend?: (app: App, id: n
     assert.deepEqual((await app.request(`/mail/${retry.id}/wake`, {})).dispositions, result.dispositions)
   }
   assert.equal((await task(app)).runs.length, 2)
+  await browser?.interrupted(app, sent.id)
   await app.close()
   const fresh = await launch(app.dir)
   t.after(fresh.close)
