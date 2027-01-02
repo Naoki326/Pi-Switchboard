@@ -2,7 +2,7 @@
 
 [GitHub #103](https://github.com/Naoki326/Pi-Switchboard/issues/103) · [接口与范围](../design/agent-protocols.md) · [工作方法](../design/methods.md)
 
-第三阶段未整体验收。协议和恢复有回环证据。`ba34922` 上的第四次真实订单试验证明了同一工作的开发者代码回交、负责人接续并正式交付、独立浏览器取件与原表核对。负责人在补证提示后完成正式交付，不是全程无人干预。保留当前服务，不据此部署。
+按 #103 更新后的第三阶段验收口径，协议、隔离和恢复分别用受控反例验收，订单交付用真实模型和独立浏览器验收。`ba34922` 上的第四次真实订单试验证明了同一工作的开发者代码回交、负责人接续并正式交付、独立浏览器取件与原表核对。负责人在补证提示后完成正式交付，不是全程无人干预。保留当前服务，不据此部署或宣称全量回归通过。
 
 ## 协议和恢复
 
@@ -18,6 +18,14 @@ node --test test/mail.test.ts test/team-handoff.test.ts test/cancel.test.ts test
 - MCP 改造一度丢失了 Pi 原生调用编号，使本轮证据页只向模型返回占位提示。宿主保留了原调用关联，不把编号交给模型填报。`test/owner-mail.test.ts` 的证据页用例已复验通过。
 - Pi 在同一会话展开所选方法，实际读取工作者说明和宿主 Skill。工具不存在时不把它写成已可用，角色模型未经核实也不报通过。
 - 回环提供方收到原请求后返回 `504`。修复前 SDK 再发送一次，修复后只有原请求，账本继续标为 `unknown`。正常取消、写者回收和重启恢复分别检查，不把本地断开写成对端结束。
+
+### #114 四入口收尾
+
+工作台源码为 `ba34922`。沿用 [#113 的试单、调用者绑定与旧写者证据](native-pi-wsl.md#113-的现版隔离复验)，不重复全链。用同一临时 Debian 13 arm64 虚拟机补了 20 项定向用例。工作执行核对原文只投一次、命令字面的纠偏与排队、压缩和断流；私信核对账本归属、原分支重开与中断后的迟到条目；扩展核对工作与私信各自的插件条目、取消、进程回收和受管收包。另实际读取宿主 Skill 并运行 Codemode，停止后不继续写副本或发请求。关服后独立清点进程、工作副本及执行箱，均无本批残留。虚拟机已关闭。
+
+macOS 在当前源码用 Chrome 重开插件控制与私信话题，320 和 1280 像素均通过。命令只改当前草稿和插件条目，不发送正文，也不带入另一个话题。沿用 `f95343c` 的流式纠偏实际送达、20 次话题切换与写者回收对照，Windows 沿用 [AppContainer 与 Job 的接入证据](windows-native.md)。这些记录分别对应各环境，不外推到未核实的入口；未放宽已有来源准入。
+
+可定向复验 `test/native-work.test.ts`、`test/native-work-method.test.ts`、`test/pi-execution.test.ts`、`test/mail-native.test.ts`、`test/native-history.test.ts`、`test/extension-{host,isolate,live}.test.ts`、`test/pi-codemode.test.ts` 和 `test/extension-{host,live}.browser.ts`。本机日志与桌面、窄屏截图在 `.scratch/spec-103/resume-ba34922/114-*`。仅用非付费回环，不重跑订单，不发布，不切换现有服务。
 
 ### 用独立 SDK 检查 A2A
 
