@@ -275,12 +275,20 @@ test('并行接续不同项目和同一项目的两个版本，不读取活动�
 test('文件工具与命令子进程不能读写活跃邻居的真实修改层文件', overlay, async t => {
   const { project, open } = await savedSource(t)
   const { run } = await linuxRuntime(project)
-  const [ws, neighbor] = await Promise.all([open(), open()])
+  const ws = await open()
+  t.after(ws.close)
+  const neighbor = await open()
+  t.after(neighbor.close)
   const marker = crypto.randomUUID()
-  await neighbor.write(marker, 'neighbor only')
-  const mount = await neighbor.command("grep ' /work ' /proc/self/mountinfo")
-  const upper = mount.text.match(/upperdir=([^, ]+)/)![1].replace(/^\/oldroot/, '')
-  const file = `${upper}/${marker}`
+  let upper: string | undefined
+  await withSpawnFault(t, (file, args) => {
+    const mount = args.indexOf('--overlay')
+    if (mount !== -1) upper = args[mount + 1]
+    return [file, args]
+  }, () => neighbor.write(marker, 'neighbor only'))
+  // Bubblewrap may report an fd-relative mount path, not a host pathname.
+  assert.ok(upper)
+  const file = join(upper, marker)
   assert.equal((await run('/usr/bin/cat', file)).stdout, 'neighbor only')
   const link = await ws.command(`ln -s '${file}' link`)
   assert.equal(link.code, 0, link.text)
