@@ -15,14 +15,14 @@ import { submissionTool } from '../src/submission-tool.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from '../src/pi-tools.ts'
 import { openWorkspace } from '../src/development.ts'
 
-const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 25000 }
+const isolated = { skip: !['darwin', 'linux', 'win32'].includes(process.platform), timeout: 25000 }
 
 async function lab(t: TestContext, calls: { name: string; args: object }[]) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-tools-'))
   const db = new DatabaseSync(':memory:')
   const env = process.env
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1',
-    PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: env.SWITCHBOARD_MAC_BROWSERS }
+    PATH: process.platform === 'win32' ? env.PATH : '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: env.SWITCHBOARD_MAC_BROWSERS }
   t.after(() => {
     process.env = env
     db.close()

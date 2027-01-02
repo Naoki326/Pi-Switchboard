@@ -15,14 +15,9 @@ export async function openExtensionIsolation(signal: AbortSignal, paths: (string
     throw Error(`扩展隔离不可用：${process.platform} 尚未通过原生沙盒与回收验证`)
   }
   const selections = paths.map(selectEntry)
-  const groups = process.platform === 'win32' ? selections.map(({ entry, dependencies }) => [entry, ...dependencies]) : undefined
-  const wsl = groups && await import('./wsl-keeper.ts')
-  signal.throwIfAborted()
-  const keeper = wsl
-    ? wsl.wslKeeper('extension-keeper.ts', groups.flat().map(file => file.source))
-    : fork(new URL('./extension-keeper.ts', import.meta.url), selections.map(item => JSON.stringify(item)), {
-        cwd: '/', env: {}, execArgv: [], detached: true, stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
-      })
+  const keeper = fork(new URL('./extension-keeper.ts', import.meta.url), [], {
+    cwd: '/', env: {}, execArgv: [], detached: true, stdio: ['pipe', 'pipe', 'ignore', 'ipc'],
+  })
   const input = keeper.stdin!
   const output = keeper.stdout!
   const ready = Promise.withResolvers<string[]>()
@@ -36,9 +31,7 @@ export async function openExtensionIsolation(signal: AbortSignal, paths: (string
 
   function finish(code: number | null) {
     if (phase === 'closed') return
-    if (code !== 0) failure ??= Error(wsl && phase === 'opening'
-      ? '扩展隔离不可用：请检查 Ubuntu WSL 2 和预置的 Switchboard 运行时'
-      : '扩展沙盒进程回收未能确认')
+    if (code !== 0) failure ??= Error('扩展沙盒进程回收未能确认')
     phase = 'closed'
     clearTimeout(timer)
     signal.removeEventListener('abort', stop)
@@ -57,8 +50,7 @@ export async function openExtensionIsolation(signal: AbortSignal, paths: (string
       finish(null)
     }, 5000)
   }
-  const events: NodeJS.EventEmitter = keeper
-  events.on('message', (message: unknown) => {
+  keeper.on('message', (message: unknown) => {
     if (typeof message === 'string') failure = Error(message)
     else if (Array.isArray(message) && phase === 'opening') {
       clearTimeout(timer)
@@ -66,12 +58,12 @@ export async function openExtensionIsolation(signal: AbortSignal, paths: (string
       ready.resolve(message)
     }
   })
-  events.on('error', (error: Error) => {
-    failure = groups ? Error('扩展隔离不可用：Windows / WSL 守护通道异常', { cause: error }) : error
+  keeper.on('error', (error: Error) => {
+    failure = error
     if (keeper.pid) stop()
     else finish(null)
   })
-  events.once('exit', finish)
+  keeper.once('exit', finish)
   input.on('error', stop)
   output.on('error', stop)
   signal.addEventListener('abort', stop, { once: true })
@@ -81,7 +73,7 @@ export async function openExtensionIsolation(signal: AbortSignal, paths: (string
     if (failure) throw failure
   }
   try {
-    if (groups?.length) keeper.send(groups.map(files => files.map(file => file.version)))
+    keeper.send(selections)
     const entries = await ready.promise
     signal.throwIfAborted()
     return { input, output, paths: entries, close }

@@ -16,7 +16,7 @@ import { openWorkspace } from '../src/development.ts'
 import { piTools, piWorkspaceTools } from '../src/pi-tools.ts'
 import type { PiExecutionTool } from '../src/pi-execution.ts'
 
-const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 20000 }
+const isolated = { skip: !['darwin', 'linux', 'win32'].includes(process.platform), timeout: 20000 }
 
 type Request = { tools?: { function: { name: string } }[]; messages: { role: string; content: string }[] }
 
@@ -25,7 +25,7 @@ async function lab(t: TestContext, code: string) {
   const db = new DatabaseSync(':memory:')
   const env = process.env
   process.env = { HOME: home, PI_CODING_AGENT_DIR: home, SWITCHBOARD_LAB: '1',
-    PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: env.SWITCHBOARD_MAC_BROWSERS }
+    PATH: process.platform === 'win32' ? env.PATH : '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: env.SWITCHBOARD_MAC_BROWSERS }
   t.after(() => {
     process.env = env
     db.close()
@@ -74,8 +74,11 @@ test('Pi 安装缺少原生脚本 worker 或 QuickJS 时仅阻断 Codemode，开
     'src/macos-sandbox-members.ts', `${agent}/package.json`, `${agent}/dist/bundle`, 'node_modules/jiti',
     'node_modules/quickjs-wasi/package.json']) {
     cpSync(join(import.meta.dirname, '..', file), join(root, file), {
-      recursive: true, filter: path => !path.endsWith('/codemode-worker.js'),
+      recursive: true, filter: path => !path.endsWith('codemode-worker.js'),
     })
+  }
+  if (process.platform === 'win32') {
+    writeFileSync(join(root, 'src/windows-sandbox.ts'), `export { runWindows } from '${new URL('../src/windows-sandbox.ts', import.meta.url)}'`)
   }
   const entry = pathToFileURL(join(root, 'src/pi-isolate.ts')).href
   const { openPiIsolation } = await import(entry) as typeof import('../src/pi-isolate.ts')

@@ -10,7 +10,7 @@ import { json } from 'node:stream/consumers'
 import { test, type TestContext } from 'node:test'
 import type { Mail } from '../src/mail.ts'
 
-const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 15000 }
+const isolated = { skip: !['darwin', 'linux', 'win32'].includes(process.platform), timeout: 15000 }
 async function lab(t: TestContext, plugin?: string, code?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-business-'))
   const db = new DatabaseSync(join(dir, 'case.sqlite'))

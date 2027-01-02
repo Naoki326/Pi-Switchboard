@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join } from 'node:path/posix'
+import { dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
@@ -190,7 +190,7 @@ export async function openPiExecution(options: PiExecutionOptions, start?: MailS
           const block = typeof part !== 'string' && part?.type === 'text' && parseSkillBlock(part.text)
           const markdown = 'content' in selected ? selected.content : readExecutionResource(selected, selected.entry).toString()
           if (!block || block.name !== selected.name || (method ? block.location !== method.entry :
-              !block.location.endsWith(`/skills/${selected.name}/SKILL.md`)) ||
+              !block.location.endsWith(join('/skills', selected.name, 'SKILL.md'))) ||
               block.content !== `References are relative to ${dirname(block.location)}.\n\n${stripFrontmatter(markdown).trim()}` ||
               (block.userMessage ?? '') !== text.trim())
             throw Error('Pi 未展开选定的方法修订')

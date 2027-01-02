@@ -12,8 +12,7 @@ function fixed(path: string, kind: 'file' | 'directory' = 'file') {
 }
 
 function dependencies() {
-  const distribution = process.env.SWITCHBOARD_WSL_DISTRIBUTION ?? dirname(import.meta.dirname)
-  const modules = fixed(join(distribution, 'node_modules'), 'directory')
+  const modules = fixed(join(dirname(import.meta.dirname), 'node_modules'), 'directory')
   const names = new Set(['@earendil-works/pi-coding-agent'])
   const manifest = fixed(join(modules, '../package.json'))
   const dirs: string[] = []
@@ -34,35 +33,23 @@ function notify(message: string | string[]) {
   if (process.connected) process.send!(message, () => {})
 }
 
-async function selections(): Promise<ExtensionEntry[]> {
-  const args = process.argv.slice(2)
-  if (!process.env.SWITCHBOARD_WSL_DISTRIBUTION || !args.length) return args.map(item => JSON.parse(item))
-  // WSL translates only absolute file names. Rejoin the entry/dependency groups
-  // with their Win32 digests from the keeper-only control channel, never stdin.
-  const versions = await new Promise<string[][]>((resolve, reject) => {
-    process.once('message', resolve)
-    process.once('disconnect', () => reject(new IsolationError('WSL 守护通道已关闭')))
-  })
-  let offset = 0
-  const entries = versions.map(group => {
-    const [entry, ...dependencies] = group.map(version => ({ source: args[offset++], version }))
-    return { entry, dependencies }
-  })
-  if (offset !== args.length) throw new IsolationError('WSL 扩展路径与所选入口不符')
-  return entries
-}
-
-async function run(root: string) {
+async function run(root: string, selections: ExtensionEntry[]) {
   const cwd = join(root, 'work')
   const home = join(root, 'home')
   const temp = join(root, 'tmp')
   const plugins = join(root, 'plugins')
   for (const dir of [cwd, home, temp, plugins]) mkdirSync(dir)
-  const paths = snapshotEntries(plugins, await selections())
+  const paths = snapshotEntries(plugins, selections)
   const node = fixed(process.execPath)
-  const worker = fixed(join(import.meta.dirname, 'extension-worker.mjs'))
   const terminal = fixed(join(import.meta.dirname, 'extension-terminal.ts'))
   const { manifest, dirs: deps } = dependencies()
+  if (process.platform === 'win32') {
+    const { runWindows, windowsWorker } = await import('./windows-sandbox.ts')
+    const code = await runWindows(root, { kind: 'extension', worker: fixed(windowsWorker) }, () => notify(paths))
+    if (code) throw new IsolationError('Windows 扩展进程异常退出')
+    return
+  }
+  const worker = fixed(join(import.meta.dirname, 'extension-worker.mjs'))
   const env = { HOME: home, TMPDIR: temp, PI_CODING_AGENT_DIR: join(home, 'agent'), PWD: cwd,
     LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
   const ready = `import { writeSync, closeSync } from 'node:fs';
@@ -117,21 +104,16 @@ async function run(root: string) {
   })
 }
 
-// A Windows host exit can hang up the WSL session before the relay sends EOF.
-// Keep the cleanup owner alive until bwrap and the private directory are gone.
-if (process.env.SWITCHBOARD_WSL_DISTRIBUTION) {
-  const lost = () => { if (process.connected) process.disconnect?.() }
-  process.on('SIGHUP', lost)
-  process.on('SIGTERM', lost)
-}
-
-try {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sb-ext-')))
-  try { await run(root) } finally { rmSync(root, { recursive: true, force: true }) }
-} catch (error) {
-  process.exitCode = 1
-  const reason = error instanceof IsolationError ? error.message : '固定运行时或临时目录不可用'
-  notify(`扩展隔离不可用：${reason}`)
-} finally {
-  if (process.connected) process.disconnect?.()
-}
+process.once('message', async (selections: ExtensionEntry[]) => {
+  if (!process.connected) return
+  try {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'sb-ext-')))
+    try { await run(root, selections) } finally { rmSync(root, { recursive: true, force: true, maxRetries: process.platform === 'win32' ? 3 : 0 }) }
+  } catch (error) {
+    process.exitCode = 1
+    const reason = error instanceof IsolationError ? error.message : '固定运行时或临时目录不可用'
+    notify(`扩展隔离不可用：${reason}`)
+  } finally {
+    if (process.connected) process.disconnect?.()
+  }
+})

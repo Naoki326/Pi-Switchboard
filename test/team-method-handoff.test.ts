@@ -93,7 +93,7 @@ test('单工位原生分工：重启换版后先读原包，改指定输入，�
     assert.ok(Number.isSafeInteger(pid) && ready)
     assert.deepEqual(keepers[index * 2 + 1], { pid, exit: 0 })
     if (turn.model === 'lead') continue
-    const worker = /^Read (\/.+\/skills\/stock\/worker\.md) before anything else\.$/.exec(turn.input.split('\n')[0])?.[1]
+    const worker = /^Read (.+[\\/]skills[\\/]stock[\\/]worker\.md) before anything else\.$/.exec(turn.input.split('\n')[0])?.[1]
     assert.ok(worker, turn.input)
     assert.equal(worker, ready)
     assert.match(turn.input, /先不上线/)

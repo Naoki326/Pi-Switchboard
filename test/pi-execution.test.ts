@@ -14,7 +14,7 @@ import test, { type TestContext } from 'node:test'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
 
-const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 15000 }
+const isolated = { skip: !['darwin', 'linux', 'win32'].includes(process.platform), timeout: 15000 }
 function delta(res: ServerResponse, content: string) {
   res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content } }] }) + '\n\n')
 }

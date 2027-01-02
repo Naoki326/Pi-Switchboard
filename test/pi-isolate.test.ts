@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
@@ -13,18 +13,21 @@ import { pathToFileURL } from 'node:url'
 import { openPiIsolation as openTrial, type PiExecutionBox } from '../src/pi-isolate.ts'
 import { trialRpc } from '../src/pi-rpc.ts'
 
-const skip = !['darwin', 'linux'].includes(process.platform) && '需要 macOS 或 Linux 原生沙盒'
+const skip = !['darwin', 'linux', 'win32'].includes(process.platform)
 const app = join(import.meta.dirname, '..')
 const agent = 'node_modules/@earendil-works/pi-coding-agent'
 
 // Install a diagnostic extension instead of exposing a caller-selectable extension in production.
 function install(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'sb trial-')))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
   mkdirSync(join(root, 'src'))
   for (const file of ['src/pi-isolate.ts', 'src/pi-keeper.ts', 'src/macos-sandbox-members.ts',
     `${agent}/package.json`, `${agent}/dist/bundle`, 'node_modules/jiti']) {
     cpSync(join(app, file), join(root, file), { recursive: true })
+  }
+  if (process.platform === 'win32') {
+    writeFileSync(join(root, 'src/windows-sandbox.ts'), `export { runWindows } from '${pathToFileURL(join(app, 'src/windows-sandbox.ts'))}'`)
   }
   writeFileSync(join(root, 'src/pi-launch.ts'), `export function piArgs(bridge) {
     return ['--mode', 'rpc', '--offline', '--no-session', '--no-approve', '--no-context-files',
@@ -50,7 +53,7 @@ function hostPid(pid: number, cwd: string) {
 }
 
 async function line(stream: Readable) {
-  const lines = createInterface({ input: stream, signal: AbortSignal.timeout(4000) })
+  const lines = createInterface({ input: stream, signal: AbortSignal.timeout(6500) })
   try {
     for await (const data of lines) {
       const message = JSON.parse(data)
@@ -141,8 +144,8 @@ test('新执行使用本次独立的原生会话文件，空工作目录，关�
   const first = await open()
   assert.equal(first.state.model.id, 'execution')
   assert.deepEqual(first.proof.files, [])
-  assert.ok(first.state.sessionFile.startsWith(dirname(first.proof.cwd) + '/'))
-  assert.ok(!first.state.sessionFile.startsWith(first.proof.cwd + '/'))
+  assert.ok(first.state.sessionFile.startsWith(dirname(first.proof.cwd) + sep))
+  assert.ok(!first.state.sessionFile.startsWith(first.proof.cwd + sep))
   const second = await open()
   assert.notEqual(second.state.sessionId, first.state.sessionId)
   assert.notEqual(dirname(second.state.sessionFile), dirname(first.state.sessionFile))
@@ -187,7 +190,7 @@ test('同一原生会话的两个选枝只读到各自输入，追加只落本�
   assert.ok(!untouched.includes('订单'))
 })
 
-test('订单和报价交替续写 20 次，回收后不留原生写者或跨题条目', { skip, timeout: 30000 }, async t => {
+test('订单和报价交替续写 20 次，回收后不留原生写者或跨题条目', { skip, timeout: process.platform === 'win32' ? 60000 : 30000 }, async t => {
   const open = await executionFixture(t)
   const topics = ['订单', '报价'].map(name => {
     const header = { type: 'session', version: 3, id: crypto.randomUUID(), timestamp: new Date().toISOString(), cwd: '/original' }
@@ -269,7 +272,7 @@ test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运�
   const files = ['studio.db', 'neighbor', 'auth.json', 'src/host.ts', 'node_modules/other'].map(name => join(root, name))
   for (const file of files) writeFileSync(file, 'host-only')
   const connections: string[] = []
-  const page = join(root, 'page.sock')
+  const page = process.platform === 'win32' ? '\\\\.\\pipe\\sb-' + crypto.randomUUID() : join(root, 'page.sock')
   const tcp = createServer(socket => { connections.push('tcp'); socket.destroy() })
   const unix = createServer(socket => { connections.push('page'); socket.destroy() })
   t.after(() => { tcp.close(); unix.close() })
@@ -297,6 +300,8 @@ test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运�
   if (process.platform === 'linux') {
     assert.match(tool.network[0], /^(ENETUNREACH|ECONNREFUSED)$/)
     assert.equal(tool.network[1], 'ENOENT')
+  } else if (process.platform === 'win32') {
+    for (const denial of tool.network) assert.match(denial, /^(EACCES|EPERM|ENOENT|ETIMEDOUT)$/)
   } else assert.deepEqual(tool.network, ['EPERM', 'EPERM'])
   assert.deepEqual(connections, [])
   for (const file of files) assert.equal(readFileSync(file, 'utf8'), 'host-only')
@@ -315,7 +320,7 @@ test('扩展换成链接或运行时缺少加载器，启动失败而不改用�
   await assert.rejects(openPiIsolation(t.signal).then(async box => box.close()), /Pi 隔离不可用/)
 })
 
-test('真实试单桥收到原文一次，同一个 Pi 的普通命令不能抢先发送同一帧', { skip, timeout: 10000 }, async t => {
+test('真实试单桥收到原文一次，同一个 Pi 的普通命令不能抢先发送同一帧', { skip: skip || process.platform === 'win32' && '仅验证 POSIX bash 的 /dev/fd', timeout: 10000 }, async t => {
   const box = await openTrial(t.signal)
   t.after(() => box.close())
   let frames = ''
@@ -379,6 +384,20 @@ test('取消派发立即断开桥，重复关闭后 Pi 和另起进程组的写�
   await Promise.all([box.close(), box.close(), box.exited])
   assert.ok(!alive(pid) && !alive(writer))
   assert.ok(!existsSync(cwd))
+})
+
+test('Win32 主进程异常退出保留退出码，Job 回收另起进程组的写者', { skip: process.platform !== 'win32', timeout: 10000 }, async t => {
+  const { load } = install(t)
+  const { openPiIsolation } = await load()
+  const box = await openPiIsolation(t.signal)
+  t.after(() => box.close())
+  box.bridge.write('{"writer":true}\n')
+  const { cwd, pid, writer } = await line(box.bridge)
+  await until(() => existsSync(join(cwd, 'heartbeat')))
+  assert.ok(alive(pid) && alive(writer))
+  box.bridge.write('{"crash":true}\n')
+  assert.equal(await box.exited, 47)
+  assert.ok(!alive(pid) && !alive(writer) && !existsSync(cwd))
 })
 
 test('强杀测试宿主后，独立守护回收原生 Pi 和脱离进程组的旧写者，新派发不受影响', { skip, timeout: 12000 }, async t => {

@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { serve, waitRun } from './fixture.ts'
 import { submissionLab } from './submission-lab.ts'
-import { hostProbePath } from './extension-probe-path.ts'
 
 const plugin = (started: string) => `import { appendFileSync } from 'node:fs'
 export default pi => {
@@ -19,7 +18,7 @@ export default pi => {
     for (const file of [process.env.SWITCHBOARD_DIR + '/started', ${JSON.stringify(started)}]) {
       try { appendFileSync(file, 'start') }
       catch (error) {
-        if (['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) continue
+        if (['ENOENT', 'EACCES', 'EPERM', 'ERR_ACCESS_DENIED'].includes(error.code)) continue
         throw error
       }
       throw Error('插件写入了启动标记')
@@ -50,13 +49,15 @@ export default pi => {
 }`
 
 test('原生布尔参数和快捷键自动出现；作用域、重启、下一次请求和快捷键条目均有效', async t => {
+  let restarted: Awaited<ReturnType<typeof serve>> | undefined
+  t.after(async () => { await restarted?.close() })
   const lab = await submissionLab(t, '不相关的工作')
   const { dir, requests, replies } = lab
   let app = lab.app
   const section = 'extensions'
   mkdirSync(join(dir, section))
   const started = join(dir, 'started')
-  writeFileSync(join(dir, section, 'demo.ts'), plugin(hostProbePath(started)))
+  writeFileSync(join(dir, section, 'demo.ts'), plugin(started))
   const [item] = await app.request('/capabilities/local', { section })
   const { revision } = await app.request('/capabilities')
   const installed = await app.request('/capabilities', { section, action: 'install', ...item, revision })
@@ -110,8 +111,7 @@ test('原生布尔参数和快捷键自动出现；作用域、重启、下一�
   const mail = await app.request('/mail', { agentId, question: '草稿', requestId: 'first', extensionDraft: draftId })
   assert.deepEqual(mail.extensionFlags, { [brief.id]: true })
   await app.close()
-  app = await serve(dir, join(dir, 'pi-config'), true)
-  t.after(app.close)
+  app = restarted = await serve(dir, join(dir, 'pi-config'), true)
   assert.deepEqual((await app.request(`/mail/${mail.id}/extensions`, { catalog: true })).flags, { [brief.id]: true })
   assert.equal((await task(root)).switches[0].enabled, true)
   const tasks = (await app.request('/desk')).tasks

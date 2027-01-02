@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 
 export class IsolationError extends Error {}
 
-export type PinnedFile = { source: string; version: string }
+export type PinnedFile = { source: string; version: string; digest?: string }
 export type ExtensionEntry = { entry: PinnedFile; dependencies: PinnedFile[] }
 
 // Pin identity before forking. The keeper checks the open file on both sides of the read.
@@ -24,11 +24,13 @@ export function selectEntry(path: string | ExtensionEntry, index: number) {
     const selection = typeof path === 'string' ? { entry: pinFile(path), dependencies: [] } : path
     if (!/\.[cm]?[jt]s$/.test(selection.entry.source)) throw Error('扩展入口无效')
     if (process.platform !== 'win32') return selection
-    // DrvFS does not preserve Win32 dev/ino. Pin bytes on the selecting side;
-    // the Linux keeper must independently pin the translated file and match them.
-    const portable = (file: PinnedFile) => ({ source: file.source, version: digest(readPinnedFile(file)) })
-    return { entry: portable(selection.entry), dependencies: selection.dependencies.map(portable) }
+    const seal = (file: PinnedFile) => ({ ...file, digest: digest(readPinnedFile(file)) })
+    return { entry: seal(selection.entry), dependencies: selection.dependencies.map(seal) }
   } catch { throw Error(`扩展隔离不可用：第 ${index + 1} 个扩展入口无效，请重新扫描`) }
+}
+
+function digest(bytes: Buffer) {
+  return createHash('sha256').update(bytes).digest('hex')
 }
 
 export function readPinnedFile(file: PinnedFile) {
@@ -41,19 +43,9 @@ export function readPinnedFile(file: PinnedFile) {
     check()
     const bytes = readFileSync(fd)
     check()
+    if (file.digest && digest(bytes) !== file.digest) throw Error('扩展内容已改变')
     return bytes
   } finally { closeSync(fd) }
-}
-
-function digest(bytes: Buffer) {
-  return 'sha256:' + createHash('sha256').update(bytes).digest('hex')
-}
-
-function snapshotBytes(file: PinnedFile) {
-  if (!file.version.startsWith('sha256:')) return readPinnedFile(file)
-  const bytes = readPinnedFile(pinFile(file.source))
-  if (digest(bytes) !== file.version) throw Error('WSL 扩展入口已改变')
-  return bytes
 }
 
 export function snapshotEntries(dir: string, selections: ExtensionEntry[]) {
@@ -71,7 +63,7 @@ export function snapshotEntries(dir: string, selections: ExtensionEntry[]) {
         const target = join(folder, name)
         if (copies.get(target) === file.version) continue
         mkdirSync(dirname(target), { recursive: true })
-        writeFileSync(target, snapshotBytes(file), { mode: 0o400, flag: 'wx' })
+        writeFileSync(target, readPinnedFile(file), { mode: 0o400, flag: 'wx' })
         copies.set(target, file.version)
       }
       return join(folder, basename(entry.source))

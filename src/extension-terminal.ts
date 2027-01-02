@@ -1,8 +1,11 @@
-import { CustomEditor, getSelectListTheme, type ExtensionUIContext, type KeybindingsManager, type TerminalInputHandler, type Theme } from '@earendil-works/pi-coding-agent'
+import { CustomEditor, getSelectListTheme, type ExtensionUIContext, type TerminalInputHandler, type Theme } from '@earendil-works/pi-coding-agent'
 import {
   CombinedAutocompleteProvider, Container, Loader, TuiMainScreen, type AutocompleteProvider, type Component,
   type EditorComponent, type OverlayHandle, type OverlayOptions, type Terminal,
 } from '@earendil-works/pi-tui'
+
+// Pi 1.11 exports the manager's type only. Its constructor doesn't load personal bindings.
+import { KeybindingsManager as Bindings } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js'
 
 export type TerminalScreen = {
   lines: () => string[]
@@ -12,11 +15,6 @@ export type TerminalScreen = {
 
 type Panel = Component & { dispose?(): void }
 type EditorFactory = ReturnType<ExtensionUIContext['getEditorComponent']>
-
-// Pi 1.11 exports the manager's type only. Its constructor, unlike create(), doesn't load personal bindings.
-const sdk = import.meta.resolve('@earendil-works/pi-coding-agent')
-const { KeybindingsManager: Bindings }: { KeybindingsManager: new () => KeybindingsManager } =
-  await import(new URL('./core/keybindings.js', sdk).href)
 
 function release(panel: Panel) {
   if (panel.dispose) panel.dispose()

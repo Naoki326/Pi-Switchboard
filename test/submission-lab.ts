@@ -12,7 +12,6 @@ type Step = Reply | (() => Promise<Reply>)
 // Only the model response is scripted. Git, verification and persistence run in the temporary service.
 export async function submissionLab(t: TestContext, goal: string) {
   const root = temporaryRoot('delivery-proof-'), dir = join(root, 'board')
-  t.after(() => rmSync(root, { recursive: true, force: true }))
   const project = join(root, 'project'), agentDir = join(dir, 'pi-config')
   mkdirSync(project); mkdirSync(agentDir, { recursive: true })
   writeFileSync(join(project, 'README.md'), '原件')
@@ -45,6 +44,7 @@ export async function submissionLab(t: TestContext, goal: string) {
   } } }))
   const app = await serve(dir, agentDir, true)
   t.after(app.close)
+  t.after(() => rmSync(root, { recursive: true, force: true }))
   const { request } = app
   const { id: projectId } = await request('/projects', { path: project })
   for (const name of ['北辰', '青禾']) await request('/agents', { name, role: '核对范围', provider: 'lab', model: 'scout' })

@@ -3,8 +3,7 @@
 import { createInterface } from 'node:readline'
 import { ExtensionRunner, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent'
 
-const sdk = import.meta.resolve('@earendil-works/pi-coding-agent')
-const { loadExtensions } = await import(new URL('./core/extensions/loader.js', sdk).href)
+import { loadExtensions } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js'
 
 async function observe(paths) {
   const cwd = process.cwd()

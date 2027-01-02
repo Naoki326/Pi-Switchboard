@@ -2,8 +2,7 @@ import { createInterface } from 'node:readline'
 import { ExtensionRunner, initTheme, SessionManager } from '@earendil-works/pi-coding-agent'
 import { extensionTerminal } from './extension-terminal.ts'
 
-const sdk = import.meta.resolve('@earendil-works/pi-coding-agent')
-const { loadExtensions } = await import(new URL('./core/extensions/loader.js', sdk).href)
+import { loadExtensions } from '../node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js'
 const write = process.stdout.write.bind(process.stdout)
 process.stdout.write = process.stderr.write.bind(process.stderr)
 const send = frame => write(JSON.stringify(frame) + '\n')

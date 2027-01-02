@@ -9,7 +9,7 @@ import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import type { PiExecutionOptions } from '../src/pi-execution.ts'
 
-const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 15000 }
+const isolated = { skip: !['darwin', 'linux', 'win32'].includes(process.platform), timeout: 15000 }
 const entry = 'manuals/check/SKILL.md'
 const body = '请先读 worker.md。'
 const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } as const
@@ -22,7 +22,7 @@ async function lab(t: TestContext, respond: (res: ServerResponse, n: number) => 
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'pi-method-execution-')))
   const db = new DatabaseSync(':memory:')
   const env = process.env
-  process.env = { HOME: dir, TMPDIR: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
+  process.env = { PATH: env.PATH, HOME: dir, TMPDIR: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_LAB: '1', SWITCHBOARD_MODEL_LIMIT: '1' }
   const requests: any[] = []
   const server = createServer(async (req, res) => {
     requests.push(await json(req))

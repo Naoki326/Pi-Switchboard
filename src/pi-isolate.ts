@@ -52,15 +52,12 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
   if (!['darwin', 'linux', 'win32'].includes(process.platform)) {
     throw Error(`Pi 隔离不可用：${process.platform} 尚未通过原生沙盒与回收验证`)
   }
-  const windows = process.platform === 'win32' ? await import('./wsl-keeper.ts') : undefined
   const request = await preparation(options)
   signal.throwIfAborted()
-  const keeper = windows
-    ? windows.wslKeeper('pi-keeper.ts')
-    : fork(new URL('./pi-keeper.ts', import.meta.url), [], {
-        cwd: '/', env: {}, execArgv: [], detached: true, serialization: 'advanced',
-        stdio: ['pipe', 'pipe', 'pipe', 'ipc', 'ignore', 'pipe'],
-      })
+  const keeper = fork(new URL('./pi-keeper.ts', import.meta.url), [], {
+    cwd: '/', env: {}, execArgv: [], detached: true, serialization: 'advanced',
+    stdio: ['pipe', 'pipe', 'pipe', 'ipc', 'ignore', process.platform === 'win32' ? 'overlapped' : 'pipe'],
+  })
   const input = keeper.stdin!
   const output = keeper.stdout!
   const bridge = keeper.stdio.at(5) as Duplex
@@ -77,9 +74,7 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
 
   function finish(code: number | null) {
     if (phase === 'closed') return
-    if (code !== 0) failure ??= Error(windows && phase === 'opening'
-      ? 'Pi 隔离不可用：请检查 Ubuntu WSL 2 和预置的 Switchboard 运行时'
-      : 'Pi 沙盒进程回收未能确认')
+    if (code !== 0) failure ??= Error('Pi 沙盒进程回收未能确认')
     phase = 'closed'
     clearTimeout(timer)
     signal.removeEventListener('abort', stop)
@@ -106,8 +101,7 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
       finish(null)
     }, 5000)
   }
-  const events: NodeJS.EventEmitter = keeper
-  events.on('message', (message: string | number | PiReady) => {
+  keeper.on('message', (message: string | number | PiReady) => {
     if (typeof message === 'object' && message.type === 'ready' && phase === 'opening') {
       clearTimeout(timer)
       phase = 'open'
@@ -116,12 +110,12 @@ export async function openPiIsolation(signal: AbortSignal, options?: PiExecution
     else if (typeof message === 'number') status = message
     else if (typeof message === 'string') failure = Error(message)
   })
-  events.on('error', error => {
+  keeper.on('error', error => {
     failure = error
     if (keeper.pid) stop()
     else finish(null)
   })
-  events.once('exit', finish)
+  keeper.once('exit', finish)
   for (const pipe of [input, output, bridge]) pipe.on('error', stop)
   keeper.stderr!.resume()
   signal.addEventListener('abort', stop, { once: true })

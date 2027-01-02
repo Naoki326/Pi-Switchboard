@@ -129,8 +129,7 @@ function runtime(box: Box, options: 'trial' | PiPreparation) {
     return path
   }
   const node = fixed(process.execPath)
-  const distribution = process.env.SWITCHBOARD_WSL_DISTRIBUTION ?? dirname(import.meta.dirname)
-  const modules = join(distribution, 'node_modules')
+  const modules = join(dirname(import.meta.dirname), 'node_modules')
   const agent = join(modules, '@earendil-works/pi-coding-agent')
   const bundle = join(agent, 'dist/bundle')
   const chunks = fixed(join(bundle, 'chunks'))
@@ -171,6 +170,7 @@ function runtime(box: Box, options: 'trial' | PiPreparation) {
   const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
     PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
   const command = [node, cli, ...piArgs(bridge, execution)]
+  if (process.platform === 'win32') return { cwd, env, method, args: command, files }
   if (process.platform === 'linux') {
     // No host /proc, home, project or general node_modules mount. Tools receive
     // neither the bridge socket nor access to other processes' descriptors.
@@ -307,6 +307,13 @@ async function runLinux(box: Box, { cwd, env, args, method }: ReturnType<typeof 
 function run(box: Box, options: 'trial' | PiPreparation) {
   const launch = runtime(box, options)
   const blankUntil = options === 'trial' ? undefined : options.blankUntil
+  if (launch.files) {
+    return import('./windows-sandbox.ts').then(async ({ runWindows }) => {
+      const code = await runWindows(box.root, { kind: 'pi', distribution: dirname(import.meta.dirname), args: launch.args, files: launch.files },
+        stop => activated(box, { type: 'ready', method: launch.method }, blankUntil, stop))
+      if (code !== undefined) notify(code)
+    })
+  }
   if (process.platform === 'linux') return runLinux(box, launch, blankUntil)
   const { cwd, env, args, method } = launch
   const identity = commandIdentity()
@@ -389,7 +396,7 @@ process.once('message', async (options: 'trial' | PiPreparation) => {
       if (box.blank) closeSync(box.blank.fd)
       if (box.canRemove) {
         for (const dir of box.locked) chmodSync(dir, 0o700)
-        rmSync(box.root, { recursive: true, force: true })
+        rmSync(box.root, { recursive: true, force: true, maxRetries: process.platform === 'win32' ? 3 : 0 })
       }
     }
   } catch (error) {

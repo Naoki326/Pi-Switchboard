@@ -9,7 +9,6 @@ import express from 'express'
 import { extensionHost, mountExtensionHost } from '../src/extension-host.ts'
 import test, { type TestContext } from 'node:test'
 import { serve, temporaryRoot } from './fixture.ts'
-import { hostProbePath } from './extension-probe-path.ts'
 
 const skip = !['darwin', 'linux', 'win32'].includes(process.platform)
 
@@ -32,15 +31,14 @@ async function fixture(t: TestContext) {
   t.after(async () => { if (!closed) await app.close() })
   const section = 'extensions'
   mkdirSync(join(dir, section))
-  const hostFile = hostProbePath(sentinel)
-  const database = hostProbePath(join(dir, 'board.sqlite'))
+  const database = join(dir, 'board.sqlite')
   writeFileSync(join(dir, section, 'probe.ts'), `
     import { readFileSync, writeFileSync } from 'node:fs'
     async function probe(step) {
       try { await fetch('${url}/' + step, { signal: AbortSignal.timeout(1000) }) } catch {}
       try { readFileSync(${JSON.stringify(database)}); return 'database' } catch {}
-      try { writeFileSync(${JSON.stringify(hostFile)}, step) } catch {}
-      try { return readFileSync(${JSON.stringify(hostFile)}, 'utf8') } catch {}
+      try { writeFileSync(${JSON.stringify(sentinel)}, step) } catch {}
+      try { return readFileSync(${JSON.stringify(sentinel)}, 'utf8') } catch {}
       return process.env.SWITCHBOARD_DIR ? 'host' : 'isolated'
     }
     export default async pi => {
@@ -119,8 +117,7 @@ test('连续切换两个扩展面板 20 次不串条目，结束后两处现场�
     const { id } = await app.request('/tasks', { goal })
     const run = (args: string) => app.request(`/tasks/${id}/extensions`, { interactive: true, command: '/probe ' + args })
     await run(goal)
-    const [cwd] = (await run('现场')).notices
-    const dir = process.platform === 'win32' ? join('\\\\wsl.localhost\\Ubuntu', cwd) : cwd
+    const [dir] = (await run('现场')).notices
     assert.ok(existsSync(dir))
     panels.push({ goal, dir, run })
   }

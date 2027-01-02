@@ -10,7 +10,6 @@ import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { inspectWsl } from './wsl-inspect.ts'
 
 const linux = process.platform === 'linux'
 const skip = !linux && process.platform !== 'darwin' && '需要 Linux 或 macOS 原生沙盒'
@@ -24,8 +23,8 @@ async function install(t: TestContext, missingRuntime = false) {
   for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-linux.ts', 'extension-snapshot.ts', 'extension-terminal.ts']) {
     copyFileSync(join(import.meta.dirname, '../src', file), join(root, file))
   }
-  if (process.platform === 'win32') copyFileSync(join(import.meta.dirname, '../src/wsl-keeper.ts'), join(root, 'wsl-keeper.ts'))
   copyFileSync(join(import.meta.dirname, 'extension-probe.mjs'), join(root, 'extension-worker.mjs'))
+  if (process.platform === 'win32') (await import('./windows-worker.ts')).installWorker(root)
   const entry = pathToFileURL(join(root, 'extension-isolate.ts')).href
   const { openExtensionIsolation } = await import(entry) as typeof import('../src/extension-isolate.ts')
   return { root, entry, openExtensionIsolation }
@@ -39,7 +38,7 @@ async function line(output: Readable) {
   } finally { lines.close() }
 }
 
-test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不能访问宿主、网络或模型桥', { skip, timeout: 10000 }, async t => {
+test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不能访问宿主、网络或模型桥', { skip: process.platform !== 'win32' && skip, timeout: 10000 }, async t => {
   const { root, openExtensionIsolation } = await install(t)
   const paths = ['second.ts', 'first.js'].map(name => join(root, name))
   writeFileSync(paths[0], `import { label } from './first.js'
@@ -51,7 +50,7 @@ test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不�
   const server = createServer(socket => { connections.push('tcp'); socket.destroy() })
   const page = createServer(socket => { connections.push('unix'); socket.destroy() })
   const sockets = mkdtempSync(join(tmpdir(), 'sb-ext-test-'))
-  const socket = join(sockets, 'page.sock')
+  const socket = process.platform === 'win32' ? '\\\\.\\pipe\\sb-' + crypto.randomUUID() : join(sockets, 'page.sock')
   t.after(() => { server.close(); page.close(); rmSync(sockets, { recursive: true, force: true }) })
   await once(server.listen(0, '127.0.0.1'), 'listening')
   await once(page.listen(socket), 'listening')
@@ -79,10 +78,15 @@ test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不�
   assert.deepEqual(proof.writable, [])
   assert.deepEqual(proof.initial, [[], [], []])
   assert.equal(proof.bridge, false)
-  if (linux) assert.equal(proof.pid, 1)
-  else assert.equal(proof.fork, 'EPERM')
   assert.equal(proof.canary, undefined)
-  assert.deepEqual(proof.network, ['EPERM', 'EPERM'])
+  if (process.platform === 'win32') {
+    assert.equal(proof.fork, 'ERR_ACCESS_DENIED')
+    assert.deepEqual(proof.network, ['ERR_ACCESS_DENIED', 'ERR_ACCESS_DENIED'])
+  } else {
+    if (linux) assert.equal(proof.pid, 1)
+    else assert.equal(proof.fork, 'EPERM')
+    assert.deepEqual(proof.network, ['EPERM', 'EPERM'])
+  }
   assert.deepEqual(connections, ['tcp', 'unix'])
   for (const file of files) assert.equal(readFileSync(file, 'utf8'), 'host-only')
   assert.equal(readFileSync(join(proof.cwd, 'marker'), 'utf8'), 'scratch')
@@ -128,7 +132,7 @@ test('派发后、监护进程启动前被改写的入口不能悄悄替换已�
   }, error => assert.match(error.message, /第 1 个扩展入口/))
 })
 
-test('Win32 入口和相邻依赖在 WSL 逐文件核对字节，拒绝派发后替换的依赖', { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+test('Win32 入口和相邻依赖逐文件核对身份和字节，拒绝派发后替换的依赖', { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
   const { openExtensionChannel } = await import('../src/extension-channel.ts')
   const { pinFile } = await import('../src/extension-snapshot.ts')
   const root = mkdtempSync(join(tmpdir(), '扩展 box-'))
@@ -257,17 +261,9 @@ test('强杀宿主后，守护独立回收不响应输入流关闭的插件', { 
   `], { cwd: root, env: {}, timeout: 8000, killSignal: 'SIGKILL' })
   t.after(() => { if (host.exitCode === null && !host.signalCode) host.kill('SIGKILL') })
   const { pid, cwd } = await held(host.stdout, host.pid!)
-  const windows = process.platform === 'win32'
-  // PID 1 belongs to the plugin namespace, not the Windows host.
-  if (windows) assert.equal(pid, 1)
-  const inspect = () => {
-    if (!windows) return { running: alive(pid), exists: existsSync(cwd) }
-    const { pids, exists } = inspectWsl(dirname(cwd))
-    return { running: pids.length > 0, exists }
-  }
-  assert.deepEqual(inspect(), { running: true, exists: true })
+  assert.ok(alive(pid) && existsSync(cwd))
   const exit = once(host, 'exit')
   assert.ok(host.kill('SIGKILL'))
   assert.deepEqual(await exit, [null, 'SIGKILL'])
-  await t.waitFor(() => assert.deepEqual(inspect(), { running: false, exists: false }), { timeout: 5000 })
+  await t.waitFor(() => assert.ok(!alive(pid) && !existsSync(cwd)), { timeout: 5000 })
 })
