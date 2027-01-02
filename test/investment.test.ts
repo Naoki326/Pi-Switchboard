@@ -27,10 +27,11 @@ async function until<T>(read: () => Promise<T | undefined>) {
 
 for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '独占设备' : '唯一工位'}，空闲来源先到`, async t => {
   const dir = temporaryRoot('source-delay-')
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
   const agentDir = join(dir, 'lab')
   mkdirSync(agentDir)
   const events: { name: string; model: string; time: number }[] = []
+  // The fixture must keep A in backoff across a cold Pi launch for B.
+  const retrySeconds = process.platform === 'win32' ? 10 : 2
   let untilA = 0
   async function endpoint(name: string) {
     const server = createServer(async (req, res) => {
@@ -38,8 +39,8 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
       const { model } = await json(req) as { model: string }
       events.push({ name, model, time })
       if (name === 'A' && !untilA) {
-        untilA = Date.now() + 2000
-        res.writeHead(429, { 'retry-after': '2', 'content-type': 'application/json' }).end('{"error":{"message":"busy"}}')
+        untilA = Date.now() + retrySeconds * 1000
+        res.writeHead(429, { 'retry-after': String(retrySeconds), 'content-type': 'application/json' }).end('{"error":{"message":"busy"}}')
         return
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -55,6 +56,7 @@ for (const shared of [false, true]) test(`来源退避不能扣留${shared ? '�
   writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { lab } }))
   const app = await serve(dir, agentDir, true, false, undefined, capacity(shared ? 2 : 1, 1))
   t.after(app.close)
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
   const { request } = app
   for (const { id } of models) await request('/agents', { name: id, role: '核对', provider: 'lab', model: id })
   const letter = await request('/mail', { agentId: 1, requestId: 'probe', question: '报告现况' })
@@ -89,7 +91,7 @@ test('来源满时入队写锁只拒绝当前工作，不遗留占位，也不�
   const dir = temporaryRoot('admission-lock-')
   const env = process.env
   process.env = { HOME: dir, PI_CODING_AGENT_DIR: dir, SWITCHBOARD_MODEL_LIMIT: '1' }
-  t.after(() => { process.env = env; rmSync(dir, { recursive: true, force: true }) })
+  t.after(() => { process.env = env })
   const { managedFetch } = await import('../src/network.ts')
   const { sourceGate } = await import('../src/investment.ts')
   const path = join(dir, 'board.sqlite')
@@ -98,6 +100,7 @@ test('来源满时入队写锁只拒绝当前工作，不遗留占位，也不�
   const server = createServer((req, res) => { req.resume(); res.writeHead(202).end('pending') }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => { server.closeAllConnections(); server.close() })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
   const lab = { api: 'openai-completions', baseUrl, apiKey: 'synthetic', models: [{ id: 'scout' }] }
   writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } }))

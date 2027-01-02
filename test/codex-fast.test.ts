@@ -38,11 +38,25 @@ test('Fast 入口损坏时，关闭状态仍可正常回复并看到诊断', asy
   writeFileSync(models, JSON.stringify({ providers }))
 
   const launched = join(dir, 'fast-launched')
-  const observe = `import { subscribe } from 'node:diagnostics_channel'
+  // Extension paths travel in the keeper's IPC selection, not in argv.
+  const observe = `import child from 'node:child_process'
+    import { syncBuiltinESMExports } from 'node:module'
     import { writeFileSync } from 'node:fs'
-    subscribe('tracing:child_process.spawn:start', ({ process }) => {
-      if (process.spawnargs.some(arg => arg.includes(${JSON.stringify(target)}))) writeFileSync(${JSON.stringify(launched)}, 'started')
-    })`
+    const fork = child.fork
+    child.fork = (url, ...args) => {
+      const keeper = fork(url, ...args)
+      if (url instanceof URL && url.pathname.endsWith('/extension-keeper.ts')) {
+        const send = keeper.send.bind(keeper)
+        keeper.send = (message, ...rest) => {
+          if (Array.isArray(message) && message.some(item => item.entry?.source === ${JSON.stringify(target)})) {
+            writeFileSync(${JSON.stringify(launched)}, 'started')
+          }
+          return send(message, ...rest)
+        }
+      }
+      return keeper
+    }
+    syncBuiltinESMExports()`
   const app = await serve(dir, lab.agentDir, true, false, undefined, new URL('data:text/javascript,' + encodeURIComponent(observe)))
   t.after(app.close)
   const db = new DatabaseSync(join(dir, 'board.sqlite'), { readOnly: true })

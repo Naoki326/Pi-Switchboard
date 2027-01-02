@@ -35,7 +35,7 @@ function fixture(t: TestContext) {
   writeFileSync(manifest, JSON.stringify([guide]))
   function run(...args: string[]) {
     const result = spawnSync(process.execPath, ['scripts/import-methods.ts', ...args], {
-      env: { HOME: home, PI_CODING_AGENT_DIR: agent, NODE_DISABLE_COMPILE_CACHE: '1' },
+      env: { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, NODE_DISABLE_COMPILE_CACHE: '1' },
       encoding: 'utf8', timeout: 8000,
     })
     assert.ifError(result.error)

@@ -257,7 +257,7 @@ test('升级旧代码交付：保留验收时间和版本，不猜测验收人�
   assert.equal(run.cwd, null)
   assert.equal(run.resourceId, null)
   const observed = JSON.parse(readFileSync(join(next.dir, 'observed.jsonl'), 'utf8'))
-  assert.match(observed.cwd, /\/inspection-[^/]+$/)
+  assert.match(observed.cwd, /[\\/]inspection-[^\\/]+$/)
   assert.deepEqual(observed, { id, cwd: observed.cwd, prior: { root: id, base: selected.tree, tree: selected.tree, files: [], patch: '' } })
   const failed = await read(next)
   assert.equal(summarize(failed).phase, '需跟进')
