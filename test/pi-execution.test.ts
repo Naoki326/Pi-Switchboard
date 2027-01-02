@@ -425,21 +425,16 @@ test('重试按末次 HTTP 失败归因，不采信前一次限流或正文里�
   assert.equal(requests.length, 2)
 })
 
-test('504 留下未知占位，停止排队中的原生重试不产生第二次发送', isolated, async t => {
-  const stop = new AbortController()
+test('504 留下未知占位，不等人停止就拦住原生重试', isolated, async t => {
   const { open, options, db, requests } = await lab(t, res => {
     res.writeHead(504, { 'retry-after-ms': '10' }).end('timeout')
   })
-  const pi = await open({ ...options, maxRetries: 1, signal: AbortSignal.any([stop.signal, options.signal]) })
-  const attempt = pi.prompt({ text: '查价' })
-  const ledger = db.prepare('SELECT requestId, state FROM outbound_attempts ORDER BY rowid')
-  for (let i = 0; i < 100 && ledger.all().length < 2; i++) await Promise.race([delay(20), attempt])
-  stop.abort()
-  await assert.rejects(attempt)
+  const pi = await open({ ...options, maxRetries: 1 })
+  await assert.rejects(pi.prompt({ text: '查价' }))
   await pi.close()
-  const rows = ledger.all()
-  assert.deepEqual(rows.map(e => e.state), ['unknown', 'cancelled'])
-  assert.equal(rows[0].requestId, rows[1].requestId)
+  const [sent, blocked] = db.prepare('SELECT requestId, status, state, sentAt, endedAt FROM outbound_attempts ORDER BY rowid').all()
+  assert.deepEqual([sent.status, sent.state, sent.endedAt], [504, 'unknown', null])
+  assert.deepEqual([blocked.requestId, blocked.state, blocked.sentAt], [sent.requestId, 'cancelled', null])
   assert.equal(requests.length, 1)
 })
 

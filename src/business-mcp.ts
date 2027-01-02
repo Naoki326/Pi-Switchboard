@@ -1,6 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { McpClient, toLlmContent, type CallToolResult } from '@earendil-works/pi-mcp'
 import { mcpToolTransport } from './mcp-tool-transport.ts'
 import type { PiExecutionTool } from './pi-execution.ts'
+
+const piCallId = new AsyncLocalStorage<string>()
 
 export async function businessTransport(tools: readonly PiExecutionTool[], signal: AbortSignal) {
   const active = new Set<ReturnType<PiExecutionTool['execute']>>()
@@ -8,7 +11,7 @@ export async function businessTransport(tools: readonly PiExecutionTool[], signa
     name: tool.name, title: tool.label, description: tool.description, inputSchema: { ...tool.parameters },
     outputSchema: tool.outputSchema && { ...tool.outputSchema },
     async invoke(id, args, call): Promise<CallToolResult> {
-      const execution = tool.execute(id, args, call, () => {})
+      const execution = tool.execute(piCallId.getStore() ?? id, args, call, () => {})
       active.add(execution)
       try {
         const { content, isError, structuredContent, details, terminate, usage } = await execution
@@ -31,8 +34,8 @@ export async function openBusinessTools(tools: readonly PiExecutionTool[], signa
       const declaration = declarations.get(tool.name)
       if (!declaration) throw Error(`MCP 未发现本次工作工具：${tool.name}`)
       return { ...tool, parameters: declaration.inputSchema, outputSchema: declaration.outputSchema,
-        async execute(_, params, call) {
-          const result = await client.callTool(tool.name, params, { signal: call })
+        async execute(id, params, call) {
+          const result = await piCallId.run(id, () => client.callTool(tool.name, params, { signal: call }))
           const { details, terminate, usage } = result._meta ?? {}
           return { content: toLlmContent(result), details, isError: result.isError,
             structuredContent: result.structuredContent as Awaited<ReturnType<PiExecutionTool['execute']>>['structuredContent'],

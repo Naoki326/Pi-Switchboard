@@ -780,7 +780,9 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
   const branch = SessionManager.open(sessionFile(dir, next.sessionId!)).getBranch()
   const users = branch.filter(e => e.type === 'message' && e.message.role === 'user')
   assert.equal(users.length, 2)
-  const content = users[0].message.content
+  const first = users[0]
+  assert.ok(first?.type === 'message' && first.message.role === 'user')
+  const content = first.message.content
   const text = typeof content === 'string' ? content : content.find(part => part.type === 'text')?.text
   assert.equal(text && parseSkillBlock(text)?.location, original)
   const [task]: Task[] = await app.request('/tasks')
