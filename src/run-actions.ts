@@ -152,7 +152,7 @@ export function actionJournal(db: DatabaseSync, id: string, privateMail = false,
   }
   // ask_human and dispatch_team only take effect in the final Run transaction.
   const skip = ['codemode', 'post_board', 'record_documentation', 'consult', 'request_review', 'mcp_call', 'mcp_list', 'load_skill', 'read_board', 'read', 'ls', 'grep', 'ask_human', 'dispatch_team',
-    'complete_task', 'submit_delivery', 'artifact_help', 'prepare_artifact', 'check_artifact_view', 'read_plan', 'read_children', 'deliver_feedback', 'verify_feedback', 'conclude_overall', 'revise_child', 'integrate_candidate']
+    'complete_task', 'submit_delivery', 'artifact_help', 'prepare_artifact', 'prepare_handback', 'check_artifact_view', 'read_plan', 'read_children', 'deliver_feedback', 'verify_feedback', 'conclude_overall', 'revise_child', 'integrate_candidate']
   const transactional = ['plan_work', 'manage_work', 'verify_requirement', 'review_child', 'task_dependencies']
   function startTool(name: string, input: Record<string, unknown>, checkpoint?: () => Promise<void>) {
     assertCurrent?.(id, privateMail, name === 'post_board')

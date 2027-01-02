@@ -40,8 +40,8 @@ function reply({ model, prompt, results }: ReturnType<typeof currentTurn>): stri
   if (model === 'lead') {
     if (results.length) return String(results[0].content)
     if (prompt.includes('本轮回报：')) return ['read', { path: 'stock.ts' }]
-    return ['dispatch_team', { developerId: 2, requests: [
-      { agentId: 2, question: '修正零库存判断' }, { agentId: 3, question: '独立核对零库存规则' },
+    return ['dispatch_team', { requests: [
+      { agentId: 2, returnCode: true, question: '修正零库存判断' }, { agentId: 3, question: '独立核对零库存规则' },
     ], nextStep: '从开发版本核对修改与分歧' }]
   }
   const worker = prompt.split('\n')[0].match(/^Read (.+) before anything else\.$/)?.[1]

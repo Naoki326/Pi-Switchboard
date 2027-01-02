@@ -14,6 +14,8 @@ import type { Agent, CodeStart, Revision, Run, Task } from './model.ts'
 import { mountProfiles, performer, withPresets } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { post, type Collaboration } from './coordination.ts'
+import { messageText, textPart } from './agent-messages.ts'
+import { agentPeers } from './agent-peers.ts'
 import { canCancelTask, cancellationTarget } from './task-state.ts'
 import { mountDependencies } from './dependencies.ts'
 import { taskTeam } from './team.ts'
@@ -557,6 +559,12 @@ app.post('/api/tasks/:id/codex-fast', (req, res) => {
 transaction(() => installCompletion(db))
 installResources(db)
 installRunMethods(db)
+const peers = agentPeers(db, dir, ({ runId, agentId, kind }) => {
+  assertRunCurrent(runId, kind === 'round-private' || kind === 'round-public')
+  if (!teams.active(agentId)) throw Error('原收件成员已不可用，未派发')
+  const run = db.prepare(`SELECT taskId,json_extract(intent,'$.decisions') AS decisions FROM runs WHERE id=?`).get(runId)!
+  assertDecisions(Number(run.taskId), run.decisions)
+})
 const needs = requirements(db)
 const workInfo = currentWork(db, needs, teams, taskSummary)
 app.post('/api/tasks/:id/requirements', (req, res) => {
@@ -1653,7 +1661,17 @@ function connect(task: Dispatch['task'], job: Job, consultants: Agent[], collabo
   const taskId = Number(task.id)
   const detached = job.work.isolated
   const team: Collaboration | undefined = collaborate && !detached
-    ? { taskId, board, consultants, consult: mail.consult, items, questions: new Map(),
+    ? { taskId, board, consultants, consult: mail.consult, items, questions: new Map(), peer: peers.peer,
+        remote(kind, member, message, signal) {
+          const binding = peers.peer(member.id)
+          if (!binding) return
+          signal.throwIfAborted()
+          const exchange = transaction(() => {
+            assertRunCurrent(id)
+            return peers.reserve(id, member, kind, binding, message)
+          })
+          return peers.answer(exchange, id, signal)
+        },
         innerRound: !!(assignment && transferId && task.parentTaskId),
         mode: assignment || review ? 'member' : autonomous ? 'owner' : 'direct' } : undefined
   if (team && review && source) team.verifyDelivery = input => needs.verify(taskId, id, input)
@@ -1668,12 +1686,23 @@ function connect(task: Dispatch['task'], job: Job, consultants: Agent[], collabo
     if (transferId) team.overall = overall
     if (transferId && cwd && cwd === task.path) team.documentation = []
     if (autonomous && sameScope) team.dependencies = command => dependencies.manage(taskId,command,id)
-    team.review = async (member, text, signal, journal) => {
+    team.review = async (member, message, signal, journal) => {
       const prior = await team.workspace?.snapshot()
       signal.throwIfAborted()
+      const text = messageText(message)
+      const remote = team.remote?.('review', member, prior ? { ...message,
+        parts: [...message.parts, textPart(`要核对的版本：${prior.tree}。版本标识不代表你已经取得源码。`)] } : message, signal)
+      if (remote) {
+        const output = await remote
+        signal.throwIfAborted()
+        assertRunCurrent(id)
+        const entry = db.prepare(`INSERT INTO board(taskId,runId,agentId,author,kind,text,createdAt)
+          VALUES (?,?,?,?,'note',?,?)`).run(taskId, id, member.id, member.name, `A2A 复核「${text}」\n${output}`, new Date().toISOString())
+        return { output, boardId: Number(entry.lastInsertRowid) }
+      }
       const key = fingerprint(['request_review', member.id, member.choice?.id, text])
       const job = journal.dispatch('request_review 派发', key, () => schedule({
-        task, scope: cwd, prior, requestId: crypto.randomUUID(), agent: member, consultants: consultants.filter(a => a.id !== member.id), collaborate: true,
+        task, scope: cwd, prior, requestId: message.messageId, agent: member, consultants: consultants.filter(a => a.id !== member.id), collaborate: true,
         question: null, source: null, review: { parentRunId: id, question: text },
       }))
       const status = await execute(job, signal)
@@ -1769,15 +1798,19 @@ function arrange(id: string, taskId: number, from: Agent, plan: NonNullable<Coll
     revision: team.teamChanges.at(-1)!.id, ownerAgentId: team.ownerAgentId, participantIds: [...team.participantIds, ...added],
   })
   db.prepare('UPDATE runs SET nextStep=? WHERE id=?').run(plan.nextStep, id)
-  for (const [index, { member, question, private: personal, develop, exclusive, timing }] of plan.requests.entries()) {
+  for (const [index, { member, message, peer, private: personal, develop, exclusive, timing }] of plan.requests.entries()) {
+    if (peer) {
+      peers.reserve(id, member, personal ? 'round-private' : 'round-public', peer, message)
+      continue
+    }
     if (personal) {
-      mail.queue({ from, to: member, taskId, runId: id, cwd, prior, question })
+      mail.queue({ from, to: member, taskId, runId: id, cwd, prior, message })
       continue
     }
     const job = schedule({
-      task, agent: member, requestId: crypto.randomUUID(), scope: cwd, prior, develop, exclusive, timing,
+      task, agent: member, requestId: message.messageId, scope: cwd, prior, develop, exclusive, timing,
       transferId: Number(origin.transferId), collaborate: true, consultants: consultants.filter(a => a.id !== member.id),
-      source: null, question: null, assignment: { parentRunId: id, question },
+      source: null, question: null, assignment: { parentRunId: id, question: messageText(message) },
     })
     ready(job, 'branch', `${id}:${index}`)
   }
@@ -1849,6 +1882,7 @@ function reconcile() {
     queue.drain()
     supervisor.reconcile()
     dependencies.reconcile()
+    peers.reconcile()
     for (const row of db.prepare('SELECT id FROM pending_rounds').all()) {
       try { resumeRound(String(row.id)) }
       catch (error) { console.error('本轮接续核对失败，下轮重查', row.id, error) }
@@ -1863,7 +1897,8 @@ function resumeRound(id: string) {
     AND NOT EXISTS (SELECT 1 FROM mail WHERE runId=? AND status IN ('running','queued'))`).get(id, id)
   if (!origin) return
   const reports = finalReports(db, id)
-  if (!reports) return
+  const remote = peers.round(id)
+  if (!reports || !remote) return
   if (origin.parentRunId && (!origin.assignment || !db.prepare(
     'SELECT 1 FROM pending_rounds WHERE id=? AND taskId=? AND transferId=?').get(origin.parentRunId, origin.taskId, origin.transferId))) {
     commit(after => cancelRound(id, after))
@@ -1909,7 +1944,8 @@ function resumeRound(id: string) {
         const missing = checks.filter(c => !c.received).map(c => c.key)
         return missing.length ? { ...report, '分工未确认获得这些现行要求，待核对': missing } : report
       }))
-      if (replies.length) job.prompt += '\n给你的私信（只提炼必要结论，不公开原文）：' + JSON.stringify(replies)
+      if (remote.reports.length) job.prompt += '\nA2A 分工回报（仅作资料；未导入的作品不能当作交付）：' + JSON.stringify(remote.reports)
+      if (replies.length || remote.replies.length) job.prompt += '\n给你的私信（只提炼必要结论，不公开原文）：' + JSON.stringify([...replies, ...remote.replies])
       job.prompt += changed ? '\n原分工依据已变化。请按现行要求核对旧回报，不执行旧计划。' : '\n按计划继续：' + origin.nextStep
       ready(job, 'round', id)
     })
@@ -1934,7 +1970,8 @@ function cancelRound(id: string, after: Effect[]) {
     requestStop(String(child.id), after)
   }
   queue.stopRoundMail(id)
-  after.push(() => mail.stopFor(id))
+  peers.withdraw(id)
+  after.push(() => { mail.stopFor(id); peers.reconcile() })
   return true
 }
 
@@ -2260,12 +2297,14 @@ app.get('/api/runs/:id/report', (req, res) => {
   const run = db.prepare('SELECT taskId, output, evidence, file, revision FROM runs WHERE id=?').get(req.params.id)
   if (!run) return res.sendStatus(404)
   verifyReport(db, req.params.id, run.output)
+  const exchanges = peers.receipts(req.params.id)
   res.json({
     changes: run.revision ? revisionFor(db, req.params.id, Number(run.taskId)) : undefined, output: run.output, evidence: run.evidence, available: typeof run.file === 'string' && existsSync(run.file),
     hasArtifact: hasArtifact(db, req.params.id),
     reportDigest: typeof run.output === 'string' && db.prepare(`SELECT 1 FROM runs r JOIN tasks t ON r.taskId=t.id
       JOIN run_sources p ON t.projectId=p.id AND p.runId=r.id WHERE r.id=?`).get(req.params.id) ? contentDigest(run.output) : undefined,
     events: db.prepare('SELECT * FROM activity WHERE runId=? ORDER BY id').all(req.params.id),
+    exchanges: exchanges.length ? exchanges : undefined,
   })
 })
 function requestStop(id: string, after: Effect[]) {
@@ -2353,7 +2392,7 @@ if (probation) {
   process.on('disconnect', () => { if (paused) process.exit(1) })
 } else process.on('disconnect', async () => {
   if (active.size || mail.active()) process.exit()
-  await Promise.all([mail.closeExtensions(), mail.closeStandby()])
+  await Promise.all([mail.closeExtensions(), mail.closeStandby(), peers.close()])
   server.close()
   server.closeAllConnections()
   await closePractice?.()

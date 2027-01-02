@@ -26,6 +26,7 @@
     "e2e:artifact:journey": "node --test --test-concurrency=1 test/artifact-journey.browser.ts test/artifact-independent.browser.ts test/artifact-retention.integration.ts"
   },
   "dependencies": {
+    "@a2a-js/sdk": "1.3.0",
     "@buyong/pi-codex-image-gen": "0.3.5",
     "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-coding-agent": "1.11.0",

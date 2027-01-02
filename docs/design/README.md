@@ -49,6 +49,7 @@
 | 名称是什么意思？谁对什么负责？ | [领域词表](../../GLOSSARY.md) · [领域模型与约束](domain.md) |
 | 谁选择下一件事？改策略、换人、重启后怎样接续？ | [系统架构与职责边界](system.md) |
 | 专业方法在哪里运行？经验如何保留和淘汰？ | [工作方法与 Pi 宿主](methods.md) |
+| 现有工具怎样接入 A2A、MCP 和 Skill？ | [协议、工具和配套 Skill](agent-protocols.md) |
 | 如何在作品上协作？ | [成果与引用](domain.md#成果与引用) · [现有作品格式 v1](artifact-format.md) |
 | 软件、动画、独立调研、跨项目协作如何检验？ | [业务场景与反例](scenarios.md) |
 | 哪些是决定，哪些仍缺证据？ | [架构取舍](decisions.md) · [现状评估](assessment.md) · [技术证据](evidence.md) |

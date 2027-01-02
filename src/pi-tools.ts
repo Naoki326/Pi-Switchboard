@@ -102,12 +102,14 @@ export function piTools(tools: readonly ToolDefinition[], { journal, checkpoint,
   return [...tools, ...plugins].map(tool => {
     const { name, label, description, parameters, outputSchema, executionMode, promptSnippet, promptGuidelines } = tool
     const execute = isolated.get(tool) ?? tool.execute as PiExecutionTool['execute']
+    const rawInput = name === 'prepare_artifact' || name === 'prepare_handback'
     return {
-      name, label, description, parameters, outputSchema, executionMode, promptSnippet, promptGuidelines,
+      name, label, description, parameters, outputSchema, executionMode, promptSnippet, promptGuidelines, rawInput,
+      mcp: business.has(name) && name !== 'load_skill',
       async execute(id, params, signal, update) {
         signal.throwIfAborted()
         const args = name === 'edit' && tool.prepareArguments ? tool.prepareArguments(params) : params
-        const input = validateToolArguments(tool, { type: 'toolCall', id, name, arguments: args })
+        const input = rawInput ? args : validateToolArguments(tool, { type: 'toolCall', id, name, arguments: args })
         const finish = journal?.startTool(name, input, checkpoint)
         let failed = true
         try {

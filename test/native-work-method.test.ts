@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, sep } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
@@ -39,7 +39,7 @@ function register(dir: string, version: string, requirements?: MethodSource['req
     writeFileSync(join(root, 'rules/notes.md'), '普通手册')
     writeFileSync(join(root, 'rules/data.txt'), `原始数据 ${version}`)
     writeFileSync(join(root, 'rules/export.sh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
-    writeFileSync(join(root, 'rules/two\nlines.md'), '跨行文件名')
+    if (process.platform !== 'win32') writeFileSync(join(root, 'rules/two\nlines.md'), '跨行文件名')
   }
   const [{ name, revision }] = registerMethods(dir, [{ kind: 'directory', root, entry, source: 'examples/check', version, requirements }])
   return { name, revision }
@@ -592,10 +592,11 @@ test('独立接手只加本箱工作者约定和入口，保留原限制，回�
   const parent = parseSkillBlock(start)!
   assert.match(parent.content, /核对手册 alpha/)
   const [first, entry, ...rest] = worker.split('\n')
-  const match = /^Read (\/.+\/skills\/check)\/worker\.md before anything else\.$/.exec(first)
-  assert.ok(match, first)
-  assert.ok(entry.includes(`${match[1]}/SKILL.md`))
-  assert.notEqual(`${match[1]}/SKILL.md`, parent.location)
+  const match = /^Read (.+) before anything else\.$/.exec(first)
+  assert.ok(match && isAbsolute(match[1]) && match[1].endsWith(sep + join('skills', 'check', 'worker.md')), first)
+  const workerEntry = join(dirname(match[1]), 'SKILL.md')
+  assert.ok(entry.includes(workerEntry))
+  assert.notEqual(workerEntry, parent.location)
   const raw = rest.join('\n')
   assert.match(raw, /先不上线。只引用 \/skill:check/)
   assert.ok(raw.includes('接续版本：' + origin.inputTree))
@@ -679,7 +680,9 @@ async function checkReturn(t: TestContext, declared: boolean) {
 }
 
 for (const [problem, worker] of [['缺失', 'rules/missing.md'], ['冲突', 'rules/review.md'], ['路径跨行', 'rules/two\nlines.md']]) {
-  test(`约定${problem}只阻断子执行，父分支仍能读取其他手册`, { timeout: 30000 }, async t => {
+  test(`约定${problem}只阻断子执行，父分支仍能读取其他手册`, {
+    timeout: 30000, skip: process.platform === 'win32' && problem === '路径跨行' && 'NTFS 不允许换行文件名',
+  }, async t => {
     const requirements: MethodSource['requirements'] = { 'rules/check.md': { worker }, 'rules/notes.md': {} }
     if (problem === '冲突') requirements['rules/report.md'] = { worker: 'skills/check/worker.md' }
     const { child, results, childEntry } = await handoff(t, requirements, '../../rules/notes.md')
@@ -737,10 +740,10 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
           return tool('dispatch_team', { requests: [{ agentId: 2, question: '核对工作者约定' }], nextStep: '重读约定' })
         }
         current = system
-        const entry = current.match(/\/[^\n"]+\/skills\/check\/SKILL\.md/)?.[0] ?? original
+        const entry = current.match(/^本轮只读方法入口（修订 [0-9a-f]+）：(.+)$/m)?.[1] ?? original
         reads.push(resourceAt(entry))
       } else {
-        const kickoff = /^Read (\/.+) before anything else\.\n方法入口：(\/.+)\n/.exec(content)
+        const kickoff = /^Read (.+) before anything else\.\n方法入口：(.+)\n/.exec(content)
         childEntry = kickoff?.[2] ?? ''
         reads.push(kickoff?.[1] ?? '')
       }
@@ -777,7 +780,9 @@ async function handoff(t: TestContext, requirements: MethodSource['requirements'
   const branch = SessionManager.open(sessionFile(dir, next.sessionId!)).getBranch()
   const users = branch.filter(e => e.type === 'message' && e.message.role === 'user')
   assert.equal(users.length, 2)
-  assert.ok(JSON.stringify(users[0]).includes(original))
+  const content = users[0].message.content
+  const text = typeof content === 'string' ? content : content.find(part => part.type === 'text')?.text
+  assert.equal(text && parseSkillBlock(text)?.location, original)
   const [task]: Task[] = await app.request('/tasks')
   if (replacement) {
     const [latest] = await app.request('/methods')

@@ -76,9 +76,12 @@ async function execution(pi) {
     })
     pi.on('tool_result', ({ toolCallId }) => { parents.delete(toolCallId) })
   }
-  for (const tool of tools) {
+  const hostInputs = new Map()
+  for (const { rawInput, ...tool } of tools) {
+    if (rawInput) hostInputs.set(tool.name, tool.parameters)
     pi.registerTool({
       ...tool,
+      parameters: rawInput ? { type: 'object' } : tool.parameters,
       prepareArguments: tool.name === 'edit' ? createEditToolDefinition(process.cwd()).prepareArguments : undefined,
       async execute(id, params, signal, update) {
         signal?.throwIfAborted()
@@ -144,6 +147,12 @@ async function execution(pi) {
               throw Error(`Codemode 工具来源不符：${name}`)
           } else if (exposure === 'deferred' || exposure === 'codemode') throw Error(`Codemode 未选定工具：${name}`)
         }
+      }
+      // Pi validates before execute(). Only the host can invalidate a rejected draft replacement.
+      if (hostInputs.size) {
+        const declare = tool => hostInputs.has(tool.name) ? { ...tool, parameters: hostInputs.get(tool.name) } : tool
+        context = { ...context, tools: context.tools?.map(declare), messages: context.messages.map(message =>
+          message.role === 'system' && message.toolsAdded ? { ...message, toolsAdded: message.toolsAdded.map(declare) } : message) }
       }
       stream = createAssistantMessageEventStream()
       pipe.write(JSON.stringify({ type: 'model', context, summary, reasoning }) + '\n')

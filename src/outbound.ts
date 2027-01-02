@@ -313,6 +313,7 @@ class Outbound {
     }
     const db = this.#db
     let redirected = false
+    let unknownResult = false
     let receiptFailure: Error | undefined
     return dispatcher.compose(next => (options, handler) => {
       // The SDK may retry an aborted response after the lock has already cleared.
@@ -360,6 +361,7 @@ class Outbound {
         if (settled) return
         settled = true
         signal?.removeEventListener('abort', stop)
+        if (stream && state === 'unknown' && !wire.refused) unknownResult = true
         const failure = this.#finish(source, item, state, wire.refused, pending)
         receiptFailure ??= failure
         return receiptFailure
@@ -446,6 +448,7 @@ class Outbound {
       }
       queue.push({ item, start, kind: selected ? 'selected' : 'http' })
       if (signal?.aborted) stop()
+      else if (unknownResult) cancel(Error('上一尝试的远端结果未知，禁止自动重发'))
       else {
         signal?.addEventListener('abort', stop, { once: true })
         this.#pump(source)

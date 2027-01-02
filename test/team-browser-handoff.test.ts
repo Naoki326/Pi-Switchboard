@@ -41,7 +41,7 @@ test('单工位接手：子执行用离线 Chrome 点击下载，重启后父分
     }
     if (!prompt.includes('本轮回报：')) {
       if (results.length) return String(results[0].content)
-      return ['dispatch_team', { developerId: 2, requests: [{ agentId: 2, question: '用浏览器点击导出' }], nextStep: '读回 click.csv 并交付' }]
+      return ['dispatch_team', { requests: [{ agentId: 2, returnCode: true, question: '用浏览器点击导出' }], nextStep: '读回 click.csv 并交付' }]
     }
     if (!results.length) return ['read', { path: 'click.csv' }]
     const report = String(results[0].content)

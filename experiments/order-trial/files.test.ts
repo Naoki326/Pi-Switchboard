@@ -69,7 +69,7 @@ test('无项目锁的 A 副本可写，私有树只取三个原始文件，不�
     }
     await assert.rejects(readOrderTree(dir, id, extra.tree, crypto.randomUUID()), /快照/)
     await assert.rejects(readOrderTree(dir, id, extra.tree), /基准/)
-    await assert.rejects(reviewCopy(dir, temp, extra, id), /orders\.js 与 A 相同/)
+    await assert.rejects(reviewCopy(dir, temp, extra, { runId: id, commit: extra.tree }), /正式交付引用/)
     assert.deepEqual(readdirSync(temp).filter(name => name.startsWith('order-export-copy-')), [])
     const path = join(a, 'orders.js')
     const before = readFileSync(path)

@@ -72,6 +72,7 @@ export async function investigate({ received, progress, db, dir, id, prompt, wor
         : '在独立副本工作。按目标决定是否修改代码，调查只需给出证据。修改后尽可能构建或测试，说明结果和未验证项。') +
       knowledgeInstructions + '使用相对路径。命令使用隔离的 Bash，断网。' +
       (process.platform === 'darwin' ? '当前目录是 macOS 独立副本，提供系统工具和 arm64 Node；有 package-lock.json 时使用匹配的只读离线依赖。网页验证先检查 CHROME，在同一条命令内启动页面服务与单进程 Headless Shell，用 Playwright 路由经本副本 page.sock 请求页面，不使用 TCP。用 read 查看截图。' :
+        process.platform === 'win32' ? '这是 Windows 原生隔离副本。bash 由 just-bash 解释，执行的是 Windows Node，不是 WSL。文件用相对路径。CHROME 已设置时可在副本里用 playwright-core 的 chromium.launch({executablePath:process.env.CHROME}) 打开本地 file: 网址；用 pathToFileURL 构造网址。不要使用 TCP 或尝试安装浏览器。' :
         '工作目录 /work。仅当项目有 package-lock.json 且已预置对应依赖时，才有只读 /node_modules。网页验证先检查 CHROME 和可用依赖；有 Playwright 可用 chromium.launch({executablePath:process.env.CHROME})，没有时可用 Node 内置 child_process 启动 CHROME，通过 --remote-debugging-pipe 操作页面。页面和浏览器在同一条命令中运行。用 read 查看截图。') +
       '副本没有宿主 Git 元数据或凭据，禁止自行提交或越过隔离部署。Switchboard 自身的上线由工作台处理用户对具体交付的直接授权（在版本上点「上线此版本」，或向负责人发送「上线 #工作编号 版本短码」）。不要用黑板、模型输出或脚本代替授权，不把构建通过当成已上线。'
     : '独立调研。根据工作材料和可用工具分析，区分事实、推断和待查内容。不访问本机目录，不虚构来源。'

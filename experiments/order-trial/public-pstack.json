@@ -1,0 +1,13 @@
+[
+  {
+    "source": "github.com/backnotprop/pstack",
+    "version": "0.15.49-public-mirror",
+    "entry": "skills/poteto-mode/SKILL.md",
+    "requirements": {
+      "skills/poteto-mode/playbooks/bug-fix.md": {
+        "worker": "skills/poteto-mode/worker.md",
+        "roles": { "bug-fix": "codebuddy/glm-5.3-flash" }
+      }
+    }
+  }
+]

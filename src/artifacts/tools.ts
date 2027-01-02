@@ -7,8 +7,9 @@ import { parseArtifact } from './contract.ts'
 import { checkedViews, visibleViews } from './catalog.ts'
 import { ViewPackageError, viewReport } from './view-package.ts'
 import { viewHelp } from './view-help.ts'
+import { checkViewInput, draftInput } from './tool-schema.ts'
 
-export const artifactInstructions = '只答疑时直接回答，不提交。作品和执行说明不同时先用 artifact_help 查格式，用 prepare_artifact 暂存完整作品。正式交回报告、作品或软件用 submit_delivery，整体结果先 conclude_overall；回应意见用 deliver_feedback。暂存和最后回答都不算提交。'
+export const artifactInstructions = '只答疑时直接回答，不提交。只交代码或执行报告，直接用 submit_delivery({report,evidence})，不要暂存作品。另有独立作品才用 prepare_artifact，draft 传对象，不传 JSON 字符串。整体结果先 conclude_overall；回应意见用 deliver_feedback。暂存和最后回答都不算提交。'
 
 const example = parseArtifact({ formatVersion: 1, title: '编辑稿', sections: [
   { id: 'opening', title: '开场', blocks: [{ id: 'line', kind: 'text', text: '雨停了。' }] },
@@ -38,8 +39,8 @@ export function artifactTools(db: DatabaseSync, dir: string, id: string, source?
     }),
     defineTool({
       name, label: handback ? '暂存分工作品' : '暂存作品', executionMode: 'sequential',
-      description: '暂存当前执行的完整作品和所选材料。参数示例见 artifact_help。失败须修正后重交。',
-      parameters: Type.Object({ draft: Type.Unknown(), paths: Type.Optional(Type.Record(Type.String(), Type.String())) }),
+      description: '仅暂存独立作品与所选附件。代码或执行报告直接交付，不用此工具。draft 必须是 JSON 对象，示例见 artifact_help。换稿失败须修正后重交。',
+      parameters: draftInput,
       async execute(_, { draft, paths }) {
         const { digest, warnings } = await prepareArtifact(db, dir, id, source, draft, paths)
         return result(['已暂存，正式交回时才封存。作品散列 ' + digest, ...warnings.map(w => '已略过可选线索 ' + w)].join('\n'))
@@ -49,7 +50,7 @@ export function artifactTools(db: DatabaseSync, dir: string, id: string, source?
   if (hasWorkspace) tools.push(defineTool({
     name: 'check_artifact_view', label: '检查项目视图', executionMode: 'sequential',
     description: '静态检查本次固定树的包、作品和投影适配。不运行插件。',
-    parameters: Type.Object({ draft: Type.Unknown(), viewId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })) }),
+    parameters: checkViewInput,
     async execute(_, input) {
       const draft = parseArtifact(input.draft)
       const { tree, views } = await checkedViews(db, dir, id).catch(error => {

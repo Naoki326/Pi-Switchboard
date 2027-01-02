@@ -66,7 +66,7 @@ test('子任务两个并行分支逐级收齐，失败只回报一次，接续�
     const request = JSON.parse(line)
     assert.doesNotMatch(line, /父项私有内容|范围外/)
     if (request.model !== 'lead') {
-      assert.doesNotMatch(JSON.stringify(request.tools), /ask_human|manage_work|plan_work|task_dependencies|prepare_artifact|request_review|"developerId"|"participate"/)
+      assert.doesNotMatch(JSON.stringify(request.tools), /ask_human|manage_work|plan_work|task_dependencies|prepare_artifact|request_review|"returnCode"|"participate"/)
     }
   }
   await assert.rejects(app.request('/tasks/2/children', { goal: '禁止第三层' }), /两层/)

@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { Role, TaskState, type Task } from '@a2a-js/sdk'
+import { textPart } from './agent-messages.ts'
 
 export function installRunMethods(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS run_methods (
@@ -70,8 +72,8 @@ export function checkRound(db: DatabaseSync, id: string, count: number) {
 export function finalReports(db: DatabaseSync, id: string) {
   // Exactly one tip per assignment, including failed/interrupted continuations.
   // A successful planner without a successor is waiting, not a report.
-  const tips = db.prepare(`SELECT id,executor,assignment,status,access,revision,nextStep,
-      (SELECT inputTree FROM run_resources WHERE runId=r.id) AS inputTree
+  const tips = db.prepare(`SELECT id,executor,assignment,status,access,revision,nextStep,endedAt,
+      output AS answer,(SELECT inputTree FROM run_resources WHERE runId=r.id) AS inputTree
     FROM runs r WHERE parentRunId=? AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.resumedFrom=r.id)
     ORDER BY r.rowid`).all(id)
   if (tips.some(r => r.status === 'running' || (r.status === 'succeeded' && r.nextStep !== null))) return
@@ -81,5 +83,18 @@ export function finalReports(db: DatabaseSync, id: string) {
     SELECT id FROM runs WHERE parentRunId=:id UNION SELECT r.id FROM runs r JOIN branch b ON r.parentRunId=b.id
   ) SELECT 1 FROM runs WHERE id IN branch AND status='running'
     UNION ALL SELECT 1 FROM mail WHERE runId IN branch AND status IN ('running','queued') LIMIT 1`).get({ id })) return
-  return tips.map(({ nextStep, ...report }) => report)
+  return tips.map(({ nextStep, endedAt, answer, ...report }) => {
+    const taskId = String(report.id)
+    const state = report.status === 'succeeded' ? TaskState.TASK_STATE_COMPLETED
+      : report.status === 'stopped' ? TaskState.TASK_STATE_CANCELED : TaskState.TASK_STATE_FAILED
+    const handback: Task = { id: taskId, contextId: id, history: [], metadata: undefined,
+      status: { state, timestamp: endedAt == null ? undefined : String(endedAt),
+        message: answer ? { taskId, contextId: id, messageId: taskId, parts: [textPart(String(answer))],
+          role: Role.ROLE_AGENT, extensions: [], referenceTaskIds: [], metadata: undefined } : undefined },
+      artifacts: state === TaskState.TASK_STATE_COMPLETED && report.access === 'develop' && typeof report.revision === 'string'
+        ? [{ artifactId: report.revision, name: '候选代码树', description: '工作台内可核对的候选，不是正式交付',
+          parts: [textPart(report.revision)], extensions: [], metadata: undefined }] : [],
+    }
+    return { ...report, id: taskId, access: report.access, status: report.status, handback }
+  })
 }

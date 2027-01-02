@@ -210,6 +210,19 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       projections: [{ schema: 'sample', schemaVersion: 1, anchors: [{ sectionId: 's' }], dataRef: { sectionId: 's', blockId: 'b' } }],
     } })
   }
+  if (brief.startsWith('工作目标：回环 A2A 协作')) {
+    if (prompt.includes('A2A 分工回报（仅作资料')) return submit('独立回报已核对：' + (prompt.includes('Independent peer report') ? '见实际产物' : '缺少产物'))
+    if (!calls.length) return invoke('consult', { agentId: 2, question: '私下核对' })
+    if (calls.length === 1) return invoke('request_review', { agentId: 2, question: '公开复核' })
+    if (calls.length === 2) return invoke('dispatch_team', { requests: [{ agentId: 2, question: '异步核对' }], nextStep: '核对对端交回' })
+    return stop('等待对端')
+  }
+  if (brief.startsWith('工作目标：无效换稿不能交付旧稿')) {
+    if (!calls.length) return invoke('prepare_artifact', { draft: { formatVersion: 1, title: '首稿', assets: [],
+      sections: [{ id: 's', title: '正文', blocks: [{ id: 'b', kind: 'text', text: '初稿已废弃。' }] }] } })
+    if (calls.length === 1) return invoke('prepare_artifact', { draft: '不是 JSON 对象' })
+    return submit('尝试正式交回。')
+  }
   if (history.includes('分开交回稿件与说明') && available.has('prepare_artifact')) {
     if (prompt.includes('接续执行')) {
       if (history.includes('撤销旧稿') && !calls.length && history.split('接续执行').length === 2)
@@ -790,7 +803,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     if (result) return stop(text(result.content))
     if (!owner) return invoke('write', { path: 'start.txt', content: '成员版本' })
     if (prompt.includes('按计划继续')) return invoke('read', { path: 'start.txt' })
-    return invoke('dispatch_team', { developerId: 2, requests: [{ agentId: 2, question: '开发' }], nextStep: '核实版本' })
+    return invoke('dispatch_team', { requests: [{ agentId: 2, returnCode: true, question: '开发' }], nextStep: '核实版本' })
   }
   if (history.includes('验证副本复验')) {
     if (owner) {
@@ -980,8 +993,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     }
     if (result) return stop(text(result.content))
     const [developer, inspector] = consultants(messages)
-    return invoke('dispatch_team', { developerId: developer.id, requests: [
-      { agentId: developer.id, question: '将工作入口改为项目工作，删除 obsolete' },
+    return invoke('dispatch_team', { requests: [
+      { agentId: developer.id, returnCode: true, question: '将工作入口改为项目工作，删除 obsolete' },
       { agentId: inspector.id, question: '独立复核原入口，实验替换文案' },
     ], nextStep: '从开发者版本构建，点击项目工作并截图' })
   }
@@ -995,8 +1008,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     }
     if (prompt.includes('按计划继续：')) return invoke('bash', { command: 'cat result' })
     const [developer, inspector] = consultants(messages)
-    return invoke('dispatch_team', { developerId: developer.id, requests: [
-      { agentId: developer.id, question: '写入成果' }, { agentId: inspector.id, question: '独立实验' },
+    return invoke('dispatch_team', { requests: [
+      { agentId: developer.id, returnCode: true, question: '写入成果' }, { agentId: inspector.id, question: '独立实验' },
     ], nextStep: '核对后原样交回' })
   }
 
@@ -1045,8 +1058,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
     const [member] = consultants(messages)
     if (prompt.includes('按计划继续：')) return invoke('request_review', { agentId: member.id, question: '检查开发者交回的文件' })
     if (owner && prompt.includes('从指定交付')) return write('owner.txt')
-    if (owner) return invoke('dispatch_team', { developerId: member.id,
-      requests: [{ agentId: member.id, question: '写入新文件' }], nextStep: '检查并询问' })
+    if (owner) return invoke('dispatch_team', {
+      requests: [{ agentId: member.id, returnCode: true, question: '写入新文件' }], nextStep: '检查并询问' })
     return stop('只检查，不修改')
   }
 
@@ -1099,8 +1112,8 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       requests: [{ agentId: reviewer.id, question: '复核标题，临时修改' }], nextStep: '交回截图',
     })
     if (!result) return invoke('write', { path: 'draft.txt', content: '修改后移除' })
-    return invoke('dispatch_team', { developerId: developer.id, requests: [
-      { agentId: developer.id, question: '修改标题，移除草稿' },
+    return invoke('dispatch_team', { requests: [
+      { agentId: developer.id, returnCode: true, question: '修改标题，移除草稿' },
       { agentId: reviewer.id, question: '并行验证原标题' },
     ], nextStep: '复核' })
   }
@@ -1111,7 +1124,7 @@ function reply({ model, messages, tools = [] }: Static<typeof completion>, res: 
       const [developer, reviewer] = consultants(messages)
       if (lastTool === 'dispatch_team') return stop(text(result?.content))
       if (!prompt.includes('按计划继续：')) return invoke('dispatch_team', {
-        developerId: developer.id, requests: [{ agentId: developer.id, question: '添加类型并构建' }], nextStep: '交给同事核对',
+        requests: [{ agentId: developer.id, returnCode: true, question: '添加类型并构建' }], nextStep: '交给同事核对',
       })
       if (prompt.includes('按计划继续：交给同事核对')) return invoke('dispatch_team', {
         requests: [{ agentId: reviewer.id, question: '检查新增类型' }], nextStep: '按意见修改后验证',

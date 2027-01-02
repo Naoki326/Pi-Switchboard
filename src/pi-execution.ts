@@ -16,9 +16,12 @@ import { methodGapNotice } from './method-catalog.ts'
 import type { MethodPackage } from './method-package.ts'
 import { methodRead, readExecutionResource } from './pi-method-read.ts'
 import { imageType } from './report-image.ts'
+import { openBusinessTools } from './business-mcp.ts'
 
 export type PiExecutionTool = Pick<ToolDefinition, 'name' | 'label' | 'description' | 'parameters' | 'outputSchema' |
   'executionMode' | 'promptSnippet' | 'promptGuidelines'> & {
+  rawInput?: boolean
+  mcp?: boolean
   execute(toolCallId: string, params: any, signal: AbortSignal, onUpdate: AgentToolUpdateCallback<unknown>): Promise<AgentToolResult<unknown>>
 }
 
@@ -96,13 +99,14 @@ export async function openPiExecution(options: PiExecutionOptions, start?: MailS
   check()
   if (!piLabEnabledFor(provider, modelId)) throw Error(piModelRestriction)
   if (owner.kind !== 'mail' && owner.kind !== 'run') throw Error('Pi 执行未绑定工作或私聊')
-  const tools = new Map(options.tools?.map(tool => [tool.name, { ...tool }]))
+  const names = new Set(options.tools?.map(tool => tool.name))
   const codemode = options.codemode === true
-  if (tools.has('codemode')) throw Error('Codemode 必须使用 Pi 原生工具')
-  if (tools.size !== (options.tools?.length ?? 0)) throw Error('Pi 工具名称重复')
+  if (names.has('codemode')) throw Error('Codemode 必须使用 Pi 原生工具')
+  if (names.size !== (options.tools?.length ?? 0)) throw Error('Pi 工具名称重复')
   const network = piLoopbackNetwork(options.network)
   if (!network) throw Error('Pi 执行尚未验证非回环代理')
   const runtime = await sessionRuntime(network, db, owner, signal)
+  let commands: Awaited<ReturnType<typeof openBusinessTools>> | undefined
   try {
     const model = runtime.getModel(provider, modelId)
     if (model === undefined) {
@@ -119,6 +123,8 @@ export async function openPiExecution(options: PiExecutionOptions, start?: MailS
     if (!auth?.auth.apiKey) throw options.missingMethodConfig?.() ?? Error('回环模型不可用')
     const target = model
     const source = outboundSource(target.baseUrl)
+    const connected = commands = await openBusinessTools(options.tools ?? [], signal)
+    const tools = new Map(connected.tools.map(tool => [tool.name, { ...tool }]))
     const box = start?.claim ? await start.claim.bind(options, signal, start.verifyWriter)
       : await openPiIsolation(signal, { kind: 'execution', session, skill, codemode, methodPackage })
     const method = box.method && Object.freeze(box.method)
@@ -397,8 +403,8 @@ export async function openPiExecution(options: PiExecutionOptions, start?: MailS
       if (methodPackage && method) tools.set('read', methodRead(methodPackage, method.root, tools.get('read')))
       const { input, contextWindow, maxTokens, reasoning, thinkingLevelMap, cost } = model
       const declarations = [...tools.values()].map(({ name, label, description, parameters, outputSchema, executionMode,
-        promptSnippet, promptGuidelines }) => ({ name, label, description, parameters, outputSchema, executionMode,
-        promptSnippet, promptGuidelines }))
+        promptSnippet, promptGuidelines, rawInput }) => ({ name, label, description, parameters, outputSchema, executionMode,
+        promptSnippet, promptGuidelines, rawInput }))
       const methodLocation = methodPackage?.kind === 'directory' && method
         ? `\n\n本轮只读方法入口（修订 ${methodPackage.revision}）：${method.entry}\n读取配套资料以此位置为准，历史路径已失效。` : ''
       const gaps = methodPackage ? methodGapNotice(methodPackage) : ''
@@ -434,7 +440,7 @@ export async function openPiExecution(options: PiExecutionOptions, start?: MailS
       let closing: Promise<void> | undefined
       function close() {
         stop.abort()
-        return closing ??= Promise.all([box.close(), runtime.dispose(), ...jobs]).then(() => {})
+        return closing ??= Promise.all([box.close(), runtime.dispose(), connected.close(), ...jobs]).then(() => {})
       }
       return { method, prompt, send, entries, append, stats, compact, failedUsage, close }
     } catch (error) {
@@ -443,7 +449,7 @@ export async function openPiExecution(options: PiExecutionOptions, start?: MailS
       throw error
     }
   } catch (error) {
-    await runtime.dispose()
+    await Promise.all([runtime.dispose(), commands?.close()])
     throw error
   }
 }

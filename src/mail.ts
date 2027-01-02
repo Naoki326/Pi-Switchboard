@@ -38,6 +38,8 @@ import type { ControlHost } from './management.ts'
 import type { Anchor } from './artifacts/contract.ts'
 import { resolveAnchor } from './artifacts/anchor.ts'
 import { snapshot } from './artifacts/store.ts'
+import { Role, type Message } from '@a2a-js/sdk'
+import { agentMessage, messageText } from './agent-messages.ts'
 
 export type { MailContext, MailSelection } from './mail-context.ts'
 
@@ -89,7 +91,8 @@ interface Address {
   prior?: Revision
 }
 
-interface Consultation extends Address {
+type AgentAddress = Omit<Address, 'question'> & { message: Message }
+interface Consultation extends AgentAddress {
   journal?: ActionJournal
   signal: AbortSignal
 }
@@ -465,14 +468,15 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
 
   async function consult(input: Consultation) {
     input.signal.throwIfAborted()
-    const key = JSON.stringify([input.runId, input.from.id, input.to.id, input.to.choice?.id, input.question])
-    const action = fingerprint(['consult', input.to.id, input.to.choice?.id, input.question])
-    const send = () => deliver(key, input.to, input.question, null, input)
+    const question = messageText(input.message)
+    const key = JSON.stringify([input.runId, input.from.id, input.to.id, input.to.choice?.id, question])
+    const action = fingerprint(['consult', input.to.id, input.to.choice?.id, question])
+    const send = () => deliver(key, input.to, question, null, input)
     const mail = input.journal ? input.journal.dispatch('consult 投递', action, send) : send()
     await wake(mail, input, input.signal)
     const result = find(mail.id)!
     if (result.answer === null) throw Error(result.error || '咨询已停止或中断')
-    return result.answer
+    return { ...agentMessage(input.message.contextId, result.answer, Role.ROLE_AGENT), messageId: `mail-${mail.id}-reply` }
   }
 
   app.get('/api/mail', (_, res) => res.json(db.prepare(`SELECT ${fields} FROM mail ORDER BY id DESC`).all().map(decode)))
@@ -632,8 +636,9 @@ export function mountMail(app: Express, db: DatabaseSync, dir: string, command?:
     job?.controller.abort()
     res.json({ requested: !!job || !!waits?.stop(Number(req.params.id)) })
   })
-  function queue(input: Address) {
-    offer(deliver(crypto.randomUUID(), input.to, input.question, null, input))
+  function queue(input: AgentAddress) {
+    const question = messageText(input.message)
+    offer(deliver(input.message.messageId, input.to, question, null, input))
   }
 
   function stopFor(runId: string) {

@@ -54,8 +54,8 @@ export function documentationReply(brief: string, results: string[], invoke: (na
     const pending = failed ? { gap: `委派失败：${results[0]}按旧规则会误换验收对象。`, nextStep: '负责人核对替代范围。' }
       : { gap: '委派整理冲突，未完成。', nextStep: '负责人核对交回的修订。' }
     if (results.length === 1) return invoke('record_documentation', { ...decision, pending })
-    if (!failed && results.length === 2) return invoke('dispatch_team', { developerId: 2, nextStep: pending.nextStep,
-      requests: [{ agentId: 2, question: '整理验收规则冲突' }] })
+    if (!failed && results.length === 2) return invoke('dispatch_team', { nextStep: pending.nextStep,
+      requests: [{ agentId: 2, returnCode: true, question: '整理验收规则冲突' }] })
     return stop('暂不改写。')
   }
   if (brief.startsWith('工作目标：文档演练：缺口')) {

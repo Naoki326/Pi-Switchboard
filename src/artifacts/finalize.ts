@@ -14,6 +14,8 @@ export async function prepareArtifact(db: DatabaseSync, dir: string, runId: stri
     RETURNING (SELECT taskId FROM runs WHERE id=?) AS taskId`).get(attempt, runId, runId)
   if (!row) throw Error('只能在本次正式执行期间暂存作品')
   const { draft, warnings } = readArtifactDraft(value)
+  if (!paths || typeof paths !== 'object' || Array.isArray(paths) || Object.values(paths).some(path => typeof path !== 'string'))
+    throw Error('paths: 需要资源 ID 到副本相对路径的 JSON 对象')
   const taskId = Number(row.taskId)
   checkBasis(db, taskId, draft)
   await collectAssets(dir, taskId, source, draft.assets, paths)

@@ -116,7 +116,7 @@ async function handoff(app: App, project: string) {
   const { id: developer } = await app.request('/agents', { name: '小何', role: '修复网页计算逻辑，向负责人交回代码', provider, model })
   const { id: taskId } = await app.request('/tasks', { projectId,
     goal: `装箱单导出少算了最后一个没装满的箱子。件数为零时不需箱子，整箱不多算，有余数就需要额外一箱。请交付修好的离线网页和真实下载的 CSV。
-负责人第一轮请直接调用 dispatch_team，把代码修复公开委派给小何（顶层 developerId 为 ${developer}，requests 仅一项，agentId 为 ${developer}），让他用 read 和 edit 修正 boxes.js，交回代码后结束分工。你安排后结束本轮，等工作台接续，不要自己替他改。
+负责人第一轮请直接调用 dispatch_team，把代码修复公开委派给小何（requests 仅一项，agentId 为 ${developer}，returnCode 为 true），让他用 read 和 edit 修正 boxes.js，交回代码后结束分工。你安排后结束本轮，等工作台接续，不要自己替他改。
 负责人接续后请核对小何的代码，在接续副本用 bash 原样执行一条命令：${command}。成功后用 submit_delivery 正式交付，说明修正内容和点击下载证据。`,
     criteria: `仅在隔离副本用工作台的 bash 工具和 Windows Node。开发者只改 boxes.js，保留函数接口，不写死答案。负责人用现有脚本生成 index.html 和 packing.csv。必须使用 playwright-core 和工作区 CHROME 点击本地文件，禁止改脚本、伪造产物、启动服务器、联网、使用宿主浏览器或 WSL。不上线、不合入。` })
   const team = await app.request(`/tasks/${taskId}/team`, { revision: 0, ownerAgentId: lead, participantIds: [] })

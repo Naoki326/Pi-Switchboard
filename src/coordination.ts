@@ -4,6 +4,9 @@ import { Type } from 'typebox'
 import type { Agent, BoardEntry } from './model.ts'
 import type { Workspace } from './development.ts'
 import type { mountMail } from './mail.ts'
+import type { Message } from '@a2a-js/sdk'
+import { agentMessage, messageText } from './agent-messages.ts'
+import type { A2aPeerBinding } from './a2a-client.ts'
 import { performer } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { briefSchema, actionSchema, scheduling, type Scheduling, type PlanTools } from './work-plan.ts'
@@ -23,6 +26,8 @@ export interface Collaboration {
   verifyDelivery?: PlanTools['verify']
   consultants: Agent[]
   consult: ReturnType<typeof mountMail>['consult']
+  peer?: (agentId: number) => A2aPeerBinding | undefined
+  remote?: (kind: 'consult' | 'review', member: Performer, message: Message, signal: AbortSignal) => Promise<string> | undefined
   board: (taskId: number) => BoardEntry[]
   items: Requirement[]
   questions: Map<string, RequirementChoice[]>
@@ -30,8 +35,8 @@ export interface Collaboration {
   mode: 'owner' | 'member' | 'direct'
   innerRound?: boolean
   dependencies?: (command: unknown) => unknown
-  plan?: { nextStep: string; requests: (Scheduling & { member: Performer; question: string; participate: boolean; private: boolean; develop: boolean })[] }
-  review?: (member: Performer, question: string, signal: AbortSignal, journal: ActionJournal) => Promise<{ output: string; boardId: number }>
+  plan?: { nextStep: string; requests: (Scheduling & { member: Performer; message: Message; peer?: A2aPeerBinding; participate: boolean; private: boolean; develop: boolean })[] }
+  review?: (member: Performer, message: Message, signal: AbortSignal, journal: ActionJournal) => Promise<{ output: string; boardId: number }>
 }
 
 export function post(db: DatabaseSync, runId: string, kind: 'note' | 'question', text: string) {
@@ -64,7 +69,7 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
     team.documentation ? documentationGuide : '',
     '可用 consult 私下咨询同事，只发送必要问题，回信只给你。' + (cwd ? '同事在独立副本验证，不会改动你的版本。' : '同事没有项目文件。'),
     team.review ? '可用 request_review 公开复核，复核意见返回后自行判断并继续。' : '',
-    team.mode === 'owner' && cwd ? 'dispatch_team 的 developerId 可指定一位公开分工成员，其成功提交的代码版本交回给你继续修改。其他人各自在分工时的版本上验证，修改不回传。最终自行验证交付。' : '',
+    team.mode === 'owner' && cwd ? '委派修改文件并接续时，在这项分工的 requests 条目设置 returnCode: true。否则对方只回报告，副本改动不会交回来。每轮至多接续一份代码，最终由你验证和交付。' : '',
     team.work ? `小工作可直接完成。独立成果用 plan_work 记录计划、manage_work 建档并启动。并行启动无依赖的工作，跨步骤前置条件用 task_dependencies 安排。启动直属子任务后结束本轮，系统等本批回报自动接续，不用轮询。你是成员 #${from.id}。先用 read_plan 核对现有安排，不能重复派发。` : '',
     team.work && team.workspace ? '本项目可用 plan_work 的 program 分派独立本地程序。适合批处理、制作、校验等可重复的步骤，指定制作命令和独立核验命令；用 manage_work 建档并启动。系统负责排队、超时、重试和汇合，不另开驻留调度器。命令只在项目副本运行，不要重复外部副作用。' : '',
     '可咨询成员：' + JSON.stringify(consultants.map(({ id, name, role, presets, defaultPresetId }) => ({ id, name, role, presets, defaultPresetId }))),
@@ -140,33 +145,34 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
   if ((team.mode === 'owner' || team.innerRound) && consultants.length) tools.push(defineTool({
     name: 'dispatch_team', label: '安排分工', executionMode: 'sequential',
     description: '一次提交本轮所有并行调查。默认问题和结果公开。private=true 表示定向咨询，仅发送问题，回信只交给你。nextStep 说明收齐后要做什么。成功后结束本轮，不用轮询。' +
-      (team.innerRound ? '内部调查不能指定 developerId 或邀请持续参与。' : '需要长期跟进时才设 participate。'),
+      (team.innerRound ? '内部调查只回报结果。' : '需要长期跟进时才设 participate。'),
     parameters: Type.Object({
       nextStep: nonempty,
-      ...team.innerRound ? {} : { developerId: Type.Optional(Type.Integer({ description: '仅项目工作可用。指定本轮唯一接续代码版本的公开分工成员。' })) },
       requests: Type.Array(Type.Object({
         ...scheduling, agentId: Type.Integer(), presetId, question: nonempty, private: Type.Optional(Type.Boolean()),
         ...team.innerRound ? {} : { participate: Type.Optional(Type.Boolean()) },
+        ...cwd && !team.innerRound ? { returnCode: Type.Optional(Type.Boolean({
+          description: '委派修改文件且要接收改动时填 true。省略只回报告，文件改动丢弃。只可在一项公开分工指定。',
+        })) } : {},
       }, { additionalProperties: false }), { minItems: 1, maxItems: roundWidth }),
     }, { additionalProperties: false }),
-    async execute(_, { nextStep, requests, developerId }) {
+    async execute(_, { nextStep, requests }) {
       signal.throwIfAborted()
       if (questions.size || team.plan) throw Error('已有等待安排，请结束本轮')
-      if (team.mode !== 'owner' && (developerId !== undefined || requests.some(r => r.participate))) {
-        throw Error('内部调查不能安排开发接续或变更参与关系')
-      }
       checkRound(db, runId, requests.length)
-      if (developerId !== undefined && (!cwd ||
-          requests.filter(r => r.agentId === developerId && !r.private).length !== 1)) {
-        throw Error('请在项目工作中为接续开发者安排一项明确的公开分工')
-      }
-      const assignments = requests.map(({ agentId, presetId, question, participate, private: personal, exclusive, timing }) => {
+      const versions = requests.filter(r => r.returnCode)
+      if (versions.length > 1 || versions[0]?.private) throw Error('一轮只可从一项公开分工接续代码')
+      const assignments = requests.map(({ agentId, presetId, question, participate, private: personal, exclusive, timing, returnCode }) => {
         if (personal && (exclusive || timing)) throw Error('定向咨询沿用原投入，独占工程请安排公开分工')
         const member = recipient(agentId, presetId)
-        return { member, question: question.trim(), exclusive, timing, participate: !!participate, private: !!personal, develop: !personal && member.id === developerId }
+        const peer = team.peer?.(member.id)
+        const develop = returnCode === true
+        if (peer && (develop || exclusive || timing)) throw Error('此 A2A 成员没有本地开发副本或工位，只能委派独立核对与报告')
+        return { member, peer, message: agentMessage(runId, question.trim()), exclusive, timing,
+          participate: !!participate, private: !!personal, develop }
       })
       for (const a of assignments) {
-        const prior = !a.private && work?.promoted(a.member.id, a.question, a.develop)
+        const prior = !a.private && work?.promoted(a.member.id, messageText(a.message), a.develop)
         if (prior && prior.tree === ((await team.workspace?.snapshot())?.tree ?? null)) {
           throw Error('这项调查已提升，请在新工作中跟进剩余目标')
         }
@@ -174,16 +180,22 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
       signal.throwIfAborted()
       if (questions.size || team.plan) throw Error('已有等待安排，请结束本轮')
       team.plan = { nextStep: nextStep.trim(), requests: assignments }
-      return result('已记录。请结束本轮，正常结束后并行派发，全部返回后自动继续。')
+      const developer = assignments.find(a => a.develop)
+      return result('已记录。' + (developer ? `由 ${developer.member.name} 交回代码。` : '本轮只回报告，不接续代码。') +
+        '请结束本轮，正常结束后派发，全部返回后自动继续。')
     },
   }))
   if (consultants.length) tools.push(defineTool({
     name: 'consult', label: '定向咨询', description: '发邮件给指定成员并取得回复。',
     parameters: Type.Object({ agentId: Type.Integer(), presetId, question: nonempty }),
-    async execute(_, { agentId, presetId, question }) {
+    async execute(_, { agentId, presetId, question }, call) {
       const to = recipient(agentId, presetId)
+      const active = call ? AbortSignal.any([signal, call]) : signal
+      const message = agentMessage(runId, question.trim())
+      const remote = team.remote?.('consult', to, message, active)
+      if (remote) return result(await remote)
       const prior = await team.workspace?.snapshot()
-      return result(await consult({ from, to, taskId, runId, cwd, prior, signal, question: question.trim(), journal }))
+      return result(messageText(await consult({ from, to, taskId, runId, cwd, prior, signal: active, message, journal })))
     },
   }))
   const review = team.review
@@ -191,10 +203,12 @@ export function coordination(db: DatabaseSync, runId: string, from: Agent, cwd: 
     name: 'request_review', label: '邀请复核',
     description: '请一位成员独立复核具体问题。对方收到目标、背景、验收要求和黑板。复核问题和结果公开到本任务，不能转派。',
     parameters: Type.Object({ agentId: Type.Integer(), presetId, question: nonempty }),
-    async execute(_, { agentId, presetId, question }) {
+    async execute(_, { agentId, presetId, question }, call) {
       const to = recipient(agentId, presetId)
-      signal.throwIfAborted()
-      const { output, boardId } = await review(to, question.trim(), signal, journal)
+      const active = call ? AbortSignal.any([signal, call]) : signal
+      active.throwIfAborted()
+      const message = agentMessage(runId, question.trim())
+      const { output, boardId } = await review(to, message, active, journal)
       return boardResult(output, board(taskId).filter(e => e.id === boardId))
     },
   }))
