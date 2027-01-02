@@ -5,13 +5,11 @@ type Start = (args: string[]) => ChildProcessWithoutNullStreams
 
 const subdirectories = ['work', 'index', 'overlay']
 
-// One Linux keeper per workspace, also keeping WSL alive between tool calls.
 // Its only input is the lifetime of the parent's pipe. Never discover or adopt
 // directories: install the trap only after exclusive creation and pin the cwd.
 const keeper = `
   set -eu
-  # WSL sends HUP during pipe teardown, even mid-cleanup. The owner may
-  # also disappear before the readiness byte can be delivered.
+  # The owner can disappear before the readiness byte is delivered.
   trap '' HUP PIPE
   dir=$1
   /usr/bin/mkdir -m 700 -- "$dir"

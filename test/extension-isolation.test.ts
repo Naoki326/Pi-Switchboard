@@ -174,7 +174,7 @@ test('生产插件工具从原工作恢复命令条目，回传真实结果，�
   app.check()
 })
 
-test('可信 Pi 只经具名代理取得插件工具结果，回环请求逐项记账', { skip, timeout: 15000 }, async t => {
+test('可信 Pi 只经具名代理取得插件工具结果，回环请求逐项记账', { skip, timeout: process.platform === 'win32' ? 35000 : 15000 }, async t => {
   const app = await fixture(t)
   const { id } = await app.request('/tasks', { goal: '核对订单' })
   const label = crypto.randomUUID()

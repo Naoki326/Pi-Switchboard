@@ -26,7 +26,7 @@ export const patch = 'diff --git a/src/例.ts b/src/例.ts\n--- a/src/例.ts\n++
 export const codeId = crypto.randomUUID()
 export const revision = { root: codeId, base: 'a'.repeat(40), tree: 'b'.repeat(40), files: ['src/例.ts'], patch }
 
-// The caller owns a new temporary instance. No model, project directory or WSL is needed.
+// The caller owns a new temporary instance. No model or project directory is needed.
 export async function seed(app: Awaited<ReturnType<typeof launch>>) {
   const agent = await app.request('/agents', { name: '方乔', role: '归集', model: 'scout', provider: 'lab' })
   for (const goal of ['选择导出格式', '另一项工作']) await app.request('/tasks', { goal })

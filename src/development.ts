@@ -1,8 +1,8 @@
 import { documentText } from './document-text.ts'
 import { openApfsStorage } from './apfs-storage.ts'
 import { macosSandbox } from './macos-sandbox.ts'
-import { lifetime } from './macos-lifetime.ts'
-import { managedWorkspace, serveWorkspaces } from './macos-keeper.ts'
+import { lifetime } from './workspace-lifetime.ts'
+import { managedWorkspace, serveWorkspaces } from './workspace-keeper.ts'
 import { hostExcludes, sourceFiles } from './source-files.ts'
 import { commitDelivery, historyPath, snapshotRevision } from './versions.ts'
 import { openLinuxWorkspace } from './linux-workspace.ts'
@@ -26,14 +26,15 @@ type DraftFile = { data: Buffer; mode: number }
 export type MergeDraft = { original: Map<string, DraftFile>; changes: { name: string; after?: DraftFile }[] }
 
 export async function openWorkspace(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft): Promise<Workspace> {
+  if (process.platform === 'win32') return managedWorkspace(dir, id, project, prior, undefined, draft)
   if (process.platform !== 'darwin') return openLocal(dir, id, project, prior, draft)
   if (draft) throw Error('macOS 工作区暂不支持合并冲突草稿，未导入当前项目')
   return managedWorkspace(dir, id, project, prior, prior ? undefined : await hostExcludes())
 }
 
 // Only the trusted keeper runs this module as an IPC entry point.
-if (import.meta.main && process.platform === 'darwin' && process.send) {
-  serveWorkspaces((dir, id, project, prior, excludes) => openLocal(dir, id, project, prior, undefined, excludes))
+if (import.meta.main && process.send && ['darwin', 'win32'].includes(process.platform)) {
+  serveWorkspaces((dir, id, project, prior, excludes, draft) => openLocal(dir, id, project, prior, draft, excludes))
 }
 
 async function openLocal(dir: string, id: string, project: string, prior?: Revision, draft?: MergeDraft, excludes?: string) {
@@ -65,6 +66,12 @@ async function openLocal(dir: string, id: string, project: string, prior?: Revis
       await rollback()
       throw error
     }
+  }
+  if (process.platform === 'win32') {
+    const { openWindowsWorkspace } = await import('./windows-workspace.ts')
+    const { git, track, ...workspace } = await openWindowsWorkspace(dir, id, project, prior, draft)
+    const { pin, commit, contains } = historyTools(git, id, prior)
+    return { ...workspace, pin: track(pin), commit: track(commit), contains: track(contains) }
   }
   const root = prior?.root ?? id
   const store = prior ? await historyPath(dir, root) : join(dir, 'development', root)

@@ -89,7 +89,6 @@ export async function openLinuxWorkspace(store: string, project: string) {
       stop.addEventListener('abort', abort)
       let started = false, diagnostic = ''
       child.stdout.on('data', (chunk: Buffer) => {
-        // WSL can report a launcher failure on stdout, before PID 1 is ready.
         if (started) stdout(chunk)
         else diagnostic += chunk
       })
@@ -138,8 +137,7 @@ export async function openLinuxWorkspace(store: string, project: string) {
         throw error
       }
     })
-    // Keep the kernel lock for the actual mount lifetime, independent of
-    // the WSL launcher and its pipes.
+    // Keep the kernel lock for the actual mount lifetime.
     work = baseline.lock(['/usr/bin/flock', '--exclusive', '--close', overlay + '/', ...box,
       '--overlay-src', baseline.lower, '--overlay', upper, overlay, '/work', '--chdir', '/work'])
   }

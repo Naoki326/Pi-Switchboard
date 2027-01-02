@@ -1,12 +1,13 @@
 # 把订单 A 交给本机模型试修
 
-在 Linux 或 macOS 的临时工作台上试用。两者都通过现有 `lab` 回环模型和原生 Pi 隔离执行。入口只交一次目标。负责人自行决定是否分工、怎样修复。脚本不生成 B，不核验导出，不合入或上线。
+在 Windows、Linux 或 macOS 的临时工作台上试用。各平台通过现有 `lab` 回环模型和原生 Pi 隔离执行。入口只交一次目标。负责人自行决定是否分工、怎样修复。脚本不生成 B，不核验导出，不合入或上线。
 
 ## 复跑阻断与证据留存测试
 
 在仓库根目录使用 Node ≥25.9、系统 Python 3、Git 和已预置的仓库依赖。不要传宿主 `CHROME`，不下载浏览器或模型。
 
-- Linux（包括在 WSL2 Ubuntu 内运行 Linux Node）：须有原生 Pi 隔离、Bubblewrap 和 OverlayFS。入口检查 `/var/lib/pi-switchboard/runtime/browser/` 下的 `chrome` 包装器和 `chrome-headless-shell-linux64/chrome-headless-shell`。只在[断网工作副本](../../src/linux-workspace.ts)内使用受管的 `/runtime/browser/chrome`，不要在宿主直接运行包装器。
+- Windows：按[原生运行准备](../../README.md)安装工具和独立 Chrome Headless Shell。入口检查工作台工具目录中的浏览器。
+- Linux：须有原生 Pi 隔离、Bubblewrap 和 OverlayFS。入口检查 `/var/lib/pi-switchboard/runtime/browser/` 下的 `chrome` 包装器和 `chrome-headless-shell-linux64/chrome-headless-shell`。只在[断网工作副本](../../src/linux-workspace.ts)内使用受管的 `/runtime/browser/chrome`，不要在宿主直接运行包装器。
 - macOS：沿用工作台的 `SWITCHBOARD_MAC_BROWSERS`，指向已核实的离线浏览器资源目录。
 
 ```sh

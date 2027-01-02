@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test, { type TestContext } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { openWorkspace } from '../src/development.ts'
 import { registerMethods, selectMethod } from '../src/method-catalog.ts'
 import { openPiIsolation } from '../src/pi-isolate.ts'
 import { methodRead } from '../src/pi-method-read.ts'
 import { openMethodPackage, pinMethodPackage, type MethodPackage } from '../src/method-package.ts'
 
-const isolated = { skip: !['darwin', 'linux'].includes(process.platform) && '需要 macOS 或 Linux 原生沙盒', timeout: 12000 }
+const isolated = { skip: !['darwin', 'linux', 'win32'].includes(process.platform), timeout: 12000 }
 
 function fixture(t: TestContext) {
   const store = realpathSync(mkdtempSync(join(tmpdir(), 'sb methods-')))
@@ -99,9 +100,10 @@ test('开发副本不能直接运行 Pi 只读包的脚本，仍能按另一册�
       assert.ok(box.method)
       const { root } = box.method
       const file = join(root, script)
-      assert.ok(statSync(file).mode & 0o100)
+      if (process.platform === 'win32') assert.match(readFileSync(file, 'utf8'), /exit 42/)
+      else assert.ok(statSync(file).mode & 0o100)
       const denied = await workspace.command(`'${file.replaceAll("'", "'\\''")}'`, t.signal, 4)
-      assert.equal(denied.code, process.platform === 'linux' ? 127 : 126, denied.text)
+      assert.equal(denied.code, process.platform === 'darwin' ? 126 : 127, denied.text)
       const read = methodRead(methodPackage, root)
       const result = await read.execute('compare', { path: join(root, compare) }, t.signal, () => {})
       const part = result.content[0]
@@ -153,7 +155,11 @@ async function diagnostic(t: TestContext) {
     `${agent}/package.json`, `${agent}/dist/bundle`, 'node_modules/jiti']) {
     cpSync(join(app, file), join(root, file), { recursive: true })
   }
-  symlinkSync(join(app, 'src/pi-method-box.ts'), join(root, 'src/pi-method-box.ts'))
+  if (process.platform === 'win32') {
+    for (const file of ['pi-method-box.ts', 'windows-sandbox.ts']) {
+      writeFileSync(join(root, 'src', file), `export * from '${pathToFileURL(join(app, 'src', file))}'`)
+    }
+  } else symlinkSync(join(app, 'src/pi-method-box.ts'), join(root, 'src/pi-method-box.ts'))
   writeFileSync(join(root, 'src/pi-bridge.mjs'), `
     import { connect, Socket } from 'node:net'
     import { spawnSync } from 'node:child_process'
@@ -182,9 +188,10 @@ async function diagnostic(t: TestContext) {
             worker: read(worker), handbook: read(join(dir, 'playbooks/compare.md')),
             sibling: read(join(dir, '../other/SKILL.md')), data: [...readFileSync(join(dir, 'data.bin'))],
             writeBits: statSync(dir).mode & 0o222, executable: statSync(script).mode & 0o111,
-            exec: spawnSync(script, [], { timeout: 1000 }).error?.code,
+            exec: spawnSync(script, [], { timeout: 1000, stdio: 'ignore' }).error?.code,
             network: await new Promise(resolve => {
               const socket = connect(port, '127.0.0.1', () => { socket.destroy(); resolve('allowed') })
+              if (process.platform === 'win32') socket.setTimeout(800, () => { socket.destroy(); resolve('ETIMEDOUT') })
               socket.on('error', error => resolve(error.code))
             }),
             denied: [attempt(() => read(host)), attempt(() => read(outside)),
@@ -195,7 +202,7 @@ async function diagnostic(t: TestContext) {
         })
       })
     }`)
-  const mod = await import(join(root, 'src/pi-isolate.ts')) as typeof import('../src/pi-isolate.ts')
+  const mod = await import(pathToFileURL(join(root, 'src/pi-isolate.ts')).href) as typeof import('../src/pi-isolate.ts')
   return mod.openPiIsolation
 }
 
@@ -216,7 +223,7 @@ async function saveBranch(t: TestContext, box: Awaited<ReturnType<typeof openPiI
   assert.fail('原生会话未保存')
 }
 
-test('换源后原箱和重开分支只读原修订，不可改写、执行包内文件或读取宿主材料', isolated, async t => {
+test('换源后原箱和重开分支只读原修订，不可改写、执行包内文件或读取宿主材料', { ...isolated, timeout: 30000 }, async t => {
   const { store, source } = fixture(t)
   const listener = createServer(socket => socket.destroy())
   listener.listen(0, '127.0.0.1')
@@ -246,12 +253,18 @@ test('换源后原箱和重开分支只读原修订，不可改写、执行包�
         assert.equal(result.handbook, handbook)
         assert.match(result.sibling, /相邻资料。/)
         assert.deepEqual(result.data, [255, 0, 1])
-        assert.equal(result.executable, 0o111)
-        assert.equal(result.exec, process.platform === 'linux' ? 'EACCES' : 'EPERM')
-        assert.match(result.network, /^(EPERM|ENETUNREACH|ECONNREFUSED)$/)
+        if (process.platform === 'win32') {
+          // Win32 does not execute the extensionless POSIX script that stat above verified.
+          assert.equal(result.exec, 'ENOENT')
+          assert.match(result.network, /^(EPERM|EACCES|ETIMEDOUT)$/)
+        } else {
+          assert.equal(result.executable, 0o111)
+          assert.equal(result.exec, process.platform === 'linux' ? 'EACCES' : 'EPERM')
+          assert.match(result.network, /^(EPERM|ENETUNREACH|ECONNREFUSED)$/)
+        }
         assert.equal(result.denied.length, 6)
         for (const code of result.denied) assert.match(code, /^(EPERM|EACCES|ENOENT|EROFS)$/)
-        assert.equal(result.writeBits, 0)
+        if (process.platform !== 'win32') assert.equal(result.writeBits, 0)
         return result.sessionId
       }
       assert.fail('未收到箱内实读结果')

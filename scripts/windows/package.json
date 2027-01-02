@@ -1,0 +1,8 @@
+{
+  "name": "switchboard-windows-commands",
+  "private": true,
+  "dependencies": {
+    "esbuild-wasm": "0.28.2",
+    "just-bash": "3.6.5"
+  }
+}

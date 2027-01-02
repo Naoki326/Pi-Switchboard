@@ -12,13 +12,13 @@ async function download() {
   const chrome = process.env.CHROME
   assert.ok(chrome, '缺少工作区浏览器 CHROME')
   const profile = mkdtempSync(resolve('.chrome-'))
-  // The offline Linux workspace already disables nested user namespaces.
-  const flags = chrome === '/runtime/browser/chrome' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []
+  // Both Bubblewrap and AppContainer provide an outer offline sandbox.
+  const flags = process.platform === 'win32' || chrome === '/runtime/browser/chrome' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []
   const browser = spawn(chrome, [...flags, '--user-data-dir=' + profile, '--headless', '--disable-background-networking',
     '--disable-gpu', '--in-process-gpu', '--single-process', '--browser-subprocess-path=' + chrome,
     '--remote-debugging-pipe', 'about:blank'], {
     stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], timeout: 10000,
-    env: { HOME: profile, TMPDIR: profile },
+    env: { ...process.platform === 'win32' && process.env, HOME: profile, TMPDIR: profile },
   })
   const closed = once(browser, 'close')
   let errors = ''
@@ -80,7 +80,7 @@ async function download() {
     return { chrome: product, pid: browser.pid, click: value, sha: createHash('sha256').update(readFileSync('click.csv')).digest('hex') }
   }
   try {
-    const receipt = await Promise.race([click(), closed.then(() => { throw Error(errors || '浏览器提前退出') })])
+    const receipt = await Promise.race([click(), closed.then(([code]) => { throw Error(errors || '浏览器提前退出 ' + code) })])
     browser.stdio[3].write(JSON.stringify({ id: ++id, method: 'Browser.close' }) + '\0')
     assert.deepEqual(await closed, [0, null])
     return receipt

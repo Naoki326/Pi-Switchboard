@@ -6,7 +6,7 @@
 
 你可以亲自推进、委派执行，也可以把推进责任交出去再接回。Task 是共享黑板，邮件用于定向交流，事件说明发生了什么变化。见[协作模型](docs/collaboration.md)和[把工作交出去以后](docs/work-continuity.md)。
 
-**候选版的原生 Pi 仅在隔离实验中启用。** macOS 使用原生沙盒，Linux 使用 Bubblewrap，Windows 工作台通过 Ubuntu WSL 2 复用 Linux 入口。成员试单不带工具，工作和私信使用本次派发的工具。默认测试使用回环夹具，可另行[实测本机 Pi 配置的模型](docs/evidence/native-pi-wsl.md)。常规工作台不自动接通模型；隔离失败不改在宿主执行。
+**候选版的原生 Pi 仅在隔离实验中启用。** macOS 使用原生沙盒，Linux 使用 Bubblewrap，Windows 使用 AppContainer 和 Job Object。成员试单不带工具，工作和私信使用本次派发的工具。默认测试使用回环夹具，可另行[实测本机 Pi 配置的模型](docs/evidence/windows-native.md)。常规工作台不自动接通模型；隔离失败不改在宿主执行。
 
 不调用模型也能在「我的一天」查看待决问题和已有交付，或在交代工作时选 **仅记录**。独立工作不需要项目。[目标与现状对照](docs/collaboration.md#实现对照)说明了区别。
 
@@ -30,7 +30,7 @@
 
 ## 本机单独启动
 
-本机演练需要[准备好项目沙盒的 Mac](docs/evidence/macos-delivery-82.md#红绿与复现) 和 Node.js 25.9.0 或更高版本。在仓库根目录执行：
+本机演练需要 Node.js 25.9.0 或更高版本和本平台的隔离运行时。Windows 请先按下文的原生准备步骤安装，随后从 Git Bash 执行 `npm --script-shell="$(cygpath -am /bin/bash.exe)" run build` 和 `node test/sandbox.ts`，不要在准备运行时后再次执行 `npm ci`。已[准备好项目沙盒的 Mac](docs/evidence/macos-delivery-82.md#红绿与复现) 在仓库根目录执行：
 
 ```bash
 unset NODE_OPTIONS
@@ -223,19 +223,30 @@ npm run sandbox
 
 **让负责人组织开发。** 转交后点 **请负责人推进**，负责人可以直接完成，也可以自行分工、等待回报并继续。每位成员都能在独立副本中编辑和运行命令。每轮可指定一位成员接续开发，负责人从其成功交回的版本继续。其他人验证同一轮开始时的版本，临时修改不会进入交付。私下咨询和公开复核同样使用各自的副本。
 
-**项目副本与原生 Pi 分开验证。** Windows 仍从 Git Bash 在本机运行工作台，数据库、模型配置和凭据留在 Windows。需要 Ubuntu WSL 2、下述开发运行时、支持 Landlock 的内核和支持 `--landlock-access` 的 `setpriv`。Pi 使用工作台锁文件对应的预置依赖，与被开发项目有没有锁文件无关。验证命令及平台边界见[原生 Pi 接入记录](docs/evidence/native-pi-wsl.md)。
+**Windows。** 使用本机 Windows Node、Git for Windows、npm 和支持 C++17 的 MinGW-w64 g++，不需要 WSL。实测 Windows 11 x64、NTFS、Node 25.9.0 和 UCRT64 g++ 15.2。先在仓库根目录安装锁定依赖，再从 Git Bash 运行以下命令。由 Windows 的 Node 直接执行准备脚本也可以。首次准备会下载依赖，更新前等正在使用这份工具的工作结束。重新运行 `npm ci`、升级 Node、修改锁文件或隔离运行时代码后需要重新准备。
+
+```bash
+npm --script-shell="$(cygpath -am /bin/bash.exe)" ci --ignore-scripts
+node scripts/prepare-windows.ts
+# 要做网页验证，再指向独立的 Windows Chrome Headless Shell 解压目录内的可执行文件
+CHROME='C:/path/to/chrome-headless-shell.exe' node scripts/prepare-windows.ts --browser
+```
+
+准备脚本编译启动器和 npm 脚本入口，打包扩展 worker，在 `node_modules/.bin`、`node_modules/.sb-tools` 放置可供打包应用读取的工具副本。浏览器会复制整个发行目录，勿将私人文件放在其中。项目依赖按本仓库锁文件的 SHA-256 匹配，只读共享。没有锁文件的项目可使用准备好的 playwright-core。工作台、Git 历史、模型配置和凭据不进入项目副本。每个副本有自己的临时身份和可写文件。缺少隔离运行时会报错，不会切换到宿主执行。
+
+Windows 的 `bash` 工具在箱内用 just-bash 解释脚本，并启动 Windows Node、npm 和 tsc；esbuild CLI 使用 WASM。它不是 Git Bash 或完整 Linux 发行版。建议用项目脚本运行构建和测试，用 `chromium.launch({ executablePath: process.env.CHROME })` 打开构建好的本地文件。宿主上安装的指令、包和服务不会自动可用。详见[实测结果及限制](docs/evidence/windows-native.md)。
 
 **Apple 芯片 Mac。** 在 APFS 数据卷使用 Git、原生 Seatbelt 沙盒与同卷克隆。按[实机步骤](docs/evidence/macos-delivery-82.md)准备 arm64 Node、锁文件对应的离线依赖和专用浏览器，以同一环境启动工作台。项目命令默认限时 120 秒，可显式指定。网页验证在一条沙盒命令内用单进程 Headless Shell，经本副本 `page.sock` 访问页面，不开放宿主 TCP。没有隔离条件时不会回退到宿主 Shell。
 
-**Windows / Linux 项目副本。** 需要 Git、允许非特权用户命名空间和 OverlayFS 挂载的 Linux 内核，以及支持 `--overlay-src`、`--overlay`、`--disable-userns` 的 Bubblewrap。`/var/tmp` 须可写且支持 OverlayFS 修改层和文件锁（实测 ext4）。同一工作台进程内并行使用同一快照时共享只读基线，各次执行独立写入。命令固定在副本里用 `/bin/bash` 执行。Windows 通过 WSL 2 进入 `Ubuntu`；Linux 直接启动副本隔离进程，尚未独立验收。当前准备脚本以 Ubuntu x64 为目标。首次安装或本仓库锁文件变化后，用 Git Bash 运行 `bash scripts/prepare-development.sh`。脚本校验 Node.js 和 npm 包，按锁文件安装离线依赖，放在 Ubuntu 的 `/var/lib/pi-switchboard`，无需把宿主的 node_modules、登录信息或服务目录挂给模型。已运行的任务结束后再更新依赖。其他项目需要匹配的工具链。缺少隔离运行环境时，不会改在宿主机执行。
+**Linux 项目副本。** 需要 Git、允许非特权用户命名空间和 OverlayFS 挂载的 Linux 内核，以及支持 `--overlay-src`、`--overlay`、`--disable-userns` 的 Bubblewrap。`/var/tmp` 须可写且支持 OverlayFS 修改层和文件锁（实测 ext4）。同一工作台进程内并行使用同一快照时共享只读基线，各次执行独立写入。命令固定在副本里用 `/bin/bash` 执行。Linux 直接启动副本隔离进程，尚未独立验收。当前准备脚本以 Ubuntu x64 为目标。首次安装或本仓库锁文件变化后，运行 `bash scripts/prepare-development.sh`。脚本校验 Node.js 和 npm 包，按锁文件安装离线依赖，放在 Ubuntu 的 `/var/lib/pi-switchboard`，无需把宿主的 node_modules、登录信息或服务目录挂给模型。已运行的任务结束后再更新依赖。其他项目需要匹配的工具链。缺少隔离运行环境时，不会改在宿主机执行。
 
-**WSL 副本中的浏览器。** 在上述环境准备完毕后，用 Git Bash 运行 `bash scripts/prepare-browser.sh`（WSL Ubuntu 26.04 x64）。它将 Chrome Headless Shell、额外动态库和中文字体安装在工作台运行时下，不安装系统浏览器。副本中使用 `chromium.launch({ executablePath: process.env.CHROME })`，在同一条 Bash 命令内启动页面服务和浏览器，通过回环地址测试；用 `read` 查看截图，要交付的图片需保存在项目未忽略的目录。
+**Linux 副本中的浏览器。** 在上述环境准备完毕后，运行 `bash scripts/prepare-browser.sh`（Ubuntu 26.04 x64）。它将 Chrome Headless Shell、额外动态库和中文字体安装在工作台运行时下，不安装系统浏览器。副本中使用 `chromium.launch({ executablePath: process.env.CHROME })`，在同一条 Bash 命令内启动页面服务和浏览器，通过回环地址测试；用 `read` 查看截图，要交付的图片需保存在项目未忽略的目录。
 
 **项目生图。** `image_gen` 只在隔离实验中使用本机回环图片服务。登录 Codex 不会接通真实生图服务。
 
-项目命令只在断网的隔离副本中运行。可以执行 `npm run check`、`npm run build` 和不依赖宿主环境的测试。需要启动 WSL 的集成测试必须在 Windows 主机运行。副本中不能用宿主浏览器、访问正式入口或调用本机模型服务。工作副本隔离不等于能运行不可信代码。它与本机共享计算和磁盘资源，没有为恶意项目提供独立虚拟机或配额。
+项目命令只在隔离副本中运行。可以执行 `npm run check`、`npm run build` 和不依赖宿主环境的测试。需要创建工作台沙盒的集成测试应在对应平台主机上运行。副本中不能用宿主浏览器、访问正式入口或调用本机模型服务。工作副本隔离不等于能运行不可信代码。它与本机共享计算和磁盘资源，没有为恶意项目提供独立虚拟机或配额。
 
-在准备好环境的 Windows（WSL 2）或 Linux 主机上，从仓库根目录运行 `node --test test/workspace-contract.test.ts`，用同一套 [openWorkspace 用例](test/workspace-contract.test.ts) 验证独立副本、离线构建、隔离失败和关闭后的快照接续。环境缺失或跳过不算通过。
+在准备好环境的 Windows 或 Linux 主机上，从仓库根目录运行 `node --test test/workspace-contract.test.ts`，用同一套 [openWorkspace 用例](test/workspace-contract.test.ts) 验证独立副本、离线构建、隔离失败和关闭后的快照接续。环境缺失或跳过不算通过。
 
 [旧版 Windows + WSL 2 实测](evidence/overlayfs/README.md)记录了回环演练中的编辑、离线构建和浏览器检查，不作为本版原生 Pi 的验证依据。
 

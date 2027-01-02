@@ -27,7 +27,10 @@ test('开发在当前源码的独立副本构建，不继承宿主数据；补�
   const first = await openWorkspace(dir, crypto.randomUUID(), process.cwd())
   t.after(() => first.close())
   assert.equal(await first.read(path), original)
-  const output = await first.command('test ! -e .switchboard && test ! -e .git && test ! -e /mnt/c && test ! -e /history && test -z "$SWITCHBOARD_DIR$USERPROFILE$PI_CODING_AGENT_DIR" && npm run build')
+  const profile = process.platform === 'win32'
+    ? `node -e 'const assert = require("node:assert/strict"); assert.equal(process.env.USERPROFILE, require("node:path").resolve("../home"))'`
+    : 'test -z "$USERPROFILE"'
+  const output = await first.command('test ! -e .switchboard && test ! -e .git && test ! -e /mnt/c && test ! -e /history && test -z "$SWITCHBOARD_DIR$PI_CODING_AGENT_DIR" && ' + profile + ' && npm run build')
   assert.equal(output.code, 0, output.text)
   assert.match(output.text, /dist\/app.js/)
   await assert.rejects(first.write('../outside', 'no'))

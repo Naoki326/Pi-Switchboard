@@ -71,6 +71,10 @@ function browserEnvironment(): NodeJS.ProcessEnv {
       accessSync(path, constants.X_OK)
     } catch (error) { throw Error(`受管离线浏览器不可用：${path}：${error}`) }
   }
+  if (process.platform === 'win32') {
+    executable(join(import.meta.dirname, '../../node_modules/.sb-tools/browser/chrome-headless-shell.exe'))
+    return { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }
+  }
   if (process.platform === 'linux') {
     // openLinuxWorkspace mounts this runtime read-only and sets CHROME inside the box.
     const bundle = '/var/lib/pi-switchboard/runtime/browser'
@@ -156,7 +160,7 @@ async function trial(args: string[]) {
   if (!port || Number(port[1]) > 65535) throw Error('只接受 http://127.0.0.1:<端口>/v1')
   const models = [...new Set([lead, developer, reviewer])]
   if (models.some(id => !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(id))) throw Error('模型 ID 无效')
-  if (process.platform !== 'darwin' && process.platform !== 'linux') throw Error('仅在 macOS 或 Linux 原生隔离环境试用')
+  if (!['darwin', 'linux', 'win32'].includes(process.platform)) throw Error('仅在 Windows、macOS 或 Linux 原生隔离环境试用')
   const [a, pkg, source] = [input, root, manifest].map(publicPath)
   if (source.startsWith(pkg + sep)) throw Error('来源清单须放在方法包外')
   const scratch = realpathSync(tmpdir())
@@ -170,7 +174,7 @@ async function trial(args: string[]) {
     mkdirSync(dir)
     mkdirSync(agentDir)
     for (const key of Object.keys(process.env)) delete process.env[key]
-    Object.assign(process.env, { HOME: dir, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: agentDir, TMPDIR: temp, ...browser })
+    Object.assign(process.env, { HOME: dir, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: agentDir, TMPDIR: temp, ...process.platform === 'win32' && { TEMP: temp, TMP: temp, USERPROFILE: dir }, ...browser })
     const project = join(temp, 'orders-start')
     copyA(a, project)
     const method = await pin(dir, pkg, source, { lead: `lab/${lead}`, 'bug-fix': `lab/${developer}`, reviewer: `lab/${reviewer}` })

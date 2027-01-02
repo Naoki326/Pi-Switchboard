@@ -105,27 +105,45 @@ int wmain(int argc, wchar_t **argv) {
         memcpy(table.data()+sizeof(count)+count+i*sizeof(h), &h, sizeof(h));
     }
     wstring root = argv[1], cwd = root + L"\\work";
-    GUID id;
-    if (FAILED(CoCreateGuid(&id))) fail("guid", ERROR_GEN_FAILURE);
-    wchar_t name[40];
-    StringFromGUID2(id, name, 40);
     SECURITY_CAPABILITIES caps{};
-    wstring profile = L"sb." + wstring(name+1,36);
-    HRESULT hr = CreateAppContainerProfile(profile.c_str(), profile.c_str(), L"Switchboard isolated process", nullptr, 0, &caps.AppContainerSid);
-    if (FAILED(hr)) fail("create-profile", hr);
-    ownedProfile = profile;
-    HANDLE token;
-    require(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token), "token");
-    BYTE info[sizeof(TOKEN_USER)+SECURITY_MAX_SID_SIZE];
-    DWORD size;
-    require(GetTokenInformation(token, TokenUser, info, sizeof(info), &size), "user");
-    CloseHandle(token);
-    auto user = sidText(reinterpret_cast<TOKEN_USER*>(info)->User.Sid);
-    auto package = sidText(caps.AppContainerSid);
-    installAcl(root, user, package, false);
-    installAcl(cwd, user, package, true);
-    installAcl(root + L"\\home", user, package, true);
-    if (!bridge) installAcl(root + L"\\tmp", user, package, true);
+    const bool lease = wcscmp(argv[2], L"--lease") == 0;
+    const bool command = wcscmp(argv[2], L"--command") == 0;
+    if (command) {
+        if (argc < 5 || bridge) fail("command", ERROR_INVALID_PARAMETER);
+        HRESULT hr = DeriveAppContainerSidFromAppContainerName(argv[3], &caps.AppContainerSid);
+        if (FAILED(hr)) fail("workspace-profile", hr);
+    } else {
+        GUID id;
+        if (FAILED(CoCreateGuid(&id))) fail("guid", ERROR_GEN_FAILURE);
+        wchar_t name[40];
+        StringFromGUID2(id, name, 40);
+        wstring profile = L"sb." + wstring(name+1,36);
+        HRESULT hr = CreateAppContainerProfile(profile.c_str(), profile.c_str(), L"Switchboard isolated process", nullptr, 0, &caps.AppContainerSid);
+        if (FAILED(hr)) fail("create-profile", hr);
+        ownedProfile = profile;
+        HANDLE token;
+        require(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token), "token");
+        BYTE info[sizeof(TOKEN_USER)+SECURITY_MAX_SID_SIZE];
+        DWORD size;
+        require(GetTokenInformation(token, TokenUser, info, sizeof(info), &size), "user");
+        CloseHandle(token);
+        auto user = sidText(reinterpret_cast<TOKEN_USER*>(info)->User.Sid);
+        auto package = sidText(caps.AppContainerSid);
+        installAcl(root, user, package, false);
+        installAcl(cwd, user, package, true);
+        installAcl(root + L"\\home", user, package, true);
+        if (!bridge) installAcl(root + L"\\tmp", user, package, true);
+        if (lease) {
+            // Install ACLs once, before the workspace contains any project-controlled files.
+            if (sendStatus("leased " + string(profile.begin(), profile.end()))) {
+                char byte;
+                DWORD read;
+                ReadFile(control, &byte, 1, &read, nullptr);
+            }
+            releaseProfile();
+            return 0;
+        }
+    }
 
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (!job) fail("create-job");
@@ -154,13 +172,14 @@ int wmain(int argc, wchar_t **argv) {
     attach(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &caps, sizeof(caps), "appcontainer");
     attach(PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), "atomic-job");
     attach(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, allowed.data(), allowed.size()*sizeof(HANDLE), "handles");
-    wstring cmdline = quote(argv[2]);
-    for (int i=3; i<argc; ++i) cmdline += L" " + quote(argv[i]);
+    const int program = command ? 4 : 2;
+    wstring cmdline = quote(argv[program]);
+    for (int i=program+1; i<argc; ++i) cmdline += L" " + quote(argv[i]);
     PROCESS_INFORMATION child{};
     if (stopping()) fail("keeper-gone", ERROR_BROKEN_PIPE);
     auto environment = GetEnvironmentStringsW();
     if (!environment) fail("environment");
-    require(CreateProcessW(argv[2], cmdline.data(), nullptr, nullptr, TRUE,
+    require(CreateProcessW(argv[program], cmdline.data(), nullptr, nullptr, TRUE,
         EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
         environment, cwd.c_str(), &si.StartupInfo, &child), "create-process");
     FreeEnvironmentStringsW(environment);

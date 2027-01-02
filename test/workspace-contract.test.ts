@@ -9,7 +9,8 @@ import test, { type TestContext } from 'node:test'
 import { openWorkspace } from '../src/development.ts'
 import { linuxRuntime } from '../src/linux-runtime.ts'
 
-const overlay = { skip: !['win32', 'linux'].includes(process.platform) }
+const overlay = { skip: process.platform !== 'linux' }
+const native = { skip: !['win32', 'linux'].includes(process.platform) }
 
 async function temporary(t: TestContext) {
   const parent = join(process.cwd(), '.scratch')
@@ -19,7 +20,7 @@ async function temporary(t: TestContext) {
   return dir
 }
 
-test('本地起点和所选快照都在 OverlayFS 上工作，同一执行的并发工具共享修改', overlay, async t => {
+test('本地起点和所选快照独立检出，同一执行的并发工具共享修改', native, async t => {
   const project = await temporary(t)
   const dir = join(project, '.switchboard')
   await mkdir(dir)
@@ -31,8 +32,7 @@ test('本地起点和所选快照都在 OverlayFS 上工作，同一执行的并
   const next = await openWorkspace(dir, crypto.randomUUID(), project, selected)
   t.after(next.close)
   for (const ws of [first, next]) {
-    const type = await ws.command('stat -f -c %T .')
-    assert.equal(type.text.trim(), 'overlayfs')
+    if (process.platform === 'linux') assert.equal((await ws.command('stat -f -c %T .')).text.trim(), 'overlayfs')
     assert.equal(await ws.read('source'), 'local')
     const [written] = await Promise.all([
       ws.command('printf changed > source'), ws.write('extra', 'new'),
@@ -46,7 +46,7 @@ test('本地起点和所选快照都在 OverlayFS 上工作，同一执行的并
   }
 })
 
-test('独立副本能用只读工具链和共享依赖构建，另一份副本的修改不回写', overlay, async t => {
+test('独立副本能用只读工具链和共享依赖构建，另一份副本的修改不回写', native, async t => {
   const dir = await temporary(t)
   const path = 'src/model.ts'
   const original = await readFile(path, 'utf8')
@@ -57,11 +57,11 @@ test('独立副本能用只读工具链和共享依赖构建，另一份副本�
       const fs = require("node:fs"), assert = require("node:assert/strict")
       for (const file of [process.execPath, require.resolve("esbuild")]) {
         fs.accessSync(file, fs.constants.R_OK)
-        assert.throws(() => fs.accessSync(file, fs.constants.W_OK), { code: /^(EROFS|EACCES|EPERM)$/ })
+        assert.throws(() => fs.closeSync(fs.openSync(file, "r+")), { code: /^(EROFS|EACCES|EPERM|EBUSY)$/ })
       }
     ' && npm run build`)
     assert.equal(output.code, 0, output.text)
-    assert.match(output.text, /dist\/app.js/)
+    assert.match(output.text, /dist[\\/]app\.js/)
     await assert.rejects(first.write('../outside', 'no'))
     await first.write(path, original + '\nexport type Example = number\n')
     const v1 = await first.snapshot()
@@ -85,7 +85,7 @@ test('独立副本能用只读工具链和共享依赖构建，另一份副本�
   } finally { await first.close() }
 })
 
-test('从当前内容开发，关闭后接续所选快照，原项目、暂存区和私有数据不变', overlay, async t => {
+test('从当前内容开发，关闭后接续所选快照，原项目、暂存区和私有数据不变', native, async t => {
   const project = await temporary(t)
   const dir = join(project, '.switchboard')
   await mkdir(dir)
@@ -111,7 +111,8 @@ test('从当前内容开发，关闭后接续所选快照，原项目、暂存�
     for (const file of hidden) await assert.rejects(ws.read(file))
     const check = await ws.command(`set -e
       for file in ${hidden.join(' ')} .git .switchboard /mnt/c /history; do test ! -e "$file"; done
-      test -z "$SWITCHBOARD_DIR$USERPROFILE$PI_CODING_AGENT_DIR"
+      test -z "$SWITCHBOARD_DIR$PI_CODING_AGENT_DIR"
+      ${process.platform === 'win32' ? 'node -e "const p=require(\'path\');if(process.env.USERPROFILE!==p.resolve(\'../home\'))process.exit(1)"' : 'test -z "$USERPROFILE"'}
       node -e "if (Object.keys(process.env).some(k => /TOKEN|SECRET|KEY|PROXY/.test(k))) process.exit(1); require('net').connect(4317,'127.0.0.1').on('connect',()=>process.exit(1)).on('error',()=>process.exit(0))"`)
     assert.equal(check.code, 0, check.text)
     await ws.write('feature.ts', 'changed')
@@ -190,7 +191,7 @@ test('同一快照并发首次检出只展开一次，最后关闭后可从历�
   assert.equal(await expansions(), 2)
 })
 
-test('并行工作区的改名、删除、新增和二进制覆盖只出现在各自视图与版本中', overlay, async t => {
+test('并行工作区的改名、删除、新增和二进制覆盖只出现在各自视图与版本中', native, async t => {
   const { project, history, open, selected } = await savedSource(t)
   const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8' })
   git('add', 'source.txt')
@@ -235,7 +236,7 @@ test('并行工作区的改名、删除、新增和二进制覆盖只出现在�
   assert.equal(git('ls-files', '--stage'), index)
 })
 
-test('首次检出缺少文件对象时不留下半成品，恢复后可重新接续', overlay, async t => {
+test('首次检出缺少文件对象时不留下半成品，恢复后可重新接续', native, async t => {
   const { history, open, selected } = await savedSource(t)
   const oid = execFileSync('git', ['--git-dir=' + history, 'rev-parse', selected.tree + ':source.txt'], { encoding: 'utf8' }).trim()
   const blob = join(history, 'objects', oid.slice(0, 2), oid.slice(2))
@@ -246,7 +247,7 @@ test('首次检出缺少文件对象时不留下半成品，恢复后可重新�
   assert.equal(await restored.read('source.txt'), 'selected\n')
 })
 
-test('并行接续不同项目和同一项目的两个版本，不读取活动目录后来的同名文件', overlay, async t => {
+test('并行接续不同项目和同一项目的两个版本，不读取活动目录后来的同名文件', native, async t => {
   const dir = await temporary(t)
   async function versions(name: string) {
     const project = join(dir, name)

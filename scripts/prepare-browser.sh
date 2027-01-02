@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Run from Git Bash or directly in WSL Ubuntu 26.04 (amd64).
 set -euo pipefail
 if [[ $OSTYPE == msys ]]; then
-  export MSYS2_ARG_CONV_EXCL='*'
-  exec wsl.exe -d Ubuntu --cd / --exec /bin/bash -s < "$0"
+  cd "$(dirname "$0")/.."
+  exec node scripts/prepare-windows.ts --browser
 fi
 
 if [[ $OSTYPE != linux* || $(uname -m) != x86_64 ]]; then

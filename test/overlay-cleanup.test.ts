@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { openWorkspace, type Workspace } from '../src/development.ts'
 import { linuxRuntime } from '../src/linux-runtime.ts'
 
-const overlay = { skip: !['win32', 'linux'].includes(process.platform) }
+const overlay = { skip: process.platform !== 'linux' }
 
 async function fixture(t: TestContext) {
   const parent = join(process.cwd(), '.scratch')

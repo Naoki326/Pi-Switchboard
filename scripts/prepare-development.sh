@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export MSYS2_ARG_CONV_EXCL='*'
 if [[ $OSTYPE == msys ]]; then
-  linux() { wsl.exe -d Ubuntu --exec "$@"; }
-  linux_path() { linux /usr/bin/wslpath -a "$(cygpath -am "$1")"; }
-  in_dir() { local dir=$1; shift; wsl.exe -d Ubuntu --cd "$dir" --exec "$@"; }
-elif [[ $OSTYPE == linux* && $(uname -m) == x86_64 ]]; then
+  exec node scripts/prepare-windows.ts
+fi
+if [[ $OSTYPE == linux* && $(uname -m) == x86_64 ]]; then
   linux() { "$@"; }
   linux_path() { realpath "$1"; }
   in_dir() { (cd "$1"; shift; "$@"); }
 else
-  echo '需要 Git Bash + WSL Ubuntu x64，或 Linux x64 环境。' >&2
+  echo '需要 Windows Git Bash 或 Linux x64 环境。' >&2
   exit 1
 fi
 root=/var/lib/pi-switchboard

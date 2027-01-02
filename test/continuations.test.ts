@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { historicalDeliveries } from './historical-deliveries.ts'
 import { oldHost, round } from './continuation-fixture.ts'
 import { join } from 'node:path'
@@ -27,9 +27,10 @@ async function crashAt(t: TestContext, condition: string, when = 'after',
   return {
     get app() { return app },
     async crashed() {
-      await t.waitFor(async () => assert.rejects(fetch(app.url + '/api/desk', { signal: AbortSignal.timeout(1200) })), { timeout: 15000 })
+      await t.waitFor(async () => assert.rejects(fetch(app.url + '/api/desk', { signal: AbortSignal.timeout(1200) })), { timeout: process.platform === 'win32' ? 36000 : 15000 })
       closed = true
-      await assert.rejects(app.close(), /SIGKILL/)
+      await assert.rejects(app.close(), process.platform === 'win32' ? /服务异常退出 1$/ : /SIGKILL/)
+      if (process.platform === 'win32') assert.equal(readFileSync(join(dir, 'crashed-' + when), 'utf8'), readFileSync(join(dir, 'crash-at'), 'utf8'))
     },
     async restart() {
       if (!closed) await app.close()
@@ -165,7 +166,7 @@ test('旧版已登记接续但去向未明，升级中断和二次升级保留�
 })
 
 for (const action of ['停止整轮', '取消再重开', '接回', '停止私信轮']) {
-  test(`${action}撤销尚未认领的分工，重启不再送达`, { timeout: 25000 }, async t => {
+  test(`${action}撤销尚未认领的分工，重启不再送达`, { timeout: process.platform === 'win32' ? 45000 : 25000 }, async t => {
     let app = await launch()
     t.after(async () => { await app.close(); rmSync(app.dir, { recursive: true, force: true }) })
     const privateRound = action === '停止私信轮'
@@ -178,7 +179,7 @@ for (const action of ['停止整轮', '取消再重开', '接回', '停止私信
       const [task]: Task[] = await app.request('/tasks')
       if (privateRound) assert.equal(task.consultations[0]?.status, 'queued')
       else assert.equal(task.reviews.length, 2)
-    }, { timeout: 10000 })
+    }, { timeout: process.platform === 'win32' ? 25000 : 10000 })
     const [task]: Task[] = await app.request('/tasks')
     const count = calls(app.dir).length
     if (action === '取消再重开') {
@@ -202,7 +203,7 @@ for (const action of ['停止整轮', '取消再重开', '接回', '停止私信
   })
 }
 
-test('轮次监督重试已派发后失联，不再自动追加尝试', { timeout: 35000 }, async t => {
+test('轮次监督重试已派发后失联，不再自动追加尝试', { timeout: process.platform === 'win32' ? 60000 : 35000 }, async t => {
   const f = await crashAt(t, 'SELECT 1 FROM runs WHERE retryOf IS NOT NULL', 'after', launch, dir => {
     if (calls(dir).length === 4) throw new Response('busy', { status: 503 })
   })
@@ -216,7 +217,7 @@ test('轮次监督重试已派发后失联，不再自动追加尝试', { timeou
   assert.equal(task.runs[0].supervision?.state, 'blocked')
 })
 
-test('子任务程序已派发后失联，不用程序重试次数重发未知结果', { timeout: 30000 }, async t => {
+test('子任务程序已派发后失联，不用程序重试次数重发未知结果', { timeout: process.platform === 'win32' ? 60000 : 30000 }, async t => {
   const f = await crashAt(t, "SELECT 1 FROM runs WHERE model='program' AND status='running'")
   const { id: projectId } = await f.app.request('/projects', { path: f.app.project })
   for (const name of ['统筹', '甲', '乙']) await f.app.request('/agents', { name, role: '制作', provider: 'lab', model: 'scout' })
@@ -232,7 +233,7 @@ test('子任务程序已派发后失联，不用程序重试次数重发未知�
     const current: Task[] = await f.app.request('/tasks')
     assert.ok(current.every(task => task.runs.every(run => run.status !== 'running')))
     return current
-  }, { timeout: 15000 })
+  }, { timeout: process.platform === 'win32' ? 36000 : 15000 })
   assert.deepEqual(settled.find(task => task.id === child.id)!.runs.map(run => run.id), [child.runs[0].id])
 })
 

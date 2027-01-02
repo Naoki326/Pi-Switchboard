@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
@@ -95,7 +95,8 @@ test('旧版已提交的答复只执行一次，排队私信沿用原话题，�
     await assert.rejects(request(`/board/${question.id}/answer`, { text, resume: true }))
   } finally {
     release.resolve()
-    await legacy.close().catch(error => assert.match(error.message, /SIGKILL/))
+    await legacy.close().catch(error => assert.match(error.message, process.platform === 'win32' ? /服务异常退出 1$/ : /SIGKILL/))
+    if (process.platform === 'win32') assert.equal(readFileSync(join(dir, 'crashed-after'), 'utf8'), readFileSync(join(dir, 'crash-at'), 'utf8'))
   }
   const before = calls(dir).length
   writeFileSync(join(dir, 'crash-at'), JSON.stringify({ when: 'before', table: 'investments',

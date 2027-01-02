@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { linuxRuntime } from '../src/linux-runtime.ts'
 import { openWorkspaceDirectory } from '../src/workspace-cleanup.ts'
 
-const target = { skip: !['linux', 'win32'].includes(process.platform), timeout: 20000 }
+const target = { skip: process.platform !== 'linux', timeout: 20000 }
 
 async function fixture() {
   const { start, run } = await linuxRuntime(process.cwd())

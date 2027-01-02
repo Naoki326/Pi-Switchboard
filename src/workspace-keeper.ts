@@ -1,6 +1,8 @@
 import { fork } from 'node:child_process'
-import type { Workspace } from './development.ts'
-import type { MacOpen as Open } from './apfs-storage.ts'
+import type { MergeDraft, Workspace } from './development.ts'
+import type { MacOpen } from './apfs-storage.ts'
+
+type Open = [...MacOpen, draft?: MergeDraft]
 
 type Method = Exclude<keyof Workspace, 'base' | 'command'>
 type Operation = { [K in Method]: { op: K; args: Parameters<Workspace[K]> } }[Method]
@@ -10,8 +12,8 @@ type Operation = { [K in Method]: { op: K; args: Parameters<Workspace[K]> } }[Me
 type Request = Operation & { handle: number; seq: number }
 type Reply = { seq: number; chunk?: Buffer; result?: unknown; error?: Error }
 
-// One child per workbench, so concurrent opens still share the in-flight APFS
-// baseline. Neither project processes nor their descendants inherit this IPC.
+// The trusted keeper outlives the workbench long enough to reap every workspace.
+// Project processes never inherit this IPC.
 export function serveWorkspaces(open: (...args: Open) => Promise<Workspace>) {
   const boxes = new Map<number, Promise<Workspace>>()
   const commands = new Map<number, AbortController>()
@@ -72,7 +74,9 @@ export function serveWorkspaces(open: (...args: Open) => Promise<Workspace>) {
 let shared: ReturnType<typeof keeper> | undefined
 function keeper() {
   const child = fork(new URL('./development.ts', import.meta.url), [], {
-    env: { PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS },
+    env: process.platform === 'win32'
+      ? { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP }
+      : { PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS },
     execArgv: [], serialization: 'advanced',
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: true,
   })

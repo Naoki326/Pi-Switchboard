@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
@@ -65,7 +65,8 @@ test('单工位：父安排和子回报分别落库后退出，原分支只收�
   async function restart(condition?: string) {
     await t.waitFor(() => assert.rejects(app.request('/desk')), { timeout: 15000 })
     closed = true
-    await assert.rejects(app.close(), /SIGKILL/)
+    await assert.rejects(app.close(), process.platform === 'win32' ? /服务异常退出 1$/ : /SIGKILL/)
+    if (process.platform === 'win32') assert.equal(readFileSync(join(dir, 'crashed-after'), 'utf8'), readFileSync(join(dir, 'crash-at'), 'utf8'))
     assert.deepEqual(calls(dir).map(c => c.model), condition ? ['lead'] : ['lead', 'scout', 'scout'])
     if (condition) writeFileSync(join(app.second, 'later.txt'), '安排后宿主才有的文件')
     app = await boot(condition)
