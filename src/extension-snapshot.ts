@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 
@@ -22,7 +23,11 @@ export function selectEntry(path: string | ExtensionEntry, index: number) {
   try {
     const selection = typeof path === 'string' ? { entry: pinFile(path), dependencies: [] } : path
     if (!/\.[cm]?[jt]s$/.test(selection.entry.source)) throw Error('扩展入口无效')
-    return JSON.stringify(selection)
+    if (process.platform !== 'win32') return selection
+    // DrvFS does not preserve Win32 dev/ino. Pin bytes on the selecting side;
+    // the Linux keeper must independently pin the translated file and match them.
+    const portable = (file: PinnedFile) => ({ source: file.source, version: digest(readPinnedFile(file)) })
+    return { entry: portable(selection.entry), dependencies: selection.dependencies.map(portable) }
   } catch { throw Error(`扩展隔离不可用：第 ${index + 1} 个扩展入口无效，请重新扫描`) }
 }
 
@@ -40,12 +45,23 @@ export function readPinnedFile(file: PinnedFile) {
   } finally { closeSync(fd) }
 }
 
-export function snapshotEntries(dir: string, selections: string[]) {
+function digest(bytes: Buffer) {
+  return 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+}
+
+function snapshotBytes(file: PinnedFile) {
+  if (!file.version.startsWith('sha256:')) return readPinnedFile(file)
+  const bytes = readPinnedFile(pinFile(file.source))
+  if (digest(bytes) !== file.version) throw Error('WSL 扩展入口已改变')
+  return bytes
+}
+
+export function snapshotEntries(dir: string, selections: ExtensionEntry[]) {
   const folders = new Map<string, string>()
   const copies = new Map<string, string>()
   return selections.map((selection, index) => {
     try {
-      const { entry, dependencies }: ExtensionEntry = JSON.parse(selection)
+      const { entry, dependencies } = selection
       const parent = dirname(entry.source)
       const folder = folders.get(parent) ?? join(dir, String(index))
       folders.set(parent, folder)
@@ -55,7 +71,7 @@ export function snapshotEntries(dir: string, selections: string[]) {
         const target = join(folder, name)
         if (copies.get(target) === file.version) continue
         mkdirSync(dirname(target), { recursive: true })
-        writeFileSync(target, readPinnedFile(file), { mode: 0o400, flag: 'wx' })
+        writeFileSync(target, snapshotBytes(file), { mode: 0o400, flag: 'wx' })
         copies.set(target, file.version)
       }
       return join(folder, basename(entry.source))

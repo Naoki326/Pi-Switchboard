@@ -10,8 +10,10 @@ import type { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import { inspectWsl } from './wsl-inspect.ts'
 
-const skip = process.platform !== 'darwin' && '需要 macOS 原生沙盒'
+const linux = process.platform === 'linux'
+const skip = !linux && process.platform !== 'darwin' && '需要 Linux 或 macOS 原生沙盒'
 
 // Install a fixed probe alongside a private copy of the launcher. No selectable worker in production.
 async function install(t: TestContext, missingRuntime = false) {
@@ -19,9 +21,10 @@ async function install(t: TestContext, missingRuntime = false) {
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const root = missingRuntime ? join(base, 'src') : base
   if (missingRuntime) mkdirSync(root)
-  for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-snapshot.ts', 'extension-terminal.ts']) {
+  for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-linux.ts', 'extension-snapshot.ts', 'extension-terminal.ts']) {
     copyFileSync(join(import.meta.dirname, '../src', file), join(root, file))
   }
+  if (process.platform === 'win32') copyFileSync(join(import.meta.dirname, '../src/wsl-keeper.ts'), join(root, 'wsl-keeper.ts'))
   copyFileSync(join(import.meta.dirname, 'extension-probe.mjs'), join(root, 'extension-worker.mjs'))
   const entry = pathToFileURL(join(root, 'extension-isolate.ts')).href
   const { openExtensionIsolation } = await import(entry) as typeof import('../src/extension-isolate.ts')
@@ -76,7 +79,8 @@ test('固定 worker 由 stdin 初始化，Pi 只加载本次只读入口，不�
   assert.deepEqual(proof.writable, [])
   assert.deepEqual(proof.initial, [[], [], []])
   assert.equal(proof.bridge, false)
-  assert.equal(proof.fork, 'EPERM')
+  if (linux) assert.equal(proof.pid, 1)
+  else assert.equal(proof.fork, 'EPERM')
   assert.equal(proof.canary, undefined)
   assert.deepEqual(proof.network, ['EPERM', 'EPERM'])
   assert.deepEqual(connections, ['tcp', 'unix'])
@@ -124,10 +128,44 @@ test('派发后、监护进程启动前被改写的入口不能悄悄替换已�
   }, error => assert.match(error.message, /第 1 个扩展入口/))
 })
 
+test('Win32 入口和相邻依赖在 WSL 逐文件核对字节，拒绝派发后替换的依赖', { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+  const { openExtensionChannel } = await import('../src/extension-channel.ts')
+  const { pinFile } = await import('../src/extension-snapshot.ts')
+  const root = mkdtempSync(join(tmpdir(), '扩展 box-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const entry = join(root, '入口.ts')
+  const dependency = join(root, 'label.js')
+  writeFileSync(entry, `import { name } from './label.js'; export default pi => pi.registerCommand(name, { handler() {} })`)
+  writeFileSync(dependency, `export const name = 'selected'`)
+  const open = () => openExtensionChannel(t.signal, [{ entry: pinFile(entry), dependencies: [pinFile(dependency)] }])
+  const channel = await open()
+  try { assert.deepEqual(channel.commands, [{ name: 'selected' }]) }
+  finally { await channel.close() }
+  const opening = open()
+  writeFileSync(dependency, `export const name = 'replaced'`)
+  await assert.rejects(opening, /第 1 个扩展入口无法安全复制/)
+})
+
 test('本树缺失 Pi 依赖时不借用上层安装', { skip, timeout: 10000 }, async t => {
   const { openExtensionIsolation } = await install(t, true)
   await assert.rejects(openExtensionIsolation(t.signal, []).then(box => box.close()), /扩展隔离不可用/)
 })
+
+// Linux PID 1 has no view of host PIDs. Observe only this fixture's direct descendants from outside.
+function childOf(parent: number) {
+  const children = readFileSync(`/proc/${parent}/task/${parent}/children`, 'utf8').trim().split(/\s+/).map(Number)
+  assert.equal(children.length, 1)
+  assert.ok(children[0] > 1)
+  return children[0]
+}
+
+async function held(output: Readable, host = process.pid) {
+  const proof = await line(output)
+  if (!linux) return proof
+  assert.equal(proof.pid, 1)
+  const keeper = childOf(host)
+  return { ...proof, keeper, pid: childOf(childOf(keeper)) }
+}
 
 function alive(pid: number) {
   assert.ok(Number.isSafeInteger(pid) && pid > 1)
@@ -148,7 +186,7 @@ test('启动时取消保留停止原因，运行中取消立即断流，重复�
   const box = await openExtensionIsolation(controller.signal, [])
   t.after(() => box.close())
   box.input.write('{"hold":true}\n')
-  const { pid, cwd } = await line(box.output)
+  const { pid, cwd } = await held(box.output)
   assert.ok(alive(pid) && existsSync(cwd))
   controller.abort()
   assert.ok(box.input.destroyed && box.output.destroyed)
@@ -156,12 +194,40 @@ test('启动时取消保留停止原因，运行中取消立即断流，重复�
   assert.ok(!alive(pid) && !existsSync(cwd))
 })
 
+test('Linux 扩展自行退出或被停止，脱离进程组的子进程也随 PID 命名空间退出', { skip: !linux, timeout: 10000 }, async t => {
+  const { root, openExtensionIsolation } = await install(t)
+  writeFileSync(join(root, 'extension-worker.mjs'), `
+    import { spawn } from 'node:child_process'
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: 'ignore' })
+    child.unref()
+    console.log(JSON.stringify({ pid: process.pid, cwd: process.cwd() }))
+    process.stdin.once('data', () => process.exit(0))
+  `)
+  for (const exit of ['worker', 'abort']) {
+    const controller = new AbortController()
+    const box = await openExtensionIsolation(controller.signal, [])
+    try {
+      const { pid, cwd } = await held(box.output)
+      const detached = childOf(pid)
+      assert.ok(alive(detached))
+      if (exit === 'worker') {
+        box.input.write('exit')
+        for (let n = 0; n < 150 && existsSync(cwd); n++) await delay(25)
+      } else {
+        controller.abort()
+        await box.close()
+      }
+      assert.ok(!alive(pid) && !alive(detached) && !existsSync(cwd))
+    } finally { await box.close() }
+  }
+})
+
 test('监护暂停时关闭有上限，不把超时当作已回收，恢复后再清理', { skip, timeout: 12000 }, async t => {
   const { openExtensionIsolation } = await install(t)
   const box = await openExtensionIsolation(t.signal, [])
   t.after(() => box.close().catch(() => {}))
   box.input.write('{"hold":true}\n')
-  const { pid, keeper, cwd } = await line(box.output)
+  const { pid, keeper, cwd } = await held(box.output)
   assert.ok(alive(keeper))
   assert.equal(Number(execFileSync('/bin/ps', ['-p', String(keeper), '-o', 'ppid='], { timeout: 1000 })), process.pid)
   const resume = () => { if (alive(keeper)) process.kill(keeper, 'SIGCONT') }
@@ -181,7 +247,7 @@ test('监护暂停时关闭有上限，不把超时当作已回收，恢复后�
   }
 })
 
-test('强杀宿主后，守护独立回收不响应输入流关闭的插件', { skip, timeout: 10000 }, async t => {
+test('强杀宿主后，守护独立回收不响应输入流关闭的插件', { skip: process.platform !== 'win32' && skip, timeout: 10000 }, async t => {
   const { entry, root } = await install(t)
   const host = spawn(process.execPath, ['--input-type=module', '-e', `
     import { openExtensionIsolation } from ${JSON.stringify(entry)}
@@ -190,11 +256,18 @@ test('强杀宿主后，守护独立回收不响应输入流关闭的插件', { 
     box.input.write('{"hold":true}\\n')
   `], { cwd: root, env: {}, timeout: 8000, killSignal: 'SIGKILL' })
   t.after(() => { if (host.exitCode === null && !host.signalCode) host.kill('SIGKILL') })
-  const { pid, cwd } = await line(host.stdout)
-  assert.ok(alive(pid) && existsSync(cwd))
+  const { pid, cwd } = await held(host.stdout, host.pid!)
+  const windows = process.platform === 'win32'
+  // PID 1 belongs to the plugin namespace, not the Windows host.
+  if (windows) assert.equal(pid, 1)
+  const inspect = () => {
+    if (!windows) return { running: alive(pid), exists: existsSync(cwd) }
+    const { pids, exists } = inspectWsl(dirname(cwd))
+    return { running: pids.length > 0, exists }
+  }
+  assert.deepEqual(inspect(), { running: true, exists: true })
   const exit = once(host, 'exit')
   assert.ok(host.kill('SIGKILL'))
   assert.deepEqual(await exit, [null, 'SIGKILL'])
-  for (let n = 0; n < 150 && (alive(pid) || existsSync(cwd)); n++) await delay(25)
-  assert.ok(!alive(pid) && !existsSync(cwd))
+  await t.waitFor(() => assert.deepEqual(inspect(), { running: false, exists: false }), { timeout: 5000 })
 })

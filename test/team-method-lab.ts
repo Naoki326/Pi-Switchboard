@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { dirname, join } from 'node:path'
+import { join, posix } from 'node:path'
 import { json } from 'node:stream/consumers'
 import type { TestContext } from 'node:test'
 import { serve } from './fixture.ts'
@@ -46,7 +46,7 @@ function reply({ model, prompt, results }: ReturnType<typeof currentTurn>): stri
   }
   const worker = prompt.split('\n')[0].match(/^Read (.+) before anything else\.$/)?.[1]
   if (!worker) return '未收到接手约定'
-  const paths = [worker, join(dirname(worker), 'fix.md'), join(dirname(worker), '../verify/SKILL.md'), 'stock.ts']
+  const paths = [worker, posix.join(posix.dirname(worker), 'fix.md'), posix.join(posix.dirname(worker), '../verify/SKILL.md'), 'stock.ts']
   if (results.length < paths.length) return ['read', { path: paths[results.length] }]
   if (model === 'review') return `分歧：预订仍需显示零库存，原式 ${results.at(-1)!.content}`
   if (results.length === paths.length) return ['edit', { path: 'stock.ts', edits: [{ oldText: '>= 0', newText: '> 0' }] }]
@@ -89,11 +89,12 @@ export async function methodLab(t: TestContext, dir: string, respond = reply) {
     return app
   }
   async function waitForCrash() {
-    await t.waitFor(() => assert.rejects(app.request('/desk')), { timeout: 18000 })
-    await assert.rejects(app.close(), /SIGKILL/)
+    await t.waitFor(() => assert.rejects(app.request('/desk')), { timeout: process.platform === 'win32' ? 36000 : 18000 })
+    await assert.rejects(app.close(), process.platform === 'win32' ? /服务异常退出 1$/ : /SIGKILL/)
+    if (process.platform === 'win32') assert.equal(readFileSync(join(dir, 'crashed-after'), 'utf8'), readFileSync(crash, 'utf8'))
   }
   t.after(async () => {
-    try { await app?.close().catch(error => assert.match(error.message, /SIGKILL/)) }
+    try { await app?.close().catch(error => assert.match(error.message, process.platform === 'win32' ? /服务异常退出 1$/ : /SIGKILL/)) }
     finally {
       await server[Symbol.asyncDispose]()
       for (const item of readdirSync(dir, { recursive: true, withFileTypes: true })) {

@@ -9,7 +9,7 @@ import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import type { PiExecutionOptions } from '../src/pi-execution.ts'
 
-const darwin = { skip: process.platform !== 'darwin', timeout: 15000 }
+const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 15000 }
 const entry = 'manuals/check/SKILL.md'
 const body = '请先读 worker.md。'
 const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } as const
@@ -66,7 +66,7 @@ function requestRead(res: ServerResponse, id: number, args: object) {
   res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
 }
 
-test('独立执行只开放方法 read，原件换版后仍能按箱内路径读工作者约定和相邻技能的一页', darwin, async t => {
+test('独立执行只开放方法 read，原件换版后仍能按箱内路径读工作者约定和相邻技能的一页', isolated, async t => {
   const reads: object[] = []
   const { requests, options, openPiExecution, root } = await lab(t, (res, n) => {
     if (n <= reads.length) requestRead(res, n, reads[n - 1])
@@ -84,7 +84,7 @@ test('独立执行只开放方法 read，原件换版后仍能按箱内路径读
   } finally { await pi.close() }
 })
 
-test('方法中的图片保留原件，封存文件变更时不泄露宿主路径也不返回替换内容', darwin, async t => {
+test('方法中的图片保留原件，封存文件变更时不泄露宿主路径也不返回替换内容', isolated, async t => {
   const paths: string[] = []
   const { requests, options, openPiExecution, methodPackage } = await lab(t, (res, n) => {
     if (n <= paths.length) requestRead(res, n, { path: paths[n - 1] })
@@ -109,7 +109,7 @@ test('方法中的图片保留原件，封存文件变更时不泄露宿主路�
   } finally { await pi.close() }
 })
 
-test('同一 read 读取项目副本相对路径和方法绝对路径，其他绝对路径和越界请求不交给项目', darwin, async t => {
+test('同一 read 读取项目副本相对路径和方法绝对路径，其他绝对路径和越界请求不交给项目', isolated, async t => {
   const paths: string[] = []
   const { requests, options, openPiExecution, dir } = await lab(t, (res, n) => {
     if (n <= paths.length) requestRead(res, n, { path: paths[n - 1] })
@@ -143,7 +143,7 @@ test('同一 read 读取项目副本相对路径和方法绝对路径，其他�
   } finally { await workspace.close() }
 })
 
-test('手册缺口只作限长资料，超长值不挤掉后续条件，跨行内容不能另起命令', darwin, async t => {
+test('手册缺口只作限长资料，超长值不挤掉后续条件，跨行内容不能另起命令', isolated, async t => {
   const { requests, options, openPiExecution, dir, root } = await lab(t)
   const { pinMethodPackage } = await import('../src/method-package.ts')
   const roles = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`review-${i}`, '独立复核模型']))
@@ -165,7 +165,7 @@ test('手册缺口只作限长资料，超长值不挤掉后续条件，跨行�
   } finally { await pi.close() }
 })
 
-test('开箱后原修订失联时拒绝给回执或投递，不在错误中暴露封存路径', darwin, async t => {
+test('开箱后原修订失联时拒绝给回执或投递，不在错误中暴露封存路径', isolated, async t => {
   const { requests, options, openPiExecution, dir } = await lab(t)
   const pi = await openPiExecution(options)
   try {
@@ -178,7 +178,7 @@ test('开箱后原修订失联时拒绝给回执或投递，不在错误中暴�
   } finally { await pi.close() }
 })
 
-test('只有显式选中的入口由 Pi 展开，首发前核实原生消息、原要求和图片，重放仍为原文', darwin, async t => {
+test('只有显式选中的入口由 Pi 展开，首发前核实原生消息、原要求和图片，重放仍为原文', isolated, async t => {
   const { requests, options, openPiExecution, methodPackage } = await lab(t)
   const pi = await openPiExecution(options)
   try {

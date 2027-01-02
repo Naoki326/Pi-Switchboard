@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 if (process.env.SWITCHBOARD_LAB !== '1') throw Error('仅用于隔离演练')
@@ -10,6 +10,9 @@ DatabaseSync.prototype.exec = function (sql) {
   if (crash && when === 'before') process.kill(process.pid, 'SIGKILL')
   exec.call(this, sql)
   if ((crash && when === 'after') || (when === 'upgrade' && sql.includes('CREATE TABLE IF NOT EXISTS continuations'))) {
+    // Windows reports process.kill(SIGKILL) as exit 1 rather than a signal.
+    if (process.platform === 'win32') writeFileSync(join(process.env.SWITCHBOARD_DIR, 'crashed-after'),
+      readFileSync(join(process.env.SWITCHBOARD_DIR, 'crash-at')))
     process.kill(process.pid, 'SIGKILL')
   }
 }

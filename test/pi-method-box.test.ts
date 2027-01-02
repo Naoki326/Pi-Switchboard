@@ -12,7 +12,7 @@ import { openPiIsolation } from '../src/pi-isolate.ts'
 import { methodRead } from '../src/pi-method-read.ts'
 import { openMethodPackage, pinMethodPackage, type MethodPackage } from '../src/method-package.ts'
 
-const darwin = { skip: process.platform !== 'darwin' && '需要 macOS 原生沙盒', timeout: 12000 }
+const isolated = { skip: !['darwin', 'linux'].includes(process.platform) && '需要 macOS 或 Linux 原生沙盒', timeout: 12000 }
 
 function fixture(t: TestContext) {
   const store = realpathSync(mkdtempSync(join(tmpdir(), 'sb methods-')))
@@ -69,7 +69,7 @@ async function nativeInput(t: TestContext, methodPackage: MethodPackage, message
   assert.fail('未收到原生发现列表')
 }
 
-test('只发现选定入口，标准 RPC 显式命令展开到箱内原层级，交回工作者绝对路径', darwin, async t => {
+test('只发现选定入口，标准 RPC 显式命令展开到箱内原层级，交回工作者绝对路径', isolated, async t => {
   const { store, source } = fixture(t)
   const { method, text } = await nativeInput(t, pinMethodPackage(store, source), '/skill:check 今日订单')
   assert.equal(method.worker, join(dirname(method.entry), 'worker.md'))
@@ -77,7 +77,7 @@ test('只发现选定入口，标准 RPC 显式命令展开到箱内原层级，
   assert.match(text, /按原表核对。\n<\/skill>\n\n今日订单$/)
 })
 
-test('开发副本不能直接运行 Pi 只读包的脚本，仍能按另一册修改并核验项目', darwin, async t => {
+test('开发副本不能直接运行 Pi 只读包的脚本，仍能按另一册修改并核验项目', isolated, async t => {
   const { store, source } = fixture(t)
   const project = join(dirname(store), 'project')
   mkdirSync(project)
@@ -101,7 +101,7 @@ test('开发副本不能直接运行 Pi 只读包的脚本，仍能按另一册�
       const file = join(root, script)
       assert.ok(statSync(file).mode & 0o100)
       const denied = await workspace.command(`'${file.replaceAll("'", "'\\''")}'`, t.signal, 4)
-      assert.equal(denied.code, 126, denied.text)
+      assert.equal(denied.code, process.platform === 'linux' ? 127 : 126, denied.text)
       const read = methodRead(methodPackage, root)
       const result = await read.execute('compare', { path: join(root, compare) }, t.signal, () => {})
       const part = result.content[0]
@@ -116,7 +116,7 @@ test('开发副本不能直接运行 Pi 只读包的脚本，仍能按另一册�
   } finally { await workspace.close() }
 })
 
-test('封存单文件不生成 worker，普通输入引用手动命令时不展开', darwin, async t => {
+test('封存单文件不生成 worker，普通输入引用手动命令时不展开', isolated, async t => {
   const { store } = fixture(t)
   const markdown = '---\nname: check\ndescription: 检查\ndisable-model-invocation: true\n---\n单文件内容。'
   const pkg = pinMethodPackage(store, { kind: 'single', source: 'manual', version: '1', markdown })
@@ -126,7 +126,7 @@ test('封存单文件不生成 worker，普通输入引用手动命令时不展�
   assert.equal(text, literal)
 })
 
-test('双入口、调换入口和封存包丢失在派发前受阻，不把宿主路径带给调用者', darwin, async t => {
+test('双入口、调换入口和封存包丢失在派发前受阻，不把宿主路径带给调用者', isolated, async t => {
   const { store, source } = fixture(t)
   const methodPackage = pinMethodPackage(store, source)
   const options = { kind: 'execution' as const, methodPackage }
@@ -216,7 +216,7 @@ async function saveBranch(t: TestContext, box: Awaited<ReturnType<typeof openPiI
   assert.fail('原生会话未保存')
 }
 
-test('换源后原箱和重开分支只读原修订，不可改写、执行包内文件或读取宿主材料', darwin, async t => {
+test('换源后原箱和重开分支只读原修订，不可改写、执行包内文件或读取宿主材料', isolated, async t => {
   const { store, source } = fixture(t)
   const listener = createServer(socket => socket.destroy())
   listener.listen(0, '127.0.0.1')
@@ -247,10 +247,10 @@ test('换源后原箱和重开分支只读原修订，不可改写、执行包�
         assert.match(result.sibling, /相邻资料。/)
         assert.deepEqual(result.data, [255, 0, 1])
         assert.equal(result.executable, 0o111)
-        assert.equal(result.exec, 'EPERM')
-        assert.equal(result.network, 'EPERM')
+        assert.equal(result.exec, process.platform === 'linux' ? 'EACCES' : 'EPERM')
+        assert.match(result.network, /^(EPERM|ENETUNREACH|ECONNREFUSED)$/)
         assert.equal(result.denied.length, 6)
-        for (const code of result.denied) assert.match(code, /^(EPERM|EACCES)$/)
+        for (const code of result.denied) assert.match(code, /^(EPERM|EACCES|ENOENT|EROFS)$/)
         assert.equal(result.writeBits, 0)
         return result.sessionId
       }

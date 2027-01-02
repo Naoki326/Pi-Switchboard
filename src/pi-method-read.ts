@@ -1,4 +1,4 @@
-import { isAbsolute, normalize, relative, sep } from 'node:path'
+import { isAbsolute, normalize, posix, relative, sep } from 'node:path'
 import { validateToolArguments } from '@earendil-works/pi-ai'
 import { createReadTool } from '@earendil-works/pi-coding-agent'
 import { readMethodResource, type MethodPackage } from './method-package.ts'
@@ -11,15 +11,17 @@ export function readExecutionResource(pkg: MethodPackage, path: string) {
 }
 
 export function methodRead(pkg: MethodPackage, root: string, project?: PiExecutionTool): PiExecutionTool {
+  // Pi runs in a POSIX box, even when its read tool runs on Windows.
+  const resource = (path: string) => relative(root, path).split(sep).join('/')
   const reader = createReadTool(root, {
     autoResizeImages: false,
     operations: {
       async access(path) {
-        if (!path.startsWith(root + sep)) throw Error('只能读取本次方法包内的文件')
+        if (resource(path).split('/')[0] === '..') throw Error('只能读取本次方法包内的文件')
       },
-      async readFile(path) { return readExecutionResource(pkg, relative(root, path)) },
+      async readFile(path) { return readExecutionResource(pkg, resource(path)) },
       async detectImageMimeType(path) {
-        if (/\.(png|jpe?g|gif|webp)$/i.test(path)) return imageType(readExecutionResource(pkg, relative(root, path)))
+        if (/\.(png|jpe?g|gif|webp)$/i.test(path)) return imageType(readExecutionResource(pkg, resource(path)))
       },
     },
   })
@@ -32,7 +34,7 @@ export function methodRead(pkg: MethodPackage, root: string, project?: PiExecuti
       const { path } = input
       if (project && !isAbsolute(path) && !/^(?:~|file:)/.test(path) && normalize(path).split(sep)[0] !== '..')
         return project.execute(id, params, signal, update)
-      if (!path.startsWith(root + sep) || normalize(path.slice(root.length + 1)).split(sep)[0] === '..')
+      if (!path.startsWith(root + '/') || posix.normalize(path.slice(root.length + 1)).split('/')[0] === '..')
         throw Error('需要本次方法包内的绝对路径')
       return reader.execute(id, input, signal, update)
     },

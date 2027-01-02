@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { calls, launch, prepare, sessionFile, waitRun } from './fixture.ts'
+import { hostProbePath } from './extension-probe-path.ts'
 
 const plugin = String.raw`export default pi => {
   let count = 0
@@ -339,8 +340,9 @@ test('插件不能在加载或会话启动时用自定义传输接管工作模�
 async function offlineRoute(signal: AbortSignal, source: string) {
   const root = mkdtempSync(join(import.meta.dirname, '../virtual-box-'))
   try {
-    for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-snapshot.ts', 'extension-terminal.ts'])
+    for (const file of ['extension-isolate.ts', 'extension-keeper.ts', 'extension-linux.ts', 'extension-snapshot.ts', 'extension-terminal.ts'])
       copyFileSync(join(import.meta.dirname, '../src', file), join(root, file))
+    if (process.platform === 'win32') copyFileSync(join(import.meta.dirname, '../src/wsl-keeper.ts'), join(root, 'wsl-keeper.ts'))
     copyFileSync(join(import.meta.dirname, 'extension-virtual.mjs'), join(root, 'extension-worker.mjs'))
     const entry = pathToFileURL(join(root, 'extension-isolate.ts')).href
     const { openExtensionIsolation } = await import(entry) as typeof import('../src/extension-isolate.ts')
@@ -361,9 +363,9 @@ test('插件可通过 Pi 虚拟模型离线选路和改包，工作只按宿主�
     pi.registerTool({ name: 'demo', label: '隔离探针', description: '检查隔离执行', parameters: { type: 'object', properties: {} },
       async execute(_, args, signal, update, ctx) {
         let denied
-        try { readFileSync(${JSON.stringify(join(import.meta.dirname, 'extension-virtual.mjs'))}) }
+        try { readFileSync(${JSON.stringify(hostProbePath(join(import.meta.dirname, 'extension-virtual.mjs')))}) }
         catch (error) { denied = error.code }
-        if (denied !== 'EPERM' || process.env.SWITCHBOARD_DIR || ctx.model.baseUrl || ctx.modelRegistry.getProvider('lab') ||
+        if (denied !== '${process.platform === 'darwin' ? 'EPERM' : 'ENOENT'}' || process.env.SWITCHBOARD_DIR || ctx.model.baseUrl || ctx.modelRegistry.getProvider('lab') ||
             await ctx.modelRegistry.getApiKeyForProvider('lab') || await ctx.modelRegistry.getProviderAuth('lab') ||
             (await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model)).ok) throw Error('插件隔离失效')
         return { content: [{ type: 'text', text: 'isolated:${nonce}' }], details: {} }

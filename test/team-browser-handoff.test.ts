@@ -23,7 +23,7 @@ ${readFileSync(new URL('./team-browser-command.cjs', import.meta.url), 'utf8')}
 JS`
 
 test('单工位接手：子执行用离线 Chrome 点击下载，重启后父分支读回并提交同一 CSV', {
-  skip: process.platform !== 'darwin', timeout: 55000,
+  skip: !['darwin', 'linux', 'win32'].includes(process.platform), timeout: 55000,
 }, async t => {
   const dir = temporaryRoot('team-browser-')
   const project = dir + '-project'

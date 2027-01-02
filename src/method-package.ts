@@ -3,7 +3,7 @@ import {
   accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { loadSkillsFromDir } from '@earendil-works/pi-coding-agent'
 import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
@@ -153,7 +153,8 @@ function snapshot(root: string, origin: string, copy?: string): Snapshot {
     const from = join(root, path)
     const stat = lstatSync(from)
     const dest = copy && join(copy, path)
-    const mode = stat.isDirectory() ? 0o555 : 0o444 | (stat.mode & 0o111)
+    // Windows exposes the read-only attribute but no POSIX execute bits.
+    const mode = stat.isDirectory() && process.platform !== 'win32' ? 0o555 : 0o444 | (stat.mode & 0o111)
     if (!copy && (stat.mode & 0o7777) !== mode) throw Error(`方法资源不是只读原件：${path}`)
     if (stat.isDirectory()) {
       hash.update(JSON.stringify([path, 'dir']))
@@ -161,7 +162,7 @@ function snapshot(root: string, origin: string, copy?: string): Snapshot {
       const children = readdirSync(from).sort()
       const config = children.find(child => privateNames.has(child.toLowerCase()))
       if (config) throw Error(`方法包不能包含本机配置：${join(path, config)}`)
-      for (const child of children) visit(join(path, child))
+      for (const child of children) visit(posix.join(path, child))
       if (dest) chmodSync(dest, 0o555)
     } else {
       const bytes = file(from)
@@ -182,7 +183,7 @@ function discover(root: string, origin: Origin, pin: Snapshot): MethodPackage {
   const { skills: found } = loadSkillsFromDir({ dir: root, source: 'path' })
   const names = new Map<string, string>()
   const skills = found.map(({ name, filePath, disableModelInvocation }) => {
-    const entry = relative(root, filePath)
+    const entry = relative(root, filePath).split(sep).join('/')
     if (names.has(name)) throw Error(`同名技能 ${name}：${names.get(name)}、${entry}`)
     names.set(name, entry)
     return Object.freeze({ name, entry, disableModelInvocation })

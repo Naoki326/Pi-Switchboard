@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Duplex } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import { commandIdentity } from './macos-sandbox-members.ts'
 import { piArgs } from './pi-launch.ts'
 import type { PiPreparation, PiReady } from './pi-isolate.ts'
@@ -128,7 +129,8 @@ function runtime(box: Box, options: 'trial' | PiPreparation) {
     return path
   }
   const node = fixed(process.execPath)
-  const modules = join(import.meta.dirname, '../node_modules')
+  const distribution = process.env.SWITCHBOARD_WSL_DISTRIBUTION ?? dirname(import.meta.dirname)
+  const modules = join(distribution, 'node_modules')
   const agent = join(modules, '@earendil-works/pi-coding-agent')
   const bundle = join(agent, 'dist/bundle')
   const chunks = fixed(join(bundle, 'chunks'))
@@ -166,6 +168,26 @@ function runtime(box: Box, options: 'trial' | PiPreparation) {
   const execution = options === 'trial' ? undefined : prepareExecution(box, options)
   const method = execution?.method
   if (execution?.skillFile && !method) files.push(execution.skillFile)
+  const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
+    PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
+  const command = [node, cli, ...piArgs(bridge, execution)]
+  if (process.platform === 'linux') {
+    // No host /proc, home, project or general node_modules mount. Tools receive
+    // neither the bridge socket nor access to other processes' descriptors.
+    const args = ['--unshare-user', '--unshare-all', '--disable-userns', '--die-with-parent', '--new-session',
+      '--cap-drop', 'ALL', '--json-status-fd', '3', '--dev', '/dev',
+      '--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind-try', '/usr/lib64', '/usr/lib64',
+      '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+      '--ro-bind', '/usr/bin/bash', '/bin/bash', '--ro-bind', '/usr/bin/setpriv', '/bin/setpriv',
+      ...[node, ...files].flatMap(path => ['--ro-bind', path, path]),
+      ...(method ? ['--ro-bind', method.root, method.root] : []),
+      '--bind', home, home, '--bind', cwd, cwd, '--remount-ro', '/', '--chdir', cwd,
+      '/bin/setpriv', '--landlock-access', 'fs:execute',
+      ...[node, '/bin/bash', '/usr/lib'].flatMap(path => ['--landlock-rule', 'path-beneath:execute:' + path]),
+      node, '--import=data:text/javascript,import{isMainThread}from"node:worker_threads";import{writeSync,closeSync}from"node:fs";if(isMainThread){writeSync(4,"ready");closeSync(4)}',
+      ...command.slice(1)]
+    return { cwd, env, method, args }
+  }
   const ancestors = new Set<string>()
   for (const file of [node, ...files, cwd]) {
     for (let dir = dirname(file); dir !== '/'; dir = dirname(dir)) ancestors.add(dir)
@@ -193,19 +215,100 @@ function runtime(box: Box, options: 'trial' | PiPreparation) {
     (allow file-read* ${files.map(path => `(literal ${param(path)})`).join(' ')})
     ${method ? `(allow file-read* (subpath ${param(method.root)}))` : ''}
     (allow file-read* file-write* (literal "/dev/null") (subpath ${param(home)}) (subpath ${param(cwd)}))`
-  const env = { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: join(home, 'agent'), PATH: '/bin',
-    PWD: cwd, LANG: 'en_US.UTF-8', NODE_DISABLE_COMPILE_CACHE: '1' }
   return { cwd, env, method, args: [...params, '-p', profile, '/bin/bash', '--noprofile', '--norc', '-c', supervise,
-    'supervisor', node, cli, ...piArgs(bridge, execution)] }
+    'supervisor', ...command] }
 }
 
 function notify(message: string | number | PiReady) {
   if (process.connected) process.send!(message, () => {})
 }
 
+function activated(box: Box, method: PiReady & { type: 'ready' }, blankUntil: bigint | undefined, stop: () => void) {
+  if (!process.connected) return stop()
+  // Pi can block the host event loop in a synchronous credential command.
+  if (blankUntil !== undefined) {
+    const remaining = Number(blankUntil - process.hrtime.bigint()) / 1e6
+    if (remaining <= 0) return stop()
+    const timer = setTimeout(stop, Math.ceil(remaining))
+    timer.unref()
+    process.once('message', message => {
+      if (message !== 'bind' || process.hrtime.bigint() >= blankUntil) return stop()
+      try { verifyBlank(box) } catch { return stop() }
+      clearTimeout(timer)
+      notify({ type: 'bound' })
+    })
+  }
+  notify(method)
+}
+
+// Bubblewrap reports the outer PID of the new namespace's init. The kernel
+// terminates all its descendants (even setsid writers) before init is reaped.
+async function waitForNamespace(init: number) {
+  const deadline = performance.now() + 2500
+  while (performance.now() < deadline) {
+    try {
+      const stat = readFileSync(`/proc/${init}/stat`, 'utf8')
+      if (stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z ')) return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    await delay(10)
+  }
+  throw Error('Pi 沙盒进程回收未能确认：Linux PID 命名空间仍在运行')
+}
+
+async function runLinux(box: Box, { cwd, env, args, method }: ReturnType<typeof runtime>, blankUntil?: bigint) {
+  const child = spawn('/usr/bin/bwrap', args, { cwd, env, stdio: [0, 1, 'pipe', 'pipe', 'pipe', 5] })
+  closeSync(5)
+  let init: number | undefined
+  let started = false, stopping = false
+  let diagnostic = ''
+  function stop() {
+    stopping = true
+    // Signal only the owned ChildProcess. --die-with-parent binds the namespace
+    // lifetime to it; the PID from bwrap is for observation only.
+    child.kill('SIGKILL')
+  }
+  const timer = setTimeout(stop, 3000)
+  process.once('disconnect', stop)
+  if (!process.connected) stop()
+  child.stderr!.on('data', chunk => { if (!started && diagnostic.length < 512) diagnostic += chunk })
+  const status = child.stdio[3] as Duplex
+  const handshake = child.stdio[4] as Duplex
+  function ready() {
+    if (stopping || !init || !started) return
+    clearTimeout(timer)
+    activated(box, { type: 'ready', method }, blankUntil, stop)
+  }
+  createInterface({ input: status }).on('line', line => {
+    const pid = JSON.parse(line)['child-pid']
+    if (Number.isSafeInteger(pid) && pid > 1) {
+      init = pid
+      box.canRemove = false
+      ready()
+    }
+  })
+  handshake.once('data', () => { started = true; ready() })
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', resolve)
+    })
+    if (init) {
+      await waitForNamespace(init)
+      box.canRemove = true
+    }
+    if (!started || !init) throw Error(`Linux Bubblewrap / Landlock 启动失败：${diagnostic.trim() || '未完成隔离握手'}`)
+    if (!stopping && code !== null) notify(code)
+  } finally { clearTimeout(timer) }
+}
+
 function run(box: Box, options: 'trial' | PiPreparation) {
-  const { cwd, env, args, method } = runtime(box, options)
+  const launch = runtime(box, options)
   const blankUntil = options === 'trial' ? undefined : options.blankUntil
+  if (process.platform === 'linux') return runLinux(box, launch, blankUntil)
+  const { cwd, env, args, method } = launch
   const identity = commandIdentity()
   const child = spawn('/usr/bin/sandbox-exec', [...identity.params, ...args], {
     cwd, env, stdio: [0, 1, 2, 'pipe', 'ignore', 5],
@@ -256,20 +359,7 @@ function run(box: Box, options: 'trial' | PiPreparation) {
       } else if (phase === 'launching' && line === 'launched') {
         clearTimeout(timer)
         phase = 'running'
-        // Pi can block the host event loop in a synchronous credential command.
-        if (blankUntil !== undefined) {
-          const remaining = Number(blankUntil - process.hrtime.bigint()) / 1e6
-          if (remaining <= 0) return stop()
-          timer = setTimeout(() => stop(), Math.ceil(remaining))
-          process.once('message', message => {
-            if (phase !== 'running' || message !== 'bind' || process.hrtime.bigint() >= blankUntil) return stop()
-            try { verifyBlank(box) } catch { return stop() }
-            clearTimeout(timer)
-            notify({ type: 'bound' })
-          })
-        }
-        if (process.connected) notify({ type: 'ready', method })
-        else stop()
+        activated(box, { type: 'ready', method }, blankUntil, stop)
       } else if (phase === 'running' && /^\d+$/.test(line)) {
         notify(Number(line))
         stop()

@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path/posix'
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable, Writable } from 'node:stream'
@@ -94,7 +94,7 @@ export async function openPiExecution(options: PiExecutionOptions, start?: MailS
   const signal = AbortSignal.any([options.signal, stop.signal])
   signal.throwIfAborted()
   check()
-  if (!piLabEnabledFor(provider)) throw Error(piModelRestriction)
+  if (!piLabEnabledFor(provider, modelId)) throw Error(piModelRestriction)
   if (owner.kind !== 'mail' && owner.kind !== 'run') throw Error('Pi 执行未绑定工作或私聊')
   const tools = new Map(options.tools?.map(tool => [tool.name, { ...tool }]))
   const codemode = options.codemode === true

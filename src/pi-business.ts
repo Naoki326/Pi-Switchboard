@@ -60,7 +60,7 @@ function modelIdentity(target: Model<Api>) {
 }
 
 async function selectedModel(provider: string, id: string, signal: AbortSignal, checkConfig: boolean) {
-  if (!piLabEnabledFor(provider)) throw Error(piModelRestriction)
+  if (!piLabEnabledFor(provider, id)) throw Error(piModelRestriction)
   const runtime = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false, signal })
   try {
     const target = runtime.getModel(provider, id)

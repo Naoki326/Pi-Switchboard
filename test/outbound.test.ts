@@ -140,15 +140,25 @@ async function chat(t: TestContext, db: DatabaseSync, baseUrl: string, network: 
     { messages: [{ role: 'user', content: 'test', timestamp: 1 }] }, { signal, maxRetries }).result()
 }
 
-function ledgerPath(t: TestContext) {
+function fileStudio(t: TestContext, limit = 1) {
   const dir = mkdtempSync(join(tmpdir(), 'outbound-lock-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  return join(dir, 'board.sqlite')
+  const path = join(dir, 'board.sqlite')
+  let current = studio(t, path, limit)
+  // Node runs cleanup hooks in registration order. On Windows, a database
+  // reopened later must also be closed before its directory can be removed.
+  t.after(() => {
+    if (current.isOpen) current.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  return { path, db: current, reopen() {
+    current.close()
+    current = studio(t, path, limit)
+    return current
+  } }
 }
 
 test('Pi 终态写入遇读锁时报告失败，落账后只放行已排队的下一包', { timeout: 5000 }, async t => {
-  const path = ledgerPath(t)
-  const db = studio(t, path)
+  const { path, db } = fileStudio(t)
   const ledger = outbound(db)
   const finish = Promise.withResolvers<void>()
   const received: string[] = []
@@ -180,8 +190,7 @@ test('Pi 终态写入遇读锁时报告失败，落账后只放行已排队的�
 })
 
 test('回包头遇锁，撤销不补发，重开后仍要核对原请求编号才解除占位', { timeout: 5000 }, async t => {
-  const path = ledgerPath(t)
-  const db = studio(t, path)
+  const { path, db, reopen } = fileStudio(t)
   const ledger = outbound(db)
   const reply = Promise.withResolvers<void>()
   const received: string[] = []
@@ -210,8 +219,7 @@ test('回包头遇锁，撤销不补发，重开后仍要核对原请求编号�
     assert.equal(ledger.history(run)[0].state, 'unknown')
     assert.equal(ledger.history(mail)[0].state, 'cancelled')
   })
-  db.close()
-  const reopened = outbound(studio(t, path))
+  const reopened = outbound(reopen())
   const [old] = reopened.history(run)
   assert.equal(old.endedAt, null)
   assert.equal(reopened.history(mail)[0].sentAt, null)
@@ -221,8 +229,7 @@ test('回包头遇锁，撤销不补发，重开后仍要核对原请求编号�
 })
 
 test('响应头写锁导致断流，解锁后即使有空位也不重投 SDK 的同次请求', { timeout: 5000 }, async t => {
-  const path = ledgerPath(t)
-  const db = studio(t, path, 2)
+  const { path, db } = fileStudio(t, 2)
   let received = 0
   const url = await provider(t, (req, res) => {
     req.resume()
@@ -458,10 +465,7 @@ test('HTTP 202 只代表受理，即使响应完整也不证明远端停止', as
 })
 
 test('429 退避跨重启和别名，仅挡当前来源。余额和刷新只认提供方信号', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'rate-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const path = join(dir, 'board.sqlite')
-  const db = studio(t, path)
+  const { db, reopen } = fileStudio(t)
   const arrivals: { path: string; time: number }[] = []
   const a = await provider(t, (req, res) => {
     arrivals.push({ path: req.url!, time: Date.now() })
@@ -474,8 +478,7 @@ test('429 退避跨重启和别名，仅挡当前来源。余额和刷新只认�
     res.end('b')
   })
   await (await managedFetch(db, run, direct, a + '/v1', { method: 'POST' })).text()
-  db.close()
-  const reopened = studio(t, path)
+  const reopened = reopen()
   const delayed = managedFetch(reopened, mail, direct, a + '/alias', { method: 'POST' })
   assert.equal(await (await managedFetch(reopened, run, direct, b + '/other', { method: 'POST' })).text(), 'b')
   assert.equal(await (await delayed).text(), 'a')
@@ -491,10 +494,7 @@ test('429 退避跨重启和别名，仅挡当前来源。余额和刷新只认�
 })
 
 test('停止并重开后，未知仍占容量。排队可撤销，只有提供方核对终止后才放行', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'outbound-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const path = join(dir, 'board.sqlite')
-  const db = studio(t, path)
+  const { db, reopen } = fileStudio(t)
   const disconnected = Promise.withResolvers<void>()
   let active = 0, peak = 0, calls = 0
   const url = await provider(t, (req, res) => {
@@ -511,8 +511,7 @@ test('停止并重开后，未知仍占容量。排队可撤销，只有提供�
   stop.abort()
   await assert.rejects(old.text(), { name: 'AbortError' })
   await disconnected.promise
-  db.close()
-  const reopened = studio(t, path)
+  const reopened = reopen()
   const ledger = outbound(reopened)
   const [first] = ledger.history(run)
   assert.equal(first.state, 'unknown')

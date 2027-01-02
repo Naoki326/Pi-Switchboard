@@ -64,11 +64,33 @@ async function pin(dir: string, root: string, manifest: string, roles: Record<st
   return method
 }
 
+function browserEnvironment(): NodeJS.ProcessEnv {
+  function executable(path: string) {
+    try {
+      if (!lstatSync(path).isFile() || realpathSync(path) !== path) throw Error('须为无链接的普通文件')
+      accessSync(path, constants.X_OK)
+    } catch (error) { throw Error(`受管离线浏览器不可用：${path}：${error}`) }
+  }
+  if (process.platform === 'linux') {
+    // openLinuxWorkspace mounts this runtime read-only and sets CHROME inside the box.
+    const bundle = '/var/lib/pi-switchboard/runtime/browser'
+    executable(join(bundle, 'chrome'))
+    executable(join(bundle, 'chrome-headless-shell-linux64/chrome-headless-shell'))
+    return {}
+  }
+  const browsers = process.env.SWITCHBOARD_MAC_BROWSERS
+  if (!browsers || !isAbsolute(browsers)) throw Error('缺少受管离线浏览器目录 SWITCHBOARD_MAC_BROWSERS')
+  const bundle = realpathSync(browsers)
+  executable(join(bundle, 'chromium_headless_shell-1260/chrome-headless-shell-mac-arm64/chrome-headless-shell'))
+  return { SWITCHBOARD_MAC_BROWSERS: bundle }
+}
+
 async function checkListing(baseUrl: string, models: string[]) {
   const { Agent, fetch } = await import('undici')
   const direct = new Agent({ maxResponseSize: 1 << 20 })
   try {
     const response = await fetch(`${baseUrl}/models`, { dispatcher: direct, redirect: 'error', signal: AbortSignal.timeout(5000) })
+      .catch(error => { throw Error(`无法查询本机模型列表：${error}`) })
     if (!response.ok) throw Error(`本机模型列表返回 ${response.status}`)
     const { data } = await response.json() as { data?: { id: string }[] }
     if (!Array.isArray(data)) throw Error('无法核实本机模型列表')
@@ -134,17 +156,12 @@ async function trial(args: string[]) {
   if (!port || Number(port[1]) > 65535) throw Error('只接受 http://127.0.0.1:<端口>/v1')
   const models = [...new Set([lead, developer, reviewer])]
   if (models.some(id => !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(id))) throw Error('模型 ID 无效')
-  if (process.platform !== 'darwin') throw Error('仅在 macOS 原生隔离环境试用')
+  if (process.platform !== 'darwin' && process.platform !== 'linux') throw Error('仅在 macOS 或 Linux 原生隔离环境试用')
   const [a, pkg, source] = [input, root, manifest].map(publicPath)
   if (source.startsWith(pkg + sep)) throw Error('来源清单须放在方法包外')
   const scratch = realpathSync(tmpdir())
   if ([a, pkg].some(path => (scratch + sep).startsWith(path + sep))) throw Error('临时目录须在 A 和方法包外')
-  const browsers = process.env.SWITCHBOARD_MAC_BROWSERS
-  if (!browsers || !isAbsolute(browsers)) throw Error('缺少受管离线浏览器目录 SWITCHBOARD_MAC_BROWSERS')
-  const bundle = realpathSync(browsers)
-  const chrome = join(bundle, 'chromium_headless_shell-1260/chrome-headless-shell-mac-arm64/chrome-headless-shell')
-  if (!lstatSync(chrome).isFile() || realpathSync(chrome) !== chrome) throw Error('受管浏览器包不能是链接')
-  accessSync(chrome, constants.X_OK)
+  const browser = browserEnvironment()
   const temp = mkdtempSync(join(scratch, 'order-trial-'))
   const dir = join(temp, 'workbench')
   const agentDir = join(temp, 'pi')
@@ -153,8 +170,7 @@ async function trial(args: string[]) {
     mkdirSync(dir)
     mkdirSync(agentDir)
     for (const key of Object.keys(process.env)) delete process.env[key]
-    Object.assign(process.env, { HOME: dir, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: agentDir, TMPDIR: temp,
-      SWITCHBOARD_MAC_BROWSERS: bundle })
+    Object.assign(process.env, { HOME: dir, PATH: '/usr/bin:/bin', PI_CODING_AGENT_DIR: agentDir, TMPDIR: temp, ...browser })
     const project = join(temp, 'orders-start')
     copyA(a, project)
     const method = await pin(dir, pkg, source, { lead: `lab/${lead}`, 'bug-fix': `lab/${developer}`, reviewer: `lab/${reviewer}` })

@@ -126,7 +126,12 @@ export function extensionHost(db: DatabaseSync, dir: string, target: Target, sco
         ON CONFLICT(scope) DO UPDATE SET status=json_patch(status,excluded.status)`).run(key, JSON.stringify({ 'error:fast': issue }))
     }
     if (!owners.size) return
-    return openExtensions(owners, signal)
+    try { return await openExtensions(owners, signal) }
+    catch (error) {
+      if (signal.aborted || process.platform === 'darwin') throw error
+      const names = [...new Set(owners.values())].join('、')
+      throw Error(`扩展${production ? '执行' : '控制'}受阻（${names}）：${(error as Error).message}`, { cause: error })
+    }
   }
   async function openTools(signal: AbortSignal, existing: string[] = [], dispatch?: {
     owner: { kind: 'run'; id: string } | { kind: 'mail'; id: number }

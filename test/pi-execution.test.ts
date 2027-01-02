@@ -14,7 +14,7 @@ import test, { type TestContext } from 'node:test'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { JsonAgentSessionEvent } from '@earendil-works/pi-coding-agent'
 
-const darwin = { skip: process.platform !== 'darwin', timeout: 15000 }
+const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 15000 }
 function delta(res: ServerResponse, content: string) {
   res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content } }] }) + '\n\n')
 }
@@ -66,7 +66,7 @@ function requestTool(res: ServerResponse, name: string, args: object) {
   res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
 }
 
-test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内容、进度和结构化结果交回', darwin, async t => {
+test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内容、进度和结构化结果交回', isolated, async t => {
   const { open, options, requests, events } = await lab(t, (res, n) => {
     if (n === 1) return requestTool(res, 'read', { path: 'price.txt' })
     reply(res, '报价已核对')
@@ -98,7 +98,7 @@ test('Pi 按声明调用宿主具名工具，读取真实临时文件并把内�
   assert.deepEqual(result.result.details, { source: '本次报价' })
 })
 
-test('原生执行入口拒绝直接传入的非回环代理，不把凭据写进错误', darwin, async t => {
+test('原生执行入口拒绝直接传入的非回环代理，不把凭据写进错误', isolated, async t => {
   const { open, options, requests } = await lab(t, res => reply(res, '不应收到'))
   const network = { mode: 'custom' as const, url: 'http://local:proxy-secret@192.0.2.1:8080', noProxy: '' }
   await assert.rejects(open({ ...options, network }), (error: Error) => {
@@ -109,7 +109,7 @@ test('原生执行入口拒绝直接传入的非回环代理，不把凭据写�
   assert.deepEqual(requests, [])
 })
 
-test('宿主先核实际模型来源，来源变化时不取认证也不发模型请求', darwin, async t => {
+test('宿主先核实际模型来源，来源变化时不取认证也不发模型请求', isolated, async t => {
   const { open, options, db, requests, baseUrl } = await lab(t, res => reply(res, '不应收到'))
   let arrivals = 0
   const other = createServer((_, res) => { arrivals++; res.end() }).listen(0, '127.0.0.1')
@@ -134,7 +134,7 @@ test('宿主先核实际模型来源，来源变化时不取认证也不发模�
   assert.equal(db.prepare('SELECT count(*) n FROM outbound_attempts').get()!.n, 0)
 })
 
-test('不支持思考或指定级别的模型不降档、不发包', darwin, async t => {
+test('不支持思考或指定级别的模型不降档、不发包', isolated, async t => {
   const { open, options, requests, baseUrl } = await lab(t, res => reply(res, '不应收到'))
   await assert.rejects(open({ ...options, thinkingLevel: 'high' }), /selected.*不支持.*high/)
   const provider = { baseUrl, api: 'openai-completions', apiKey: 'local-only',
@@ -145,7 +145,7 @@ test('不支持思考或指定级别的模型不降档、不发包', darwin, asy
   assert.equal(requests.length, 0)
 })
 
-test('模型声明推理但传输不支持指定强度时，不能静默丢掉高强度请求', darwin, async t => {
+test('模型声明推理但传输不支持指定强度时，不能静默丢掉高强度请求', isolated, async t => {
   const { open, options, requests, baseUrl } = await lab(t, res => reply(res, '不应收到'))
   const provider = { baseUrl, api: 'openai-completions', apiKey: 'local-only',
     models: [{ id: 'no-effort', reasoning: true, compat: { supportsReasoningEffort: false } }] }
@@ -157,7 +157,7 @@ test('模型声明推理但传输不支持指定强度时，不能静默丢掉�
   assert.equal(requests.length, 0)
 })
 
-test('派发不借用试单身份，启动后修改配置不能把账本转给另一封信', darwin, async t => {
+test('派发不借用试单身份，启动后修改配置不能把账本转给另一封信', isolated, async t => {
   const { open, options, db, requests } = await lab(t, res => reply(res, '收到'))
   await assert.rejects(open({ ...options, owner: { kind: 'trial', id: 'other' } }))
   await assert.rejects(open({ ...options, provider: 'other' }))
@@ -169,7 +169,7 @@ test('派发不借用试单身份，启动后修改配置不能把账本转给�
   assert.equal(db.prepare('SELECT owner FROM outbound_attempts').get()!.owner, '7')
 })
 
-test('停止已发模型流立即撤销旧写者，拒绝追加和结束标记，账本保持未知', darwin, async t => {
+test('停止已发模型流立即撤销旧写者，拒绝追加和结束标记，账本保持未知', isolated, async t => {
   const received = Promise.withResolvers<void>()
   const stop = new AbortController()
   const { open, options, db, requests } = await lab(t, res => {
@@ -190,7 +190,7 @@ test('停止已发模型流立即撤销旧写者，拒绝追加和结束标记�
   assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
 })
 
-test('停止向工具传递取消并等待工具结束，旧调用不能复用回环', darwin, async t => {
+test('停止向工具传递取消并等待工具结束，旧调用不能复用回环', isolated, async t => {
   const entered = Promise.withResolvers<void>()
   const stop = new AbortController()
   let ended = false
@@ -215,7 +215,7 @@ test('停止向工具传递取消并等待工具结束，旧调用不能复用�
 
 for (const kind of ['mail', 'run']) test(kind === 'mail'
   ? '变更派发后不能借原位回执继续工具调用'
-  : '工作派发失效时交回完整工具请求和失效原因，不执行工具', darwin, async t => {
+  : '工作派发失效时交回完整工具请求和失效原因，不执行工具', isolated, async t => {
   let current = true, called = false
   const expired = Error('任期失效')
   const reports: AssistantMessage[] = []
@@ -253,7 +253,7 @@ for (const kind of ['mail', 'run']) test(kind === 'mail'
   assert.equal(requests.length, 1)
 })
 
-test('工作在工具往返后过期，只保留已核实的末条答复，不含工具过程或续写权', darwin, async t => {
+test('工作在工具往返后过期，只保留已核实的末条答复，不含工具过程或续写权', isolated, async t => {
   let current = true
   const { open, options, requests } = await lab(t, (res, n) => {
     if (n === 1) return requestTool(res, 'lookup', {})
@@ -283,7 +283,7 @@ test('工作在工具往返后过期，只保留已核实的末条答复，不�
   await assert.rejects(pi.append('switchboard.run', 'report'))
 })
 
-test('只在当次请求投影最新职责，原生分支不保存动态查证页', darwin, async t => {
+test('只在当次请求投影最新职责，原生分支不保存动态查证页', isolated, async t => {
   const { open, options, requests } = await lab(t, res => reply(res, '已核对'))
   let fact = '报价截至周一'
   const pi = await open({ ...options, context(messages) {
@@ -300,7 +300,7 @@ test('只在当次请求投影最新职责，原生分支不保存动态查证�
   assert.doesNotMatch(JSON.stringify(await pi.entries()), /报价截至/)
 })
 
-for (const autoCompaction of [true, false]) test(`自动压缩${autoCompaction ? '开' : '关'}时手动原生压缩也走受管出口，摘要留在分支并能继续下一轮`, darwin, async t => {
+for (const autoCompaction of [true, false]) test(`自动压缩${autoCompaction ? '开' : '关'}时手动原生压缩也走受管出口，摘要留在分支并能继续下一轮`, isolated, async t => {
   const { open, options, requests, db } = await lab(t, (res, n) => reply(res, `回环${n}`))
   const pi = await open({ ...options, autoCompaction })
   await pi.prompt({ text: '最初报价' })
@@ -315,7 +315,7 @@ for (const autoCompaction of [true, false]) test(`自动压缩${autoCompaction ?
   assert.equal(db.prepare("SELECT count(*) n FROM outbound_attempts WHERE state='finished'").get()!.n, requests.length)
 })
 
-test('工作首发前取得当次原生输入凭证，即使随后模型断流也不冒报完成', darwin, async t => {
+test('工作首发前取得当次原生输入凭证，即使随后模型断流也不冒报完成', isolated, async t => {
   const order: string[] = []
   const { open, options, db } = await lab(t, res => {
     order.push('HTTP')
@@ -341,7 +341,7 @@ test('工作首发前取得当次原生输入凭证，即使随后模型断流�
 })
 
 for (const fail of ['凭证写入失败', '凭证写入后任期失效']) {
-  test(`${fail}时不得发出模型请求`, darwin, async t => {
+  test(`${fail}时不得发出模型请求`, isolated, async t => {
     const { open, options, db, requests } = await lab(t, res => reply(res, '不应收到'))
     const reason = Error(fail)
     let current = true
@@ -356,7 +356,7 @@ for (const fail of ['凭证写入失败', '凭证写入后任期失效']) {
   })
 }
 
-test('原生标记随已选单枝交还，重开只继承该话题', darwin, async t => {
+test('原生标记随已选单枝交还，重开只继承该话题', isolated, async t => {
   const { open, options, requests } = await lab(t, (res, n) => reply(res, `报价${n}`))
   const { SessionManager } = await import('@earendil-works/pi-coding-agent')
   const header = SessionManager.inMemory(process.env.HOME!).getHeader()!
@@ -378,14 +378,14 @@ test('原生标记随已选单枝交还，重开只继承该话题', darwin, asy
 
 const skill = { name: 'quote', content: '---\nname: quote\ndescription: 核对报价\ndisable-model-invocation: true\n---\n核对币种和地区。' }
 
-test('不把冒充图片的附件送达模型，也不改成纯文字继续', darwin, async t => {
+test('不把冒充图片的附件送达模型，也不改成纯文字继续', isolated, async t => {
   const { open, options, requests } = await lab(t, res => reply(res, '收到'))
   const pi = await open(options)
   await assert.rejects(pi.prompt({ text: '这张图', images: [{ type: 'image', mimeType: 'image/png', data: 'YWJj' }] }))
   assert.equal(requests.length, 0)
 })
 
-test('只有本次显式选择展开，引用和重放按原文发送，图片不丢失', darwin, async t => {
+test('只有本次显式选择展开，引用和重放按原文发送，图片不丢失', isolated, async t => {
   const { open, options, requests } = await lab(t, res => reply(res, '收到'))
   const pi = await open({ ...options, skill })
   const image = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } as const
@@ -400,7 +400,7 @@ test('只有本次显式选择展开，引用和重放按原文发送，图片�
   assert.equal(requests.length, 2)
 })
 
-test('503 后受管模型重试只结算当前 requestId 的成功终态', darwin, async t => {
+test('503 后受管模型重试只结算当前 requestId 的成功终态', isolated, async t => {
   const { open, options, db, requests } = await lab(t, (res, n) => {
     if (n === 1) return res.writeHead(503, { 'Content-Type': 'application/json', 'retry-after-ms': '10' }).end('{"error":{"message":"busy"}}')
     reply(res, '可用')
@@ -415,7 +415,7 @@ test('503 后受管模型重试只结算当前 requestId 的成功终态', darwi
   assert.equal(ledger[1].state, 'finished')
 })
 
-test('重试按末次 HTTP 失败归因，不采信前一次限流或正文里的 429', darwin, async t => {
+test('重试按末次 HTTP 失败归因，不采信前一次限流或正文里的 429', isolated, async t => {
   const { open, options, requests } = await lab(t, (res, n) => {
     res.writeHead(n === 1 ? 429 : 401, { 'Content-Type': 'application/json', 'retry-after-ms': '10' })
     res.end(JSON.stringify({ error: { message: '429: 私有诊断信息' } }))
@@ -425,7 +425,7 @@ test('重试按末次 HTTP 失败归因，不采信前一次限流或正文里�
   assert.equal(requests.length, 2)
 })
 
-test('504 留下未知占位，停止排队中的原生重试不产生第二次发送', darwin, async t => {
+test('504 留下未知占位，停止排队中的原生重试不产生第二次发送', isolated, async t => {
   const stop = new AbortController()
   const { open, options, db, requests } = await lab(t, res => {
     res.writeHead(504, { 'retry-after-ms': '10' }).end('timeout')
@@ -450,7 +450,7 @@ function usageFrame(res: ServerResponse, output: number, finish: 'stop' | 'netwo
   if (finish) res.end('data: [DONE]\n\n')
 }
 
-test('同帧 network_error 和用量不丢失，也不算作回复或确认远端结束', darwin, async t => {
+test('同帧 network_error 和用量不丢失，也不算作回复或确认远端结束', isolated, async t => {
   const { open, options, requests, db, events } = await lab(t, res => usageFrame(res, 7, 'network_error'))
   const pi = await open(options)
   await assert.rejects(pi.prompt({ text: '核对报价' }), /模型流中断/)
@@ -463,7 +463,7 @@ test('同帧 network_error 和用量不丢失，也不算作回复或确认远�
   assert.equal(pi.failedUsage()?.totalTokens, 107)
 })
 
-test('成功轮次不提供失败用量，下一轮无用量断流不沿用旧账', darwin, async t => {
+test('成功轮次不提供失败用量，下一轮无用量断流不沿用旧账', isolated, async t => {
   const { open, options, db } = await lab(t, (res, n) => {
     if (n === 1) return usageFrame(res, 23, 'stop')
     delta(res, '尚未完成')
@@ -477,7 +477,7 @@ test('成功轮次不提供失败用量，下一轮无用量断流不沿用旧�
   assert.deepEqual(db.prepare('SELECT state FROM outbound_attempts ORDER BY rowid').all().map(r => r.state), ['finished', 'unknown'])
 })
 
-test('停止时只保留最后已收的累计用量，不叠加流式更新和终态', darwin, async t => {
+test('停止时只保留最后已收的累计用量，不叠加流式更新和终态', isolated, async t => {
   const stop = new AbortController()
   const seen = Promise.withResolvers<void>()
   const { open, options, db } = await lab(t, res => {
@@ -498,7 +498,7 @@ test('停止时只保留最后已收的累计用量，不叠加流式更新和�
   assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
 })
 
-test('缺少终态的 SSE EOF 不产生交付或自动重发', darwin, async t => {
+test('缺少终态的 SSE EOF 不产生交付或自动重发', isolated, async t => {
   const { open, options, db, requests } = await lab(t, res => {
     delta(res, '尚未结束')
     res.end()
@@ -510,7 +510,7 @@ test('缺少终态的 SSE EOF 不产生交付或自动重发', darwin, async t =
   assert.equal(db.prepare('SELECT state FROM outbound_attempts').get()!.state, 'unknown')
 })
 
-test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，收束后不可另起一轮', darwin, async t => {
+test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，收束后不可另起一轮', isolated, async t => {
   const started = Promise.withResolvers<void>()
   let first: ServerResponse
   const { open, options, requests } = await lab(t, (res, n) => {
@@ -531,7 +531,7 @@ test('首段显示后先排队再纠偏，Pi 先消费纠偏再消费队列，�
   assert.deepEqual(requests.map(r => r.messages.at(-1).content[0].text), ['核对订单', '/skill:quote 纠偏', '/skill:quote 排队'])
 })
 
-test('受管会话把命令字面发往选定回环，第二轮继承原生回答，两次出站均有账本', darwin, async t => {
+test('受管会话把命令字面发往选定回环，第二轮继承原生回答，两次出站均有账本', isolated, async t => {
   const { open, options, requests, db, events } = await lab(t, (res, n) => reply(res, `第${n}次报价`))
   const pi = await open(options)
   const text = '/literal {"text":"不能替换"}\n/skill:quote\u2028原话'

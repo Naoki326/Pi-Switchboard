@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, posix, relative, sep } from 'node:path'
 import { openMethodPackage, readMethodResource, type MethodPackage } from './method-package.ts'
 
 export type WorkerFile = { worker?: string; workerError?: never } | { worker?: never; workerError: string }
@@ -18,14 +18,14 @@ export function methodSnapshot(pkg: MethodPackage): MethodSnapshot {
   const directories: string[] = []
   for (const item of readdirSync(root, { recursive: true, withFileTypes: true })) {
     const full = join(item.parentPath, item.name)
-    const path = relative(root, full)
+    const path = relative(root, full).split(sep).join('/')
     if (item.isDirectory()) directories.push(path)
     else files.push({ path, mode: lstatSync(full).mode & 0o111, bytes: readMethodResource(pkg, path) })
   }
   const snapshot = { entry, files, directories }
   const declared = Object.entries(requirements ?? {}).flatMap(([book, { worker }]) => worker ? [{ book, worker }] : [])
   const paths = new Set(declared.map(d => d.worker))
-  const worker = declared[0]?.worker ?? join(dirname(entry), 'worker.md')
+  const worker = declared[0]?.worker ?? posix.join(posix.dirname(entry), 'worker.md')
   const multiline = /[\r\n\u2028\u2029]/.test(worker)
   if (paths.size <= 1 && !multiline && files.some(file => file.path === worker)) return { ...snapshot, worker }
   if (!declared.length) return snapshot

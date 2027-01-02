@@ -3,6 +3,7 @@ import test from 'node:test'
 import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { calls, launch, waitRun } from './fixture.ts'
+import { hostProbePath } from './extension-probe-path.ts'
 
 const plugin = (hostFile: string) => `import { appendFileSync } from 'node:fs'
 export default pi => {
@@ -59,7 +60,7 @@ test('插件命令在工作和私聊中恢复各自的 Pi 条目，命令不投�
   const folder = join(dir, 'extensions')
   mkdirSync(folder)
   const hostFile = join(dir, 'events')
-  writeFileSync(join(folder, 'label.ts'), plugin(hostFile))
+  writeFileSync(join(folder, 'label.ts'), plugin(hostProbePath(hostFile)))
   const section = 'extensions'
   const [item] = await app.request('/capabilities/local', { section })
   const { revision } = await app.request('/capabilities')

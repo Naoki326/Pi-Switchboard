@@ -1,11 +1,13 @@
 import type { Network } from './network.ts'
 
-export function piLabEnabledFor(provider: string) {
-  return process.env.SWITCHBOARD_LAB === '1' && provider === 'lab'
+export function piLabEnabledFor(provider: string, model: string) {
+  if (process.env.SWITCHBOARD_LAB !== '1') return false
+  const selected = process.env.SWITCHBOARD_LAB_MODEL
+  return selected ? selected === `${provider}/${model}` : provider === 'lab'
 }
 
 export function isPiLabEndpoint(model: { api: string; baseUrl: string }) {
-  return model.api === 'openai-completions' && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(model.baseUrl)
+  return model.api === 'openai-completions' && /^http:\/\/127\.0\.0\.1:\d+(?:\/[\w-]+)*\/v1$/.test(model.baseUrl)
 }
 
 function loopback(address: string) {

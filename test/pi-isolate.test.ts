@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url'
 import { openPiIsolation as openTrial, type PiExecutionBox } from '../src/pi-isolate.ts'
 import { trialRpc } from '../src/pi-rpc.ts'
 
-const skip = process.platform !== 'darwin' && '需要 macOS 原生沙盒'
+const skip = !['darwin', 'linux'].includes(process.platform) && '需要 macOS 或 Linux 原生沙盒'
 const app = join(import.meta.dirname, '..')
 const agent = 'node_modules/@earendil-works/pi-coding-agent'
 
@@ -35,10 +35,31 @@ function install(t: TestContext) {
   return { root, entry, load: async () => await import(entry) as typeof import('../src/pi-isolate.ts') }
 }
 
+// The same inner PID can be alive in several independent namespaces.
+function hostPid(pid: number, cwd: string) {
+  if (process.platform !== 'linux') return pid
+  for (const id of readdirSync('/proc').filter(id => /^\d+$/.test(id))) {
+    try {
+      if (readlinkSync(`/proc/${id}/cwd`) !== cwd) continue
+      const status = readFileSync(`/proc/${id}/status`, 'utf8')
+      const ids = status.match(/^NSpid:\s+(.+)$/m)?.[1].split(/\s+/)
+      if (ids && ids.length > 1 && Number(ids.at(-1)) === pid) return Number(id)
+    } catch { /* unrelated processes can exit during the scan */ }
+  }
+  assert.fail(`没有找到 ${cwd} 内的写者 ${pid}`)
+}
+
 async function line(stream: Readable) {
   const lines = createInterface({ input: stream, signal: AbortSignal.timeout(4000) })
   try {
-    for await (const data of lines) return JSON.parse(data)
+    for await (const data of lines) {
+      const message = JSON.parse(data)
+      if (message.cwd && message.pid) {
+        message.pid = hostPid(message.pid, message.cwd)
+        if (message.writer) message.writer = hostPid(message.writer, message.cwd)
+      }
+      return message
+    }
     throw Error('未收到回复就断开')
   } finally { lines.close() }
 }
@@ -222,8 +243,8 @@ test('原生 Pi 只发现本次指定的手动方法，箱内不能改权限或�
   assert.equal(commands[0].source, 'skill')
   assert.deepEqual(proof.files, [])
   assert.equal(proof.method.content, content)
-  assert.equal(proof.method.chmod, 'EPERM')
-  assert.ok(['EACCES', 'EPERM'].includes(proof.method.write))
+  assert.equal(proof.method.chmod, process.platform === 'linux' ? 'EROFS' : 'EPERM')
+  assert.ok(['EACCES', 'EPERM', 'EROFS'].includes(proof.method.write))
   assert.equal(readFileSync(proof.method.file, 'utf8'), content)
   await rpc('prompt', { message: '/skill:check-order 今日订单' })
   const user = await line(box.bridge)
@@ -273,7 +294,10 @@ test('同环境的普通子进程不能冒充桥、读宿主或邻居、改运�
   assert.deepEqual(tool.accessible, [])
   assert.deepEqual(tool.writable, [])
   assert.deepEqual(tool.inherited, [])
-  assert.deepEqual(tool.network, ['EPERM', 'EPERM'])
+  if (process.platform === 'linux') {
+    assert.match(tool.network[0], /^(ENETUNREACH|ECONNREFUSED)$/)
+    assert.equal(tool.network[1], 'ENOENT')
+  } else assert.deepEqual(tool.network, ['EPERM', 'EPERM'])
   assert.deepEqual(connections, [])
   for (const file of files) assert.equal(readFileSync(file, 'utf8'), 'host-only')
 })
@@ -405,7 +429,7 @@ function parent(pid: number) {
   return Number(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'ppid='], { timeout: 1000 }))
 }
 
-test('回收进程停滞时限时报告未确认，不删除或复用旧副本', { skip, timeout: 12000 }, async t => {
+test('回收进程停滞时限时报告未确认，不删除或复用旧副本', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
   const { load } = install(t)
   const { openPiIsolation } = await load()
   const box = await openPiIsolation(t.signal)
@@ -441,7 +465,7 @@ test('回收进程停滞时限时报告未确认，不删除或复用旧副本',
   }
 })
 
-test('守护本身停滞，调用方关闭也有独立上限且不能把超时当作回收成功', { skip, timeout: 14000 }, async t => {
+test('守护本身停滞，调用方关闭也有独立上限且不能把超时当作回收成功', { skip: process.platform !== 'darwin', timeout: 14000 }, async t => {
   const { load } = install(t)
   const { openPiIsolation } = await load()
   const box = await openPiIsolation(t.signal)

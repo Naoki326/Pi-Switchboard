@@ -16,7 +16,7 @@ import { openWorkspace } from '../src/development.ts'
 import { piTools, piWorkspaceTools } from '../src/pi-tools.ts'
 import type { PiExecutionTool } from '../src/pi-execution.ts'
 
-const darwin = { skip: process.platform !== 'darwin', timeout: 20000 }
+const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 20000 }
 
 type Request = { tools?: { function: { name: string } }[]; messages: { role: string; content: string }[] }
 
@@ -66,7 +66,7 @@ async function lab(t: TestContext, code: string) {
   return { db, home, run, requests, events, controller }
 }
 
-test('Pi 安装缺少原生脚本 worker 或 QuickJS 时仅阻断 Codemode，开箱即说明缺失能力', darwin, async t => {
+test('Pi 安装缺少原生脚本 worker 或 QuickJS 时仅阻断 Codemode，开箱即说明缺失能力', isolated, async t => {
   const root = mkdtempSync(join(tmpdir(), 'pi-incomplete-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const agent = 'node_modules/@earendil-works/pi-coding-agent'
@@ -87,7 +87,7 @@ test('Pi 安装缺少原生脚本 worker 或 QuickJS 时仅阻断 Codemode，开
   await start(false)
 })
 
-test('禁用 Codemode 时不声明工具，也不执行模型沿用的旧调用', darwin, async t => {
+test('禁用 Codemode 时不声明工具，也不执行模型沿用的旧调用', isolated, async t => {
   const { home, requests, run } = await lab(t, `store('price', 42); return '已保存报价'`)
   const { SessionManager } = await import('@earendil-works/pi-coding-agent')
   const header = SessionManager.inMemory(home).getHeader()!
@@ -112,7 +112,7 @@ async function software(home: string) {
   return { project, workspace, tools: piWorkspaceTools(project, workspace, { id: 'selected', input: ['text'] }) }
 }
 
-test('原生 QuickJS 只列本次工具，读取隔离副本后把结果交回同一模型', darwin, async t => {
+test('原生 QuickJS 只列本次工具，读取隔离副本后把结果交回同一模型', isolated, async t => {
   const { db, home, requests, events, run } = await lab(t, `
     return [typeof models, ALL_TOOLS.map(t => t.name), await tools.read({path:'price'})]
   `)
@@ -133,7 +133,7 @@ test('原生 QuickJS 只列本次工具，读取隔离副本后把结果交回�
   } finally { await workspace.close() }
 })
 
-test('中途停止脚本取消在途副本命令，不继续写文件或发送模型请求', darwin, async t => {
+test('中途停止脚本取消在途副本命令，不继续写文件或发送模型请求', isolated, async t => {
   const { home, requests, controller, run } = await lab(t, `
     await tools.bash({command:'printf started; sleep 2; printf late >price', timeout:5})
     await tools.write({path:'price', content:'after'})
@@ -153,7 +153,7 @@ test('中途停止脚本取消在途副本命令，不继续写文件或发送�
   } finally { await workspace.close() }
 })
 
-test('脚本的写入和失败命令逐次留存真实检查点、动作回执与原生子调用结果', darwin, async t => {
+test('脚本的写入和失败命令逐次留存真实检查点、动作回执与原生子调用结果', isolated, async t => {
   const { home, db, requests, events, run } = await lab(t, `
     await tools.write({path:'price', content:'45'})
     const check = await tools.bash({command:'printf 7 >>price; printf checked; exit 3', timeout:4})

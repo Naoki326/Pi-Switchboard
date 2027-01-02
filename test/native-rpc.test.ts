@@ -13,7 +13,7 @@ import type { Mail } from '../src/mail.ts'
 // Exercise the same dispatch, JSONL transfer and close as the host, against
 // the actual isolated CLI. The HTTP fixture records input, not model ability.
 test('原生 RPC 交替切换 20 次，回到旧分支不带兄弟或另一话题，关闭后无在写文件', {
-  skip: process.platform !== 'darwin', timeout: 55000,
+  skip: !['darwin', 'linux'].includes(process.platform), timeout: 55000,
 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'native-rpc-'))
   const db = new DatabaseSync(join(dir, 'case.sqlite'))

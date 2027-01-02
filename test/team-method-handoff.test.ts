@@ -28,7 +28,7 @@ function publish(dir: string, version: string) {
 const before = 'export const available = (count: number) => count >= 0'
 const after = 'export const available = (count: number) => count > 0'
 
-test('单工位原生分工：重启换版后先读原包，改指定输入，原分支一次收回署名和分歧', { timeout: 55000 }, async t => {
+test('单工位原生分工：重启换版后先读原包，改指定输入，原分支一次收回署名和分歧', { timeout: process.platform === 'win32' ? 90000 : 55000 }, async t => {
   const dir = temporaryRoot('team-method-handoff-')
   const project = dir + '-project'
   mkdirSync(project)
@@ -71,7 +71,7 @@ test('单工位原生分工：重启换版后先读原包，改指定输入，�
   assert.deepEqual(task.runs.map(r => r.id), [next.id, id])
   const [returned, origin] = task.runs
   assert.ok(origin.inputTree && origin.sessionId)
-  assert.equal(returned.sessionId, origin.sessionId)
+  assert.equal(returned.sessionId, origin.sessionId, returned.recovery ?? undefined)
   assert.equal(returned.sessionFrom, origin.id)
   assert.equal(task.reviews.length, 2)
   assert.equal(new Set([origin, ...task.reviews].map(r => r.sessionId)).size, 3)

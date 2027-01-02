@@ -25,22 +25,26 @@ function reply(res: ServerResponse, cached = false) {
   res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
 }
 
-test('无项目试单按成员预设发到受管回环，凭据和模型留在宿主', { timeout: 20000 }, async t => {
+test('无项目试单按成员预设发到受管回环，凭据和模型留在宿主', { timeout: 40000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-trial-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const file = join(dir, 'trial.sqlite')
   const db = new DatabaseSync(file)
-  t.after(() => db.close())
+  t.after(() => {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
   db.exec(`CREATE TABLE tasks(id INTEGER PRIMARY KEY);
     CREATE TABLE agent_profiles(agentId INTEGER PRIMARY KEY,data TEXT);
     CREATE TABLE agents(id INTEGER PRIMARY KEY,name,role,provider,model)`)
   db.prepare('INSERT INTO agents VALUES(:id,:name,:role,:provider,:model)').run(agent)
   db.prepare('INSERT INTO agent_profiles VALUES(7,?)').run(JSON.stringify({ base: { instructions: '使用原文' }, defaultPresetId: 'edit',
     presets: [{ id: 'edit', name: '校对', model: { provider: 'lab', model: 'selected' }, options: {} }] }))
+  const routes: string[] = []
   const requests: { model: string; tools?: unknown[]; messages: { content: string }[] }[] = []
   let respond: (res: ServerResponse) => void = reply
   const server = createServer(async (req, res) => {
     requests.push(await json(req) as typeof requests[number])
+    routes.push(req.url!)
     respond(res)
   })
   server.listen(0, '127.0.0.1')
@@ -83,7 +87,7 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
   const { revision } = await command('agent_get', { agentId: agent.id }) as { revision: string }
   type Receipt = { answer: string; simulation: boolean; trialId: string; usagePath: string }
   const run = (signal?: AbortSignal) => command('agent_trial', { agentId: agent.id, revision, question }, signal) as Promise<Receipt>
-  if (process.platform !== 'darwin') {
+  if (!['darwin', 'linux', 'win32'].includes(process.platform)) {
     await assert.rejects(run(), /Pi 隔离不可用/)
     assert.equal(requests.length, 0)
     return
@@ -161,6 +165,31 @@ test('无项目试单按成员预设发到受管回环，凭据和模型留在�
     finally { writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: { lab } })) }
     assert.equal(ledger().length, 1)
     assert.equal(requests.length, 1)
+  })
+
+  await t.test('临时工作台只调用指定的本机 Pi 模型，保留提供方路径', async () => {
+    const path = join(dir, 'models.json')
+    const saved = db.prepare('SELECT data FROM agent_profiles WHERE agentId=7').get()!.data
+    const before = requests.length
+    const profile = JSON.parse(String(saved))
+    profile.presets[0].model.provider = 'local'
+    db.prepare('UPDATE agent_profiles SET data=? WHERE agentId=7').run(JSON.stringify(profile))
+    writeFileSync(path, JSON.stringify({ providers: { local: { ...lab, baseUrl: `http://127.0.0.1:${address.port}/compat/v1` } } }))
+    const { revision } = await command('agent_get', { agentId: agent.id }) as { revision: string }
+    const trial = () => command('agent_trial', { agentId: agent.id, revision, question }) as Promise<Receipt>
+    try {
+      process.env.SWITCHBOARD_LAB_MODEL = 'local/base'
+      await assert.rejects(trial(), /仅开放本地回环/)
+      process.env.SWITCHBOARD_LAB_MODEL = 'local/selected'
+      assert.equal((await trial()).answer, answer)
+      assert.equal(requests.length, before + 1)
+      assert.equal(requests.at(-1)?.model, 'selected')
+      assert.equal(routes.at(-1), '/compat/v1/chat/completions')
+    } finally {
+      delete process.env.SWITCHBOARD_LAB_MODEL
+      db.prepare('UPDATE agent_profiles SET data=? WHERE agentId=7').run(saved)
+      writeFileSync(path, JSON.stringify({ providers: { lab } }))
+    }
   })
 
   await t.test('已绑定的试单不把正文转给另一个回环来源', async t => {

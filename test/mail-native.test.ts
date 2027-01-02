@@ -74,7 +74,7 @@ function spare(t: TestContext, dir: string) {
   })
 }
 
-test('新私信只领取一次本工作台的新空会话，闲置后不补箱', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+test('新私信只领取一次本工作台的新空会话，闲置后不补箱', { skip: !['darwin', 'linux'].includes(process.platform), timeout: 12000 }, async t => {
   const app = await launch(undefined, { preload: withSpare })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
@@ -98,7 +98,7 @@ test('新私信只领取一次本工作台的新空会话，闲置后不补箱',
   assert.equal(calls(app.dir).length, 2)
 })
 
-test('领取后同步凭据命令卡住，空箱独立过期，迟到的凭据不能补投', { skip: process.platform !== 'darwin', timeout: 14000 }, async t => {
+test('领取后同步凭据命令卡住，空箱独立过期，迟到的凭据不能补投', { skip: !['darwin', 'linux'].includes(process.platform), timeout: 14000 }, async t => {
   const app = await launch(undefined, { preload: withSpare })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
@@ -125,7 +125,7 @@ test('领取后同步凭据命令卡住，空箱独立过期，迟到的凭据�
   assert.deepEqual(boxes(app.dir), [])
 })
 
-test('已绑定的长回信不受未领取空箱到期影响', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+test('已绑定的长回信不受未领取空箱到期影响', { skip: !['darwin', 'linux'].includes(process.platform), timeout: 12000 }, async t => {
   let count = 0
   const app = await launch(undefined, { preload: withSpare, async beforeReply() {
     if (++count === 2) await delay(2000)
@@ -141,7 +141,7 @@ test('已绑定的长回信不受未领取空箱到期影响', { skip: process.p
   assert.deepEqual(boxes(app.dir), [])
 })
 
-test('未领取箱的守护无法启动，不中断当前回信或下一次冷启动', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+test('未领取箱的守护无法启动，不中断当前回信或下一次冷启动', { skip: !['darwin', 'linux'].includes(process.platform), timeout: 12000 }, async t => {
   const app = await launch(undefined, { preload: withSpare })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
@@ -156,7 +156,7 @@ test('未领取箱的守护无法启动，不中断当前回信或下一次冷�
   assert.deepEqual(boxes(app.dir), [])
 })
 
-test('备用箱文件被换成同号的其他会话头，拒绝绑定且不补投', { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+test('备用箱文件被换成同号的其他会话头，拒绝绑定且不补投', { skip: !['darwin', 'linux'].includes(process.platform), timeout: 12000 }, async t => {
   const app = await launch(undefined, { preload: withSpare })
   t.after(app.close)
   const { id } = await app.request('/agents', recipient)
@@ -175,7 +175,7 @@ for (const [limit, resources] of [
   ['总内存不足 8 GiB', { total: 8 * GiB - 1 }],
   ['可用内存不足 1 GiB', { available: GiB - 1 }],
 ] as const) {
-  test(`${limit}，两封新私信各冷开一次，不启动备用箱`, { skip: process.platform !== 'darwin', timeout: 12000 }, async t => {
+  test(`${limit}，两封新私信各冷开一次，不启动备用箱`, { skip: !['darwin', 'linux'].includes(process.platform), timeout: 12000 }, async t => {
     const app = await launch(undefined, { preload: localBoxes(resources) })
     t.after(app.close)
     const { id } = await app.request('/agents', recipient)

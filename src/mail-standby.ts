@@ -84,7 +84,7 @@ export function mailStandby(db: DatabaseSync, dir: string) {
   }
 
   function begin(database: DatabaseSync, cwd: string, mailId: number, signal: AbortSignal) {
-    if (process.platform !== 'darwin' || stopped || capacity < 2 || db !== database || dir !== cwd) return
+    if (!['darwin', 'linux'].includes(process.platform) || stopped || capacity < 2 || db !== database || dir !== cwd) return
     signal.throwIfAborted()
     for (const item of idle) if (item.expired()) void item.close()
     const slot = idle.values().next().value

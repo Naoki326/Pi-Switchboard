@@ -29,7 +29,7 @@ function registry(dir: string): Static<typeof catalogSchema> {
 function describe(pkg: MethodPackage) {
   const { name, revision, source, version, kind, disableModelInvocation } = pkg
   const books = Object.keys(pkg.requirements ?? {})
-  const directRun = process.platform === 'darwin' ? 'denied' : 'unknown'
+  const directRun = ['darwin', 'linux', 'win32'].includes(process.platform) ? 'denied' : 'unknown'
   const checks = books.map(book => checkHandbook(pkg, book, {}, directRun))
   const blockers = checks.flatMap(check => check.blockers)
   const handbookGaps = checks.filter(check => check.reasons.length).map(({ book, reasons }) => ({ book, reasons }))

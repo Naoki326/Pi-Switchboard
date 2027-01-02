@@ -25,7 +25,7 @@ export async function runTrial(db: DatabaseSync, dir: string, agent: Agent, ques
   caller.throwIfAborted()
   const target = performer(db, agent)
   // P10 is limited to the isolated local workbench until caller binding and recovery are verified.
-  if (!piLabEnabledFor(target.provider)) throw new TrialBlocked('Pi 隔离试单仅开放本地回环验证')
+  if (!piLabEnabledFor(target.provider, target.model)) throw new TrialBlocked('Pi 隔离试单仅开放本地回环验证')
   const config = piLoopbackNetwork(networkConfig(dir))
   if (!config) throw new TrialBlocked('Pi 隔离试单尚未验证非回环代理')
   const owner = { kind: 'trial', id: crypto.randomUUID() } as const

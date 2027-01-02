@@ -20,7 +20,7 @@ async function* provider(): AsyncIterable<AssistantMessageEvent> {
 
 test('隔离的原生 Pi 通过固定桥往返命令形原文和 Unicode 分隔符', { timeout: 12000 }, async () => {
   const result = trialRpc(openPiIsolation, question, AbortSignal.timeout(7000), provider)
-  if (process.platform !== 'darwin') await assert.rejects(result, /Pi 隔离不可用/)
+  if (!['darwin', 'linux', 'win32'].includes(process.platform)) await assert.rejects(result, /Pi 隔离不可用/)
   else assert.equal(await result, answer)
 })
 

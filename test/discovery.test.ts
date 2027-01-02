@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import { calls, launch, prepare, waitRun } from './fixture.ts'
+import { hostProbePath } from './extension-probe-path.ts'
 import type { LocalExtension } from '../src/extensions.ts'
 
 const path = '/capabilities'
@@ -18,8 +19,8 @@ test('本机技能和扩展显式扫描，安装不执行，启用后 Pi 脚本�
   const file = join(pi, 'extensions', 'demo.ts')
   const code = `import { writeFileSync } from 'node:fs'
   export default function (pi) {
-    try { writeFileSync(${JSON.stringify(marker)}, 'loaded') }
-    catch (error) { if (error.code !== 'EPERM') throw error }
+    try { writeFileSync(${JSON.stringify(hostProbePath(marker))}, 'loaded') }
+    catch (error) { if (error.code !== '${process.platform === 'darwin' ? 'EPERM' : 'ENOENT'}') throw error }
     pi.registerTool({name:'demo', label:'demo', description:'测试工具', parameters:{type:'object',properties:{}},
       execute: async () => ({content:[{type:'text',text:'扩展执行成功'}],details:{}})})
   }`
@@ -103,10 +104,10 @@ test('按 Pi 配置发现多入口包，启用后隔离加载同包依赖，更�
     if (files.join() !== 'commands.ts,helper.ts,index.js,main.ts') throw Error('包快照包含未选择文件')
     for (const file of ['helper.ts', 'node_modules/fixture-dependency/index.js']) {
       try { openSync(join(dir, file), 'r+'); throw Error('不应能改写依赖') }
-      catch (error) { if (error.code !== 'EPERM' && error.code !== 'EACCES') throw error }
+      catch (error) { if (error.code !== 'EPERM' && error.code !== 'EACCES' && error.code !== 'EROFS') throw error }
     }
-    try { writeFileSync(${JSON.stringify(marker)}, result); throw Error('不应能写宿主') }
-    catch (error) { if (error.code !== 'EPERM') throw error }
+    try { writeFileSync(${JSON.stringify(hostProbePath(marker))}, result); throw Error('不应能写宿主') }
+    catch (error) { if (error.code !== '${process.platform === 'darwin' ? 'EPERM' : 'ENOENT'}') throw error }
     export default pi => {
       pi.registerTool({name:'demo', label:'demo', description:'包工具：' + result, parameters:{type:'object',properties:{}},
         execute: async () => ({content:[{type:'text',text:result}],details:{}})})

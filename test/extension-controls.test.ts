@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { serve, waitRun } from './fixture.ts'
 import { submissionLab } from './submission-lab.ts'
+import { hostProbePath } from './extension-probe-path.ts'
 
 const plugin = (started: string) => `import { appendFileSync } from 'node:fs'
 export default pi => {
@@ -55,7 +56,7 @@ test('原生布尔参数和快捷键自动出现；作用域、重启、下一�
   const section = 'extensions'
   mkdirSync(join(dir, section))
   const started = join(dir, 'started')
-  writeFileSync(join(dir, section, 'demo.ts'), plugin(started))
+  writeFileSync(join(dir, section, 'demo.ts'), plugin(hostProbePath(started)))
   const [item] = await app.request('/capabilities/local', { section })
   const { revision } = await app.request('/capabilities')
   const installed = await app.request('/capabilities', { section, action: 'install', ...item, revision })

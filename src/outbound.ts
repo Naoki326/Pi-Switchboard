@@ -369,6 +369,9 @@ class Outbound {
         stream.onEnd?.(false)
         stream.onEnd = confirmed => {
           expectingResult = false
+          // A rejected redirect can leave an unread, never-ending HTTP body.
+          // The SDK has finished; stop that transport before releasing its slot.
+          if (response === 'redirect' && !settled) connected?.abort(Error('受管请求不跟随提供方重定向'))
           if (response === 'stream') finish(confirmed && !receiptFailure ? 'finished' : 'unknown')
           if (receiptFailure) throw receiptFailure
         }

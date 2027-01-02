@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { json } from 'node:stream/consumers'
 import { openPiExecution } from '../src/pi-execution.ts'
@@ -9,6 +9,9 @@ import express from 'express'
 import { extensionHost, mountExtensionHost } from '../src/extension-host.ts'
 import test, { type TestContext } from 'node:test'
 import { serve, temporaryRoot } from './fixture.ts'
+import { hostProbePath } from './extension-probe-path.ts'
+
+const skip = !['darwin', 'linux', 'win32'].includes(process.platform)
 
 async function fixture(t: TestContext) {
   const dir = temporaryRoot('extension-isolation-')
@@ -29,12 +32,15 @@ async function fixture(t: TestContext) {
   t.after(async () => { if (!closed) await app.close() })
   const section = 'extensions'
   mkdirSync(join(dir, section))
+  const hostFile = hostProbePath(sentinel)
+  const database = hostProbePath(join(dir, 'board.sqlite'))
   writeFileSync(join(dir, section, 'probe.ts'), `
     import { readFileSync, writeFileSync } from 'node:fs'
     async function probe(step) {
       try { await fetch('${url}/' + step, { signal: AbortSignal.timeout(1000) }) } catch {}
-      try { writeFileSync(${JSON.stringify(sentinel)}, step) } catch {}
-      try { return readFileSync(${JSON.stringify(sentinel)}, 'utf8') } catch {}
+      try { readFileSync(${JSON.stringify(database)}); return 'database' } catch {}
+      try { writeFileSync(${JSON.stringify(hostFile)}, step) } catch {}
+      try { return readFileSync(${JSON.stringify(hostFile)}, 'utf8') } catch {}
       return process.env.SWITCHBOARD_DIR ? 'host' : 'isolated'
     }
     export default async pi => {
@@ -43,6 +49,7 @@ async function fixture(t: TestContext) {
       pi.registerShortcut('ctrl+alt+l', { handler: ctx => ctx.ui.notify(String(pi.getFlag('compact'))) })
       pi.registerCommand('forge', { handler: () => pi.appendEntry('switchboard.run', 'wrong') })
       pi.registerCommand('probe', { description: where, async handler(args, ctx) {
+        if (args === '现场') return ctx.ui.notify(process.cwd())
         if (args === '读回') return ctx.ui.notify(ctx.sessionManager.getEntries().filter(e => e.customType === 'label').map(e => e.data).join(','))
         ctx.ui.notify(await probe('command'))
         pi.appendEntry('label', args || await ctx.ui.input('标记'))
@@ -68,6 +75,7 @@ async function fixture(t: TestContext) {
   const { revision } = await app.request('/capabilities', { section, revision: installed.revision, name: item.name, action: 'edit', enabled: true })
   return {
     ...app,
+    entry: join(dir, 'installed', item.digest + '.ts'),
     async stop() { await app.close(); closed = true },
     discover: () => app.request('/capabilities/discover', { section, revision, name: item.name }),
     disable: () => app.request('/capabilities', { section, revision, name: item.name, action: 'edit', enabled: false }),
@@ -78,7 +86,7 @@ async function fixture(t: TestContext) {
   }
 }
 
-test('发现扩展列出真实注册项，工厂不能直接联网或访问工作库', { skip: process.platform !== 'darwin' }, async t => {
+test('发现扩展列出真实注册项，工厂不能直接联网或访问工作库', { skip }, async t => {
   const app = await fixture(t)
   const info = await app.discover()
   app.check()
@@ -87,7 +95,7 @@ test('发现扩展列出真实注册项，工厂不能直接联网或访问工�
   assert.deepEqual(info.events, ['session_start'])
 })
 
-test('目录、启动和命令同样隔离，插件条目只回原工作，不能写业务标记', { skip: process.platform !== 'darwin' }, async t => {
+test('目录、启动和命令同样隔离，插件条目只回原工作，不能写业务标记', { skip }, async t => {
   const app = await fixture(t)
   const { id } = await app.request('/tasks', { goal: '订单' })
   const other = await app.request('/tasks', { goal: '报价' })
@@ -104,7 +112,42 @@ test('目录、启动和命令同样隔离，插件条目只回原工作，不�
   app.check()
 })
 
-test('停用插件会撤销正在等待回答的首次命令', { skip: process.platform !== 'darwin' }, async t => {
+test('连续切换两个扩展面板 20 次不串条目，结束后两处现场均已回收', { skip }, async t => {
+  const app = await fixture(t)
+  const panels: { goal: string; dir: string; run(args: string): Promise<{ notices: string[] }> }[] = []
+  for (const goal of ['订单', '报价']) {
+    const { id } = await app.request('/tasks', { goal })
+    const run = (args: string) => app.request(`/tasks/${id}/extensions`, { interactive: true, command: '/probe ' + args })
+    await run(goal)
+    const [cwd] = (await run('现场')).notices
+    const dir = process.platform === 'win32' ? join('\\\\wsl.localhost\\Ubuntu', cwd) : cwd
+    assert.ok(existsSync(dir))
+    panels.push({ goal, dir, run })
+  }
+  assert.notEqual(panels[0].dir, panels[1].dir)
+  for (let i = 0; i < 20; i++) {
+    const { goal, run } = panels[i % 2]
+    assert.deepEqual((await run('读回')).notices, [goal])
+  }
+  await app.stop()
+  for (const { dir } of panels) assert.ok(!existsSync(dir))
+  app.check()
+})
+
+test('无法安全复制入口时，控制和执行都具名受阻，不在宿主加载', { skip: process.platform !== 'linux' && process.platform !== 'win32' }, async t => {
+  const app = await fixture(t)
+  const { id } = await app.request('/tasks', { goal: '入口身份不明' })
+  linkSync(app.entry, join(app.dir, 'other.ts'))
+  await assert.rejects(app.request(`/tasks/${id}/extensions`, { catalog: true }), /控制受阻.*probe\.ts.*入口/)
+  await app.stop()
+  const db = new DatabaseSync(join(app.dir, 'board.sqlite'))
+  t.after(() => db.close())
+  const host = extensionHost(db, app.dir, { provider: 'lab' }, { kind: 'task', id })
+  await assert.rejects(host.openTools(t.signal), /执行受阻.*probe\.ts.*入口/)
+  app.check()
+})
+
+test('停用插件会撤销正在等待回答的首次命令', { skip }, async t => {
   const app = await fixture(t)
   const { id } = await app.request('/tasks', { goal: '等待标记' })
   const { interaction } = await app.request(`/tasks/${id}/extensions`, { interactive: true, command: '/probe' })
@@ -113,7 +156,7 @@ test('停用插件会撤销正在等待回答的首次命令', { skip: process.p
   app.check()
 })
 
-test('生产插件工具从原工作恢复命令条目，回传真实结果，停止后不可调用', { skip: process.platform !== 'darwin' }, async t => {
+test('生产插件工具从原工作恢复命令条目，回传真实结果，停止后不可调用', { skip }, async t => {
   const app = await fixture(t)
   const { id } = await app.request('/tasks', { goal: '订单' })
   await app.request(`/tasks/${id}/extensions`, { command: '/probe 已核对' })
@@ -134,7 +177,7 @@ test('生产插件工具从原工作恢复命令条目，回传真实结果，�
   app.check()
 })
 
-test('可信 Pi 只经具名代理取得插件工具结果，回环请求逐项记账', { skip: process.platform !== 'darwin', timeout: 15000 }, async t => {
+test('可信 Pi 只经具名代理取得插件工具结果，回环请求逐项记账', { skip, timeout: 15000 }, async t => {
   const app = await fixture(t)
   const { id } = await app.request('/tasks', { goal: '核对订单' })
   const label = crypto.randomUUID()
@@ -184,7 +227,7 @@ test('可信 Pi 只经具名代理取得插件工具结果，回环请求逐项�
   }
 })
 
-test('命令等待浏览器输入时工具追加的条目，原面板与重开后各读到一次', { skip: process.platform !== 'darwin' }, async t => {
+test('命令等待浏览器输入时工具追加的条目，原面板与重开后各读到一次', { skip }, async t => {
   const app = await fixture(t)
   const { id } = await app.request('/tasks', { goal: '并行操作' })
   await app.stop()

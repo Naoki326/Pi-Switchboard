@@ -15,7 +15,7 @@ import { submissionTool } from '../src/submission-tool.ts'
 import { piMcpTools, piTools, piWorkspaceTools } from '../src/pi-tools.ts'
 import { openWorkspace } from '../src/development.ts'
 
-const darwin = { skip: process.platform !== 'darwin', timeout: 25000 }
+const isolated = { skip: !['darwin', 'linux'].includes(process.platform), timeout: 25000 }
 
 async function lab(t: TestContext, calls: { name: string; args: object }[]) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-tools-'))
@@ -89,7 +89,7 @@ test('失效任期不能提交，插件的失败结果不确认外部动作或�
   await assert.rejects(journal.reconcile(async () => undefined, true), /待核对/)
 })
 
-test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失败也保存修改并记录退出码', darwin, async t => {
+test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失败也保存修改并记录退出码', isolated, async t => {
   const { db, dir, requests, run, events } = await lab(t, [
     { name: 'write', args: { path: 'price', content: '42' } },
     { name: 'edit', args: { path: 'price', oldText: '42', newText: '45' } },
@@ -144,7 +144,7 @@ test('原生 Pi 的读写、兼容编辑和 Bash 仅作用于隔离副本，失�
   } finally { await workspace.close() }
 })
 
-test('原生 Pi 的 MCP 写入靠独立查回执确认，禁止换号重复和未隔离的服务', darwin, async t => {
+test('原生 Pi 的 MCP 写入靠独立查回执确认，禁止换号重复和未隔离的服务', isolated, async t => {
   const publish = { server: 'lab', tool: 'publish', args: { operationId: 'op-1', quote: 42 } }
   const { db, dir, run, requests } = await lab(t, [
     { name: 'mcp_list', args: { server: 'lab' } },
@@ -228,7 +228,7 @@ test('具名交付工具只记录通过校验的原始提交，拒绝未知工�
   assert.deepEqual(result.content, [{ type: 'text', text: '已记录本次提交，结束时核对原件。' }])
 })
 
-test('原生 Pi 只查已核定的工作分支，宿主接收交件而不是最终说明', darwin, async t => {
+test('原生 Pi 只查已核定的工作分支，宿主接收交件而不是最终说明', isolated, async t => {
   const { db, run, requests } = await lab(t, [
     { name: 'read_board', args: { section: 'history', runId: 'sibling' } },
     { name: 'read_board', args: { section: 'history', runId: 'parent' } },

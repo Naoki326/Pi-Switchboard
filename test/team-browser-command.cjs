@@ -12,7 +12,9 @@ async function download() {
   const chrome = process.env.CHROME
   assert.ok(chrome, '缺少工作区浏览器 CHROME')
   const profile = mkdtempSync(resolve('.chrome-'))
-  const browser = spawn(chrome, ['--user-data-dir=' + profile, '--headless', '--disable-background-networking',
+  // The offline Linux workspace already disables nested user namespaces.
+  const flags = chrome === '/runtime/browser/chrome' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []
+  const browser = spawn(chrome, [...flags, '--user-data-dir=' + profile, '--headless', '--disable-background-networking',
     '--disable-gpu', '--in-process-gpu', '--single-process', '--browser-subprocess-path=' + chrome,
     '--remote-debugging-pipe', 'about:blank'], {
     stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], timeout: 10000,

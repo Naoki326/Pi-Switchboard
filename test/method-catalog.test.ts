@@ -136,7 +136,7 @@ test('只有可执行脚本的手册静态核对通过，工作台仍标出产�
   try {
     const [row] = await app.request('/methods')
     assert.deepEqual(row, entry)
-    const limitation = process.platform === 'darwin' ? '当前 Pi 沙盒不能直接运行' : '当前平台的 Pi 沙盒尚未核实直接运行能力'
+    const limitation = ['darwin', 'linux', 'win32'].includes(process.platform) ? '当前 Pi 沙盒不能直接运行' : '当前平台的 Pi 沙盒尚未核实直接运行能力'
     const reason = `脚本 verify.sh 已封存，${limitation}`
     assert.deepEqual(row.handbookGaps, [{ book: 'verify.md', reasons: [reason] }])
     assert.deepEqual(row.blockers, [`verify.md ${reason}`])

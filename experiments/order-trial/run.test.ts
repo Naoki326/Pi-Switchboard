@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { json } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { promisify } from 'node:util'
+import { readOrderTree } from './files.ts'
 
 const exec = promisify(execFile)
 
@@ -24,7 +25,7 @@ function trial(t: TestContext) {
   const temp = join(root, 'temp')
   mkdirSync(home)
   mkdirSync(temp)
-  const env = { HOME: home, TMPDIR: temp, PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS,
+  const env: NodeJS.ProcessEnv = { HOME: home, TMPDIR: temp, PATH: '/usr/bin:/bin', SWITCHBOARD_MAC_BROWSERS: process.env.SWITCHBOARD_MAC_BROWSERS,
     CHROME: '/not-a-browser' }
   async function invoke(...args: string[]) {
     const result = await exec(process.execPath, ['experiments/order-trial/run.ts', ...args], { env, timeout: 35000 })
@@ -66,7 +67,7 @@ async function fixture(t: TestContext, reply?: string) {
   declare('lab/local-fix')
   const requests: string[] = []
   const ids = ['local-fix', 'local-review']
-  const turns: { model: string; messages: { role: string; content: unknown }[] }[] = []
+  const turns: { model: string; stream: boolean; tools: unknown[]; messages: { role: string; content: unknown }[] }[] = []
   const modes: { source: number[]; work: number[] } = { source: [], work: [] }
   const server = createServer(async (req, res) => {
     requests.push(`${req.method} ${req.url}`)
@@ -78,7 +79,7 @@ async function fixture(t: TestContext, reply?: string) {
       turns.push(request)
       const mode = (pattern: string) => globSync(pattern, { cwd: temp }).map(path => statSync(join(temp, path)).mode & 0o777)
       modes.source.push(...mode('*/orders-start'), ...mode('*/orders-start/orders.js'))
-      modes.work.push(...mode('*/workbench/apfs-*/work/orders.js'))
+      if (process.platform === 'darwin') modes.work.push(...mode('*/workbench/apfs-*/work/orders.js'))
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const chunk = (delta: object, finish_reason: string | null) => res.write('data: ' + JSON.stringify({
         id: 'text', object: 'chat.completion.chunk', model: request.model, created: 1, choices: [{ index: 0, delta, finish_reason }],
@@ -96,7 +97,7 @@ async function fixture(t: TestContext, reply?: string) {
   const base = `http://127.0.0.1:${address.port}/v1`
   const args = (project = a, source = manifest) => [project, pkg, source, base, 'local-fix', 'local-fix', 'local-review']
   const run = (project?: string, source?: string) => blocked(...args(project, source))
-  return { run, dispatch: () => invoke(...args()), temp, declare, requests, pkg, ids, turns, a, modes, env, manifest }
+  return { run, dispatch: () => invoke(...args()), temp, declare, requests, pkg, ids, turns, a, modes, env, manifest, server }
 }
 
 test('缺少显式角色 ID，不能默认选择模型或启动工作台', async t => {
@@ -154,10 +155,26 @@ test('声明的复核模型不在本机列表，只查指定列表，不启动�
   assert.deepEqual(requests, ['GET /v1/models'])
 })
 
-test('缺少受管浏览器资源时不回退到 CHROME，不联网', async t => {
-  const { run, requests, env } = await fixture(t)
-  env.SWITCHBOARD_MAC_BROWSERS = undefined
-  assert.match(await run(), /SWITCHBOARD_MAC_BROWSERS/)
+test('指定回环在返回列表前断开时具名阻塞，不改用其他模型', async t => {
+  const { run, server, requests } = await fixture(t)
+  server.removeAllListeners('request').on('request', req => {
+    requests.push(`${req.method} ${req.url}`)
+    req.destroy()
+  })
+  assert.match(await run(), /本机模型列表/)
+  assert.deepEqual(requests, ['GET /v1/models'])
+})
+
+test('受管浏览器不可读时不回退到 CHROME，不联网', async t => {
+  const { run, requests, env, temp } = await fixture(t)
+  if (process.platform === 'linux') {
+    // Deny the CLI access to the managed runtime without touching its shared files.
+    env.NODE_OPTIONS = `--permission --allow-fs-read="${process.cwd()}" --allow-fs-read="${join(temp, '..')}"`
+    assert.match(await run(), /离线浏览器.*runtime\/browser/)
+  } else {
+    env.SWITCHBOARD_MAC_BROWSERS = undefined
+    assert.match(await run(), /SWITCHBOARD_MAC_BROWSERS/)
+  }
   assert.deepEqual(requests, [])
 })
 
@@ -171,7 +188,7 @@ async function checkText(t: TestContext, reply: string) {
   assert.match(stdout, /^EVIDENCE /m)
   const record = JSON.parse(stdout.split('EVIDENCE ')[1])
   assert.partialDeepStrictEqual(record, { kind: 'EVIDENCE', status: 'succeeded', method: { invoke: true },
-    submission: null, revision: null, reviews: 0, events: 0 })
+    submission: null, revision: null, reviews: 0, events: 0 }, stdout + stderr)
   assert.match(record.reason, /未核实.*代码交付/)
   assert.equal(record.lastRun, record.runId)
   const entries = readdirSync(temp)
@@ -183,9 +200,15 @@ async function checkText(t: TestContext, reply: string) {
     const runs = db.prepare('SELECT id, taskId, output FROM runs').all()
     assert.equal(runs.length, 1)
     assert.deepEqual({ ...runs[0] }, { id: record.runId, taskId: record.taskId, output: reply })
+    const resource = db.prepare('SELECT inputTree FROM run_resources WHERE runId=?').get(record.runId)
+    assert.ok(typeof resource?.inputTree === 'string')
+    const input = await readOrderTree(record.dir, record.runId, resource.inputTree)
+    for (const [name, bytes] of input) assert.deepEqual(bytes, readFileSync(join(a, name)))
   } finally { db.close() }
   assert.deepEqual(requests, ['GET /v1/models', 'POST /v1/chat/completions'])
   assert.equal(turns[0].model, 'local-fix')
+  assert.equal(turns[0].stream, true)
+  assert.ok(turns[0].tools.length > 0)
   const system = turns[0].messages.filter(message => message.role === 'system' || message.role === 'developer')
   assert.match(JSON.stringify(system), /复用 lab\/local-fix/)
   assert.match(JSON.stringify(system), /lab\/local-review/)
@@ -198,9 +221,11 @@ async function checkText(t: TestContext, reply: string) {
   assert.match(prompt, /不上线/)
   assert.deepEqual(original(), before)
   assert.deepEqual(modes.source, [0o500, 0o400])
-  assert.equal(modes.work.length, 2)
-  assert.ok(modes.work.every(mode => mode & 0o200))
-  t.diagnostic(`${record.kind} ${record.runId} ${record.reason} ${JSON.stringify(modes)}`)
+  if (process.platform === 'darwin') {
+    assert.equal(modes.work.length, 2)
+    assert.ok(modes.work.every(mode => mode & 0o200))
+  }
+  t.diagnostic(`${record.kind} ${record.runId} ${record.reason}，流式请求携带 ${turns[0].tools.length} 个工具`)
 }
 
 test('原生 Pi 一次收到显式方法和目标，保留纯文本拒答，不产生交付或后续动作', { timeout: 42000 },
