@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import express, { type Express } from 'express'
 import type { Desk } from './model.ts'
+import { deskSync } from './desk-sync.ts'
 import { launch } from '../test/fixture.ts'
 import { uploadBody } from './mail-attachments.ts'
 
@@ -26,6 +27,7 @@ async function start(dir: string) {
 
 export function mountPractice(app: Express, dir: string) {
   let workspace: ReturnType<typeof start> | undefined
+  const syncDesk = deskSync()
   app.post('/practice/api/mail', uploadBody)
   app.use('/practice/api', async (req, res) => {
     const path = req.path
@@ -44,8 +46,14 @@ export function mountPractice(app: Express, dir: string) {
       }
       return res.status(result.status).end(Buffer.from(await result.arrayBuffer()))
     }
-    const data = await lab.request(path, req.method === 'POST' ? req.body ?? {} : undefined)
-    res.json(path === '/desk' ? { ...data, practice: 'active' } : data)
+    const work = path === '/desk' ? req.query.work : undefined
+    if (work !== undefined && (typeof work !== 'string' || !/^\d+$/.test(work) || !Number.isSafeInteger(Number(work)))) {
+      return res.sendStatus(400)
+    }
+    const data = await lab.request(work === undefined ? path : path + '?work=' + work,
+      req.method === 'POST' ? req.body ?? {} : undefined)
+    if (path === '/desk') syncDesk(req, res, work === undefined ? undefined : Number(work), { ...data, practice: 'active' })
+    else res.json(data)
   })
   app.get(/^\/practice$/, (_, res) => res.redirect('./practice/'))
   app.use('/practice', express.static('dist', { redirect: false }))

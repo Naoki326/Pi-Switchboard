@@ -11,6 +11,7 @@ import { candidateRevision, codeDelivery, forkHistory, initialRevision, revision
 import { isDeepStrictEqual } from 'node:util'
 import { feedbackRecords, type FeedbackCheck, type FeedbackWork } from './feedback.ts'
 import type { Agent, CodeStart, Revision, Run, Task } from './model.ts'
+import { deskSync } from './desk-sync.ts'
 import { mountProfiles, performer, withPresets } from './profiles.ts'
 import type { Performer } from './choices.ts'
 import { post, type Collaboration } from './coordination.ts'
@@ -750,7 +751,7 @@ function runQueue(id: string) {
   return { slot, modelQueued: slot?.modelQueued || atSource || undefined }
 }
 
-function listTasks(summary: boolean, only?: number) {
+function listTasks(summary: boolean, only?: number, questionsForWork?: number) {
   const deleted = new Set(db.prepare('SELECT id FROM agents WHERE deletedAt IS NOT NULL').all().map(row => row.id))
   const tasks = db.prepare(`SELECT t.*, ${advanceRun} AS advanceRunId, root.codexFast AS taskFast, json_extract(w.state,'$.status') AS workflowStatus,
     json_extract(w.state,'$.runId') AS workflowRunId,
@@ -758,8 +759,11 @@ function listTasks(summary: boolean, only?: number) {
     JOIN tasks root ON root.id=coalesce(t.parentTaskId,t.id)
     LEFT JOIN run_sources s ON s.runId=t.startRunId LEFT JOIN candidate_sources c ON c.id=t.startCandidateId
     LEFT JOIN workflow_tasks w ON w.taskId=t.id WHERE ? IS NULL OR t.id=? ORDER BY t.id DESC`).all(only ?? null, only ?? null)
+  const question = questionsForWork === undefined ? 'question' :
+    `CASE WHEN taskId = $questionsForWork OR length(question) <= 160 THEN question
+      WHEN question IS NOT NULL THEN substr(question,1,160) || '…' END AS question`
   const fields = summary
-    ? 'id, taskId, cycle, workRevision, completion, choice, feedback, ownerChangeId, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, question, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, recovery, promptDeliveryState, retryOf, error, lastActivity, substr(output,1,160) AS output'
+    ? `id, taskId, cycle, workRevision, completion, choice, feedback, ownerChangeId, access, revision, deliveryCommit, rejectedAt, executor, agentId, transferId, parentRunId, autonomous, assignment, nextStep, resumedFrom, replyTo, consultants, collaborate, status, startedAt, endedAt, ${question}, sourceRunId, role, provider, model, cwd, sessionId, sessionFrom, sessionMode, recovery, promptDeliveryState, retryOf, error, lastActivity, substr(output,1,160) AS output`
     : '*'
   const history = db.prepare(`SELECT ${fields},
     CASE WHEN cwd IS NULL THEN (SELECT projectId FROM run_resources WHERE runId=runs.id)
@@ -784,7 +788,9 @@ function listTasks(summary: boolean, only?: number) {
     const startFrom = startRunId ? { taskId: startTaskId, runId: startRunId, tree: startTree } : undefined
     const release = releases.forTask(Number(task.id), runningService)
     // Keep the history cursor open so per-run lookups share its SQLite read transaction.
-    const runs = Array.from(history.iterate(task.id), ({ file, sessionLeaf, contextLost, intent, pendingActions, confirmedActions, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
+    const records = summary && questionsForWork !== undefined
+      ? history.iterate({ $questionsForWork: questionsForWork }, task.id) : history.iterate(task.id)
+    const runs = Array.from(records, ({ file, sessionLeaf, contextLost, intent, pendingActions, confirmedActions, ownerChangeId, requestId, consultants, collaborate, choice, deliveryCommit, ...run }) => {
       const profile = choice && JSON.parse(String(choice))
       const method = runMethod(db, String(run.id))
       if (pendingActions && run.status !== 'running') {
@@ -832,11 +838,14 @@ app.post('/api/approvals/:id', (req, res) => {
   decide(req.params.id, req.body.approved)
   res.json({ ok: true })
 })
-app.get('/api/desk', (_, res) => {
+const syncDesk = deskSync()
+app.get('/api/desk', (req, res) => {
+  const work = typeof req.query.work === 'string' && /^\d+$/.test(req.query.work) ? Number(req.query.work) : undefined
+  if (req.query.work !== undefined && !Number.isSafeInteger(work)) return res.sendStatus(400)
   const approvals = pendingApprovals()
   const fast = codexFastPath()
   const catalog = extensionCatalog(dir)
-  res.json({
+  syncDesk(req, res, work, {
     approvals: approvals.length ? approvals : undefined,
     codexFastProviders: fast ? codexFastProviders : undefined,
     extensionHost: !!fast || !!catalog,
@@ -844,7 +853,7 @@ app.get('/api/desk', (_, res) => {
     extensionPrompts: extensionPrompts(db),
     lab: process.env.SWITCHBOARD_LAB === '1',
     practice: practice ? 'available' : undefined,
-    tasks: listTasks(true),
+    tasks: listTasks(true, undefined, work) as unknown as Task[],
     crews: crews.list(),
     projects: projects(db).map(project => ({
       ...project, defaultCrewId: crews.defaultFor(Number(project.id)) ?? undefined,

@@ -18,6 +18,7 @@ import { selected } from '../src/choices.ts'
 import { Avatar } from './avatar.tsx'
 import { ApprovalRequest } from './ApprovalRequest.tsx'
 import { api, FastButton } from './forms.tsx'
+import { pollWhileVisible, readSnapshot } from './snapshot.ts'
 import { ExtensionCommands, type DraftOperation, type ExtensionResult } from './ExtensionCommands.tsx'
 import { Formatted } from './history.tsx'
 import { Execution, executionError, Guide, TurnPicker, type TurnOptions } from './Execution.tsx'
@@ -44,26 +45,26 @@ export function useMail() {
   const [letters, setLetters] = useState<Mail[]>()
   const [offline, setOffline] = useState(false)
   const [revision, revise] = useState(0)
+  const snapshot = useRef<{ etag: string | null; running: boolean }>(undefined)
   useEffect(() => {
     let active = true
-    let timer: ReturnType<typeof setTimeout>
-    async function load() {
-      let running = false
+    const stop = pollWhileVisible(async () => {
       try {
-        const list: Mail[] = await api('/mail')
-        if (!active) return
-        setLetters(list)
-        setOffline(false)
-        running = list.some((m) => m.status === 'running')
+        const latest = await readSnapshot<Mail[]>('/mail', snapshot.current?.etag)
+        if (active && latest) {
+          setLetters(latest.data)
+          snapshot.current = { etag: latest.etag, running: latest.data.some(m => m.status === 'running') }
+        }
+        if (active) setOffline(false)
+        return snapshot.current?.running ? 750 : 4000
       } catch {
         if (active) setOffline(true)
+        return 4000
       }
-      if (active) timer = setTimeout(load, running ? 750 : 4000)
-    }
-    void load()
+    })
     return () => {
       active = false
-      clearTimeout(timer)
+      stop()
     }
   }, [revision])
   return { letters, offline, reload: () => revise((n) => n + 1) }

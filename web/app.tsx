@@ -22,11 +22,13 @@ import type { Envelope } from './guild.ts'
 import { WorkLibrary, type Shelf, shelfLink } from './projects.tsx'
 import { ArtifactLibrary } from './reader/ArtifactLibrary.tsx'
 import { deliveries, prioritized, taskLink } from './work.ts'
+import { pollWhileVisible, readDeskSnapshot } from './snapshot.ts'
 
 const readRoute = () => location.hash.slice(1).split('/')
 const isScoped = (view: string) => view === 'project' || view === 'events'
 function workId([view, key, sub]: string[]) {
-  return isScoped(view) ? Number(sub) : ['desk', 'archive', 'home'].includes(view) ? Number(key) : NaN
+  const id = isScoped(view) ? Number(sub) : ['desk', 'archive', 'home'].includes(view) ? Number(key) : NaN
+  return Number.isSafeInteger(id) && id > 0 ? id : NaN
 }
 const nav = [
   ['home', '我的一天', Sun],
@@ -75,7 +77,8 @@ function locateSource({ postId, section, label, excerpt }: SourceLocation) {
 }
 
 function App() {
-  const [desk, update] = useState<Desk>()
+  const [snapshot, update] = useState<{ work: number; desk: Desk }>()
+  const desk = snapshot?.desk
   const [route, navigate] = useState(readRoute)
   const [view, key, sub, detail] = route
   const [listOrigin, setOrigin] = useState<string>()
@@ -154,12 +157,18 @@ function App() {
     if (modalChat && !panel.current?.contains(document.activeElement)) panel.current?.focus({ preventScroll: true })
   }, [modalChat, !!desk])
   const revision = useRef(0)
+  const validator = useRef<{ work: number; etag: string | null; data: Desk }>(undefined)
   async function refresh() {
     const seq = ++revision.current
+    const work = workId(readRoute()) || 0
+    const known = validator.current
     try {
-      const latest: Desk = await api('/desk')
-      if (seq === revision.current) {
-        update(latest)
+      const latest = await readDeskSnapshot(work, known?.work === work ? known : undefined)
+      if (seq === revision.current && work === (workId(readRoute()) || 0)) {
+        if (latest) {
+          validator.current = { work, ...latest }
+          update({ work, desk: latest.data })
+        }
         fail('')
       }
     } catch (e) {
@@ -167,12 +176,6 @@ function App() {
     }
   }
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>
-    let mounted = true
-    async function poll() {
-      await refresh()
-      if (mounted) timer = setTimeout(poll, 1500)
-    }
     const change = (event: HashChangeEvent) => {
       const route = readRoute()
       const previous = new URL(event.oldURL).hash
@@ -215,15 +218,14 @@ function App() {
         requestAnimationFrame(() => window.scrollTo(0, capScroll.current))
       navigate(route)
       edit(undefined)
+      if (!document.hidden && (task || 0) !== (workId(previous.slice(1).split('/')) || 0)) void refresh()
     }
     window.addEventListener('hashchange', change)
-    window.addEventListener('focus', refresh)
-    void poll()
+    const stop = pollWhileVisible(async () => { await refresh(); return 1500 })
     return () => {
-      mounted = false
-      clearTimeout(timer)
+      stop()
+      revision.current++
       window.removeEventListener('hashchange', change)
-      window.removeEventListener('focus', refresh)
     }
   }, [])
   const tasks = desk?.tasks ?? []
@@ -233,7 +235,9 @@ function App() {
   const selected = scoped && !!key
   const scope = key === 'none' ? null : Number(key)
   // 工作编号全局唯一。旧项目的收藏链接和已打开的页面随工作迁移。
-  const current = isWork ? tasks.find(t => t.id === id) : undefined
+  const loadingWork = isWork && snapshot?.work !== id
+  const work = isWork ? tasks.find(t => t.id === id) : undefined
+  const current = loadingWork ? undefined : work
   const origin = current && listOrigin?.startsWith('#events/') && listOrigin !== shelfLink('events', current.projectId)
     ? shelfLink(current.archivedAt ? 'archive' : 'work', current.projectId)
     : listOrigin
@@ -426,8 +430,9 @@ function App() {
               refresh={refresh}
               openChat={openChat}
             />
-          ) : current ? (
+          ) : work ? (
             <DeliveryReference value={evidence}><Workspace
+              loading={loadingWork}
               narrow={narrow}
               scoped={scoped}
               letters={shown ? [] : mail.letters ?? []}
@@ -435,16 +440,18 @@ function App() {
               returnToChat={returning ? returnToChat : undefined}
               postTarget={returning?.source}
               desk={desk}
-              task={current}
+              task={work}
               runId={version}
               returnTo={inquiry?.anchor && { id: inquiry.id, anchor: inquiry.anchor, route }}
-              rememberReading={runId => reading.current.set(current.id, runId)}
+              rememberReading={runId => reading.current.set(work.id, runId)}
               refresh={refresh}
               edit={edit}
               back={back}
               openChat={openChat}
               next={next}
             /></DeliveryReference>
+          ) : loadingWork ? (
+            <p role="status">正在读取工作详情…</p>
           ) : (
             <section className="welcome panel">
               <h1>{index ? '找不到这个项目' : '找不到这项工作'}</h1>

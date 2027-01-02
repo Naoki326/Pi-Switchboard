@@ -7,6 +7,7 @@ import { taskLink } from './work.ts'
 import './workspace.css'
 
 type WorkspaceProps = ComponentProps<typeof Board> & {
+  loading: boolean
   narrow: boolean
   scoped: boolean
   onNavigate: () => void
@@ -15,7 +16,7 @@ type WorkspaceProps = ComponentProps<typeof Board> & {
   next?: { task: Task; phase: string }
 }
 
-export function Workspace({ narrow, scoped, back, next, onNavigate, returnToChat, ...board }: WorkspaceProps) {
+export function Workspace({ loading, narrow, scoped, back, next, onNavigate, returnToChat, ...board }: WorkspaceProps) {
   const { desk, task, openChat } = board
   const [folded, fold] = useState(false)
   const [mode, select] = useState<'focus' | 'compare'>('focus')
@@ -70,7 +71,7 @@ export function Workspace({ narrow, scoped, back, next, onNavigate, returnToChat
         </div>}
       </div>
       {/* 仅在换工作时重建黑板。视图切换和旋转屏幕不能重置草稿、执行记录或阅览器。 */}
-      <Board key={task.id} {...board} />
+      {loading ? <p role="status">正在读取工作详情…</p> : <Board key={task.id} {...board} />}
     </div>
   </article>
 }
