@@ -1,0 +1,46 @@
+{
+  "format": "switchboard.media-edit.v1",
+  "artifact": "hall-trial",
+  "revision": "R1",
+  "parentRevision": null,
+  "fps": 10,
+  "width": 320,
+  "height": 180,
+  "totalFrames": 30,
+  "transition": {
+    "kind": "xfade",
+    "name": "fade",
+    "offsetSeconds": 1,
+    "durationSeconds": 1
+  },
+  "inputs": [
+    {
+      "assetId": "depart",
+      "label": "出发",
+      "path": "assets/depart.png",
+      "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+      "bytes": 684
+    },
+    {
+      "assetId": "walk",
+      "label": "行走",
+      "path": "assets/walk.png",
+      "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+      "bytes": 679
+    }
+  ],
+  "clips": [
+    {
+      "assetId": "depart",
+      "startFrame": 1,
+      "endFrame": 20,
+      "role": "lead"
+    },
+    {
+      "assetId": "walk",
+      "startFrame": 12,
+      "endFrame": 30,
+      "role": "follow"
+    }
+  ]
+}

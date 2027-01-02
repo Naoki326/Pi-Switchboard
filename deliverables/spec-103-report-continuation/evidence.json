@@ -1,0 +1,55 @@
+{
+  "checkedAt": "2027-01-02T08:46:02.193Z",
+  "url": "http://127.0.0.1:53811/#mail/1",
+  "oldUrl": "http://127.0.0.1:53811/#artifacts/5e2b5117-59d9-4cfd-a1c3-d969a9ae448c/61677c02-6394-4e45-9973-3cc65770247e/source/1/0",
+  "newUrl": "http://127.0.0.1:53811/#artifacts/5e2b5117-59d9-4cfd-a1c3-d969a9ae448c/75e40bf3-979f-436f-89a5-6f0b552a8904",
+  "mailUnchanged": {
+    "patrol": null,
+    "id": 1,
+    "repairTaskId": null,
+    "replyTo": null,
+    "taskId": null,
+    "runId": null,
+    "fromId": null,
+    "fromName": "我",
+    "agentId": 1,
+    "toName": "北辰",
+    "provider": "offline",
+    "model": "offline",
+    "confirmTools": 0,
+    "codexFast": false,
+    "presetId": "base",
+    "presetName": "成员基础",
+    "investment": {
+      "account": "topic:1",
+      "reason": "等待答复",
+      "urgency": "interactive"
+    },
+    "question": "请从这份「最慢两条」的副本加一行。新增行号填 new，恢复耗时填 300。",
+    "answer": null,
+    "status": "queued",
+    "createdAt": "2027-01-02T08:45:53.018Z",
+    "sessionId": null,
+    "sessionMode": null,
+    "recovery": null,
+    "error": null,
+    "context": {
+      "references": [
+        {
+          "kind": "document",
+          "artifactId": "5e2b5117-59d9-4cfd-a1c3-d969a9ae448c",
+          "versionId": "61677c02-6394-4e45-9973-3cc65770247e",
+          "sectionId": "body",
+          "blockId": "text",
+          "start": 25,
+          "excerpt": "621 · 224.69999998807907"
+        }
+      ]
+    }
+  },
+  "sourceUnchangedSHA256": "c3cc3e0c4056d3df92f4694bc35675ee31d750e2684be6e72ce622b368e83b05",
+  "original": "591 · 277.80000001192093\n621 · 224.69999998807907",
+  "newRanking": "new · 300\n591 · 277.80000001192093",
+  "removed": "621",
+  "parent": "61677c02-6394-4e45-9973-3cc65770247e"
+}

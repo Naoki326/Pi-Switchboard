@@ -1,0 +1,121 @@
+{
+  "assets": {
+    "depart": {
+      "assetId": "depart",
+      "label": "出发",
+      "path": "assets/depart.png",
+      "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+      "bytes": 684
+    },
+    "walk": {
+      "assetId": "walk",
+      "label": "行走",
+      "path": "assets/walk.png",
+      "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+      "bytes": 679
+    },
+    "arrive": {
+      "assetId": "arrive",
+      "label": "到位",
+      "path": "assets/arrive.png",
+      "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+      "bytes": 678
+    },
+    "lookalike": {
+      "assetId": "depart-lookalike",
+      "label": "相似图反例",
+      "path": "assets/depart-lookalike.png",
+      "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+      "bytes": 684
+    }
+  },
+  "revisions": [
+    {
+      "revision": "R1",
+      "parentRevision": null,
+      "projectPath": "projects/R1.edit.json",
+      "projectSha256": "d4922a0559b0b77e39d4ea79e209e79bdbd3a2a3382fa6ca16c9b450e62851cf",
+      "outputPath": "renders/R1.mp4",
+      "outputSha256": "adc0b2e359993375021329b21945a928aba1389f2cf397cee478aaa5981b7e6c",
+      "outputBytes": 19768,
+      "audioStreams": 0,
+      "fps": 10,
+      "width": 320,
+      "height": 180,
+      "frameCount": 30,
+      "frame15Inputs": [
+        {
+          "assetId": "depart",
+          "label": "出发",
+          "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+          "role": "lead"
+        },
+        {
+          "assetId": "walk",
+          "label": "行走",
+          "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+          "role": "follow"
+        }
+      ],
+      "frame15DecodedSha256": "b2b32f2fb1cd47e0cf51c0a619d97871a8bfb1613ae1ec8dda7ac65d76c92523"
+    },
+    {
+      "revision": "R2",
+      "parentRevision": "R1",
+      "projectPath": "projects/R2.edit.json",
+      "projectSha256": "9aa34adbbdadb2b0a528be3dcd90e27dae36f52cf392237cf8e42a59c32ff544",
+      "outputPath": "renders/R2.mp4",
+      "outputSha256": "9a95200256518d419a8dbfb2863767e2d120734e2adeb65fde50c684901468c3",
+      "outputBytes": 18445,
+      "audioStreams": 0,
+      "fps": 10,
+      "width": 320,
+      "height": 180,
+      "frameCount": 30,
+      "frame15Inputs": [
+        {
+          "assetId": "arrive",
+          "label": "到位",
+          "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+          "role": "lead"
+        },
+        {
+          "assetId": "walk",
+          "label": "行走",
+          "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+          "role": "follow"
+        }
+      ],
+      "frame15DecodedSha256": "a0c70304a097a161752fe88b14acd551fab14b7f6040bb3dfb9d5f8ea0033ec1"
+    },
+    {
+      "revision": "R3",
+      "parentRevision": "R2",
+      "projectPath": "projects/R3.edit.json",
+      "projectSha256": "4bde677008fc78a4e68c898d5701de1420bd99a81dcabc5cfd9e60dfcba8e322",
+      "outputPath": "renders/R3.mp4",
+      "outputSha256": "f1c39cca3726caf9923b09e8a2a1bfe5e5c2dba32a44aba1d3885c5d6660039f",
+      "outputBytes": 13468,
+      "audioStreams": 0,
+      "fps": 10,
+      "width": 320,
+      "height": 180,
+      "frameCount": 20,
+      "frame15Inputs": [
+        {
+          "assetId": "arrive",
+          "label": "到位",
+          "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+          "role": "lead"
+        },
+        {
+          "assetId": "walk",
+          "label": "行走",
+          "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+          "role": "follow"
+        }
+      ],
+      "frame15DecodedSha256": "47729070fc083057b601ba73366661ab307695cda4dae08c518c845a747651e0"
+    }
+  ]
+}

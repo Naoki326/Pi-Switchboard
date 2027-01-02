@@ -1,0 +1,92 @@
+{
+  "commit": "5c8930396415c0651fa256f395667cfe49615d33",
+  "root": "/private/tmp/report-120-26CR2p/app",
+  "url": "http://127.0.0.1:53811/#mail/1",
+  "expires": "2027-01-02T09:09:52.323Z",
+  "source": {
+    "artifactId": "5e2b5117-59d9-4cfd-a1c3-d969a9ae448c",
+    "versionId": "9454c680-fe1c-422b-88c8-691fcabef594"
+  },
+  "selected": {
+    "revision": "53812413-feb9-4e06-9ee5-4a978092b2e5",
+    "rule": "slowest",
+    "rows": [
+      {
+        "id": "591",
+        "recover": 277.80000001192093
+      },
+      {
+        "id": "621",
+        "recover": 224.69999998807907
+      }
+    ]
+  },
+  "reference": {
+    "kind": "document",
+    "artifactId": "5e2b5117-59d9-4cfd-a1c3-d969a9ae448c",
+    "versionId": "61677c02-6394-4e45-9973-3cc65770247e",
+    "sectionId": "body",
+    "blockId": "text",
+    "start": 25,
+    "excerpt": "621 · 224.69999998807907"
+  },
+  "bytes": 32768,
+  "mail": {
+    "patrol": null,
+    "id": 1,
+    "repairTaskId": null,
+    "replyTo": null,
+    "taskId": null,
+    "runId": null,
+    "fromId": null,
+    "fromName": "我",
+    "agentId": 1,
+    "toName": "北辰",
+    "provider": "offline",
+    "model": "offline",
+    "confirmTools": 0,
+    "codexFast": false,
+    "presetId": "base",
+    "presetName": "成员基础",
+    "investment": {
+      "account": "topic:1",
+      "reason": "等待答复",
+      "urgency": "interactive"
+    },
+    "question": "请从这份「最慢两条」的副本加一行。新增行号填 new，恢复耗时填 300。",
+    "answer": null,
+    "status": "queued",
+    "createdAt": "2027-01-02T08:45:53.018Z",
+    "sessionId": null,
+    "sessionMode": null,
+    "recovery": null,
+    "error": null,
+    "context": {
+      "references": [
+        {
+          "kind": "document",
+          "artifactId": "5e2b5117-59d9-4cfd-a1c3-d969a9ae448c",
+          "versionId": "61677c02-6394-4e45-9973-3cc65770247e",
+          "sectionId": "body",
+          "blockId": "text",
+          "start": 25,
+          "excerpt": "621 · 224.69999998807907"
+        }
+      ]
+    }
+  },
+  "active": {
+    "revision": "b98e27ec-16fb-43ee-9a1f-f2ab1cb39bfa",
+    "rule": "threshold",
+    "rows": [
+      {
+        "id": "591",
+        "recover": 277.80000001192093
+      },
+      {
+        "id": "621",
+        "recover": 224.69999998807907
+      }
+    ]
+  }
+}

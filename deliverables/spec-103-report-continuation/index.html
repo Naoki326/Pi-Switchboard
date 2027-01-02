@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>从邮件里的 621 继续做一版 · B7</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#292620;background:#f8f6f1;font:17px/1.7 system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:36px 5vw 64px}header{border-top:3px solid #28241d;padding:18px 0}small,footer{color:#645b50;font-size:14px}h1{font:700 clamp(28px,4vw,42px)/1.3 serif;margin:.5em 0}h2{font-size:21px;margin:28px 0 8px}p{margin:.5em 0}nav{display:flex;align-items:center;flex-wrap:wrap;gap:10px 20px;margin-top:20px}a{color:#a23614;text-underline-offset:4px}nav a:first-child{padding:10px 18px;border-radius:8px;color:white;background:#af3915;text-decoration:none;font-weight:600}nav[hidden]{display:none}code{font-size:1em;color:#006656;background:#e0eee7;padding:1px 5px;border-radius:4px}img{display:block;width:100%;border:1px solid #d5cfc2;border-radius:10px;margin-top:14px}footer{margin-top:32px;border-top:1px solid #cbc2b4;padding-top:16px}
+</style>
+<main>
+<header>
+<small>第五阶段 · #120　/　B7 恢复耗时　/　独立试用</small>
+<h1>从邮件里的 621 继续做一版</h1>
+<p>发信时选了「最慢两条」。发信后，原表切回「至少 200」。从信里打开的仍是发信时的榜单。</p>
+<nav id="live" aria-label="本机临时工作台">
+<a href="http://127.0.0.1:53811/#mail/1" target="_blank" rel="noreferrer">打开原邮件</a>
+<a href="http://127.0.0.1:53811/#artifacts/5e2b5117-59d9-4cfd-a1c3-d969a9ae448c/61677c02-6394-4e45-9973-3cc65770247e/source/1/0" target="_blank" rel="noreferrer">查看旧榜</a>
+<a href="http://127.0.0.1:53811/#artifacts/5e2b5117-59d9-4cfd-a1c3-d969a9ae448c/75e40bf3-979f-436f-89a5-6f0b552a8904" target="_blank" rel="noreferrer">查看实测新榜</a>
+</nav>
+<small id="deadline">仅本机可操作，2027 年 1 月 2 日 17:09:52（北京时间）自动关闭。下方是实测截图，点图可放大。</small>
+</header>
+<section><h2>1　点原信里的 621 引用</h2>
+<p>点正文上方写着「621 · 224.699…」的引用卡。北辰离线，邮件已入箱，显示「待处理」正常。无需点「继续发送」。</p>
+<a href="mail.png"><img src="mail.png" alt="原邮件中的 621 引用卡及加行要求"></a></section>
+<section><h2>2　在旧榜填入新行</h2>
+<p>确认 621 高亮。在「新增行号」填 <code>new</code>，「恢复耗时」填 <code>300</code>，点 <strong>在副本加一行</strong>。</p>
+<a href="old.png"><img src="old.png" alt="最慢两条旧榜保留 591 和 621，输入框已填 new 和 300"></a></section>
+<section><h2>3　核对新榜，再打开原信</h2>
+<p>新榜只有 <code>new</code> 和 <code>591</code>，并注明「原行 621 已移出榜单」。再试一次请从原信进入，别在已有 new 的新榜上重复加行。</p>
+<a href="new.png"><img src="new.png" alt="副本只显示 new 和 591，并标明 621 已移出榜单"></a></section>
+<footer>候选 5c89303 · 没有调用模型。<a href="entry.json">发信与切换规则回执</a>　<a href="evidence.json">加行后读回记录</a>　<a href="README.md">核对与重开方法</a></footer>
+</main>
+<script>
+function expire(){if(Date.now()>=Date.parse('2027-01-02T09:09:52.323Z')){document.getElementById('live').hidden=true;document.getElementById('deadline').textContent='本次临时试用已到期。下方为实测截图，点图可放大。重开方法见页尾。'}}
+expire();setInterval(expire,1000)
+</script>
+</html>

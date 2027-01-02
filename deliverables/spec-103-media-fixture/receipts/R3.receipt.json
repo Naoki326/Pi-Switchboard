@@ -1,0 +1,270 @@
+{
+  "format": "switchboard.media-receipt.v1",
+  "artifact": "hall-trial",
+  "revision": "R3",
+  "parentRevision": "R2",
+  "projectPath": "projects/R3.edit.json",
+  "projectSha256": "4bde677008fc78a4e68c898d5701de1420bd99a81dcabc5cfd9e60dfcba8e322",
+  "inputs": [
+    {
+      "assetId": "arrive",
+      "label": "到位",
+      "path": "assets/arrive.png",
+      "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+      "bytes": 678
+    },
+    {
+      "assetId": "walk",
+      "label": "行走",
+      "path": "assets/walk.png",
+      "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+      "bytes": 679
+    }
+  ],
+  "outputPath": "renders/R3.mp4",
+  "outputSha256": "f1c39cca3726caf9923b09e8a2a1bfe5e5c2dba32a44aba1d3885c5d6660039f",
+  "outputBytes": 13468,
+  "audioStreams": 0,
+  "fps": 10,
+  "width": 320,
+  "height": 180,
+  "frameCount": 20,
+  "frameMap": {
+    "1": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      }
+    ],
+    "2": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      }
+    ],
+    "3": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      }
+    ],
+    "4": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      }
+    ],
+    "5": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      }
+    ],
+    "6": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      }
+    ],
+    "7": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "8": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "9": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "10": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "11": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "12": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "13": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "14": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "15": [
+      {
+        "assetId": "arrive",
+        "label": "到位",
+        "sha256": "12e68d86bc63544ca278d06ebd73213ac9f715ec384b1987ae97e526f07b3d35",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "16": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "17": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "18": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "19": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "20": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ]
+  },
+  "decodedFrameSha256": [
+    "3555d6beff16281c40453d704508a5d2747ea1a6c081950a12162c2eb30ee76b",
+    "3555d6beff16281c40453d704508a5d2747ea1a6c081950a12162c2eb30ee76b",
+    "3555d6beff16281c40453d704508a5d2747ea1a6c081950a12162c2eb30ee76b",
+    "3555d6beff16281c40453d704508a5d2747ea1a6c081950a12162c2eb30ee76b",
+    "3555d6beff16281c40453d704508a5d2747ea1a6c081950a12162c2eb30ee76b",
+    "3555d6beff16281c40453d704508a5d2747ea1a6c081950a12162c2eb30ee76b",
+    "9cfe335f52329e943ff0ee51a157e79df15fe8cfc0b457feb0177223b878ef15",
+    "5e85b6c3cbbfb04f141ab8ad340315170717e5b9766be40c9554a5a9485f9276",
+    "c9d91f296553157eef6c53420ce2dd9c62404015d8b1e5bd31e89ed2837bb54a",
+    "a0c70304a097a161752fe88b14acd551fab14b7f6040bb3dfb9d5f8ea0033ec1",
+    "91776f6629776fef9ed703b82b8e67037bb00c5bbbfb779086965dda80b6e531",
+    "74d8a7006c0dc3f6cec51d6537e12fcb1434fb2c1da9bc9d011c2ea1a56e0265",
+    "451ed6d9ec30bac9e95ae01caed30d4762cf2833847d4830d25cc8498cec67f0",
+    "5463f476dd440d5d14218b21152b00a7cb52227cb108afdba0e9b295315f4a31",
+    "47729070fc083057b601ba73366661ab307695cda4dae08c518c845a747651e0",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012"
+  ]
+}

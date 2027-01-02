@@ -1,0 +1,30 @@
+
+> build
+> esbuild web/app.tsx --bundle --format=esm --splitting --minify --outdir=dist --loader:.webp=file --jsx=automatic && esbuild web/views/view-worker.ts --bundle --minify --outdir=dist --loader:.wasm=binary --target=es2022 && node -e "for (const file of ['index.html','favicon.svg']) require('fs').copyFileSync('web/'+file,'dist/'+file)"
+
+
+  dist/app.js                      1.0mb ⚠️
+  dist/portrait-XSWWQM52.webp    510.8kb
+  dist/wide-5UNZXNYZ.webp        425.7kb
+  dist/walk-RYTV7BDH.webp        286.1kb
+  dist/app.css                   195.5kb
+  dist/rest1-6NXNELYW.webp        55.0kb
+  dist/rest3-FDTJQH6M.webp        51.2kb
+  dist/rest2-JJREDLBT.webp        50.1kb
+  dist/rest0-LR2EII6N.webp        49.9kb
+  dist/work1-C52GZ6NT.webp        44.0kb
+  dist/work3-V6HTSVBT.webp        39.2kb
+  dist/work2-Q4O76ULL.webp        37.3kb
+  dist/work0-NLD73H2N.webp        35.9kb
+  dist/ProjectView-LJGI5IZO.js    14.6kb
+  dist/chunk-OISJLKVO.js          11.5kb
+  dist/ProjectView-MUM62ONP.css    1.7kb
+
+⚡ Done in 88ms
+
+  dist/view-worker.js  873.6kb
+
+⚡ Done in 9ms
+http://127.0.0.1:53811 /private/tmp/report-120-26CR2p/board
+http://127.0.0.1:53811/#mail/1 Sat Jan 02 2027 17:09:52 GMT+0800 (China Standard Time)
+Closed 2027-01-02T09:09:52.744Z

@@ -1,0 +1,360 @@
+{
+  "format": "switchboard.media-receipt.v1",
+  "artifact": "hall-trial",
+  "revision": "R1",
+  "parentRevision": null,
+  "projectPath": "projects/R1.edit.json",
+  "projectSha256": "d4922a0559b0b77e39d4ea79e209e79bdbd3a2a3382fa6ca16c9b450e62851cf",
+  "inputs": [
+    {
+      "assetId": "depart",
+      "label": "出发",
+      "path": "assets/depart.png",
+      "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+      "bytes": 684
+    },
+    {
+      "assetId": "walk",
+      "label": "行走",
+      "path": "assets/walk.png",
+      "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+      "bytes": 679
+    }
+  ],
+  "outputPath": "renders/R1.mp4",
+  "outputSha256": "adc0b2e359993375021329b21945a928aba1389f2cf397cee478aaa5981b7e6c",
+  "outputBytes": 19768,
+  "audioStreams": 0,
+  "fps": 10,
+  "width": 320,
+  "height": 180,
+  "frameCount": 30,
+  "frameMap": {
+    "1": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "2": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "3": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "4": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "5": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "6": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "7": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "8": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "9": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "10": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "11": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      }
+    ],
+    "12": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "13": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "14": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "15": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "16": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "17": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "18": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "19": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "20": [
+      {
+        "assetId": "depart",
+        "label": "出发",
+        "sha256": "cc0b1a89d8649310dd5dcbae4d8d7d8c3c881f1ca0028bd9595c4614d3e890e5",
+        "role": "lead"
+      },
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "21": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "22": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "23": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "24": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "25": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "26": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "27": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "28": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "29": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ],
+    "30": [
+      {
+        "assetId": "walk",
+        "label": "行走",
+        "sha256": "6ac85e91a8f9e57641c4dbf3c40c88588a3097d716075a8078014c1d33d3489e",
+        "role": "follow"
+      }
+    ]
+  },
+  "decodedFrameSha256": [
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "0b35a91a5b72d534c25c4b76f75785227085e618a70370451e73fe0de4b635c4",
+    "b859b85da423a96d43d825d8cb07cc49212923d5e52d417933aad58786930c38",
+    "e0de61d4513e7d593dcbe7ec7515e706c1f019a1180a0829332ef4d0d907fd18",
+    "6bf5f188fe7c85ba7b9bd6a7dbe3e67fef34260de4210cab303af341044e236a",
+    "b2b32f2fb1cd47e0cf51c0a619d97871a8bfb1613ae1ec8dda7ac65d76c92523",
+    "e62ecc5ee2a7541f98a8843cd4faa2f51305e8d3f412644423d49b73550202ca",
+    "8f1db37885de89bf3f2111dd4e0b3d3a8fcebc4634483ccd6d71a0da8237d964",
+    "ee03387187a73a20f2c8f09c7cffb59eb369593ff871fb568228932c979f5815",
+    "5bfeca4ab341e2221e759a86a4e2f784f3ad2edd96b4000423edb0233edc2250",
+    "33fa1f5099459825dc0c5bbd213c514462627f02213341b975decaf030d46271",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012",
+    "98a57bae495025ff2d1b35165d0f6c323765c68d8614ed1f7c1849db575cd012"
+  ]
+}
